@@ -792,7 +792,7 @@ impl Drawer<'_> {
                     (d, q) = ((c - p).len(), p);
                 }
             }
-            if d > e.grow + e.clear.max(wi.s) + 0.5 * wi.w + 2.0 * pitch || d < 1_000.0 || !strip.contains(c) {
+            if d > e.grow + e.clear.max(wi.s) + 0.5 * wi.w + 2.0 * pitch || d < e.grow || !strip.contains(c) {
                 continue;
             }
             let Some(u) = (c - q).unit() else { continue };

@@ -236,6 +236,21 @@ Three rule fixes, each from a per-connection RCA on esp / qm det s0 (report
   IO9_BOOT: with the size-aware E alone IO9_BOOT was forced across +3V3). Reserve planned room (memory rule);
   Dayan & Dai 1991 §6 p. 6 (the other nets act as obstacles on a net's movable points, vias included).
 
+- **B+C: a via whose centre lies on the band has no side.** The band then enters the disc between two vertices and
+  runs over the centre; the wrap label of the vertex it passed is no side of the via (thick_dive_grouping, ω arm: B2's
+  band over B3's via took the label of the via's top vertex, east, the side where B3's own track leaves the via; a
+  forced 0.2 mm B2/B3 clearance). ERBS (`via_side_of` and the "through" branch, erbs.rs) keeps such a via "through" as
+  main does, and C (`via_side_walls`, octi.rs) puts no wall at a via whose disc the taut path runs through (before:
+  only within 1 µm of the centre). Covered by `thick_dive_grouping_wide_keeps_its_layer` (failed since r1).
+
+Rule-14c sweep (r1 flipped four defaults without it; VM job dlsr2, every test binary): 3 binaries failed. Besides the
+B+C case above, test arms that stand for main's drawing now pin the new keys off, each measured:
+`thick_dive_grouping_end_sites_only` (control arm: all four keys), `..._site_window_reaches_the_drawing` (D: P's
+failed via 2 stays at the main pass's pick, 1 short instead of 3; the x > 12.5 was main's never-drop re-pick),
+`without_via_cuts_the_plan_misses_the_gap` (E draws that board clean by itself), `via_interval_sliver_shifts_into_the_pocket`
+(on arm: E moves V along its taut track, gap -0.300 -> -0.203 mm, and the off-track pocket is then 1.07 mm away, out
+of the 1 mm shift; open: E only moves along the track).
+
 Measured (det s0, main 316e86ef, tools/ladder_diff + drc_digest): esp drc_new 15 -> 22, shorts 1 -> 0, crossings 1 -> 0,
 Cleanup emulation 60 -> 0 items; qm drc_new 146 -> 135, shorts 17 -> 4, Cleanup 180 -> 144; wiccon / eprom 0 / 0. Targets
 (qm vbat, qm BGVDD short, esp IO9_BOOT) stay clean. E off on this code (`maximin`): esp 35 / 9 shorts, qm vbat short

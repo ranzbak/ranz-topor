@@ -96,7 +96,11 @@ fn a_via_in_a_pad_gap_takes_its_room_from_the_wire_through_the_gap() {
 #[test]
 fn without_via_cuts_the_plan_misses_the_gap() {
     let m = gap();
-    let r = route_with(&m, &opts(false), &RunControl::new());
+    // draw-loss-shorts r2 (rule 14c): the old model also relocates vias by maximin. The graded
+    // relocation (E, `[vias] relocate_cost = "graded"`, default since r1) alone draws this board
+    // clean (measured), so the case would not show.
+    let o = Options { via_relocate_cost: "maximin".into(), ..opts(false) };
+    let r = route_with(&m, &o, &RunControl::new());
     let rep = Checker::new(&m, &Options::default()).check_items(&r.items);
     let lp = r.warnings.iter().find(|w| w.starts_with("TopoR loop (")).expect("loop line");
     assert!(lp.contains("predicted 0 violations"), "{lp}");
