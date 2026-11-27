@@ -1,7 +1,9 @@
 # via-band-side: a via keeps the plan's side of every track (draw-loss-shorts M1)
 
-Design note, branch `draw-loss-shorts` (merged main 316e86ef). Status: design only; no engine code on this branch yet.
-Pattern `via_band_side` is PROPOSED. The lead relayed an approval; this note does not record one itself. Evidence:
+Design note, branch `draw-loss-shorts` (merged main 316e86ef). Status: B, C, D, E implemented (§7); F not needed
+(esp IO9_BOOT clean after B-E). Pattern `via_band_side` is APPROVED (user to the lead, 2026-11-27: "via_band_side.png
+is a good pattern, lets go and fix the engine so it can handle it"); in the suite pinned to `[vias] site_price =
+"graded"`, with a strict default-config xfail until VIA-SITE-TRUTH flips that default (§7.1). Evidence:
 `scratch/agent-wt/reports/draw-loss-shorts-rca-20261127-1139.md`, with crop PNGs in `reports/draw-loss-shorts-data/`.
 
 ## 1. Problem
@@ -127,12 +129,12 @@ one scale. It is small and is done only if B–D do not already clear esp IO9 (m
 
 | test | kind | proves |
 |---|---|---|
-| `via_band_side` (harness/dls_patterns.py → suite once approved) | e2e pattern | S bends round A's via, Q makes room; fails on main 316e86ef, DRC 0 at defaults |
-| erbs unit: band through a via disc | unit | the via is sided (centre rule), pts ≥ full rule on the plan side, no `through` entry |
-| erbs unit: band round a via | unit | `pts` distance ≥ r + s + w/2 (pins §1.1) |
-| octi unit: leg past a foreign via on the wrong side | unit | rejected by the via wall; plan-side leg kept |
-| core unit: failed wire keeps vias | unit (test hook "fail wire drawing" on the L1 run) | via ids stay committed; forced redraw reuses them |
-| viaopt unit: deficit move | unit | the move is kept only when the graded cost drops; old-site deficit greater is moved |
+| `test_via_band_side_graded_site_price` (tests/test_drc_patterns_e2e.py, marker drcpat) | e2e pattern | S bends round A's via, Q makes room, 1 via, DRC 0 (judge: "matches expected"), with `[vias] site_price = "graded"` |
+| `test_via_band_side_defaults` (same file) | e2e pattern, strict xfail | the defaults still fail on the plan side (siteless via price); reason names VIA-SITE-TRUTH |
+| `erbs_via_through_the_band_keeps_the_plan_side` (radii.rs) | unit | a via the band runs through is sided (not `through`), the centreline keeps r + clearance + w/2 on the plan side, no violation against it; option off = main (through, straight) |
+| `octilinear_keeps_the_side_of_a_foreign_via` (exact.rs) | unit | the octilinear DP keeps the plan side of a foreign via (C walls); option off loses it |
+| `deficit_price_is_graded_and_convex` (viaopt.rs) | unit | E's price: 0 with room, strictly growing, convex, 2 at one clearance |
+| `topo_via_band_side.rs` (4 tests, engine/tests) | integration on the pattern's model | default on; pattern clean at graded; a wire failed in the main pass (test hook "fail via wire in main pass") is redrawn by never drop on its kept via (same via, 0 violations); a wire whose redraw fails too has its kept vias released (no orphan via) |
 
 ## 5. Acceptance (as briefed by the lead, 2026-11-27)
 
@@ -150,3 +152,63 @@ one scale. It is small and is done only if B–D do not already clear esp IO9 (m
   available (octi.rs doc), so the run stays drawn any-angle and is counted.
 - **D can block a neighbour that main drew legally through a failed wire's via site.** That neighbour then fails or
   is forced. This is the correct reading of reserve planned room. Measure the per-connection losses.
+
+## 7. Implementation (draw-loss-shorts, 2026-11-27)
+
+What was built, against §3:
+- **A** is not a separate map. B and C take the side where they need it, by A's rules 1-2: the band's wrapped vertex
+  of the via, else the side of the via centre (`via_side_of` in `erbs_stretch`; `via_side_walls` in octi.rs). Rule 3
+  (triangle order when the band passes within 1 µm of the centre) is not built.
+- **B** (`[drawing] via_band_side`, erbs.rs): a via the band runs through, or wraps on its inside, gets the side
+  instead of a `through` entry. Its grown points carry the side with `Detour::Auto`. So do the tips of the cuts at
+  its vertices: at the via end only, with no passed corner at such a cut (the far end keeps its own label). A first
+  version also flipped the far tip. That zigzagged the path between the via's grown points and its cut tips (unit
+  test), and on qm it made the ERBS 1.71× its band, against 1.06×. Fixed before measuring.
+- **C** (octi.rs `via_side_walls`): per foreign live via within reach of the taut path, a wall from its centre away
+  from the path, marched in 20 µm steps while inside the strip (≤ 5 mm), short of any taut crossing.
+- **D** (`[drawing] keep_failed_vias`, core.rs): the main-pass failure branch uncommits only the tracks when
+  `allow_violations` is on. Never drop redraws the wire on its kept vias first; if that fails, it releases them and
+  falls back to main's `place_vias`. Left-over kept vias are released. The warning line counts both
+  ("kept failed vias ...").
+- **E** (`[vias] relocate_cost`, viaopt.rs `deficit_cost`): P(d) = (d/c)² + d/c over obstacle, edge, site and wire
+  deficits, plus the "beyond" deficit of each pushed wire. A lower price wins; at an equal price, main's maximin. Every
+  site may be tried (no maximin gate). With the maximin gate on top, measured on esp, the IO9_BOOT short came back.
+- **F** not built (see §7.2).
+
+### 7.1 Measurement (det s0, local, against main 316e86ef = hz-runs/vdfa1 tip-*)
+
+KiCad `drc_new` and the shorts, with every option at its default (h1 = final code) and with E off
+(`relocate_cost = "maximin"`, h1off):
+
+| board | main | h1 (defaults) | h1off (E off) |
+|---|---|---|---|
+| qm drc_new / KiCad shorting_items | 146 / 17 | 136 / 6 | 134 / 10 |
+| qm /rtc-spi/vbat | short + crossing VIN5V | gone | short + crossing remain |
+| qm ADV_BGVDD | 8 items (short with MAX_I2S0) | short gone; MAX_LRCLK clearance to the BGVDD via remains (plan side, below) | the same, plus a BGVDD × MAX_I2S0 crossing |
+| esp drc_new / shorting_items | 15 / 1 | 28 / 4 | 29 / 2 |
+| esp IO9_BOOT | short with the +3V3 via | gone | a clearance to the +3V3 via |
+| wiccon / eprom | 0 / 0 | 0 / 0 (wiccon vias 81 → 74: 3 stitch vias in place of 11) | 0 / 0 |
+
+- **New detours** (> 1.5, up by > 0.1), all on qm, with E on:
+  - FPGA_SD_CLK J5.5→U4.U407: 1.38 → 1.75 (+8.75 mm). Seen in every E run (e1, e2, h1) and in no run without E.
+  - Net-(U7-PVSS) U7.20→U7.22: 1.09 → 2.23 (+2 mm). This replaces main's 2-item violation there.
+- **With E off**, the new detours are ADV_VSYNC 1.46 → 1.61 and JS1_6 1.52 → 2.10 (the latter already > 1.5).
+- **New shorts elsewhere** (h1). On esp: +3V3 × IO7 (IO7 belongs to VIA-SITE-TRUTH), IO8_SCL × USB_D± (the pair has
+  "no legal geometry in the drawing") and IO4. On qm: SDRAM_A1/A3 × A0/A2 crossings in the bus. All of them are
+  forced drawings. None is attributed yet.
+- **The Cleanup emulation** (score_runs `--cleanup.json`) deletes more than main on both boards:
+  - qm: 180 → 189 items;
+  - esp: 60 → 120 items, for the same new shorts.
+
+  So the acceptance "Cleanup deletes nothing main keeps" is **not met**. The real-GUI Cleanup was not run.
+- **The remaining BGVDD item is plan side.** The BGVDD via stands at its plan site (139.088, 71.371), and the router
+  reports "via in a narrow pass: 0.000 mm of slack". MAX_LRCLK, drawn by force, passes 0.146 mm below the rule
+  against the via, and 0.193 mm below the rule against pad ADV7511KSTZ1.25.
+- **Runtime** (qm cpu s): main 256, h1 300, h1off 293.
+
+### 7.2 Open
+
+- **F is not built.** IO9_BOOT is clean at the defaults (E on). Across the variants the +3V3 via moved between the
+  plan site and the drawing's search, so F would need its own RCA run.
+- **The new shorts in 7.1 need per-connection RCA** before the defaults can stay on. B and C push bands round sided
+  vias, so a packed bus can go over-full: watch the forced counts. E's FPGA_SD_CLK detour comes from a moved via.

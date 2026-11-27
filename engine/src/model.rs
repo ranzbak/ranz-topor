@@ -1693,6 +1693,26 @@ pub struct Options {
     /// true (default since defaults-flip-a1, user-approved 2026-11-27); false = such places stay
     /// violations at full width (the copper before the flip).
     pub forced_shrink: bool,
+    /// draw-loss-shorts D (`[drawing] keep_failed_vias`, docs/dev/design/via-band-side.md §3 D):
+    /// a wire whose drawing fails in the main pass keeps its placed vias committed (reserved
+    /// planned room, owned by the wire) until never drop redraws it on those vias; they go only
+    /// when that redraw fails (it is then tried once more on freshly placed vias, as before) or
+    /// when the wire is not redrawn (time limit, allow_violations off). Without it a neighbour
+    /// drawn later could take the via's site, and the forced redraw put its via onto that
+    /// neighbour (qm ADV_BGVDD). true (default); false = the failed wire's vias go with it.
+    pub keep_failed_vias: bool,
+    /// draw-loss-shorts B+C (`[drawing] via_band_side`, docs/dev/design/via-band-side.md §3 B, C):
+    /// a planned via keeps the plan's side of every track in the drawing. The ERBS takes a via
+    /// disc its band runs through as an obstacle on the plan's side (no side-less "through"
+    /// feature), and the octilinear redraw of a run takes every foreign via in its sleeve as a
+    /// wall on its plan side. true (default); false = main's drawing.
+    pub via_band_side: bool,
+    /// draw-loss-shorts E (`[vias] relocate_cost`, docs/dev/design/via-band-side.md §3 E): how the
+    /// plan's via relocation judges a move. "graded" = by the graded price of the site's
+    /// clearance deficits (and of the push a neighbour cannot take on its far side), a move kept
+    /// only when that price drops; equal prices (every site with room) by the maximin as before.
+    /// "maximin" = the largest smallest gap, never to a new violation (main).
+    pub via_relocate_cost: String,
     /// draw-absorb A3 (`[drawing] band_passes`, docs/dev/design/draw-absorb.md): with realise =
     /// "erbs", passes of the iterated band realise per layer before any copper: the band of each
     /// model gap's yielding wire is realised again with its partner's band as a sided obstacle
@@ -2122,6 +2142,9 @@ impl Default for Options {
             octi_straighten: true,
             erbs_gap_keep_max_mm: 0.15,
             forced_shrink: true,
+            keep_failed_vias: true,
+            via_band_side: true,
+            via_relocate_cost: "graded".into(),
             band_passes: 0,
             erbs_length_weight: 1.0,
             erbs_margin: 0.05,

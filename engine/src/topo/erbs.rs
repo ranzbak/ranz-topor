@@ -127,11 +127,16 @@ pub struct ErbsOpts {
     /// draw-absorb A3 (`[drawing] band_passes`): passes of the iterated band realise per layer
     /// ([`band_passes`]); 0 = none (main).
     pub band_passes: usize,
+    /// draw-loss-shorts B (`[drawing] via_band_side`, docs/dev/design/via-band-side.md §3 B): a
+    /// planned via disc the band runs through (or wraps on its inside) is no "through" feature
+    /// without a side but an obstacle on the plan's side of the band (the side of its wrapped
+    /// vertex, else of its centre): the band is pushed round it to the full rule. false = main.
+    pub via_band_side: bool,
 }
 
 impl Default for ErbsOpts {
     fn default() -> Self {
-        ErbsOpts { arc_step_deg: 22.5, deadline: None, stop: None, limit: None, draw_start: None, floor: None, fail_first: false, margin: 0.0, octi_order: OctiOrder::Sweep, band_passes: 0 }
+        ErbsOpts { arc_step_deg: 22.5, deadline: None, stop: None, limit: None, draw_start: None, floor: None, fail_first: false, margin: 0.0, octi_order: OctiOrder::Sweep, band_passes: 0, via_band_side: false }
     }
 }
 
@@ -1211,6 +1216,25 @@ fn erbs_stretch(sh: &LayerSheet, fg: &Grid, fclear: f64, s: &Stretch, si: usize,
     }
     let exit_set: BTreeSet<usize> = exit.iter().copied().collect();
     let no_push = |f: usize| skip.contains(&f) || exit_set.contains(&f);
+    // draw-loss-shorts B: the side of a planned via the band runs through (or wraps on its
+    // inside), `None` for every other feature (see 1c): the side of its wrapped vertex, else of
+    // its centre. The cut tips at such a via (1a) take that side as well, or the via's grown
+    // points and its cut tips would ask for opposite sides and the path zigzag between them.
+    let wrapped: BTreeMap<usize, bool> = s.wraps.iter().flatten().filter_map(|&(v, l)| sh.vfeat[v].map(|f| (f, l))).collect();
+    let via_side_of = |f: usize| -> Option<bool> {
+        let ft = &sh.feats[f];
+        if !opts.via_band_side || !matches!(ft.kind, super::sheet::FeatKind::Via(_)) || ft.poly.is_empty() || no_push(f) {
+            return None;
+        }
+        let through = band.windows(2).any(|w| seg_through(w[0], w[1], &ft.poly));
+        if !through && !wrapped.get(&f).is_some_and(|&l| wraps_inside(band, &ft.poly, l)) {
+            return None;
+        }
+        Some(wrapped.get(&f).copied().unwrap_or_else(|| {
+            let cen = ft.poly.iter().fold(Vec2::default(), |m, &p| m + p) * (1.0 / ft.poly.len() as f64);
+            band_side(band, cen).0
+        }))
+    };
 
     // 1a. Cut items, grouped per cut in their order from p: the sides alternate along the cut.
     // TW2 addendum A: every crossing's band position, cut, tips and side, for the passed corners
@@ -1241,8 +1265,16 @@ fn erbs_stretch(sh: &LayerSheet, fg: &Grid, fclear: f64, s: &Stretch, si: usize,
             // The side of p at this crossing; where no band piece crosses, the sides alternate
             // along the cut from the first crossing (each crossing of a simple band changes side).
             let a_left = p_left_of(s, c, x).unwrap_or(region0 ^ (k % 2 == 1));
+            // B: a cut between two vertices of one sided via lies inside it (its grown points
+            // hold the room); a cut from a sided via takes the via's side at its via end only
+            // (its other end keeps its own: a feature on the via's side is no longer crossed).
+            let (sp, sq) = (via_side_of(c.fp), via_side_of(c.fq));
+            if sp.is_some() && c.fp == c.fq {
+                continue;
+            }
+            let (la, lb) = (sp.unwrap_or(a_left), sq.unwrap_or(!a_left));
             let gi = gates.len();
-            gates.push(Gate { a, b, w: x.w_tip, src: GateSrc::Cut(ci), p: c.p, q: c.q, p_left: a_left });
+            gates.push(Gate { a, b, w: x.w_tip, src: GateSrc::Cut(ci), p: c.p, q: c.q, p_left: la });
             // The band crosses the spoke `p a` (its crossing before `a` along the cut) or `b q`
             // (after `b`): the rough path goes round that tip from the crossing.
             // A tip at a feature of an over-full cut this stretch is on (`skip`: the cut's squeeze
@@ -1254,16 +1286,20 @@ fn erbs_stretch(sh: &LayerSheet, fg: &Grid, fclear: f64, s: &Stretch, si: usize,
             let at = x.t_band.clamp(0.0, 1.0) * c.cap;
             let da = if at < lo - ON && !no_push(c.fp) { Detour::From(xb) } else { Detour::Never };
             let db = if at > hi + ON && !no_push(c.fq) { Detour::From(xb) } else { Detour::Never };
-            if x.kind == 0 {
+            // B: the via end's tip of a sided via's cut is gone round when it lies on the wrong
+            // side; no passed corner at such a cut (the via's grown points hold its arc).
+            let da = if sp.is_some() { Detour::Auto } else { da };
+            let db = if sq.is_some() { Detour::Auto } else { db };
+            if x.kind == 0 && sp.is_none() && sq.is_none() {
                 crossings.push((band_pos(band, xb), cu.cut, a, b, a_left, xb, x.w_tip));
             }
             // A tip at its cut's end on one of the stretch's own terminal pads holds no room (no
             // item before it, no clearance to its own copper): the wire may pass over that pad.
             if !((a - c.p).len() < 1.0 && in_pad(c.p)) {
-                cand.push((a, a_left, gi, x.w_tip, da, c.p));
+                cand.push((a, la, gi, x.w_tip, da, c.p));
             }
             if !((c.q - b).len() < 1.0 && in_pad(c.q)) {
-                cand.push((b, !a_left, gi, x.w_tip, db, c.q));
+                cand.push((b, lb, gi, x.w_tip, db, c.q));
             }
         }
     }
@@ -1354,7 +1390,6 @@ fn erbs_stretch(sh: &LayerSheet, fg: &Grid, fclear: f64, s: &Stretch, si: usize,
     let mut near = BTreeSet::new();
     fg.query(lo - Vec2 { x: reach, y: reach }, hi + Vec2 { x: reach, y: reach }, &mut near);
     let mut through = Vec::new();
-    let wrapped: BTreeMap<usize, bool> = s.wraps.iter().flatten().filter_map(|&(v, l)| sh.vfeat[v].map(|f| (f, l))).collect();
     for &f in &near {
         let ft = &sh.feats[f];
         let cl = ft.bound.clearance(&it);
@@ -1365,22 +1400,39 @@ fn erbs_stretch(sh: &LayerSheet, fg: &Grid, fclear: f64, s: &Stretch, si: usize,
         if d > reach {
             continue;
         }
+        // draw-loss-shorts B: a planned via keeps the plan's side of the band even where the band
+        // runs through its disc (Dayan 1997 PDF p. 29: vias are band end points, every wire has a
+        // side of every via; pp. 60-61: a via never changes a wire's side). The side: the band's
+        // wrap of one of its vertices, else the side of its centre (the band is the plan's
+        // homotopy). Every grown point carries that side and the rough path goes round the ones
+        // on the wrong side (`Detour::Auto`), so the band is pushed round the disc (`via_side_of`
+        // above; its cut tips carry the same side).
+        let via_sided = opts.via_band_side && matches!(ft.kind, super::sheet::FeatKind::Via(_));
+        let mut sided: Option<bool> = None;
         // The band runs through the feature (a violation the plan accepted, costly not failed):
         // it has no side, so it is no obstacle; points of both sides would wind the class
         // round each one (Dayan PDF p. 26: the ERBS keeps the spacing of a feasible sketch only).
         if band.windows(2).any(|w| seg_through(w[0], w[1], &ft.poly)) {
-            through.push(f);
-            continue;
-        }
-        let left = match wrapped.get(&f) {
-            // The band wraps a vertex of the feature with the feature's body on the other side
-            // (it passes the vertex on the inside): through it as well.
-            Some(&l) if wraps_inside(band, &ft.poly, l) => {
+            if !via_sided {
                 through.push(f);
                 continue;
             }
-            Some(&l) => l,
-            None => {
+            sided = via_side_of(f);
+        }
+        let left = match (sided, wrapped.get(&f)) {
+            (Some(l), _) => l,
+            // The band wraps a vertex of the feature with the feature's body on the other side
+            // (it passes the vertex on the inside): through it as well (a via: sided, B).
+            (None, Some(&l)) if wraps_inside(band, &ft.poly, l) => {
+                if !via_sided {
+                    through.push(f);
+                    continue;
+                }
+                sided = Some(l);
+                l
+            }
+            (None, Some(&l)) => l,
+            (None, None) => {
                 let nv = ft.poly.iter().copied().min_by(|a, b| band_dist(band, *a).total_cmp(&band_dist(band, *b))).unwrap_or(ft.poly[0]);
                 let (l, dn) = band_side(band, nv);
                 if dn > 1.0 {
@@ -1401,7 +1453,7 @@ fn erbs_stretch(sh: &LayerSheet, fg: &Grid, fclear: f64, s: &Stretch, si: usize,
             // path goes round it. Elsewhere its side is the band's own (a point past an end of
             // the band, or off a short band's corner, sided by the extended pieces; qmtech: big
             // pads 1-1.4 mm off a 0.5 mm band at a terminal, the ERBS 16 x its band).
-            let dips = spoke_crossed(band, x, root);
+            let dips = sided.is_some() || spoke_crossed(band, x, root);
             cand.push((x, left, gi, s.w, if dips { Detour::Auto } else { Detour::Never }, root));
         }
     }

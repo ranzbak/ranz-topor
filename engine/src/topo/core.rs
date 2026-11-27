@@ -8150,7 +8150,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
             (Some(sa), Some(sb)) => crate::vias::via_via_need(&model.rules, a, sa, b, sb, margin),
             _ => 0.0,
         };
-        let cx = super::viaopt::ViaCtx { st: &st, outline: &outline, edge_clear: proj.edge_clear + margin, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: opts.via_pair_room, grid: super::gridsnap::via_grid(opts), site_slack: if packer.site_planned { packer.site_slack } else { 0.0 }, window_taut: packer.site_window_taut };
+        let cx = super::viaopt::ViaCtx { st: &st, outline: &outline, edge_clear: proj.edge_clear + margin, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: opts.via_pair_room, grid: super::gridsnap::via_grid(opts), site_slack: if packer.site_planned { packer.site_slack } else { 0.0 }, window_taut: packer.site_window_taut, graded: opts.via_relocate_cost == "graded" };
         let (mut sites, rr) = super::viaopt::relocate_vias(&cx, &mut plans, &lr.events);
         // grid-snap r2: a via moved onto the grid must not change the plan's pour cut-offs (the
         // pour term the plan priced, [`super::pourplan`]): with the grid moves the plan copper
@@ -8435,6 +8435,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
                 super::erbs::OctiOrder::Sweep
             }),
             band_passes: opts.band_passes,
+            via_band_side: opts.via_band_side,
             ..super::erbs::ErbsOpts::default()
         };
         match super::erbs::realise(&st, &lr.events, &packer, bottom, &conn, &pts, &dr.pad_end, &super::board::outline_segments(model), &mo, &layers, &live, stops) {
@@ -8490,6 +8491,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
                 dr.test_no_class_keep = ctl.test_point("erbs class keep off");
                 dr.test_straight_seq = ctl.test_point("straight sequential run");
                 dr.test_fail_via_wire = ctl.test_point("fail via wire");
+                dr.test_fail_via_wire_main = ctl.test_point("fail via wire in main pass");
                 dr.test_joint_conflict = ctl.test_point("joint conflict");
                 if ctl.test_point("wind erbs") {
                     // test-only fault: every ERBS runs its path three times (a wound band of the
@@ -8590,6 +8592,9 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
     let mut drawn: BTreeMap<WireId, WireOut> = BTreeMap::new();
     let mut via_h: BTreeMap<WireId, Vec<usize>> = BTreeMap::new();
     let mut failed_draw: Vec<WireId> = Vec::new();
+    // draw-loss-shorts D (`[drawing] keep_failed_vias`): the placed vias (sites, handles) of each
+    // wire whose drawing failed in the main pass, still committed until never drop redraws it.
+    let mut kept_vias: BTreeMap<WireId, (Vec<(usize, Vec2, crate::vias::ViaSize)>, Vec<usize>)> = BTreeMap::new();
     for &w in &live {
         if expired() {
             timed_out = true;
@@ -8623,8 +8628,17 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
             settle(octi_on, &mut out, &mut necking, ci, w, &wo, b, &st, model.rules.default.width as f64);
             drawn.insert(w, wo);
         } else {
-            for id in ids {
-                dr.uncommit(id);
+            // draw-loss-shorts D: the failed wire's placed vias stay committed (its planned room,
+            // reserved for never drop); only its run copper goes.
+            let nv = vh.len();
+            let keep = opts.keep_failed_vias && opts.allow_violations && nv > 0;
+            for (j, id) in ids.into_iter().enumerate() {
+                if !keep || j >= nv {
+                    dr.uncommit(id);
+                }
+            }
+            if keep {
+                kept_vias.insert(w, (placed[&w].clone(), vh));
             }
             fail(&mut out, ci, wo.reason);
             failed_draw.push(w);
@@ -8716,6 +8730,11 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
                 }
             }
             // The vias are placed again: copper drawn since the first placement may be in the way.
+            if let Some((_, hs)) = kept_vias.remove(&f) {
+                for h in hs {
+                    dr.uncommit(h);
+                }
+            }
             let mut ids: Vec<usize> = Vec::new();
             let vias_f = match dr.place_vias(f, &plans[&f], &mut ids) {
                 Ok(v) => v,
@@ -8798,6 +8817,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
     // geometry, the feedback did not rescue it) is drawn on its best geometry against all copper
     // drawn so far; the rules it breaks are recorded with it and priced by the `violation` factor.
     let mut n_forced = 0usize;
+    let (mut kept_reused, mut kept_released) = (0usize, 0usize);
     if opts.allow_violations {
         dr.force = true;
         ctl.test_point("never drop");
@@ -8817,29 +8837,53 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
             if !out[ci].reason.starts_with("drawing:") {
                 continue;
             }
-            // Its vias went with its failed drawing: placed again (legal sites first).
-            let mut ids: Vec<usize> = Vec::new();
-            dr.via_viol.remove(&w);
-            let vs = match dr.place_vias(w, &plans[&w], &mut ids) {
-                Ok(v) => v,
-                Err(_) => {
+            // draw-loss-shorts D: first on the vias it kept from its failed drawing (their room was
+            // reserved); if that fails, or with keep_failed_vias off, its vias are placed again
+            // (legal sites first), as before.
+            let mut drawn_w: Option<(Vec<(usize, Vec2, crate::vias::ViaSize)>, Vec<usize>, WireOut)> = None;
+            if let Some((vs, hs)) = kept_vias.remove(&w) {
+                let mut ids = hs.clone();
+                if let Some((key, q)) = joint_of(w, &drawn, &plans) {
+                    dr.end_at.insert(key, q);
+                }
+                let wo = dr.draw_wire(w, &plans[&w], &vs, &mut ids);
+                if wo.ok {
+                    drawn_w = Some((vs, hs, wo));
+                } else {
+                    for id in ids {
+                        dr.uncommit(id);
+                    }
+                    kept_released += 1;
+                }
+            }
+            if drawn_w.is_none() {
+                let mut ids: Vec<usize> = Vec::new();
+                dr.via_viol.remove(&w);
+                let vs = match dr.place_vias(w, &plans[&w], &mut ids) {
+                    Ok(v) => v,
+                    Err(_) => {
+                        for id in ids {
+                            dr.uncommit(id);
+                        }
+                        continue;
+                    }
+                };
+                let vh = ids[..vs.len().min(ids.len())].to_vec();
+                if let Some((key, q)) = joint_of(w, &drawn, &plans) {
+                    dr.end_at.insert(key, q);
+                }
+                let wo = dr.draw_wire(w, &plans[&w], &vs, &mut ids);
+                if !wo.ok {
                     for id in ids {
                         dr.uncommit(id);
                     }
                     continue;
                 }
-            };
-            let vh = ids[..vs.len().min(ids.len())].to_vec();
-            if let Some((key, q)) = joint_of(w, &drawn, &plans) {
-                dr.end_at.insert(key, q);
+                drawn_w = Some((vs, vh, wo));
+            } else {
+                kept_reused += 1;
             }
-            let wo = dr.draw_wire(w, &plans[&w], &vs, &mut ids);
-            if !wo.ok {
-                for id in ids {
-                    dr.uncommit(id);
-                }
-                continue;
-            }
+            let Some((vs, vh, wo)) = drawn_w else { continue };
             n_forced += 1;
             if out[ci].cause.is_empty() {
                 out[ci].cause = out[ci].reason.clone();
@@ -8850,6 +8894,19 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
             drawn.insert(w, wo);
         }
         dr.force = false;
+    }
+    // draw-loss-shorts D: kept vias of wires never drop did not redraw (time limit, a reason other
+    // than the drawing) go now: no copper without a drawn wire.
+    for (_, (_, hs)) in std::mem::take(&mut kept_vias) {
+        kept_released += 1;
+        for h in hs {
+            dr.uncommit(h);
+        }
+    }
+    if kept_reused + kept_released > 0 {
+        warnings.push(format!(
+            "kept failed vias ([drawing] keep_failed_vias): {kept_reused} wires redrawn by never drop on the vias kept from their failed drawing, {kept_released} wires whose kept vias were released (redraw on them failed, or not redrawn)"
+        ));
     }
     // TW2: how the drawing drew each run (`realise = "erbs"`): the ERBS line and result.json route.erbs.
     let mut erbs_runs = (opts.realise == "erbs" && erbs_err.is_none()).then(|| super::joint::tally(drawn.values(), &dr.joint, &opts.erbs_conflict_keep));

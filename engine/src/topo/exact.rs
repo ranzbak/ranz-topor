@@ -2300,6 +2300,53 @@ mod tests {
         });
     }
 
+    /// draw-loss-shorts C (`[drawing] via_band_side`): the octilinear redraw keeps the side of a
+    /// foreign via that its taut run passes it on. A net-1 run from (2, 12) to (12, 9) mm on an
+    /// empty board; its octilinear form without a via is an elbow off the chord. A net-2 via
+    /// (0.6 mm) is put 1 mm off the chord towards that elbow's corner, where the elbow keeps its
+    /// clearance but passes the via on the far side (the chord has the via on the corner's side,
+    /// the elbow on the other). With the via wall the form keeps the chord's side; without it
+    /// (option off, main) the DP keeps the elbow round the via's far side.
+    #[test]
+    fn octilinear_keeps_the_side_of_a_foreign_via() {
+        let off: &'static Options = Box::leak(Box::new(Options { via_band_side: false, ..Options::default() }));
+        two_pads((2.0, 12.0), (12.0, 9.0), &mut |dr| {
+            let k1 = dr.st.wires[0].passes.len();
+            let poly = dr.st.polyline(0);
+            let (a, b) = (poly[0], poly[poly.len() - 1]);
+            let pts = vec![a, b];
+            let f0 = dr.octilinear(0, 0, k1, 0, &pts, None, [None, None], None).expect("an octilinear form").pts;
+            // the elbow's corner farthest from the chord, and the via 1 mm off the chord towards it
+            let u = (b - a).unit().expect("A != B");
+            let n = Vec2 { x: -u.y, y: u.x };
+            let corner = f0.iter().copied().max_by(|p, q| (*p - a).cross(u).abs().total_cmp(&(*q - a).cross(u).abs())).expect("points");
+            let sd = (corner - a).dot(n);
+            assert!(sd.abs() > 1.5 * MM, "the elbow lies {sd} off the chord: {f0:?}");
+            let foot = a + u * (corner - a).dot(u);
+            let c = foot + n * (sd.signum() * 1.0 * MM);
+            let side = |path: &[Vec2]| {
+                // the side of `c` against the path at its nearest piece
+                let (mut d, mut s) = (f64::INFINITY, 0.0);
+                for x in path.windows(2) {
+                    let ab = x[1] - x[0];
+                    let t = ((c - x[0]).dot(ab) / ab.len2().max(1.0)).clamp(0.0, 1.0);
+                    let dd = (c - (x[0] + ab * t)).len();
+                    if dd < d {
+                        (d, s) = (dd, ab.cross(c - x[0]).signum());
+                    }
+                }
+                s
+            };
+            assert!(side(&f0) != side(&pts), "the elbow passes the via spot on the other side than the chord: {f0:?}");
+            dr.commit(&super::super::draw::via_item(2, c, crate::vias::ViaSize { d: 600_000, drill: 300_000 }, None));
+            let on = dr.octilinear(0, 0, k1, 0, &pts, None, [None, None], None).map_or(pts.clone(), |o| o.pts);
+            assert_eq!(side(&on), side(&pts), "with the via wall the form keeps the chord's side of the via: {on:?}");
+            dr.opts = off;
+            let o2 = dr.octilinear(0, 0, k1, 0, &pts, None, [None, None], None).map_or(pts.clone(), |o| o.pts);
+            assert!(side(&o2) != side(&pts), "main (option off) keeps the elbow round the via's far side: {o2:?}");
+        });
+    }
+
     /// fd45 r11: `open_strip` returns the band of every undrawn wire on an edge it opens (P2) as a
     /// priced corridor: the ERBS path, reach = half widths + the larger clearance, the crossing
     /// price at the `violation` weight. On the pad field of `own_taut_crossings_are_portals_in_free_room`

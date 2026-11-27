@@ -1,5 +1,7 @@
-"""PROPOSED test patterns of branch draw-loss-shorts: one tiny board per drawing mechanism that turns a legal plan
-into a short (reports/draw-loss-shorts-rca-*.md). NOT in the test suite: the user approves each PNG first.
+"""Test patterns of branch draw-loss-shorts: one tiny board per drawing mechanism that turns a legal plan into a short
+(reports/draw-loss-shorts-rca-*.md). The user approves each PNG first; APPROVED ones are in the suite
+(tests/test_drc_patterns_e2e.py): M1 via_band_side (user 2026-11-27: "via_band_side.png is a good pattern, lets go and
+fix the engine so it can handle it").
 
 Built with the drc-patterns machinery (harness/drc_patterns.py: same rules, same board writer, same shapely check of
 the reference copper; KiCad DRC with --drc). The expected answer is the optimal path under the board's rules.
@@ -76,6 +78,8 @@ def via_band_side() -> Pat:
 
 
 PATTERNS = {"via_band_side": via_band_side}
+# Approval state per pattern (the PNG title and expected.json "status").
+STATUS = {"via_band_side": "APPROVED (user 2026-11-27)"}
 
 
 def generate(name: str, out: Path, *, drc: bool = False) -> dict:
@@ -87,7 +91,7 @@ def generate(name: str, out: Path, *, drc: bool = False) -> dict:
     paths = {"problem": dp.write_board(pat, d / "problem" / f"{name}.kicad_pcb", copper=False),
              "reference": dp.write_board(pat, d / "reference" / f"{name}.kicad_pcb", copper=True)}
     doc = dp.expected_doc(pat)
-    doc["status"] = "PROPOSED (awaiting approval)"
+    doc["status"] = STATUS.get(name, "PROPOSED (awaiting approval)")
     if drc:
         from harness.drc import run_drc
 
@@ -101,7 +105,7 @@ def generate(name: str, out: Path, *, drc: bool = False) -> dict:
 def png(argv: list[str]) -> int:
     from harness import drc_patterns_png as pp
 
-    pp.PATTERNS, pp.PARKED, pp.ROUND = PATTERNS, {}, {}
+    pp.PATTERNS, pp.PARKED, pp.ROUND = PATTERNS, {}, {n: "approved" for n, st in STATUS.items() if st.startswith("APPROVED")}
     return pp.main(argv)
 
 

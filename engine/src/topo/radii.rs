@@ -1646,6 +1646,66 @@ mod tests {
         assert!(xmin <= -0.25e6 + 1.0, "beside the band: pushed out to {xmin}: {:?}", es[0].path);
     }
 
+    /// draw-loss-shorts B (docs/dev/design/via-band-side.md §3 B): a band running through a
+    /// planned via's disc (the via 0.1 mm right of a straight 6 mm band, disc r 0.3) keeps the
+    /// plan's side: with `via_band_side` the via is an obstacle on the side of its centre (right),
+    /// no "through" feature, and the ERBS is pushed left to the full rule
+    /// (x <= 0.1 - r - clearance - w/2); without it the via is through (no side) and the ERBS
+    /// stays on the band. With the disc's centre on the other side (x = -0.1) the push is right.
+    #[test]
+    fn erbs_via_through_the_band_keeps_the_plan_side() {
+        use crate::topo::erbs::check_layer;
+        use crate::topo::sheet::ViaFeat;
+        let obs = vec![(pad(0.0, 0.0), 100), (pad(0.0, 6.0), 100)];
+        let curves = [vec![v(0.0, 0.0), v(0.0, 6.0)]];
+        let pr = proj_n(obs);
+        let (w, cl, r) = (0.25e6, 0.2e6, 0.3e6);
+        for xv in [0.1, -0.1] {
+            let vias = [ViaFeat { at: v(xv, 3.0), r, net: 7, clear: cl }];
+            let terms: Vec<Vec2> = vec![curves[0][0], curves[0][1]];
+            let inp = SheetInput { proj: &pr, outline: &[], vias: &vias, junctions: &[], terminals: &terms };
+            let sh = LayerSheet::build(&inp, 0, &SheetOpts { norm: Norm::Octagonal, ..SheetOpts::default() }).expect("sheet");
+            let (b, wr) = band(&sh, &curves[0]).expect("band");
+            let sts = vec![Stretch {
+                wire: 0,
+                conn: None,
+                net: 100,
+                layer: 0,
+                s: cl,
+                w,
+                w_floor: w,
+                curve: curves[0].clone(),
+                curve_k: vec![0; 2],
+                pass_w: Vec::new(),
+                nosite: false,
+                via_ends: [false; 2],
+                band: b,
+                wraps: wr,
+            }];
+            let fv = (0..sh.feats.len()).find(|&f| matches!(sh.feats[f].kind, crate::topo::sheet::FeatKind::Via(0))).expect("via feature");
+            let run = |on: bool| {
+                let mut o = order_layer(&sh, &sts, &[0], 0.0);
+                radii_layer(&sh, &sts, &[0], &mut o, true, &|_| None);
+                let es = erbs_layer(&sh, &sts, &[0], &o, &ErbsOpts { via_band_side: on, ..ErbsOpts::default() });
+                let vs = check_layer(&sh, &sts, &o, &es);
+                (es, vs)
+            };
+            let (es, vs) = run(true);
+            assert!(!es[0].through.contains(&fv), "xv {xv}: the via is sided, not through: {:?}", es[0].through);
+            // the centreline keeps r + clearance + w/2 from the via centre (the octagonal norm's
+            // circumscribed polygon: at least the circle's rule)
+            let need = r + cl + 0.5 * w;
+            let dmin = es[0].pts.windows(2).map(|x| crate::topo::draw::seg_seg_dist(v(xv, 3.0), v(xv, 3.0), x[0], x[1])).fold(f64::INFINITY, f64::min);
+            assert!(dmin >= need - 1.0, "xv {xv}: path {dmin} from the via centre, needs {need}: {:?}", es[0].path);
+            let side = es[0].path.iter().map(|p| p.x).fold(0.0f64, |m, x| if x.abs() > m.abs() { x } else { m });
+            assert!(side * xv < 0.0, "xv {xv}: pushed away from the via's side, got {side}: {:?}", es[0].path);
+            assert!(!vs.iter().any(|x| x.other == Party::Feature(fv)), "xv {xv}: no violation against the via: {vs:?}");
+            let (off, _) = run(false);
+            assert!(off[0].through.contains(&fv), "xv {xv}: main keeps the via through: {:?}", off[0].through);
+            assert!(off[0].path.iter().all(|p| p.x.abs() < 1.0), "xv {xv}: main's ERBS stays on the band: {:?}", off[0].path);
+        }
+    }
+
     /// erbs-margin: the grown features carry the placement margin. The pad 0.2 mm beside the
     /// middle of a 6 mm band pushes the ERBS out to `edge - w/2 - clearance - margin` (x <= -0.25
     /// mm - 10 nm), where margin 0 puts it at exactly -0.25 mm.

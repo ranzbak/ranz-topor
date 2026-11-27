@@ -1363,6 +1363,9 @@ pub struct Drawer<'a> {
     /// before its first run, so its reserved bands are still in the index (TW2:
     /// [`Drawer::draw_wire`] releases them). Always false in real runs.
     pub test_fail_via_wire: bool,
+    /// Test-only (hook "fail via wire in main pass"): as `test_fail_via_wire`, but only outside
+    /// force mode, so never drop redraws the wire (draw-loss-shorts D: kept vias).
+    pub test_fail_via_wire_main: bool,
     /// Test-only (hook "joint conflict"): the joint check sees a conflict between every two bands
     /// next in the draw order ([`Drawer::reserve_bands`]), so bands it rejects reach the octilinear
     /// rescue against the kept ones. Always false in real runs.
@@ -1468,6 +1471,7 @@ impl<'a> Drawer<'a> {
             test_no_class_keep: false,
             test_straight_seq: false,
             test_fail_via_wire: false,
+            test_fail_via_wire_main: false,
             test_joint_conflict: false,
             class_ref: None,
             erbs_long: Vec::new(),
@@ -3944,7 +3948,7 @@ impl<'a> Drawer<'a> {
     }
 
     fn draw_wire_runs(&mut self, w: WireId, plan: &Plan, vias: &[(usize, Vec2, ViaSize)], ids: &mut Vec<usize>) -> WireOut {
-        if self.test_fail_via_wire && plan.layers.len() > 1 {
+        if (self.test_fail_via_wire || (self.test_fail_via_wire_main && !self.force)) && plan.layers.len() > 1 {
             return WireOut { reason: "drawing: injected by the test hook (fail via wire)".to_string(), ..WireOut::default() };
         }
         // 5.4 `[search] branch_relocate`: a junction point the plan moved splits the run it lies
