@@ -531,16 +531,24 @@ fn deficit_cost_k(cx: &ViaCtx, tracks: &[Track], near: &Near, sites: &[Site], me
     let st = cx.st;
     let price = |d: f64| deficit_price(d, c);
     let mut cost = 0.0;
+    // draw-loss-shorts r3: the deepest deficit the drawing cannot push away (a pad or other
+    // obstacle, the board edge, another via, the far side of a pushed wire): at such a site the
+    // drawing forces the via, a short ([`short_ramp`]).
+    let mut fixed = 0.0f64;
     for &o in &near.obs {
         let ob = &st.proj.obstacles[o];
         if !st.proj.via_foreign(ob, net) {
             continue;
         }
         let req = rv + if ob.bare { ob.clear } else { c.max(ob.clear) };
-        cost += price(req - dist_poly(p, &ob.poly));
+        let d = req - dist_poly(p, &ob.poly);
+        fixed = fixed.max(d);
+        cost += price(d);
     }
     for &(a, b) in cx.outline {
-        cost += price(rv + cx.edge_clear - seg_point(p, a, b).0);
+        let d = rv + cx.edge_clear - seg_point(p, a, b).0;
+        fixed = fixed.max(d);
+        cost += price(d);
     }
     for s2 in sites {
         if (s2.wire, s2.i) == me {
@@ -551,7 +559,9 @@ fn deficit_cost_k(cx: &ViaCtx, tracks: &[Track], near: &Near, sites: &[Site], me
         if s2.wire == me.0 {
             need = need.max(rv + (cx.via_r)(nu));
         }
-        cost += price(need - (p - s2.p).len());
+        let d = need - (p - s2.p).len();
+        fixed = fixed.max(d);
+        cost += price(d);
     }
     for &u in &near.wires {
         let wu = &st.wires[u];
@@ -591,9 +601,38 @@ fn deficit_cost_k(cx: &ViaCtx, tracks: &[Track], near: &Near, sites: &[Site], me
             }
             room = room.min((q2 - s2.p).len() - (cx.via_r)(nv) - 0.5 * wu.w - wu.s.max((cx.clear)(nv)));
         }
+        fixed = fixed.max(-room);
         cost += price(-room);
     }
-    cost
+    cost + short_ramp(fixed, short_price((cx.via_r)(net), c))
+}
+
+/// draw-loss-shorts r3 (E): the width (nm) of [`short_ramp`]'s rise: a deficit of a few
+/// micrometres already is a forced via in the drawing (its checker has no tolerance), so the ramp
+/// is near its top there; below it the price stays continuous (no threshold at 0).
+pub const SHORT_RAMP_NM: f64 = 3_000.0;
+
+/// draw-loss-shorts r3 (E, lead 2026-11-27): the price of a site whose deepest fixed deficit
+/// (one the drawing cannot push away) is `d`: `short x (1 - exp(-d / SHORT_RAMP_NM))`, 0 for no
+/// deficit, rising smoothly to `short` within a few micrometres. A planned via at such a site is
+/// forced by the drawing (its search finds no legal site in the plan's class, or another wire's
+/// copper is then forced): a short, priced once per via like the plan prices a via without a
+/// site (layers.rs `site_amount`: 1 + graded). O(1).
+pub fn short_ramp(d: f64, short: f64) -> f64 {
+    if d > 0.0 {
+        short * (1.0 - (-d / SHORT_RAMP_NM).exp())
+    } else {
+        0.0
+    }
+}
+
+/// draw-loss-shorts r3 (E): the short price in [`deficit_price`]'s units for a via of reach `rv`
+/// at clearance `c`: the graded price of a deficit of one via diameter plus its clearance. The
+/// plan prices a via without a site at `1 + deficit / (d + s)` violations (layers.rs
+/// `site_amount`, Dayan & Dai 1993 p. 13), so its step equals the graded part at a deficit of
+/// `d + s`; the same ratio here keeps E's step and graded part in the plan's proportion. O(1).
+pub fn short_price(rv: f64, c: f64) -> f64 {
+    deficit_price(2.0 * rv + c, c)
 }
 
 /// draw-loss-shorts E: the price of a rule gap `d` below 0 (deficit, nm) at clearance `c`:
@@ -1457,6 +1496,33 @@ mod tests {
         assert_eq!(cheapest_size([c(1.0), c(3.0)].into_iter()), 1.0);
         assert_eq!(cheapest_size([c(0.0), c(3.0)].into_iter()), 0.0);
         assert_eq!(cheapest_size(std::iter::empty::<fn() -> f64>()), f64::INFINITY);
+    }
+
+    /// draw-loss-shorts r3 (E): a fixed deficit costs a short, ramped: 0 without a deficit,
+    /// continuous at 0 (no threshold), rising, near the full short price a few micrometres
+    /// deep, never above it; the short price keeps the plan's proportion (step = the graded part
+    /// at a deficit of one via diameter plus the clearance).
+    #[test]
+    fn short_ramp_is_continuous_and_reaches_the_short_price() {
+        let (c, rv) = (0.2e6, 0.4e6);
+        let short = short_price(rv, c);
+        assert!((short - deficit_price(2.0 * rv + c, c)).abs() < 1e-9);
+        assert!((short - 30.0).abs() < 1e-9, "(1.0/0.2)^2 + 1.0/0.2 = 30: {short}");
+        assert_eq!(short_ramp(0.0, short), 0.0);
+        assert_eq!(short_ramp(-1e5, short), 0.0);
+        assert!(short_ramp(1.0, short) < 0.02, "1 nm: {}", short_ramp(1.0, short));
+        assert!(short_ramp(4.0 * SHORT_RAMP_NM, short) > 0.98 * short);
+        assert!(short_ramp(1e6, short) <= short);
+        let mut last = 0.0;
+        for i in 1..=50 {
+            let p = short_ramp(i as f64 * 200.0, short);
+            assert!(p > last, "{i}: {p} <= {last}");
+            last = p;
+        }
+        // A site with a fixed deficit never ties a site with only pushable ones of the same
+        // graded price: the short decides (qm: E moved ADV_DDCSDA's via from one pad deficit to
+        // another; a push into a free wire is no short).
+        assert!(short_ramp(0.05e6, short) + deficit_price(0.05e6, c) > deficit_price(0.15e6, c));
     }
 
     #[test]

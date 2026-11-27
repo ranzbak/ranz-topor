@@ -1713,6 +1713,12 @@ pub struct Options {
     /// planned room; power via rules: the smaller Board Setup via at a narrow site). false =
     /// the first legal size against the copper drawn so far (main).
     pub via_size_room: bool,
+    /// draw-loss-shorts r3 (`[drawing] via_search_room`): when the plan's via site is not free,
+    /// the drawing's search prices a site that takes another wire's planned room (free room
+    /// below 0) at a short price, ramped in the deficit (`draw::search_short_price`), and tries
+    /// the smaller via sizes while the best site takes planned room. false = the first size's
+    /// best site (main).
+    pub via_search_room: bool,
     /// draw-loss-shorts E (`[vias] relocate_cost`, docs/dev/design/via-band-side.md §3 E): how the
     /// plan's via relocation judges a move. "graded" = by the graded price of the site's
     /// clearance deficits (and of the push a neighbour cannot take on its far side), a move kept
@@ -2151,6 +2157,7 @@ impl Default for Options {
             keep_failed_vias: true,
             via_band_side: true,
             via_size_room: true,
+            via_search_room: true,
             via_relocate_cost: "graded".into(),
             band_passes: 0,
             erbs_length_weight: 1.0,

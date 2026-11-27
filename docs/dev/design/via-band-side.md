@@ -257,3 +257,36 @@ Cleanup emulation 60 -> 0 items; qm drc_new 146 -> 135, shorts 17 -> 4, Cleanup 
 back, so E stays on. Open on qm: four new short / crossing net pairs against main (report). The remaining new detours
 (qm JS1_6, U7-PVSS, ADV_AVDD) follow the plan's own homotopy (plan taut / straight 1.9-2.0); main's drawing left the
 plan there (U7-PVSS and ADV_AVDD with violations).
+
+### 7.4 Fix round r3 (2026-11-27)
+
+Lead brief r3: price E's relocation by what the drawing makes of a site, let E find pockets beside the track, and
+keep the drawing's own via search off sites that take another wire's planned room.
+
+- **E: a fixed deficit is a short (`short_ramp`, viaopt.rs).** A site whose deepest deficit against copper the drawing
+  cannot push away (another net's pad or obstacle, the board edge, another via, the far side of a pushed wire) is
+  forced by the drawing: a short. Its price gains `S (1 - exp(-d / 3 um))`, once per via, on top of the graded
+  `P(d)`: 0 without such a deficit, continuous at 0, near `S` a few micrometres deep. `S = P(2 rv + c)`, the graded
+  price of a deficit of one via diameter plus the clearance: the plan prices a via without a site at
+  `1 + deficit / (d + s)` (layers.rs `site_amount`, Dayan & Dai 1993 p. 13), its step equal to the graded part at
+  a deficit of `d + s`; E keeps that proportion, in its own units (`better` compares one price). A wire's own
+  deficit stays graded only: the wire bends away when its far side has room (Su & Dai 1997 pp. 2-3).
+- **E: pockets beside the track: tried, not kept.** A version sampled points up to four via reaches beside the taut
+  track (in the wire's own triangles of the via's traversals; pockets only, i.e. no deficit at any via size; not for
+  a pinched via; the wire's legs to the point crossing no other net's taut track; offset price `(h / 2 rv)^2`). On
+  qm det s0 it cost 10 drc_new (126 -> 136): an ADV_DDCSCL via moved 0.11 mm into a pocket and its bend then crossed
+  ADV_AVDD's drawn run (a short and a crossing; an unguarded first version also moved a pinched MAX_I2S0 via across
+  SDRAM_A4). On topo_dvn's sliver it never reaches the pocket: the pocket lies in the sliver triangles of the
+  column's pad corners, outside V's corridor, so a site there is another homotopy (a plan move, not a relocation).
+  The patch is kept out of the branch (wt-dls-runs/r3/r3-with-offtrack.patch); the sliver needs the plan's
+  corridor (sliver fans) first.
+- **Drawing: `[drawing] via_search_room` (new, default true).** When the plan's site is not free, the search priced
+  every legal site by planned room and squeeze but stopped at the first traversal and the first via size with a legal
+  site, also when that site took another wire's planned chord (room < 0; qm SW_OSD x VIN5V: room -0.004 mm at
+  0.9 mm, SW_OSD then drawn across the via). Now such a site pays the short price ramped in its room deficit
+  (`search_short_price`: the squeeze price of a disc one diameter plus its clearance deep in copper, the same
+  proportion as above), and the search goes on to the smaller sizes while its best site takes planned room; a
+  carried site is taken at the last size or when cheaper. Going on to the later traversals of the interval too was
+  measured and dropped: it cleared qm ADV_SDA x MAX_LRCLK (room -0.67 mm in the first traversal), but on esp
+  IO8_SCL's via then took a legal site in the interval's other end triangle and the USB pair, drawn later, crossed
+  its run (two crossings): the room and class tests see the via's own triangle and drawn copper only.

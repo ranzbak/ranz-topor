@@ -2529,7 +2529,12 @@ impl<'a> Drawer<'a> {
                     missed = Some(p);
                 }
             }
-            'sizes: for &sz in &sizes {
+            // draw-loss-shorts r3 (`[drawing] via_search_room`): the cheapest site of a size whose
+            // best site still takes another wire's planned room (room < 0), carried over the
+            // smaller sizes: a legal one there wins by the short price ([`search_short_price`]).
+            let search_room = self.opts.via_search_room;
+            let mut carry: Option<(f64, f64, (usize, Vec2, ViaSize))> = None;
+            'sizes: for (si, &sz) in sizes.iter().enumerate() {
                 let need_r = crate::vias::via_need_copper(&self.model.rules, net, sz, 0.0, self.opts.margin_nm.max(0) as f64);
                 let at = plan.at.get(i).copied().filter(|&k| (ka..=kb.max(ka)).contains(&k));
                 let mut sites = at.map_or(Vec::new(), |k| self.chord_sites(w, k));
@@ -2598,6 +2603,10 @@ impl<'a> Drawer<'a> {
                 for (k, p) in sites {
                     // The first traversal with a legal site decides, unless that site takes
                     // planned room (price > 0) and a shift may find a cheaper one (draw-via-neck A).
+                    // r3: the search does not go on to later traversals while its best site takes
+                    // planned room (measured: esp IO8_SCL's via then took a legal site in the
+                    // interval's other end triangle and the USB pair, drawn later, crossed its run;
+                    // the room and class tests see the via's own triangle and drawn copper only).
                     if best.is_some_and(|b| b.1 != k) && (self.opts.via_shift_mm <= 0.0 || best_jam <= 1.0) {
                         break;
                     }
@@ -2680,6 +2689,10 @@ impl<'a> Drawer<'a> {
                             }
                             _ => price,
                         };
+                        // r3 (`via_search_room`): a site taking another wire's planned room is a
+                        // forced wire (its run then crosses or shorts the via): the short price,
+                        // ramped in the room's deficit ([`search_short_price`]).
+                        let price = if search_room { price + search_short_price(room, dv, self.model.rules.net_rule(net).clearance as f64, self.octi.room) } else { price };
                         if dbg {
                             eprintln!("VIACAND wire {w} via {i} k {k} at ({:.3},{:.3}) room {:.0} price {:.0} plan {plan_p:.0} squeeze {squeeze:.0} reach {reach:.2} in class {in_class}", p.x / 1e6, -p.y / 1e6, room, price);
                         }
@@ -2699,7 +2712,16 @@ impl<'a> Drawer<'a> {
                         }
                     }
                 }
-                if let Some((room, k, p)) = best {
+                // r3 (`via_search_room`): a best site taking planned room waits for the smaller
+                // sizes; the cheapest of the carried and this size's best is taken at the last.
+                let best = if search_room {
+                    let (take, keep) = search_size_pick(carry.take(), best.map(|(room, k, p)| (best_price, room, (k, p, sz))), si + 1 == sizes.len());
+                    carry = keep;
+                    take.map(|(_, room, (k, p, sz))| (room, k, p, sz))
+                } else {
+                    best.map(|(room, k, p)| (room, k, p, sz))
+                };
+                if let Some((room, k, p, sz)) = best {
                     if dbg {
                         for pad in self.model.pads.iter().filter(|pad| pad.net == net) {
                             for &l in &pad.layers {
@@ -3495,6 +3517,37 @@ fn run_prov(kind: &str, w: WireId, net: i32, layer: usize, src: impl std::fmt::D
 /// prices keep the larger via. O(1).
 fn room_size_better(best: Option<f64>, pp: f64) -> bool {
     best.is_none_or(|b| pp < b - 1e-6)
+}
+
+/// draw-loss-shorts r3 (`[drawing] via_search_room`): the short price the drawing's via search
+/// adds to a site whose free room `room` (nm, [`Drawer::via_room`]: drawn copper and the planned
+/// chords of the other wires through its triangle) is below 0, for a via of diameter `dv` at
+/// clearance `c` and the `planned_room` weight `w`: the squeeze price (`w dv (x + x^2)`, `x` in via
+/// diameters short of free room) of a disc one diameter plus its clearance deep in other copper,
+/// `x = 2 + c / dv`, ramped in the deficit ([`super::viaopt::short_ramp`]: 0 at room 0, near the
+/// full price a few micrometres below). The run of the wire whose room the via takes is then
+/// forced across or into it (qm SW_OSD x VIN5V, room -0.004 mm: SW_OSD crossed the via); the
+/// same proportion as the plan's site price (step = graded part at a deficit of `d + s`). O(1).
+pub fn search_short_price(room: f64, dv: f64, c: f64, w: f64) -> f64 {
+    let x = 2.0 + c / dv.max(1.0);
+    super::viaopt::short_ramp(-room, w * dv * (x + x * x))
+}
+
+/// draw-loss-shorts r3 (`[drawing] via_search_room`): the via search over the sizes (largest
+/// first). `carry`: the cheapest site `(price, room, payload)` of the sizes before whose best
+/// took planned room; `best`: this size's best; `last`: no smaller size follows. Returns `(take,
+/// carry)`: the cheaper of the two is taken when it keeps the planned room (room >= 0) or at
+/// the last size, else carried on (equal prices keep the larger, earlier size). O(1).
+type SizePick<T> = Option<(f64, f64, T)>;
+fn search_size_pick<T>(carry: SizePick<T>, best: SizePick<T>, last: bool) -> (SizePick<T>, SizePick<T>) {
+    let c = match (carry, best) {
+        (Some(o), Some(b)) => Some(if o.0 <= b.0 { o } else { b }),
+        (o, b) => o.or(b),
+    };
+    match c {
+        Some(x) if x.1 < 0.0 && !last => (None, Some(x)),
+        c => (c, None),
+    }
 }
 
 /// nd-perf F2: `via_reach` prices its reach segments only when the price is read: `[vias]
@@ -7593,6 +7646,33 @@ mod tests {
             }
         }
     }
+    /// draw-loss-shorts r3 (`via_search_room`, qm SW_OSD x VIN5V: the search took a 0.9 mm site
+    /// 4 um inside SW_OSD's planned chord, SW_OSD was then drawn across the via): a site taking
+    /// planned room costs a short, ramped (continuous at room 0, near the full price a few um in);
+    /// the search goes on to the smaller via sizes while its best takes planned room; a carried
+    /// site is taken at the last size or when it is the cheaper; equal prices keep the larger via.
+    #[test]
+    fn via_search_room_prices_and_carries_a_site_in_planned_room() {
+        let (dv, c, w) = (0.9e6, 0.2e6, 5.0);
+        assert_eq!(search_short_price(0.0, dv, c, w), 0.0);
+        assert_eq!(search_short_price(1e5, dv, c, w), 0.0);
+        let x = 2.0 + c / dv;
+        let full = w * dv * (x + x * x);
+        assert!(search_short_price(-4164.0, dv, c, w) > 0.7 * full);
+        assert!(search_short_price(-1e5, dv, c, w) <= full && search_short_price(-1e5, dv, c, w) > 0.99 * full);
+        assert!(search_short_price(-1.0, dv, c, w) < 0.001 * full);
+        // sizes: a room < 0 best is carried until the last size, a legal smaller one wins.
+        assert_eq!(search_size_pick(None, Some((5.0, -1.0, 'a')), false), (None, Some((5.0, -1.0, 'a'))));
+        assert_eq!(search_size_pick(None, Some((5.0, -1.0, 'a')), true), (Some((5.0, -1.0, 'a')), None));
+        assert_eq!(search_size_pick(Some((50.0, -1.0, 'a')), Some((7.0, 2.0, 'b')), false), (Some((7.0, 2.0, 'b')), None));
+        assert_eq!(search_size_pick(Some((5.0, -1.0, 'a')), Some((7.0, -2.0, 'b')), true), (Some((5.0, -1.0, 'a')), None));
+        assert_eq!(search_size_pick(Some((5.0, -1.0, 'a')), None, false), (None, Some((5.0, -1.0, 'a'))));
+        assert_eq!(search_size_pick(Some((5.0, -1.0, 'a')), None, true), (Some((5.0, -1.0, 'a')), None));
+        assert_eq!(search_size_pick(Some((5.0, 1.0, 'a')), Some((5.0, 3.0, 'b')), false), (Some((5.0, 1.0, 'a')), None), "equal price: the larger");
+        assert_eq!(search_size_pick::<char>(None, None, true), (None, None));
+        assert_eq!(search_size_pick(None, Some((5.0, 0.0, 'a')), false), (Some((5.0, 0.0, 'a')), None), "room 0 keeps the planned room");
+    }
+
     /// draw-loss-shorts r2: the planned-site via size by planned room. The first legal size wins
     /// without a later one; a smaller size wins only by taking strictly less of the planned room
     /// (a smaller via that takes none beats a larger one that takes some); equal prices keep the

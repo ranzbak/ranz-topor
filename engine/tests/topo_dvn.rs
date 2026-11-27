@@ -203,7 +203,10 @@ fn via_interval_sliver_shifts_into_the_pocket() {
     // planned site moves along its track first, (9.600,6.650) -> (9.858,6.553), gap -0.300 ->
     // -0.203 mm; the pocket is then 1.07 mm away, out of the 1 mm shift (E moves on the taut
     // track only and never sees the pocket beside it: an open finding of
-    // reports/draw-loss-shorts-*-r2). The on arm pins E's predecessor (maximin).
+    // reports/draw-loss-shorts-*-r2). The on arm pins E's predecessor (maximin). r3: with the
+    // short ramp E moves V along the track to (9.435, 8.122) (a push into X, no fixed deficit);
+    // pockets beside the track were tried and not kept: the pocket lies in the column's sliver
+    // triangles, outside V's corridor (design note 7.4).
     let r = route("via_interval_sliver", &[("via_shift_mm", serde_json::json!(1.0)), ("via_relocate_cost", serde_json::json!("maximin"))]);
     assert!(d(&r) < 0.5, "via {:?}", r.vias);
     let r0 = route("via_interval_sliver", &[]);
