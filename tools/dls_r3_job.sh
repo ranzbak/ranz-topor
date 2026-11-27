@@ -11,6 +11,8 @@ rel() {
   rustup component add clippy > /dev/null 2>&1
   (cd engine; CARGO_BUILD_JOBS=4 cargo clippy --release --all-targets > $OUT/clippy.log 2>&1 9>&-; echo "clippy rc $?" >> $OUT/rc.txt)
   (cd engine; RUST_TEST_THREADS=4 cargo test --release --no-fail-fast > $OUT/rel.log 2>&1 9>&-; echo "rel rc $?" >> $OUT/rc.txt)
+  (CI=1 python -m pytest -q tests/plugin/test_config.py tests/plugin/test_config_docs.py tests/test_model_export.py tests/test_engine_surface.py tests/test_docs_links.py > $OUT/pytest.log 2>&1 9>&-; echo "pytest rc $?" >> $OUT/rc.txt)
+  (cd plugin; PYTHONPATH=. python -m topor.docs_gen --check > $OUT/docs_gen.log 2>&1 9>&-; echo "docs_gen rc $?" >> $OUT/rc.txt)
 }
 mut() { python3 tools/dls_r3_mut.py $OUT/mut $1 > $OUT/mut-$1.log 2>&1 9>&-; echo "mut-$1 rc $?" >> $OUT/rc.txt; }
 crops() {
@@ -26,9 +28,8 @@ def run(b, key):
 spots = [
   ("qm", "qmtech-minimig", "qm-ddcsda-c22", [124.0, 72.5, 128.5, 76.5], ["ADV_DDCSDA", "ADV_DDCSCL", "GND", "ADV_SCL"], [[126.708, 74.757]], "qm ADV_DDCSDA x C22.1: two vias planned into a one-via pocket (plan side)"),
   ("qm", "qmtech-minimig", "qm-swosd-vin5v", [99.0, 109.0, 109.0, 117.5], ["SW_OSD", "VIN5V"], [[101.242, 111.224]], "qm SW_OSD x VIN5V (r2 short; r3: gone)"),
-  ("qm", "qmtech-minimig", "qm-sda-lrclk", [149.5, 66.5, 154.5, 70.5], ["ADV_SDA", "MAX_LRCLK"], [[152.012, 68.397]], "qm ADV_SDA x MAX_LRCLK (r2 crossing; r3: gone)"),
+  ("qm", "qmtech-minimig", "qm-sda-lrclk", [149.5, 66.5, 154.5, 70.5], ["ADV_SDA", "MAX_LRCLK"], [[151.602, 68.392]], "qm ADV_SDA x MAX_LRCLK (from D; ADV_SDA via search pick in planned room, first traversal)"),
   ("qm", "qmtech-minimig", "qm-hpd-hdmi5v", [136.5, 53.5, 141.0, 59.0], ["ADV_HPD_C", "/HDMI transmitter/HDMI5V"], [[139.368, 57.399]], "qm HDMI5V via reach over HPD_C (class test, reach unpriced)"),
-  ("qm", "qmtech-minimig", "qm-avdd-ddcscl", [132.5, 70.0, 137.5, 74.0], ["ADV_AVDD", "ADV_DDCSCL", "ADV_DDCSDA"], [[134.39, 72.22]], "qm ADV_AVDD x ADV_DDCSCL"),
   ("qm", "qmtech-minimig", "qm-pvss", [150.5, 60.5, 154.5, 66.0], ["Net-(U7-PVSS)"], [], "qm Net-(U7-PVSS) U7.20-U7.22 (plan homotopy, taut/straight 2.0)"),
   ("esp", "esp-rust-board", "esp-usb-d7", [147.5, 115.8, 151.5, 120.2], ["USB_D+", "USB_D-", "Net-(D6-Pad2)", "GND"], [[149.53, 118.73], [150.03, 117.6]], "esp USB_D+ vs D7.2 corner (pair split, diffpair.rs: parked)"),
 ]
