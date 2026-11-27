@@ -2458,6 +2458,15 @@ impl<'a> Drawer<'a> {
             let mut missed: Option<Vec2> = None;
             // 5.4: the plan's site first, as it is, when every rule holds there.
             if let Some(&(k, p)) = self.via_site.get(&(w, i)).filter(|s| (ka..=kb.max(ka)).contains(&s.0)) {
+                // draw-loss-shorts r2 (reserve planned room): of the sizes that keep every rule at
+                // the plan's site, the first that also keeps the planned corridors of the wires not
+                // drawn yet ([`Drawer::via_plan_price`] 0); where none does, the one that takes the
+                // least of them (ties: the larger). Before, the first legal size against the
+                // copper drawn so far: a net class via that fits only because its neighbour is not
+                // drawn yet took that neighbour's room (esp +3V3 next to IO9_BOOT: IO9_BOOT then
+                // forced across the +3V3 trace).
+                let room_size = self.opts.via_size_room && sizes.len() > 1;
+                let mut pick: Option<(f64, ViaSize, Item)> = None;
                 for &sz in &sizes {
                     let item = via_item(net, p, sz, Some(w));
                     // The side test on the drawing's nominal chords, or on the plan's taut
@@ -2476,15 +2485,23 @@ impl<'a> Drawer<'a> {
                     // their room ([`Drawer::via_pair_price`] 0); else the search prices the site.
                     let pair_ok = || self.via_pair_price(w, out.last().copied(), &xs, k, p, sz) <= 0.0;
                     if (self.via_side_ok(w, k, p, la, lb) || taut_ok()) && pair_ok() && self.check_ok(&item) && self.via_hole_ok(p, sz, net) && self.via_own_pad_ok(p, sz, net) && self.pair_via_ok(w, p, sz, net) {
-                        let id = self.commit(&item);
-                        self.via_marks.push((w, k, p, plan.layers[i], plan.layers[i + 1], id));
-                        ids.push(id);
-                        out.push((k, p, sz));
-                        self.stats.planned_sites += 1;
-                        self.pair_via_dbg(w, i, "planned", p, sz, 0);
-                        done = true;
-                        break;
+                        let pp = if room_size { self.via_plan_price(w, ka, kb.max(ka), p, 2.0 * crate::vias::via_reach(&self.model.rules, net, sz)) } else { 0.0 };
+                        if room_size_better(pick.as_ref().map(|b| b.0), pp) {
+                            pick = Some((pp, sz, item));
+                        }
+                        if pp <= 0.0 {
+                            break;
+                        }
                     }
+                }
+                if let Some((_, sz, item)) = pick {
+                    let id = self.commit(&item);
+                    self.via_marks.push((w, k, p, plan.layers[i], plan.layers[i + 1], id));
+                    ids.push(id);
+                    out.push((k, p, sz));
+                    self.stats.planned_sites += 1;
+                    self.pair_via_dbg(w, i, "planned", p, sz, 0);
+                    done = true;
                 }
                 if done {
                     continue;
@@ -3469,6 +3486,15 @@ fn run_prov(kind: &str, w: WireId, net: i32, layer: usize, src: impl std::fmt::D
     let any = super::octi::breaks(pts).0;
     let mm = pts.iter().map(|p| format!("({:.6}, {:.6})", p.x / 1e6, -p.y / 1e6)).collect::<Vec<_>>().join(", ");
     eprintln!("RUNPROV {kind} w{w} net {net} L{layer} src {src} octi {tag} any {} {:.3} pts [{mm}]", any.len(), any.iter().map(|a| a.2).sum::<f64>() / 1e6);
+}
+
+/// draw-loss-shorts r2 (`[drawing] via_size_room`): whether a legal via size whose planned-room
+/// price ([`Drawer::via_plan_price`]) is `pp` replaces the best size so far (`best`: its price,
+/// `None` before the first legal size). The sizes come largest first, so a later (smaller) size
+/// wins only by taking strictly less of the planned room (by more than 1e-6 nm of price): equal
+/// prices keep the larger via. O(1).
+fn room_size_better(best: Option<f64>, pp: f64) -> bool {
+    best.is_none_or(|b| pp < b - 1e-6)
 }
 
 /// nd-perf F2: `via_reach` prices its reach segments only when the price is read: `[vias]
@@ -7566,5 +7592,18 @@ mod tests {
                 assert!(whole && nk.ends.iter().flatten().count() == 1, "one zone over the whole wire");
             }
         }
+    }
+    /// draw-loss-shorts r2: the planned-site via size by planned room. The first legal size wins
+    /// without a later one; a smaller size wins only by taking strictly less of the planned room
+    /// (a smaller via that takes none beats a larger one that takes some); equal prices keep the
+    /// larger (earlier) size.
+    #[test]
+    fn room_size_prefers_the_larger_via_unless_it_takes_planned_room() {
+        assert!(room_size_better(None, 5.0), "the first legal size is taken");
+        assert!(room_size_better(Some(5.0), 0.0), "a smaller via that keeps the corridor beats a larger one in it");
+        assert!(room_size_better(Some(5.0), 4.0), "less planned room taken wins");
+        assert!(!room_size_better(Some(0.0), 0.0), "equal price: the larger via stays");
+        assert!(!room_size_better(Some(3.0), 3.0), "equal price: the larger via stays");
+        assert!(!room_size_better(Some(2.0), 3.0), "more planned room taken never wins");
     }
 }

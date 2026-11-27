@@ -8150,7 +8150,13 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
             (Some(sa), Some(sb)) => crate::vias::via_via_need(&model.rules, a, sa, b, sb, margin),
             _ => 0.0,
         };
-        let cx = super::viaopt::ViaCtx { st: &st, outline: &outline, edge_clear: proj.edge_clear + margin, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: opts.via_pair_room, grid: super::gridsnap::via_grid(opts), site_slack: if packer.site_planned { packer.site_slack } else { 0.0 }, window_taut: packer.site_window_taut, graded: opts.via_relocate_cost == "graded" };
+        // draw-loss-shorts r2 (E): the smaller sizes the drawing falls back to at a site.
+        let alt_r = |net: i32| crate::vias::via_sizes(&model.rules, net, opts).into_iter().skip(1).map(|s| crate::vias::via_reach(&model.rules, net, s)).collect::<Vec<f64>>();
+        let via_via_k = |a: i32, k: usize, b: i32| match (crate::vias::via_sizes(&model.rules, a, opts).get(k).copied(), first(b)) {
+            (Some(sa), Some(sb)) => crate::vias::via_via_need(&model.rules, a, sa, b, sb, margin),
+            _ => 0.0,
+        };
+        let cx = super::viaopt::ViaCtx { st: &st, outline: &outline, edge_clear: proj.edge_clear + margin, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: opts.via_pair_room, grid: super::gridsnap::via_grid(opts), site_slack: if packer.site_planned { packer.site_slack } else { 0.0 }, window_taut: packer.site_window_taut, graded: opts.via_relocate_cost == "graded", alt_r: &alt_r, via_via_k: &via_via_k };
         let (mut sites, rr) = super::viaopt::relocate_vias(&cx, &mut plans, &lr.events);
         // grid-snap r2: a via moved onto the grid must not change the plan's pour cut-offs (the
         // pour term the plan priced, [`super::pourplan`]): with the grid moves the plan copper

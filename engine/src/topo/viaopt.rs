@@ -359,6 +359,14 @@ pub struct ViaCtx<'a> {
     /// potential) decides between sites of equal price (every site with room: price 0, so the
     /// force balance there is main's). false = main's maximin.
     pub graded: bool,
+    /// draw-loss-shorts r2 (E): the reaches (nm) of a net's smaller via sizes, after the first
+    /// ([`crate::vias::via_sizes`] order): the drawing places the first size that keeps every rule
+    /// at a site (draw.rs `place_vias`), so E prices a site at the best of them. Empty = the
+    /// first size only.
+    pub alt_r: &'a dyn Fn(i32) -> Vec<f64>,
+    /// draw-loss-shorts r2 (E): the centre distance (nm) a via of net `a` at its size `k` (0 =
+    /// the first) needs to the first-size via of net `b` ([`crate::vias::via_via_need`]).
+    pub via_via_k: &'a dyn Fn(i32, usize, i32) -> f64,
 }
 
 /// One via of the plan as the relocation sees it.
@@ -492,6 +500,34 @@ fn gap_at(cx: &ViaCtx, tracks: &[Track], near: &Near, sites: &[Site], pair: &Pai
 /// wires (few: only those in deficit).
 #[allow(clippy::too_many_arguments)]
 fn deficit_cost(cx: &ViaCtx, tracks: &[Track], near: &Near, sites: &[Site], me: (WireId, usize), net: i32, rv: f64, c: f64, p: Vec2) -> f64 {
+    // draw-loss-shorts r2: the price of the site at the via the drawing places there, the first
+    // size that keeps the rules (draw.rs `place_vias`: the plan's site at each size in order):
+    // the cheapest of the sizes. A site the drawing realises legally with a smaller via is no
+    // deficit (esp Net-(D6-Pad2): -0.115 mm for the 0.8 mm via, legal with the 0.4 mm one; E
+    // moved it to a site of zero slack against the USB pair's taut path, the drawn octilinear
+    // pair then had no legal room: two clearances. Power via rules: smaller vias are the
+    // drawing's fallback at a narrow site.)
+    let alts = (cx.alt_r)(net);
+    cheapest_size(std::iter::once(rv).chain(alts).enumerate().map(|(k, r)| move || deficit_cost_k(cx, tracks, near, sites, me, net, r, k, c, p)))
+}
+
+/// draw-loss-shorts r2 (E): the price of a site at the cheapest of the via sizes, largest first,
+/// evaluated lazily: no smaller size is priced once a size has no deficit (the drawing places
+/// the first size that keeps the rules). `INFINITY` for no size. O(sizes evaluated).
+fn cheapest_size<F: FnOnce() -> f64>(costs: impl Iterator<Item = F>) -> f64 {
+    let mut best = f64::INFINITY;
+    for f in costs {
+        best = best.min(f());
+        if best <= 0.0 {
+            break;
+        }
+    }
+    best
+}
+
+/// [`deficit_cost`] of the via at its size `k` (reach `rv`). O(near items^2).
+#[allow(clippy::too_many_arguments)]
+fn deficit_cost_k(cx: &ViaCtx, tracks: &[Track], near: &Near, sites: &[Site], me: (WireId, usize), net: i32, rv: f64, k: usize, c: f64, p: Vec2) -> f64 {
     let st = cx.st;
     let price = |d: f64| deficit_price(d, c);
     let mut cost = 0.0;
@@ -511,7 +547,7 @@ fn deficit_cost(cx: &ViaCtx, tracks: &[Track], near: &Near, sites: &[Site], me: 
             continue;
         }
         let nu = st.wires[s2.wire].net;
-        let mut need = (cx.via_via)(net, nu);
+        let mut need = if k == 0 { (cx.via_via)(net, nu) } else { (cx.via_via_k)(net, k, nu) };
         if s2.wire == me.0 {
             need = need.max(rv + (cx.via_r)(nu));
         }
@@ -1400,6 +1436,29 @@ mod tests {
 
     /// draw-loss-shorts E: the deficit price is 0 with room, grows with the deficit, faster the
     /// deeper it is (convex: two half deficits cost less than one whole), 2 at one clearance.
+    /// draw-loss-shorts r2 (E): a site is priced at its cheapest via size; a smaller size that
+    /// keeps the rules makes the site free (esp Net-(D6-Pad2): the 0.8 mm via 0.115 mm short of
+    /// the rule, the 0.4 mm one legal), and sizes after a free one are not priced.
+    #[test]
+    fn site_price_is_the_cheapest_via_size() {
+        use std::cell::Cell;
+        let n = Cell::new(0);
+        let c = |v: f64| {
+            let n = &n;
+            move || {
+                n.set(n.get() + 1);
+                v
+            }
+        };
+        assert_eq!(cheapest_size([c(2.383), c(0.0), c(7.0)].into_iter()), 0.0);
+        assert_eq!(n.get(), 2, "no size priced after a free one");
+        n.set(0);
+        assert_eq!(cheapest_size([c(5.0), c(3.0)].into_iter()), 3.0);
+        assert_eq!(cheapest_size([c(1.0), c(3.0)].into_iter()), 1.0);
+        assert_eq!(cheapest_size([c(0.0), c(3.0)].into_iter()), 0.0);
+        assert_eq!(cheapest_size(std::iter::empty::<fn() -> f64>()), f64::INFINITY);
+    }
+
     #[test]
     fn deficit_price_is_graded_and_convex() {
         let c = 0.2e6;

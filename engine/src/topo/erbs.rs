@@ -1230,10 +1230,15 @@ fn erbs_stretch(sh: &LayerSheet, fg: &Grid, fclear: f64, s: &Stretch, si: usize,
         if !through && !wrapped.get(&f).is_some_and(|&l| wraps_inside(band, &ft.poly, l)) {
             return None;
         }
-        Some(wrapped.get(&f).copied().unwrap_or_else(|| {
-            let cen = ft.poly.iter().fold(Vec2::default(), |m, &p| m + p) * (1.0 / ft.poly.len() as f64);
-            band_side(band, cen).0
-        }))
+        // The side of the centre. A band through the disc wraps its vertices with labels that
+        // disagree (a chord between two vertices: the first wrap outside, on the via's side, the
+        // next on the inside), so no single wrap label is the via's side; `wrapped` keeps one
+        // label per feature, the last (esp IO8_SCL x USB_D+, r2: the inside label won and the
+        // pair was pushed round the far side of the via, across IO8_SCL's pad exit). Only a
+        // centre on the band (within DEEP) has no side of its own: then the wrap decides.
+        let cen = ft.poly.iter().fold(Vec2::default(), |m, &p| m + p) * (1.0 / ft.poly.len() as f64);
+        let (l, d) = band_side(band, cen);
+        Some(if d > DEEP { l } else { wrapped.get(&f).copied().unwrap_or(l) })
     };
 
     // 1a. Cut items, grouped per cut in their order from p: the sides alternate along the cut.

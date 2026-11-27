@@ -1707,6 +1707,12 @@ pub struct Options {
     /// feature), and the octilinear redraw of a run takes every foreign via in its sleeve as a
     /// wall on its plan side. true (default); false = main's drawing.
     pub via_band_side: bool,
+    /// draw-loss-shorts r2 (`[drawing] via_size_room`): at the plan's via site the drawing takes
+    /// the first via size that keeps every rule and the planned corridors of the wires not drawn
+    /// yet (P6 `via_plan_price` 0), else the legal size that takes the least of them (reserve
+    /// planned room; power via rules: the smaller Board Setup via at a narrow site). false =
+    /// the first legal size against the copper drawn so far (main).
+    pub via_size_room: bool,
     /// draw-loss-shorts E (`[vias] relocate_cost`, docs/dev/design/via-band-side.md §3 E): how the
     /// plan's via relocation judges a move. "graded" = by the graded price of the site's
     /// clearance deficits (and of the push a neighbour cannot take on its far side), a move kept
@@ -2144,6 +2150,7 @@ impl Default for Options {
             forced_shrink: true,
             keep_failed_vias: true,
             via_band_side: true,
+            via_size_room: true,
             via_relocate_cost: "graded".into(),
             band_passes: 0,
             erbs_length_weight: 1.0,
