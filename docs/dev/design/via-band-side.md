@@ -212,3 +212,33 @@ KiCad `drc_new` and the shorts, with every option at its default (h1 = final cod
   plan site and the drawing's search, so F would need its own RCA run.
 - **The new shorts in 7.1 need per-connection RCA** before the defaults can stay on. B and C push bands round sided
   vias, so a packed bus can go over-full: watch the forced counts. E's FPGA_SD_CLK detour comes from a moved via.
+
+### 7.3 Fix round r2 (2026-11-27)
+
+Three rule fixes, each from a per-connection RCA on esp / qm det s0 (report
+`scratch/agent-wt/reports/draw-loss-shorts-<r2>.md`):
+
+- **B, the via's side is the side of its centre.** A band through a via disc runs as a chord between two of its
+  vertices and wraps both, with opposite labels (the first outside, the next inside). `wrapped` keeps one label per
+  feature, the last; on esp the inside label won, the USB pair was pushed round the far side of IO8_SCL's via and
+  across IO8_SCL's pad exit (the r1 short). Now: the centre's side; the wrap label only for a centre within 1 µm of
+  the band (rule 3's case). Unit test `erbs_via_chord_wraps_take_the_centre_side` (fails with the r1 rule).
+- **E prices a site at its cheapest via size.** The drawing places the first size that keeps the rules at the plan's
+  site (net class via, then the smaller Board Setup sizes). E priced the first size only, so a site legal with the
+  smaller via counted as a deficit and E moved the via to a zero-slack site (esp Net-(D6-Pad2): -0.115 mm at 0.8 mm,
+  legal at 0.4 mm; moved to gap 0.000 against the USB pair's taut path, then two clearances; esp IO3/IO4 the same).
+  `deficit_cost` is now the minimum over the net's sizes (`cheapest_size`, unit test
+  `site_price_is_the_cheapest_via_size`). Power via rules: the smaller via is the drawing's own fallback.
+- **`[drawing] via_size_room` (new, default true): the drawing sizes the planned via by planned room.** Of the sizes
+  that keep every rule at the plan's site, the first whose disc keeps the undrawn wires' planned corridors free
+  (P6 `via_plan_price` 0), else the one taking the least (ties: the larger). Before, the net class via was taken
+  whenever it fitted the copper drawn so far, also in the path of a neighbour drawn later (esp +3V3 via next to
+  IO9_BOOT: with the size-aware E alone IO9_BOOT was forced across +3V3). Reserve planned room (memory rule);
+  Dayan & Dai 1991 §6 p. 6 (the other nets act as obstacles on a net's movable points, vias included).
+
+Measured (det s0, main 316e86ef, tools/ladder_diff + drc_digest): esp drc_new 15 -> 22, shorts 1 -> 0, crossings 1 -> 0,
+Cleanup emulation 60 -> 0 items; qm drc_new 146 -> 135, shorts 17 -> 4, Cleanup 180 -> 144; wiccon / eprom 0 / 0. Targets
+(qm vbat, qm BGVDD short, esp IO9_BOOT) stay clean. E off on this code (`maximin`): esp 35 / 9 shorts, qm vbat short
+back, so E stays on. Open on qm: four new short / crossing net pairs against main (report). The remaining new detours
+(qm JS1_6, U7-PVSS, ADV_AVDD) follow the plan's own homotopy (plan taut / straight 1.9-2.0); main's drawing left the
+plan there (U7-PVSS and ADV_AVDD with violations).
