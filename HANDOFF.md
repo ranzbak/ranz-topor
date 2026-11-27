@@ -1,5 +1,9 @@
 # HANDOFF r4 -> verifier (draw-loss-shorts, 2026-11-27 ~18:15) — START HERE
 
+FINAL (r4d): branch done, no more rounds here (lead). Drawer fixture test via_site_short_prices_drawn_reach_and_planned_room_per_option
+(exact.rs) kills the call-site mutants D1b/R5/R7 (hz-runs/dlsr4d). qm pairs + owners: DDCSDA x GND, SDA x MAX_LRCLK ->
+via-site-truth; HPD_C x HDMI5V -> follow-up "reach vs undrawn planned paths" (reserve planned room).
+
 Lead OK'd (2026-11-27): E short ramp + via_search_room default true; DDCSDA x GND and SDA x MAX_LRCLK -> via-site-truth
 (lead logs them); off-track E parked (patch wt-dls-runs/r3/r3-with-offtrack.patch). r4 = `[drawing] via_reach_short`
 (default true, draw.rs via_reach_short_/search_short_room): prices reach overlaps with drawn copper; does NOT fix qm
