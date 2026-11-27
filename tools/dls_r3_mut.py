@@ -3,7 +3,7 @@ replacement in a copy of engine/; the targeted release tests run against it (lib
 integration binaries that route through E and the drawing's via search); killed = a test fails. Run on the VM (one
 tree, one target dir per group, mutants one after another so the build is incremental).
 
-usage: python3 tools/dls_r3_mut.py OUT_DIR GROUP     (GROUP: e | d | r; results OUT_DIR/mutants-GROUP.json)"""
+usage: python3 tools/dls_r3_mut.py OUT_DIR GROUP     (GROUP: e | d | r | r4; results OUT_DIR/mutants-GROUP.json)"""
 import json
 import os
 import shutil
@@ -14,7 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 TESTS = ["topo_dvn", "topo_cm1_room", "topo_vias54", "topo_thick_layer", "topo_via_band_side"]
-LIB = ["viaopt", "draw::"]
+LIB = ["viaopt", "draw::", "via_reach"]
 V, D = "src/topo/viaopt.rs", "src/topo/draw.rs"
 MUTANTS = {
     "e": [
@@ -32,6 +32,14 @@ MUTANTS = {
         ("D5 short price without ramp size", D, "    let x = 2.0 + c / dv.max(1.0);\n", "    let x = 0.0 * c / dv.max(1.0);\n"),
     ],
 }
+# r4 (`[drawing] via_reach_short`): the reach short depth and its price in the via search.
+MUTANTS["r4"] = [
+    ("R1 reach short not recorded", D, "                        short = short.max(-(v.gap as f64));\n", ""),
+    ("R2 reach short only out of class", D, "                    if n2 != net && v.gap <= 0 {\n                        short", "                    if n2 != net && v.gap <= 0 && !crossed.contains(&(k, n2, -1)) {\n                        short"),
+    ("R3 short room ignores the reach", D, "    let b = if reach_on { -reach_short } else { f64::INFINITY };", "    let b = if false { -reach_short } else { f64::INFINITY };"),
+    ("R4 short room sums nothing (max)", D, "    a.min(b)\n", "    a.max(b)\n"),
+    ("R5 call site: reach short unpriced", D, "search_site_price(search_room || reach_short_on, price,", "search_site_price(search_room, price,"),
+]
 # r3 fix round: the survivors of the VM run (dlsr3) against the new killing tests; the killing
 # tests are lib tests, so `MUT_LIB_ONLY=1` runs only those.
 MUTANTS["r"] = [m for m in MUTANTS["e"] + MUTANTS["d"] if m[0].split()[0] in ("E2", "E3", "E4", "D1", "D1b")]

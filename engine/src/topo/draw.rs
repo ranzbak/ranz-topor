@@ -2533,6 +2533,7 @@ impl<'a> Drawer<'a> {
             // best site still takes another wire's planned room (room < 0), carried over the
             // smaller sizes: a legal one there wins by the short price ([`search_short_price`]).
             let search_room = self.opts.via_search_room;
+            let reach_short_on = self.opts.via_reach_short;
             let mut carry: Option<(f64, f64, (usize, Vec2, ViaSize))> = None;
             'sizes: for (si, &sz) in sizes.iter().enumerate() {
                 let need_r = crate::vias::via_need_copper(&self.model.rules, net, sz, 0.0, self.opts.margin_nm.max(0) as f64);
@@ -2664,7 +2665,7 @@ impl<'a> Drawer<'a> {
                         let price = plan_p + self.via_pair_price(w, out.last().copied(), &xs, k, p, sz) + squeeze;
                         // In the plan's class only; the reach's violations priced like the squeeze
                         // (one via diameter of squeeze per violation unit, graded).
-                        let (in_class, reach) = self.via_reach_for_price(w, k, p, plan.layers[i], plan.layers[i + 1], &crossed);
+                        let (in_class, reach, reach_short) = self.via_reach_short(w, k, p, plan.layers[i], plan.layers[i + 1], &crossed);
                         // `[vias] reach_price` (default off): the reach's violations priced too.
                         let price = price + self.reach_cost(reach, self.octi.room * dv);
                         // draw-via-neck A: a site past the first traversal with a legal site is
@@ -2692,9 +2693,12 @@ impl<'a> Drawer<'a> {
                         // r3 (`via_search_room`): a site taking another wire's planned room is a
                         // forced wire (its run then crosses or shorts the via): the short price,
                         // ramped in the room's deficit ([`search_short_price`]).
-                        let price = search_site_price(search_room, price, room, dv, self.model.rules.net_rule(net).clearance as f64, self.octi.room);
+                        // r4 (`via_reach_short`): a reach over another net's drawn copper is the
+                        // same short (one per site: the deeper of the two).
+                        let room_s = search_short_room(room, reach_short, search_room, reach_short_on);
+                        let price = search_site_price(search_room || reach_short_on, price, room_s, dv, self.model.rules.net_rule(net).clearance as f64, self.octi.room);
                         if dbg {
-                            eprintln!("VIACAND wire {w} via {i} k {k} at ({:.3},{:.3}) room {:.0} price {:.0} plan {plan_p:.0} squeeze {squeeze:.0} reach {reach:.2} in class {in_class}", p.x / 1e6, -p.y / 1e6, room, price);
+                            eprintln!("VIACAND wire {w} via {i} k {k} at ({:.3},{:.3}) room {:.0} price {:.0} plan {plan_p:.0} squeeze {squeeze:.0} reach {reach:.2} reach_short {reach_short:.0} in class {in_class}", p.x / 1e6, -p.y / 1e6, room, price);
                         }
                         if !in_class {
                             if oob.as_ref().is_none_or(|o| price < o.0 - 1.0 || (price <= o.0 + 1.0 && room > o.1 + 1.0)) {
@@ -2702,6 +2706,8 @@ impl<'a> Drawer<'a> {
                             }
                             continue;
                         }
+                        // r4: the carry over the sizes reads a reach short like taken room.
+                        let room = if reach_short_on && search_room { room_s } else { room };
                         if best.is_none_or(|b| price < best_price - 1.0 || (price <= best_price + 1.0 && room > b.0 + 1.0)) {
                             best = Some((room, k, p));
                             best_price = price;
@@ -3033,10 +3039,26 @@ impl<'a> Drawer<'a> {
 
     #[allow(clippy::too_many_arguments)]
     fn via_reach_(&self, w: WireId, k: usize, p: Vec2, la: usize, lb: usize, crossed: &ClassCrossings, priced: bool) -> (bool, f64) {
+        let (ok, price, _) = self.via_reach_short_(w, k, p, la, lb, crossed, priced);
+        (ok, price)
+    }
+
+    /// draw-loss-shorts r4 (`[drawing] via_reach_short`): [`Drawer::via_reach_for_price`] and the
+    /// reach's short depth (nm): the deepest overlap (`-gap`, gap <= 0) of a reach segment with
+    /// another net's drawn copper on its layer, 0 for none. A reach over a net the plan crosses
+    /// there stays in class (the class test), but its copper still overlaps that net's track: the
+    /// run is forced across it (qm HPD_C x HDMI5V). Read from the class test's own report. O(chord
+    /// + objects nearby).
+    pub fn via_reach_short(&self, w: WireId, k: usize, p: Vec2, la: usize, lb: usize, crossed: &ClassCrossings) -> (bool, f64, f64) {
+        self.via_reach_short_(w, k, p, la, lb, crossed, reach_priced(self.opts))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn via_reach_short_(&self, w: WireId, k: usize, p: Vec2, la: usize, lb: usize, crossed: &ClassCrossings, priced: bool) -> (bool, f64, f64) {
         let net = self.st.wires[w].net;
         let chord = self.taut_chord(w, k);
         let q = match chord.len() {
-            0 => return (true, 0.0),
+            0 => return (true, 0.0, 0.0),
             1 => chord[0],
             _ => chord
                 .windows(2)
@@ -3050,9 +3072,9 @@ impl<'a> Drawer<'a> {
                 .unwrap_or(chord[0]),
         };
         if (p - q).len2() <= 1.0 {
-            return (true, 0.0);
+            return (true, 0.0, 0.0);
         }
-        let (mut ok, mut price) = (true, 0.0);
+        let (mut ok, mut price, mut short) = (true, 0.0, 0.0f64);
         for (j, &l) in [la, lb].iter().enumerate() {
             if j == 1 && lb == la {
                 break;
@@ -3065,6 +3087,9 @@ impl<'a> Drawer<'a> {
                     if n2 != net && !crossed.contains(&(k, n2, l as i32)) && !crossed.contains(&(k, n2, -1)) && v.gap <= 0 {
                         ok = false;
                     }
+                    if n2 != net && v.gap <= 0 {
+                        short = short.max(-(v.gap as f64));
+                    }
                 }
             }
             // nd-perf F2: the class verdict above reads the report alone.
@@ -3072,7 +3097,7 @@ impl<'a> Drawer<'a> {
                 price += self.viols_of(&items, &rep).iter().map(Viol::amount).sum::<f64>();
             }
         }
-        (ok, price)
+        (ok, price, short)
     }
 
     /// The via site `p` in traversal `k` of wire `w` (run layers `la` before the via, `lb` after)
@@ -3531,6 +3556,16 @@ fn room_size_better(best: Option<f64>, pp: f64) -> bool {
 pub fn search_short_price(room: f64, dv: f64, c: f64, w: f64) -> f64 {
     let x = 2.0 + c / dv.max(1.0);
     super::viaopt::short_ramp(-room, w * dv * (x + x * x))
+}
+
+/// draw-loss-shorts r4: the free room the via search prices as a short ([`search_short_price`]):
+/// the site's planned room `room` (with `[drawing] via_search_room`, `room_on`) and the negated
+/// reach short depth `reach_short` (with `[drawing] via_reach_short`, `reach_on`), the smaller:
+/// one short per site, the deeper. Infinite (no short) with both off. O(1).
+pub fn search_short_room(room: f64, reach_short: f64, room_on: bool, reach_on: bool) -> f64 {
+    let a = if room_on { room } else { f64::INFINITY };
+    let b = if reach_on { -reach_short } else { f64::INFINITY };
+    a.min(b)
 }
 
 /// draw-loss-shorts r3: the via search's price of a site, `price` plus the short price of a
@@ -7676,6 +7711,15 @@ mod tests {
         assert_eq!(search_site_price(false, 3.0, -1e5, dv, c, w), 3.0);
         assert!((search_site_price(true, 3.0, -1e5, dv, c, w) - 3.0 - search_short_price(-1e5, dv, c, w)).abs() < 1e-9);
         assert_eq!(search_site_price(true, 3.0, 1e5, dv, c, w), 3.0);
+        // r4 (`via_reach_short`): the reach's overlap depth is the same short, one per site
+        // (the deeper of planned room and reach); each option alone prices its own part.
+        assert_eq!(search_short_room(2e5, 0.0, true, true), 0.0);
+        assert_eq!(search_short_room(2e5, 5e4, true, true), -5e4);
+        assert_eq!(search_short_room(-7e4, 5e4, true, true), -7e4);
+        assert_eq!(search_short_room(-7e4, 5e4, false, true), -5e4);
+        assert_eq!(search_short_room(-7e4, 5e4, true, false), -7e4);
+        assert_eq!(search_short_room(-7e4, 5e4, false, false), f64::INFINITY);
+        assert!(search_site_price(true, 3.0, search_short_room(2e5, 5e4, false, true), dv, c, w) > 3.0 + 0.99 * full);
         // sizes: a room < 0 best is carried until the last size, a legal smaller one wins.
         assert_eq!(search_size_pick(None, Some((5.0, -1.0, 'a')), false), (None, Some((5.0, -1.0, 'a'))));
         assert_eq!(search_size_pick(None, Some((5.0, -1.0, 'a')), true), (Some((5.0, -1.0, 'a')), None));

@@ -1157,6 +1157,36 @@ mod tests {
         assert!(out_of_class > 0, "no out-of-class site exercised");
     }
 
+    /// draw-loss-shorts r4 (`[drawing] via_reach_short`): the reach's short depth is the deepest
+    /// overlap of its segments with another net's drawn copper, whether the plan crosses that net
+    /// there or not: with no planned crossing a reach short is out of class; with every net
+    /// crossed (layer open) every site is in class and the depth is the same (qm HPD_C x HDMI5V:
+    /// in class, its copper still on HPD_C's track).
+    #[test]
+    fn via_reach_short_is_the_overlap_depth_in_class_or_not() {
+        if std::env::var_os("TOPO_VIADBG").is_some() {
+            return;
+        }
+        let none = crate::topo::draw::ClassCrossings::new();
+        let (mut shorts, mut sites) = (0usize, 0usize);
+        with_fields_opts(&Options::default(), &mut |dr, g| {
+            let n = dr.st.wires[0].passes.len();
+            let all: crate::topo::draw::ClassCrossings = (0..=n).flat_map(|k| (2..=3).map(move |net| (k, net, -1))).collect();
+            for _ in 0..80 {
+                let (k, p, la, lb) = (g.int(0, n as i64) as usize, pt(g), g.int(0, 1) as usize, g.int(0, 1) as usize);
+                let (ok, _, short) = dr.via_reach_short(0, k, p, la, lb, &none);
+                let (ok_all, _, short_all) = dr.via_reach_short(0, k, p, la, lb, &all);
+                assert_eq!(ok, dr.via_in_class(0, k, p, la, lb, &none));
+                assert!(ok_all, "every net crossed: in class");
+                assert_eq!(short.to_bits(), short_all.to_bits(), "the depth does not read the class");
+                assert!(short >= 0.0 && (short == 0.0 || !ok), "a reach short with nothing crossed is out of class");
+                shorts += usize::from(short > 0.0);
+                sites += 1;
+            }
+        });
+        assert!(shorts > 10, "only {shorts} of {sites} reach shorts");
+    }
+
     /// nd-perf F1: the violations without probes ([`viols_measured`] with `probe = false`) bound the
     /// measured ones from below: the same groups (kind, depth, place for vias, against, layer), each
     /// length at most the measured one, so the short amount, the total and the price are at most the

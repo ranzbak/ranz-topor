@@ -1719,6 +1719,14 @@ pub struct Options {
     /// the smaller via sizes while the best site takes planned room. false = the first size's
     /// best site (main).
     pub via_search_room: bool,
+    /// draw-loss-shorts r4 (`[drawing] via_reach_short`): the via search prices a site whose reach
+    /// (the straight runs from the plan's path to the site on the via's layers, [`crate::topo::draw::Drawer::via_reach`])
+    /// overlaps another net's drawn copper, though in the plan's class, as a short ramped in the
+    /// overlap depth (the same price as a site taking planned room, `via_search_room`; one short
+    /// per site), and such a best site waits for the smaller sizes like one taking planned room
+    /// (qm HPD_C x HDMI5V: a reach over HPD_C's track was free, HPD_C crossed the via's run).
+    /// false = reaches only decide the class (as before).
+    pub via_reach_short: bool,
     /// draw-loss-shorts E (`[vias] relocate_cost`, docs/dev/design/via-band-side.md §3 E): how the
     /// plan's via relocation judges a move. "graded" = by the graded price of the site's
     /// clearance deficits (and of the push a neighbour cannot take on its far side), a move kept
@@ -2158,6 +2166,7 @@ impl Default for Options {
             via_band_side: true,
             via_size_room: true,
             via_search_room: true,
+            via_reach_short: true,
             via_relocate_cost: "graded".into(),
             band_passes: 0,
             erbs_length_weight: 1.0,
