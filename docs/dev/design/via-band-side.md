@@ -162,8 +162,10 @@ What was built, against §3:
   of the via, else the side of the via centre (`via_side_of` in `erbs_stretch`; `via_side_walls` in octi.rs). Rule 3
   (triangle order when the band passes within 1 µm of the centre) is not built.
 - **B** (`[drawing] via_band_side`, erbs.rs): a via the band runs through, or wraps on its inside, gets the side
-  instead of a `through` entry. Its grown points carry the side with `Detour::Auto`. So do the tips of the cuts at
-  its vertices: at the via end only, with no passed corner at such a cut (the far end keeps its own label). A first
+  instead of a `through` entry. Its grown points carry the side with `Detour::Auto`. The cuts at its vertices take
+  the via's side at the via end only, with no passed corner at such a cut (the far end keeps its own label); their
+  tips keep the ordinary spoke detour (r6: an `Auto` detour at the via-end tip, r2-r5, had no fixture difference and
+  cost det qm 97 → 114 DRC, esp 11 → 16; dropped, lead 2026-11-28). A first
   version also flipped the far tip. That zigzagged the path between the via's grown points and its cut tips (unit
   test), and on qm it made the ERBS 1.71× its band, against 1.06×. Fixed before measuring.
 - **C** (octi.rs `via_side_walls`): per foreign live via within reach of the taut path, a wall from its centre away

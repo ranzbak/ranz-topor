@@ -139,6 +139,28 @@ pub(crate) fn kept_vias_win(kept: (f64, f64), fresh: Option<(f64, f64)>) -> bool
     }
 }
 
+/// draw-loss-shorts D (r6, lead 2026-11-28: reserve planned room, graded, never a free reuse): the
+/// short a via of diameter `dv` adds by taking free room `room` (nm, [`draw::Drawer::via_room`]:
+/// drawn copper and the planned chords of the wires through its triangle) below 0: a violation as
+/// deep as the deficit over the via's diameter, ramped from 0 at room 0 ([`super::viaopt::short_ramp`]).
+/// The undrawn wire whose room it takes is then forced across or into it. O(1).
+pub(crate) fn room_short(room: f64, dv: f64) -> f64 {
+    if room >= 0.0 {
+        return 0.0;
+    }
+    super::viaopt::short_ramp(-room, super::factors::violation_amount(-room, dv))
+}
+
+/// draw-loss-shorts D (r6): never drop's key of a via placement `vs` of wire `w` with violations
+/// `viols`: [`draw::viol_key`] plus, as shorts, the [`room_short`] of every via, its free room
+/// lowered by `extra` (nm; a test hook's), the same price for the kept vias and the fresh
+/// placement, so a kept via in an undrawn wire's planned room pays for it. O(vias x objects nearby).
+fn via_set_key(dr: &draw::Drawer, w: WireId, vs: &[(usize, Vec2, crate::vias::ViaSize)], viols: &[draw::Viol], extra: f64) -> (f64, f64) {
+    let (s, t) = draw::viol_key(viols);
+    let r: f64 = vs.iter().map(|&(k, p, sz)| room_short(dr.via_room(w, k, p, sz.d as f64) - extra, sz.d as f64)).sum();
+    (s + r, t + r)
+}
+
 /// draw-loss-shorts r5 (lead 2026-11-27: report per net which vias shrink and why): the vias of
 /// the drawn wires smaller than their net's class via ([`crate::vias::via_sizes`]'s first), per
 /// net and reason ([`draw::Drawer::shrink_why`]), as one warning line; `None` without such a via.
@@ -8909,14 +8931,21 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
             // then the total; a tie keeps the fresh placement). A kept via was itself a search
             // pick that could take a neighbour's planned room (qm MAX_LRCLK: room -0.337 mm); a
             // forced redraw pinned on it ran over ADV_SDA's via where a fresh placement had a
-            // legal site (verifier r1).
-            let mut fallback: Option<(Vec<(usize, Vec2, crate::vias::ViaSize)>, Vec<super::draw::Viol>)> = None;
+            // legal site (verifier r1). r6 (lead 2026-11-28): both sides of that comparison also
+            // pay, as shorts, the planned room of undrawn wires their vias take ([`via_set_key`],
+            // graded): a kept via is never reused for free (qm real r25: a kept via in that room
+            // won once and forced DDCSDA across ADV_INT).
+            let mut fallback: Option<(Vec<(usize, Vec2, crate::vias::ViaSize)>, Vec<super::draw::Viol>, (f64, f64))> = None;
             if let Some((vs, hs)) = kept_vias.remove(&w) {
                 for h in hs {
                     dr.uncommit(h);
                 }
                 let viols: Vec<super::draw::Viol> = vs.iter().flat_map(|&(_, p, sz)| dr.via_site_viols(w, p, sz)).collect();
-                fallback = Some((vs, viols));
+                // r6: a kept via in an undrawn wire's planned room pays that as a short (test hook:
+                // every kept via 0.1 mm deeper in planned room)
+                let extra = if ctl.test_point("never drop: kept vias take planned room") { 100_000.0 } else { 0.0 };
+                let key = via_set_key(&dr, w, &vs, &viols, extra);
+                fallback = Some((vs, viols, key));
             }
             let stats0 = dr.stats;
             let mut ids: Vec<usize> = Vec::new();
@@ -8935,15 +8964,15 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
                 let at = fresh.as_ref().ok().and_then(|v| v.first()).map_or(Vec2::default(), |v| v.1);
                 dr.via_viol.entry(w).or_default().push(super::draw::Viol { kind: "clearance", at, layer: u32::MAX, depth_nm: 50_000.0, len_nm: 600_000.0, against: "test hook".into(), via: true, src: super::draw::ViolSrc::default() });
             }
-            let fresh_key = fresh.as_ref().ok().map(|_| super::draw::viol_key(dr.via_viol.get(&w).map_or(&[][..], |v| &v[..])));
+            let fresh_key = fresh.as_ref().ok().map(|vs| via_set_key(&dr, w, vs, dr.via_viol.get(&w).map_or(&[][..], |v| &v[..]), 0.0));
             let had_kept = fallback.is_some();
-            let kept_first = fallback.as_ref().is_some_and(|(_, kv)| kept_vias_win(super::draw::viol_key(kv), fresh_key));
+            let kept_first = fallback.as_ref().is_some_and(|(_, _, kk)| kept_vias_win(*kk, fresh_key));
             let mut fresh = Some((fresh, ids));
             let mut drawn_w: Option<(Vec<(usize, Vec2, crate::vias::ViaSize)>, Vec<usize>, WireOut)> = None;
             let mut on_kept = false;
             for kept_try in if kept_first { [true, false] } else { [false, true] } {
                 if kept_try {
-                    let Some((vs, kv)) = fallback.take() else { continue };
+                    let Some((vs, kv, _)) = fallback.take() else { continue };
                     if let Some((_, ids)) = fresh.take() {
                         // the fresh placement goes: the kept vias take their sites back
                         for id in ids {
@@ -11275,6 +11304,21 @@ mod tests {
         assert!(k((0.0, 9.0), Some((0.1, 0.1))), "shorts first: less short wins whatever the total");
         assert!(!k((0.1, 0.1), Some((0.0, 9.0))), "shorts first, the other way");
         assert!(k((5.0, 5.0), None), "no fresh site: the kept vias");
+    }
+
+    /// draw-loss-shorts D (r6): a via in planned room pays a graded short: 0 with room to spare
+    /// and at room 0, growing with the deficit (continuous from 0, near a full violation's amount
+    /// a few um in, deeper and wider costs more).
+    #[test]
+    fn room_short_is_graded_in_the_planned_room_deficit() {
+        use super::room_short as r;
+        assert_eq!(r(1e5, 8e5), 0.0, "room to spare: no short");
+        assert_eq!(r(0.0, 8e5), 0.0, "room 0: no short");
+        let (a, b, c) = (r(-1.0, 8e5), r(-2e4, 8e5), r(-1e5, 8e5));
+        assert!(0.0 < a && a < 0.01, "continuous at room 0: {a}");
+        assert!(a < b && b < c, "grows with the deficit: {a} {b} {c}");
+        assert!(c > 0.99 * crate::topo::factors::violation_amount(1e5, 8e5), "a 0.1 mm deficit is a full short: {c}");
+        assert!(r(-1e5, 9e5) > c, "a larger via over the same deficit costs more");
     }
 
     /// draw-loss-shorts r5: the kept-vias line names the three outcomes with their counts.

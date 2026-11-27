@@ -1292,10 +1292,9 @@ fn erbs_stretch(sh: &LayerSheet, fg: &Grid, fclear: f64, s: &Stretch, si: usize,
             let at = x.t_band.clamp(0.0, 1.0) * c.cap;
             let da = if at < lo - ON && !no_push(c.fp) { Detour::From(xb) } else { Detour::Never };
             let db = if at > hi + ON && !no_push(c.fq) { Detour::From(xb) } else { Detour::Never };
-            // B: the via end's tip of a sided via's cut is gone round when it lies on the wrong
-            // side; no passed corner at such a cut (the via's grown points hold its arc).
-            let da = if sp.is_some() { Detour::Auto } else { da };
-            let db = if sq.is_some() { Detour::Auto } else { db };
+            // B: no passed corner at a sided via's cut (the via's grown points hold its arc). Its
+            // tips keep the spoke detour of any cut (r6, lead 2026-11-28: the r2 `Detour::Auto` at
+            // the via end gave no fixture difference and cost the boards, det qm 97 -> 114 DRC).
             if x.kind == 0 && sp.is_none() && sq.is_none() {
                 crossings.push((band_pos(band, xb), cu.cut, a, b, a_left, xb, x.w_tip));
             }

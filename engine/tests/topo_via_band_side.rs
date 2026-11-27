@@ -107,6 +107,19 @@ fn kept_vias_win_over_a_forced_fresh_via() {
     no_orphan_vias(&r);
 }
 
+/// D (r6, lead 2026-11-28: reserve planned room, never a free reuse): the same forced fresh via,
+/// but the kept via sits 0.1 mm deep in an undrawn wire's planned room (hook): that counts as a
+/// short, the forced fresh via's clearance deficit does not, so the fresh placement wins and the
+/// kept via is not reused.
+#[test]
+fn kept_vias_in_planned_room_lose_to_a_forced_fresh_via() {
+    let r = route(&[], &["fail via wire in main pass", "never drop: fresh via forced", "never drop: kept vias take planned room"]);
+    let line = r.warnings.iter().find(|w| w.contains("kept failed vias")).unwrap_or_else(|| panic!("no kept-vias line: {}", summary(&r)));
+    assert!(line.contains("never drop placed 1 again on a legal site, redrew 0 on the kept vias"), "{line}");
+    assert!(r.connections.iter().all(|c| c.status == "routed"), "{}", summary(&r));
+    no_orphan_vias(&r);
+}
+
 /// r5: the limit passes while the main pass draws its first wire (the draw order reversed, so the
 /// via wire A comes last): the wires it cuts before their drawing lose their placed vias with them
 /// (no via without its wire).
