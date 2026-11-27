@@ -3564,7 +3564,8 @@ pub fn search_short_price(room: f64, dv: f64, c: f64, w: f64) -> f64 {
 /// one short per site, the deeper. Infinite (no short) with both off. O(1).
 pub fn search_short_room(room: f64, reach_short: f64, room_on: bool, reach_on: bool) -> f64 {
     let a = if room_on { room } else { f64::INFINITY };
-    let b = if reach_on { -reach_short } else { f64::INFINITY };
+    // no reach short = no bound (not room 0: the sites' room still orders equal prices)
+    let b = if reach_on && reach_short > 0.0 { -reach_short } else { f64::INFINITY };
     a.min(b)
 }
 
@@ -7713,7 +7714,8 @@ mod tests {
         assert_eq!(search_site_price(true, 3.0, 1e5, dv, c, w), 3.0);
         // r4 (`via_reach_short`): the reach's overlap depth is the same short, one per site
         // (the deeper of planned room and reach); each option alone prices its own part.
-        assert_eq!(search_short_room(2e5, 0.0, true, true), 0.0);
+        assert_eq!(search_short_room(2e5, 0.0, true, true), 2e5);
+        assert_eq!(search_short_room(2e5, 0.0, false, true), f64::INFINITY);
         assert_eq!(search_short_room(2e5, 5e4, true, true), -5e4);
         assert_eq!(search_short_room(-7e4, 5e4, true, true), -7e4);
         assert_eq!(search_short_room(-7e4, 5e4, false, true), -5e4);

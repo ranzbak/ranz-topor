@@ -36,7 +36,8 @@ MUTANTS = {
 MUTANTS["r4"] = [
     ("R1 reach short not recorded", D, "                        short = short.max(-(v.gap as f64));\n", ""),
     ("R2 reach short only out of class", D, "                    if n2 != net && v.gap <= 0 {\n                        short", "                    if n2 != net && v.gap <= 0 && !crossed.contains(&(k, n2, -1)) {\n                        short"),
-    ("R3 short room ignores the reach", D, "    let b = if reach_on { -reach_short } else { f64::INFINITY };", "    let b = if false { -reach_short } else { f64::INFINITY };"),
+    ("R3 short room ignores the reach", D, "    let b = if reach_on && reach_short > 0.0 { -reach_short }", "    let b = if false && reach_short > 0.0 { -reach_short }"),
+    ("R6 no reach short reads as room 0", D, "    let b = if reach_on && reach_short > 0.0 { -reach_short }", "    let b = if reach_on { -reach_short }"),
     ("R4 short room sums nothing (max)", D, "    a.min(b)\n", "    a.max(b)\n"),
     ("R5 call site: reach short unpriced", D, "search_site_price(search_room || reach_short_on, price,", "search_site_price(search_room, price,"),
 ]
