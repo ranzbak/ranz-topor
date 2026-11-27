@@ -2533,7 +2533,6 @@ impl<'a> Drawer<'a> {
             // best site still takes another wire's planned room (room < 0), carried over the
             // smaller sizes: a legal one there wins by the short price ([`search_short_price`]).
             let search_room = self.opts.via_search_room;
-            let reach_short_on = self.opts.via_reach_short;
             let mut carry: Option<(f64, f64, (usize, Vec2, ViaSize))> = None;
             'sizes: for (si, &sz) in sizes.iter().enumerate() {
                 let need_r = crate::vias::via_need_copper(&self.model.rules, net, sz, 0.0, self.opts.margin_nm.max(0) as f64);
@@ -2695,8 +2694,7 @@ impl<'a> Drawer<'a> {
                         // ramped in the room's deficit ([`search_short_price`]).
                         // r4 (`via_reach_short`): a reach over another net's drawn copper is the
                         // same short (one per site: the deeper of the two).
-                        let room_s = search_short_room(room, reach_short, search_room, reach_short_on);
-                        let price = search_site_price(search_room || reach_short_on, price, room_s, dv, self.model.rules.net_rule(net).clearance as f64, self.octi.room);
+                        let (price, room_carry) = self.via_site_short(net, price, room, reach_short, dv);
                         if dbg {
                             eprintln!("VIACAND wire {w} via {i} k {k} at ({:.3},{:.3}) room {:.0} price {:.0} plan {plan_p:.0} squeeze {squeeze:.0} reach {reach:.2} reach_short {reach_short:.0} in class {in_class}", p.x / 1e6, -p.y / 1e6, room, price);
                         }
@@ -2707,7 +2705,7 @@ impl<'a> Drawer<'a> {
                             continue;
                         }
                         // r4: the carry over the sizes reads a reach short like taken room.
-                        let room = if reach_short_on && search_room { room_s } else { room };
+                        let room = room_carry;
                         if best.is_none_or(|b| price < best_price - 1.0 || (price <= best_price + 1.0 && room > b.0 + 1.0)) {
                             best = Some((room, k, p));
                             best_price = price;
@@ -3035,6 +3033,20 @@ impl<'a> Drawer<'a> {
         } else {
             (self.via_in_class(w, k, p, la, lb, crossed), 0.0)
         }
+    }
+
+    /// draw-loss-shorts r3/r4: the via search's short at a site of net `net` (via diameter `dv`)
+    /// with search price `price`, planned room `room` ([`Drawer::via_room`]) and reach short depth
+    /// `reach_short` ([`Drawer::via_reach_short`]): `(price with the short, room for the size carry)`.
+    /// The short is [`search_short_price`] of [`search_short_room`] (one per site, the deeper of
+    /// planned room with `[drawing] via_search_room` and the reach with `[drawing] via_reach_short`);
+    /// the carry over the sizes reads a reach short like taken room (both options on). O(1).
+    pub fn via_site_short(&self, net: i32, price: f64, room: f64, reach_short: f64, dv: f64) -> (f64, f64) {
+        let (room_on, reach_on) = (self.opts.via_search_room, self.opts.via_reach_short);
+        let room_s = search_short_room(room, reach_short, room_on, reach_on);
+        let price = search_site_price(room_on || reach_on, price, room_s, dv, self.model.rules.net_rule(net).clearance as f64, self.octi.room);
+        let carry = if reach_on && room_on { room_s } else { room };
+        (price, carry)
     }
 
     #[allow(clippy::too_many_arguments)]

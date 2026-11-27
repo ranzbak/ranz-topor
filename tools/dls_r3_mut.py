@@ -3,7 +3,7 @@ replacement in a copy of engine/; the targeted release tests run against it (lib
 integration binaries that route through E and the drawing's via search); killed = a test fails. Run on the VM (one
 tree, one target dir per group, mutants one after another so the build is incremental).
 
-usage: python3 tools/dls_r3_mut.py OUT_DIR GROUP     (GROUP: e | d | r | r4; results OUT_DIR/mutants-GROUP.json)"""
+usage: python3 tools/dls_r3_mut.py OUT_DIR GROUP     (GROUP: e | d | r | r4 | cs; results OUT_DIR/mutants-GROUP.json)"""
 import json
 import os
 import shutil
@@ -14,7 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 TESTS = ["topo_dvn", "topo_cm1_room", "topo_vias54", "topo_thick_layer", "topo_via_band_side"]
-LIB = ["viaopt", "draw::", "via_reach"]
+LIB = ["viaopt", "draw::", "via_reach", "via_site_short"]
 V, D = "src/topo/viaopt.rs", "src/topo/draw.rs"
 MUTANTS = {
     "e": [
@@ -26,7 +26,7 @@ MUTANTS = {
     ],
     "d": [
         ("D1 no search short price", D, "    if on {\n        price + search_short_price(", "    if false {\n        price + search_short_price("),
-        ("D1b call site ignores the option", D, "search_site_price(search_room, price,", "search_site_price(false, price,"),
+        ("D1b call site ignores the option", D, "search_site_price(room_on || reach_on, price,", "search_site_price(reach_on, price,"),
         ("D3 first size decides", D, "Some(x) if x.1 < 0.0 && !last => (None, Some(x)),", "Some(x) if false && !last => (None, Some(x)),"),
         ("D4 carried site never preferred", D, "(Some(o), Some(b)) => Some(if o.0 <= b.0 { o } else { b }),", "(Some(_), Some(b)) => Some(b),"),
         ("D5 short price without ramp size", D, "    let x = 2.0 + c / dv.max(1.0);\n", "    let x = 0.0 * c / dv.max(1.0);\n"),
@@ -39,11 +39,14 @@ MUTANTS["r4"] = [
     ("R3 short room ignores the reach", D, "    let b = if reach_on && reach_short > 0.0 { -reach_short }", "    let b = if false && reach_short > 0.0 { -reach_short }"),
     ("R6 no reach short reads as room 0", D, "    let b = if reach_on && reach_short > 0.0 { -reach_short }", "    let b = if reach_on { -reach_short }"),
     ("R4 short room sums nothing (max)", D, "    a.min(b)\n", "    a.max(b)\n"),
-    ("R5 call site: reach short unpriced", D, "search_site_price(search_room || reach_short_on, price,", "search_site_price(search_room, price,"),
+    ("R5 call site: reach short unpriced", D, "search_site_price(room_on || reach_on, price,", "search_site_price(room_on, price,"),
+    ("R7 carry ignores the reach short", D, "        let carry = if reach_on && room_on { room_s } else { room };", "        let carry = room;"),
 ]
 # r3 fix round: the survivors of the VM run (dlsr3) against the new killing tests; the killing
 # tests are lib tests, so `MUT_LIB_ONLY=1` runs only those.
 MUTANTS["r"] = [m for m in MUTANTS["e"] + MUTANTS["d"] if m[0].split()[0] in ("E2", "E3", "E4", "D1", "D1b")]
+# lead 2026-11-27: the call-site mutants against the Drawer fixture test (via_site_short).
+MUTANTS["cs"] = [m for m in MUTANTS["d"] + MUTANTS["r4"] if m[0].split()[0] in ("D1b", "R5", "R7")]
 
 
 def main():

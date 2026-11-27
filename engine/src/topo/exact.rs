@@ -1157,6 +1157,55 @@ mod tests {
         assert!(out_of_class > 0, "no out-of-class site exercised");
     }
 
+    /// draw-loss-shorts r3/r4 (lead 2026-11-27): the via search's short at real sites of the pad
+    /// field with drawn copper, per option: a site whose reach lands on drawn copper pays the short
+    /// with `via_reach_short` (and carries as taken room with `via_search_room` too), a site taking
+    /// planned room pays it with `via_search_room`; each option off leaves its part unpriced.
+    #[test]
+    fn via_site_short_prices_drawn_reach_and_planned_room_per_option() {
+        if std::env::var_os("TOPO_VIADBG").is_some() {
+            return;
+        }
+        let none = crate::topo::draw::ClassCrossings::new();
+        let dv = 600_000.0;
+        let mut res: Vec<Vec<(f64, (f64, f64), (f64, f64))>> = Vec::new();
+        for (room_on, reach_on) in [(true, true), (false, true), (true, false), (false, false)] {
+            let opts = Options { via_search_room: room_on, via_reach_short: reach_on, ..Options::default() };
+            let mut v = Vec::new();
+            with_fields_opts(&opts, &mut |dr, g| {
+                let n = dr.st.wires[0].passes.len();
+                for _ in 0..80 {
+                    let (k, p, la, lb) = (g.int(0, n as i64) as usize, pt(g), g.int(0, 1) as usize, g.int(0, 1) as usize);
+                    let (_, _, short) = dr.via_reach_short(0, k, p, la, lb, &none);
+                    // free planned room 0.2 mm / planned room taken 0.1 mm deep
+                    v.push((short, dr.via_site_short(1, 3.0, 2e5, short, dv), dr.via_site_short(1, 3.0, -1e5, short, dv)));
+                }
+            });
+            res.push(v);
+        }
+        let mut shorts = 0;
+        for i in 0..res[0].len() {
+            let short = res[0][i].0;
+            assert!(res.iter().all(|r| r[i].0.to_bits() == short.to_bits()), "same sites under every option");
+            let [(_, a11, b11), (_, a01, b01), (_, a10, b10), (_, a00, b00)] = [res[0][i], res[1][i], res[2][i], res[3][i]];
+            if short > 0.0 {
+                shorts += 1;
+                assert!(a11.0 > 3.0 && a11.1 == -short, "reach short priced and carried: {a11:?}");
+                assert!(a01.0 > 3.0 && a01.1 == 2e5, "reach short priced alone: {a01:?}");
+                assert!(a10 == (3.0, 2e5), "reach off: {a10:?}");
+            } else {
+                assert!(a11 == (3.0, 2e5) && a01 == (3.0, 2e5) && a10 == (3.0, 2e5), "no short, room kept");
+            }
+            assert!(b11.0 > 3.0 && b10.0 > 3.0, "planned room priced with via_search_room: {b11:?} {b10:?}");
+            assert!(b10.1 == -1e5, "{b10:?}");
+            if short == 0.0 {
+                assert!(b01 == (3.0, -1e5), "planned room unpriced without via_search_room: {b01:?}");
+            }
+            assert!(a00 == (3.0, 2e5) && b00 == (3.0, -1e5), "both off: main's price");
+        }
+        assert!(shorts > 10, "only {shorts} reach shorts");
+    }
+
     /// draw-loss-shorts r4 (`[drawing] via_reach_short`): the reach's short depth is the deepest
     /// overlap of its segments with another net's drawn copper, whether the plan crosses that net
     /// there or not: with no planned crossing a reach short is out of class; with every net
