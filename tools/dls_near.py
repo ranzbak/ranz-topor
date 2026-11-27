@@ -1,9 +1,12 @@
 """draw-loss-shorts: list the copper (segments, vias, pads) of a routed board within R mm of a point.
 usage: python tools/dls_near.py <pcb> X Y [R]"""
 import math
+import os
 import sys
 
-import pcbnew
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import harness  # noqa: E402,F401  (KiCad's location variables before the in-process pcbnew)
+import pcbnew  # noqa: E402
 
 MM = 1e6
 

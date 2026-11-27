@@ -1719,6 +1719,14 @@ pub struct Options {
     /// the smaller via sizes while the best site takes planned room. false = the first size's
     /// best site (main).
     pub via_search_room: bool,
+    /// draw-loss-shorts r5 (`[drawing] via_shrink_price`, lead 2026-11-27 power via rule): with
+    /// `via_size_room` / `via_search_room`, a via smaller than the net class via pays
+    /// `k x planned_room x d_class x (x + x^2)`, `x = (d_class - d) / d_class` (the same price
+    /// unit as the planned room it saves, [`crate::topo::draw::via_shrink_price`]): the net class
+    /// via stays where it keeps the room, a smaller size wins only by the room it gives back
+    /// (graded, never a free choice); a smaller size keeps `pi x drill >= the trace width`.
+    /// 0 = no price (the r2-r4 free choice).
+    pub via_shrink_price: f64,
     /// draw-loss-shorts r4 (`[drawing] via_reach_short`): the via search prices a site whose reach
     /// (the straight runs from the plan's path to the site on the via's layers, [`crate::topo::draw::Drawer::via_reach`])
     /// overlaps another net's drawn copper, though in the plan's class, as a short ramped in the
@@ -2167,6 +2175,7 @@ impl Default for Options {
             via_size_room: true,
             via_search_room: true,
             via_reach_short: true,
+            via_shrink_price: 0.25,
             via_relocate_cost: "graded".into(),
             band_passes: 0,
             erbs_length_weight: 1.0,

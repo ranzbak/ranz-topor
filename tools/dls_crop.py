@@ -7,9 +7,12 @@ spec keys: pcb, plan (plan.json.gz), out, view [x0,y0,x1,y1] (mm, KiCad frame), 
            rings [[x,y], ...], title, note (text under the panels)"""
 import gzip
 import json
+import os
 import sys
 
-import matplotlib
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import harness  # noqa: E402,F401  (KiCad's location variables before the in-process pcbnew)
+import matplotlib  # noqa: E402
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402

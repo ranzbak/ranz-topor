@@ -1700,6 +1700,12 @@ mod tests {
             let side = es[0].path.iter().map(|p| p.x).fold(0.0f64, |m, x| if x.abs() > m.abs() { x } else { m });
             assert!(side * xv < 0.0, "xv {xv}: pushed away from the via's side, got {side}: {:?}", es[0].path);
             assert!(!vs.iter().any(|x| x.other == Party::Feature(fv)), "xv {xv}: no violation against the via: {vs:?}");
+            // B (verifier r1 mutant B6): a cut between two vertices of the sided via lies inside
+            // it (its grown points hold the room): no gate of such a cut (main has none either:
+            // there the via is through and its cuts are no gates).
+            let on_via = |q: Vec2| (0..sh.pos.len()).any(|i| sh.vfeat[i] == Some(fv) && (sh.pos[i] - q).len() < 1.0);
+            let inner = |e: &crate::topo::erbs::Erbs| e.gate_list.iter().filter(|g| matches!(g.src, crate::topo::erbs::GateSrc::Cut(_)) && on_via(g.p) && on_via(g.q)).count();
+            assert_eq!(inner(&es[0]), 0, "xv {xv}: no gate of a cut inside the sided via: {:?}", es[0].gate_list);
             let (off, _) = run(false);
             assert!(off[0].through.contains(&fv), "xv {xv}: main keeps the via through: {:?}", off[0].through);
             assert!(off[0].path.iter().all(|p| p.x.abs() < 1.0), "xv {xv}: main's ERBS stays on the band: {:?}", off[0].path);

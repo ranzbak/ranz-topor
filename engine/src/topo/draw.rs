@@ -1382,6 +1382,10 @@ pub struct Drawer<'a> {
     pub force: bool,
     /// Violations of the vias placed by force, per wire.
     pub via_viol: BTreeMap<WireId, Vec<Viol>>,
+    /// draw-loss-shorts r5: why each via placed smaller than its net class via is smaller
+    /// (wire, index of the via in its placement -> one of `SHRINK_*`; the last placement of the
+    /// wire wins), for the per-net report.
+    pub shrink_why: BTreeMap<(WireId, usize), &'static str>,
     /// TW2 joint band commit (`realise = "erbs"`, [`super::joint`]): reserved bands and their counts.
     pub joint: super::joint::JointState,
     /// Octilinear drawing (M-45, [`super::octi`]): style switch and prices.
@@ -1477,6 +1481,7 @@ impl<'a> Drawer<'a> {
             erbs_long: Vec::new(),
             force: false,
             via_viol: BTreeMap::new(),
+            shrink_why: BTreeMap::new(),
             joint: super::joint::JointState::default(),
             octi: super::octi::OctiCfg::from_opts(opts),
         }
@@ -2415,6 +2420,15 @@ impl<'a> Drawer<'a> {
     pub fn place_vias(&mut self, w: WireId, plan: &Plan, ids: &mut Vec<usize>) -> Result<Vec<(usize, Vec2, ViaSize)>, String> {
         let net = self.st.wires[w].net;
         let sizes = via_sizes(&self.model.rules, net, self.opts);
+        // draw-loss-shorts r5 (power via rule, lead 2026-11-27): with the room-driven size choice
+        // a smaller via keeps `pi x drill >= the trace width` (the net class via stays first).
+        let sizes = if self.opts.via_size_room || self.opts.via_search_room { carrying_sizes(&sizes, self.st.wires[w].w) } else { sizes };
+        let class_d = sizes[0].d as f64;
+        // a new placement of the wire: its earlier shrink reasons go
+        let old: Vec<(WireId, usize)> = self.shrink_why.range((w, 0)..(w + 1, 0)).map(|(k, _)| *k).collect();
+        for k in old {
+            self.shrink_why.remove(&k);
+        }
         let mut out: Vec<(usize, Vec2, ViaSize)> = Vec::new();
         // P6: the other nets' wires the plan crosses this wire with (their traversal here), for
         // the room a via pair keeps between its two vias.
@@ -2486,19 +2500,29 @@ impl<'a> Drawer<'a> {
                     let pair_ok = || self.via_pair_price(w, out.last().copied(), &xs, k, p, sz) <= 0.0;
                     if (self.via_side_ok(w, k, p, la, lb) || taut_ok()) && pair_ok() && self.check_ok(&item) && self.via_hole_ok(p, sz, net) && self.via_own_pad_ok(p, sz, net) && self.pair_via_ok(w, p, sz, net) {
                         let pp = if room_size { self.via_plan_price(w, ka, kb.max(ka), p, 2.0 * crate::vias::via_reach(&self.model.rules, net, sz)) } else { 0.0 };
-                        if room_size_better(pick.as_ref().map(|b| b.0), pp) {
-                            pick = Some((pp, sz, item));
+                        // r5: a smaller size pays its shrink (graded; the class via pays 0), so it
+                        // wins only by the planned room it gives back.
+                        let price = pp + if room_size { via_shrink_price(self.opts.via_shrink_price, self.octi.room, class_d, sz.d as f64) } else { 0.0 };
+                        if room_size_better(pick.as_ref().map(|b| b.0), price) {
+                            pick = Some((price, sz, item));
                         }
                         if pp <= 0.0 {
+                            // every smaller size pays more shrink and takes no less room
                             break;
                         }
                     }
                 }
                 if let Some((_, sz, item)) = pick {
+                    // r5: why the via is smaller than the class via (reported per net), judged
+                    // before it is committed (its own drill would refuse the class via there)
+                    let why = (sz != sizes[0]).then(|| if self.check_ok(&via_item(net, p, sizes[0], Some(w))) && self.via_hole_ok(p, sizes[0], net) { SHRINK_ROOM } else { SHRINK_NO_SITE });
                     let id = self.commit(&item);
                     self.via_marks.push((w, k, p, plan.layers[i], plan.layers[i + 1], id));
                     ids.push(id);
                     out.push((k, p, sz));
+                    if let Some(why) = why {
+                        self.shrink_why.insert((w, out.len() - 1), why);
+                    }
                     self.stats.planned_sites += 1;
                     self.pair_via_dbg(w, i, "planned", p, sz, 0);
                     done = true;
@@ -2534,6 +2558,8 @@ impl<'a> Drawer<'a> {
             // smaller sizes: a legal one there wins by the short price ([`search_short_price`]).
             let search_room = self.opts.via_search_room;
             let mut carry: Option<(f64, f64, (usize, Vec2, ViaSize))> = None;
+            // r5: the class size had a legal best site (it took planned room: carried on)
+            let mut class_best_room = false;
             'sizes: for (si, &sz) in sizes.iter().enumerate() {
                 let need_r = crate::vias::via_need_copper(&self.model.rules, net, sz, 0.0, self.opts.margin_nm.max(0) as f64);
                 let at = plan.at.get(i).copied().filter(|&k| (ka..=kb.max(ka)).contains(&k));
@@ -2695,6 +2721,9 @@ impl<'a> Drawer<'a> {
                         // r4 (`via_reach_short`): a reach over another net's drawn copper is the
                         // same short (one per site: the deeper of the two).
                         let (price, room_carry) = self.via_site_short(net, price, room, reach_short, dv);
+                        // r5: a size smaller than the class via pays its shrink in the carry over
+                        // the sizes (graded: the largest size that keeps the room wins).
+                        let price = price + if search_room { via_shrink_price(self.opts.via_shrink_price, self.octi.room, class_d, sz.d as f64) } else { 0.0 };
                         if dbg {
                             eprintln!("VIACAND wire {w} via {i} k {k} at ({:.3},{:.3}) room {:.0} price {:.0} plan {plan_p:.0} squeeze {squeeze:.0} reach {reach:.2} reach_short {reach_short:.0} in class {in_class}", p.x / 1e6, -p.y / 1e6, room, price);
                         }
@@ -2718,6 +2747,9 @@ impl<'a> Drawer<'a> {
                 }
                 // r3 (`via_search_room`): a best site taking planned room waits for the smaller
                 // sizes; the cheapest of the carried and this size's best is taken at the last.
+                if si == 0 && best.is_some() {
+                    class_best_room = true;
+                }
                 let best = if search_room {
                     let (take, keep) = search_size_pick(carry.take(), best.map(|(room, k, p)| (best_price, room, (k, p, sz))), si + 1 == sizes.len());
                     carry = keep;
@@ -2741,6 +2773,11 @@ impl<'a> Drawer<'a> {
                     self.via_marks.push((w, k, p, plan.layers[i], plan.layers[i + 1], id));
                     ids.push(id);
                     out.push((k, p, sz));
+                    if sz != sizes[0] {
+                        // r5: a smaller size in the search: the class via's best site took planned
+                        // room (the carry), else the class via had no legal site
+                        self.shrink_why.insert((w, out.len() - 1), if search_room && class_best_room { SHRINK_SEARCH_ROOM } else { SHRINK_NO_SITE });
+                    }
                     self.stats.via_searched += 1;
                     self.pair_via_dbg(w, i, if self.via_site.contains_key(&(w, i)) { "searched (planned site not free)" } else { "searched (no planned site)" }, p, sz, 0);
                     done = true;
@@ -2760,6 +2797,9 @@ impl<'a> Drawer<'a> {
                     self.via_marks.push((w, k, p, plan.layers[i], plan.layers[i + 1], id));
                     ids.push(id);
                     out.push((k, p, sz));
+                    if sz != sizes[0] {
+                        self.shrink_why.insert((w, out.len() - 1), SHRINK_NO_SITE);
+                    }
                     self.stats.via_searched += 1;
                     self.stats.via_out_of_class += 1;
                     done = true;
@@ -2777,6 +2817,9 @@ impl<'a> Drawer<'a> {
                     self.via_marks.push((w, k, p, plan.layers[i], plan.layers[i + 1], id));
                     ids.push(id);
                     out.push((k, p, sz));
+                    if sz != sizes[0] {
+                        self.shrink_why.insert((w, out.len() - 1), SHRINK_FORCED);
+                    }
                     self.pair_via_dbg(w, i, if self.via_site.contains_key(&(w, i)) { "forced (planned site not free)" } else { "forced (no planned site)" }, p, sz, vs.len());
                     let mut vs = vs;
                     let base = ViolSrc { mech: "forced_via", cand: "via", run: i, w_nm: self.st.wires[w].w, w_min_nm: self.st.w_min(net, self.st.wires[w].w), ..ViolSrc::default() };
@@ -2906,18 +2949,7 @@ impl<'a> Drawer<'a> {
                 if turn_at(k).is_some_and(|q| (q - p).len() > 1.0) {
                     continue;
                 }
-                let item = via_item(net, p, sz, Some(w));
-                let rep = self.checker.check_against(&self.idx, std::slice::from_ref(&item), &[]);
-                let mut vs = self.viols_of(std::slice::from_ref(&item), &rep);
-                if !self.via_hole_ok(p, sz, net) {
-                    vs.push(Viol { kind: "hole_clearance", at: p, layer: u32::MAX, depth_nm: self.model.rules.via_hole_clear().max(1) as f64, len_nm: sz.d as f64, against: "copper shape".into(), via: true, src: ViolSrc::default() });
-                }
-                if !self.pair_via_ok(w, p, sz, net) {
-                    vs.push(Viol { kind: "clearance", at: p, layer: u32::MAX, depth_nm: self.model.rules.net_rule(net).clearance.max(1) as f64, len_nm: sz.d as f64, against: "diff pair partner copper".into(), via: true, src: ViolSrc::default() });
-                }
-                if !self.via_own_pad_ok(p, sz, net) {
-                    vs.push(Viol { kind: "connection_width", at: p, layer: u32::MAX, depth_nm: self.model.rules.min_connection.max(1) as f64, len_nm: sz.d as f64, against: "own-net pad".into(), via: true, src: ViolSrc::default() });
-                }
+                let vs = self.via_site_viols(w, p, sz);
                 let side = if self.via_side_ok(w, k, p, plan.layers[i], plan.layers[i + 1]) { 0.0 } else { 1.0 };
                 let reach = match class {
                     Some(c) => match self.via_reach_for_price(w, k, p, plan.layers[i], plan.layers[i + 1], c) {
@@ -2962,6 +2994,58 @@ impl<'a> Drawer<'a> {
             );
         }
         best.map(|b| (b.2, b.3, b.4, b.5))
+    }
+
+    /// The violations a via `sz` of wire `w` at `p` has against the copper indexed now: the
+    /// checker's (copper, drill), a copper shape too near its drill, the diff pair partner's
+    /// copper, an own-net pad it would sliver ([`Drawer::force_via`]'s price of a site; draw-loss-
+    /// shorts r5: the price of never drop's fallback on the vias kept from a failed drawing).
+    /// O(checker query).
+    pub fn via_site_viols(&self, w: WireId, p: Vec2, sz: ViaSize) -> Vec<Viol> {
+        let net = self.st.wires[w].net;
+        let item = via_item(net, p, sz, Some(w));
+        let rep = self.checker.check_against(&self.idx, std::slice::from_ref(&item), &[]);
+        let mut vs = self.viols_of(std::slice::from_ref(&item), &rep);
+        if !self.via_hole_ok(p, sz, net) {
+            vs.push(Viol { kind: "hole_clearance", at: p, layer: u32::MAX, depth_nm: self.model.rules.via_hole_clear().max(1) as f64, len_nm: sz.d as f64, against: "copper shape".into(), via: true, src: ViolSrc::default() });
+        }
+        if !self.pair_via_ok(w, p, sz, net) {
+            vs.push(Viol { kind: "clearance", at: p, layer: u32::MAX, depth_nm: self.model.rules.net_rule(net).clearance.max(1) as f64, len_nm: sz.d as f64, against: "diff pair partner copper".into(), via: true, src: ViolSrc::default() });
+        }
+        if !self.via_own_pad_ok(p, sz, net) {
+            vs.push(Viol { kind: "connection_width", at: p, layer: u32::MAX, depth_nm: self.model.rules.min_connection.max(1) as f64, len_nm: sz.d as f64, against: "own-net pad".into(), via: true, src: ViolSrc::default() });
+        }
+        vs
+    }
+
+    /// draw-loss-shorts r5: the vias placed for wires (`place_vias`, [`Drawer::commit_vias`]) that
+    /// are still in the copper while their wire is not drawn (`drawn(w)` false): an invariant 0
+    /// after never drop (a kept via left committed would be an obstacle no wire owns). O(vias).
+    pub fn orphan_vias(&self, drawn: &dyn Fn(WireId) -> bool) -> usize {
+        self.via_marks.iter().filter(|m| !drawn(m.0) && self.handles.get(m.5).is_some_and(|h| self.ents.get(h.1).is_some_and(|e| e.live))).count()
+    }
+
+    /// draw-loss-shorts r5 (`[drawing] keep_failed_vias`): commit the vias `vs` of wire `w` (plan
+    /// `plan`) again, as [`Drawer::place_vias`] commits them (the via marks with the plan's layers
+    /// on either side), their handles appended to `ids`; `viols` (their violations now,
+    /// [`Drawer::via_site_viols`]) are recorded with the wire like a forced via's. Never drop's
+    /// fallback when the vias kept from the wire's failed drawing are cheaper than a fresh
+    /// placement. O(vias).
+    pub fn commit_vias(&mut self, w: WireId, plan: &Plan, vs: &[(usize, Vec2, ViaSize)], viols: Vec<Viol>, ids: &mut Vec<usize>) {
+        let net = self.st.wires[w].net;
+        for (i, &(k, p, sz)) in vs.iter().enumerate() {
+            let id = self.commit(&via_item(net, p, sz, Some(w)));
+            let (la, lb) = (plan.layers.get(i).copied().unwrap_or(0), plan.layers.get(i + 1).copied().unwrap_or(0));
+            self.via_marks.push((w, k, p, la, lb, id));
+            ids.push(id);
+        }
+        self.via_viol.remove(&w);
+        if !viols.is_empty() {
+            let mut viols = viols;
+            let base = ViolSrc { mech: "kept_via", cand: "via", w_nm: self.st.wires[w].w, w_min_nm: self.st.w_min(net, self.st.wires[w].w), ..ViolSrc::default() };
+            self.tag_viols(&mut viols, &base);
+            self.via_viol.insert(w, viols);
+        }
     }
 
     /// `[vias] reach_price` (Options `via_reach_price`, default off): the price a via site pays for
@@ -3555,6 +3639,36 @@ fn run_prov(kind: &str, w: WireId, net: i32, layer: usize, src: impl std::fmt::D
 fn room_size_better(best: Option<f64>, pp: f64) -> bool {
     best.is_none_or(|b| pp < b - 1e-6)
 }
+
+/// draw-loss-shorts r5 (`[drawing] via_shrink_price`, lead 2026-11-27: the net class via is the
+/// default, a smaller one only as a graded price): the price of a via of diameter `d` where the
+/// net class via is `d_class`, at weight `k` and the `planned_room` weight `room`:
+/// `k room d_class (x + x^2)`, `x = (d_class - d) / d_class` (0 for the class via; the price
+/// unit of the planned room it saves, [`Drawer::via_plan_price`], so the shrink wins only by
+/// the room it gives back; the same convex form, Dayan & Dai 1991 §8 p. 6). O(1).
+pub fn via_shrink_price(k: f64, room: f64, d_class: f64, d: f64) -> f64 {
+    let x = ((d_class - d) / d_class.max(1.0)).max(0.0);
+    k * room * d_class * (x + x * x)
+}
+
+/// draw-loss-shorts r5 (power via rule, memory "power via rules"): of the via sizes (net class
+/// first), the class via and every smaller one whose drill carries a trace of width `w` nm,
+/// `pi x drill >= w` (as [`crate::vias::lead_via_sizes`]). O(sizes).
+pub fn carrying_sizes(sizes: &[ViaSize], w: f64) -> Vec<ViaSize> {
+    sizes.iter().enumerate().filter(|&(i, z)| i == 0 || std::f64::consts::PI * z.drill as f64 >= w).map(|(_, z)| *z).collect()
+}
+
+/// Why a via is smaller than its net class via (draw-loss-shorts r5, reported per net): at the
+/// plan's site the class via fits the copper but takes planned room (`via_size_room`).
+pub const SHRINK_ROOM: &str = "the class via takes a trace's planned room at the plan's site";
+/// The via search's class-size best site takes planned room, a smaller size keeps it (`via_search_room`).
+pub const SHRINK_SEARCH_ROOM: &str = "the class via's best site takes a trace's planned room";
+/// No legal site of the class via (main's fallback to the smaller sizes).
+pub const SHRINK_NO_SITE: &str = "no legal site for the class via";
+/// Placed by force (never drop): the least violating site was of a smaller size.
+pub const SHRINK_FORCED: &str = "forced via (no legal site of any size)";
+/// Another placement (a continued dangling end's lead via, its own size list).
+pub const SHRINK_OTHER: &str = "a lead via of a continued end";
 
 /// draw-loss-shorts r3 (`[drawing] via_search_room`): the short price the drawing's via search
 /// adds to a site whose free room `room` (nm, [`Drawer::via_room`]: drawn copper and the planned
@@ -7758,5 +7872,37 @@ mod tests {
         assert!(!room_size_better(Some(0.0), 0.0), "equal price: the larger via stays");
         assert!(!room_size_better(Some(3.0), 3.0), "equal price: the larger via stays");
         assert!(!room_size_better(Some(2.0), 3.0), "more planned room taken never wins");
+    }
+
+    /// draw-loss-shorts r5 (lead 2026-11-27): the shrink price is 0 for the class via, grows
+    /// with the shrink (convex), scales with its weight and the planned-room weight, and is 0 at
+    /// weight 0 (the free choice).
+    #[test]
+    fn shrink_price_is_graded_and_zero_for_the_class_via() {
+        let f = |k: f64, d: f64| via_shrink_price(k, 5.0, 800_000.0, d);
+        assert_eq!(f(0.25, 800_000.0), 0.0, "the class via pays nothing");
+        assert_eq!(f(0.25, 900_000.0), 0.0, "a larger via pays nothing");
+        assert_eq!(f(0.0, 560_000.0), 0.0, "weight 0: no price");
+        // 0.8 -> 0.56 mm: x = 0.3, 0.25 x 5 x 0.8 mm x (0.3 + 0.09)
+        assert!((f(0.25, 560_000.0) - 0.25 * 5.0 * 800_000.0 * 0.39).abs() < 1e-6, "{}", f(0.25, 560_000.0));
+        assert!((f(0.5, 560_000.0) - 2.0 * f(0.25, 560_000.0)).abs() < 1e-6, "linear in the weight");
+        let (a, b, c) = (f(1.0, 700_000.0), f(1.0, 600_000.0), f(1.0, 500_000.0));
+        assert!(0.0 < a && a < b && b < c, "grows with the shrink: {a} {b} {c}");
+        assert!(c - b > b - a, "convex: {a} {b} {c}");
+        assert!((via_shrink_price(1.0, 10.0, 800_000.0, 560_000.0) - 2.0 * f(1.0, 560_000.0)).abs() < 1e-6, "linear in the planned-room weight");
+    }
+
+    /// draw-loss-shorts r5 (power via rule): the class via always stays; a smaller size only where
+    /// pi x drill carries the trace width.
+    #[test]
+    fn carrying_sizes_keep_the_class_via_and_drills_that_carry_the_trace() {
+        let z = |d: i64, drill: i64| ViaSize { d, drill };
+        let sizes = [z(800_000, 400_000), z(560_000, 300_000), z(450_000, 200_000)];
+        assert_eq!(carrying_sizes(&sizes, 250_000.0), sizes.to_vec(), "a 0.25 mm trace: every size");
+        // pi x 0.2 = 0.628 mm, pi x 0.3 = 0.942 mm
+        assert_eq!(carrying_sizes(&sizes, 700_000.0), vec![sizes[0], sizes[1]], "a 0.7 mm trace: not the 0.2 mm drill");
+        assert_eq!(carrying_sizes(&sizes, 942_000.0), vec![sizes[0], sizes[1]], "pi x drill >= w holds at equality (0.9425 mm)");
+        assert_eq!(carrying_sizes(&sizes, 1_000_000.0), vec![sizes[0]], "a 1 mm trace: the class via only");
+        assert_eq!(carrying_sizes(&sizes, 5_000_000.0), vec![sizes[0]], "the class via stays whatever the width");
     }
 }

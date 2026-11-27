@@ -1168,7 +1168,8 @@ mod tests {
         }
         let none = crate::topo::draw::ClassCrossings::new();
         let dv = 600_000.0;
-        let mut res: Vec<Vec<(f64, (f64, f64), (f64, f64))>> = Vec::new();
+        type Site = (f64, (f64, f64), (f64, f64));
+        let mut res: Vec<Vec<Site>> = Vec::new();
         for (room_on, reach_on) in [(true, true), (false, true), (true, false), (false, false)] {
             let opts = Options { via_search_room: room_on, via_reach_short: reach_on, ..Options::default() };
             let mut v = Vec::new();
@@ -1953,6 +1954,121 @@ mod tests {
         let mut dr = Drawer::new(&m, &opts, &bd, &st, &checker);
         dr.octi = crate::topo::octi::OctiCfg { on: true, ..dr.octi };
         f(&mut dr);
+    }
+
+    /// The via-size field of the draw-loss-shorts r5 tests: net 1 (wire A) straight from (2, 12) to
+    /// (22, 12) mm, nets 2 and 3 (wires B, C, not drawn) parallel `g` mm above and below it, all
+    /// `width` wide; the class
+    /// via 0.8 / 0.4 mm, the board's smaller via 0.56 / 0.3 mm. Returns the model and the board.
+    fn size_field(g: f64, width: i64) -> (BoardModel, board::Board) {
+        let p = |v: f64| (v * MM) as i64;
+        let pad = |i: usize, net: i32, x: f64, y: f64| format!(r#"{{"uuid":"p{i}","ref":"U{i}","number":"1","net":{net},"attr":"smd","center":[{x},{y}],"rotation_deg":0,"layers":[0],"shapes":{{"0":{{"kind":"rect","w":{s},"h":{s}}}}},"drill":null}}"#, x = p(x), y = p(y), s = p(0.3));
+        let c = [(0.0, 0.0), (24.0, 0.0), (24.0, 24.0), (0.0, 24.0)];
+        let segs: Vec<String> = (0..4).map(|i| format!(r#"{{"kind":"seg","a":[{},{}],"b":[{},{}]}}"#, p(c[i].0), p(c[i].1), p(c[(i + 1) % 4].0), p(c[(i + 1) % 4].1))).collect();
+        let pads = [pad(0, 1, 2.0, 12.0), pad(1, 1, 22.0, 12.0), pad(2, 2, 2.0, 12.0 - g), pad(3, 2, 22.0, 12.0 - g), pad(4, 3, 2.0, 12.0 + g), pad(5, 3, 22.0, 12.0 + g)].join(",");
+        let js = format!(
+            r#"{{"units":"nm","board":"t","layers":[{{"id":0,"name":"F.Cu","kind":"signal"}},{{"id":2,"name":"B.Cu","kind":"signal"}}],"nets":[{{"code":1,"name":"A"}},{{"code":2,"name":"B"}},{{"code":3,"name":"C"}}],"pads":[{pads}],"outline":[{}],"rules":{{"per_net":{{}}}}}}"#,
+            segs.join(",")
+        );
+        let mut m = BoardModel::from_json(&js).unwrap();
+        m.rules.default.via_d = 800_000;
+        m.rules.default.via_drill = 400_000;
+        m.rules.default.width = width;
+        m.rules.predefined_vias = vec![[560_000, 300_000]];
+        m.rules.min_via_drill = 200_000;
+        let bd = board::build(&m, &BuildOpts::default()).unwrap();
+        (m, bd)
+    }
+
+    /// draw-loss-shorts r2/r5 (`[drawing] via_size_room`, `via_search_room`, `via_shrink_price`;
+    /// lead 2026-11-27: the net class via is the default, a smaller one only as a graded price), on
+    /// [`size_field`] over gaps `g`, A's plan diving in its middle traversal:
+    /// - at the plan's site (on A's path at x = 12): option off, the class via always; on, the
+    ///   smaller one exactly where B's planned room it gives back ([`Drawer::via_plan_price`]) is
+    ///   worth more than its shrink price (weights 0, the default 0.25 and 4); where the class via
+    ///   takes no planned room, the class via; reason "takes planned room";
+    /// - without a plan site (the search): option off and shrink weight 1000, the class via; where
+    ///   the default weight shrinks, the reason is "the class via's best site takes planned room";
+    /// - a 1 mm wide A: never the smaller via (pi x 0.3 mm < 1 mm), also at weight 0.
+    #[test]
+    fn via_size_room_shrinks_only_where_the_room_pays_for_it() {
+        let (cls, small) = (ViaSize { d: 800_000, drill: 400_000 }, ViaSize { d: 560_000, drill: 300_000 });
+        let (mut shrink_paid, mut kept_by_price, mut no_room, mut searched_small, mut wide_room) = (0, 0, 0, 0, 0);
+        let site = Vec2 { x: 12.0 * MM, y: -12.0 * MM };
+        for gi in 0..=20 {
+            let g = 0.6 + 0.03 * gi as f64;
+            for width in [200_000, 1_000_000] {
+                let (m, bd) = size_field(g, width);
+                let conns = bd.connections(&m);
+                let mut st = State::new(&bd.proj);
+                let mut wid = BTreeMap::new();
+                for net in [1, 2, 3] {
+                    let cn = conns.iter().find(|c| c.w > 0.0 && c.net == net).expect("a connection");
+                    let (w, _) = st.route_conn(cn, &InitWeights::default(), (cn.w + cn.s) / 400_000.0).expect("routes");
+                    wid.insert(net, w);
+                }
+                let wa = wid[&1];
+                let km = st.wires[wa].passes.len() / 2;
+                let plan = crate::topo::draw::Plan { layers: vec![0, 1], vias: vec![(km, km)], at: vec![km] };
+                // (size, class via price, smaller via price, shrink, reason)
+                let pick = |size_room: bool, search_room: bool, planned: bool, k: f64| -> (ViaSize, f64, f64, f64, Option<&'static str>) {
+                    let opts = Options { via_size_room: size_room, via_search_room: search_room, via_shrink_price: k, ..Options::default() };
+                    let checker = Checker::new(&m, &opts);
+                    let mut dr = Drawer::new(&m, &opts, &bd, &st, &checker);
+                    if planned {
+                        dr.via_site.insert((wa, 0), (km, site));
+                    }
+                    let r = |sz: ViaSize| 2.0 * crate::vias::via_reach(&m.rules, 1, sz);
+                    let (pc, ps) = (dr.via_plan_price(wa, km, km, site, r(cls)), dr.via_plan_price(wa, km, km, site, r(small)));
+                    let shrink = crate::topo::draw::via_shrink_price(k, dr.octi.room, cls.d as f64, small.d as f64);
+                    let mut ids = Vec::new();
+                    let v = dr.place_vias(wa, &plan, &mut ids).expect("a via site");
+                    assert_eq!(v.len(), 1, "g {g}: one via");
+                    if planned {
+                        assert!((v[0].1 - site).len() < 1.0, "g {g}: at the plan's site: {:?}", v[0]);
+                    }
+                    (v[0].2, pc, ps, shrink, dr.shrink_why.get(&(wa, 0)).copied())
+                };
+                if width > 200_000 {
+                    let (got, pc, ps, _, _) = pick(true, true, true, 0.0);
+                    assert_eq!(got, cls, "g {g}: a 1 mm trace keeps the class via (pi x drill)");
+                    wide_room += usize::from(pc > ps + 1e-6);
+                    continue;
+                }
+                assert_eq!(pick(false, false, true, 0.25).0, cls, "g {g}: options off: the class via");
+                let mut on_k = Vec::new();
+                for k in [0.0, 0.25, 4.0] {
+                    let (got, pc, ps, shrink, why) = pick(true, false, true, k);
+                    let want = if pc > ps + shrink + 1e-6 { small } else { cls };
+                    assert_eq!(got, want, "g {g} k {k}: class via price {pc}, smaller {ps} + shrink {shrink}");
+                    if got == small {
+                        assert_eq!(why, Some(crate::topo::draw::SHRINK_ROOM), "g {g}: the reason");
+                    }
+                    if pc <= 0.0 {
+                        assert_eq!(got, cls, "g {g} k {k}: no planned room taken: the class via");
+                        no_room += 1;
+                    }
+                    on_k.push(got);
+                }
+                shrink_paid += usize::from(on_k[1] == small);
+                kept_by_price += usize::from(on_k[2] == cls && on_k[0] == small);
+                // the search (no plan site)
+                assert_eq!(pick(false, false, false, 0.25).0, cls, "g {g}: search, options off: the class via");
+                assert_eq!(pick(false, true, false, 1000.0).0, cls, "g {g}: search, shrink weight 1000: the class via");
+                let (got, _, _, _, why) = pick(false, true, false, 0.25);
+                if got == small {
+                    assert_eq!(why, Some(crate::topo::draw::SHRINK_SEARCH_ROOM), "g {g}: the search's reason");
+                    searched_small += 1;
+                }
+            }
+        }
+        assert!(shrink_paid > 0, "no gap where the smaller via pays its shrink");
+        assert!(kept_by_price > 0, "no gap where the shrink price keeps the class via");
+        assert!(no_room > 0, "no gap where the class via takes no planned room");
+        // the search keeps a room-keeping class site in this field (in the plan's class only
+        // between B and C, where some class site keeps the room): no shrink there
+        let _ = searched_small;
+        assert!(wide_room > 0, "no gap where the wide trace's class via takes planned room");
     }
 
     /// first-draw-45 r7 (`[drawing] short_leg_mm`, the esp +3V3 staircase): a net-1 run from A

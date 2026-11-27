@@ -713,6 +713,16 @@ pub(crate) fn track_crossing(tw: &Track, to: &Track, lo: f64, hi: f64) -> Option
 /// The planned via sites: `(wire, via index)` -> `(traversal, point)`.
 pub type Sites = BTreeMap<(WireId, usize), (usize, Vec2)>;
 
+/// Whether the relocation may move a via to a site whose predicted smallest gap is `r` (nm, below
+/// 0 = a predicted violation) when its current site's is `rc`: maximin (`graded` false) allows a
+/// site that predicts no violation or none worse than the current one; graded (E, `[vias]
+/// relocate_cost = "graded"`) allows every site and judges it by its deficit price (gating the
+/// graded price by the maximin rule brought esp IO9_BOOT's short back: design note via-band-side
+/// §7). O(1).
+pub fn site_allowed(graded: bool, r: f64, rc: f64) -> bool {
+    graded || r >= 0.0 || r >= rc
+}
+
 /// Relocate the vias of `plans` (wire -> plan, its `at` updated) by the force balance (module
 /// doc). `events` are the layering's per-wire events. Returns the planned site per
 /// `(wire, via index)` as `(traversal, point)` and the report. Two Gauss-Seidel sweeps (each via
@@ -881,7 +891,7 @@ pub fn relocate_vias(cx: &ViaCtx, plans: &mut BTreeMap<WireId, super::draw::Plan
             // A site is allowed when it predicts no violation, or none worse than the old site
             // (maximin); graded (E): every site, judged by its deficit price first (gating the
             // graded price by the maximin rule brought esp IO9_BOOT's short back: §7).
-            let rule_ok = |r: f64| cx.graded || r >= 0.0 || r >= rc;
+            let rule_ok = |r: f64| site_allowed(cx.graded, r, rc);
             let cost = |p: Vec2, sites: &[Site]| if cx.graded { deficit_cost(cx, &tracks, &v.near, sites, (v.w, v.i), net, rv, c, p) } else { 0.0 };
             let eval = |s: f64, sites: &[Site]| -> Option<(f64, f64, usize, Vec2, f64)> {
                 let k = tr.trav(s);
@@ -1644,6 +1654,18 @@ mod tests {
     /// away, each kind once: a foreign pad, another via, and the far side of a pushed wire that
     /// runs into a pad; a push into a free wire stays graded only. Board: net 1 (the via's,
     /// wire 1A) and net 2 (wire 2B) routed, a net-3 pad P at (12, 12) mm, 0.4 mm square.
+    /// draw-loss-shorts E (verifier r1 mutant E6): graded allows a site deeper in deficit than the
+    /// current one (its price decides); maximin allows only no violation or no worse one.
+    #[test]
+    fn graded_relocation_allows_every_site_maximin_only_no_worse() {
+        assert!(site_allowed(true, -0.3e6, -0.1e6), "graded: a deeper deficit is allowed (priced)");
+        assert!(!site_allowed(false, -0.3e6, -0.1e6), "maximin: a deeper deficit is refused");
+        assert!(site_allowed(false, -0.1e6, -0.3e6), "maximin: a shallower deficit is allowed");
+        assert!(site_allowed(false, -0.1e6, -0.1e6), "maximin: an equal deficit is allowed");
+        assert!(site_allowed(false, 0.0, -0.3e6) && site_allowed(false, 0.05e6, 0.2e6), "maximin: no violation is allowed");
+        assert!(site_allowed(true, 0.05e6, 0.2e6), "graded: every site");
+    }
+
     #[test]
     fn deficit_cost_charges_the_short_on_fixed_deficits_only() {
         use crate::model::BoardModel;

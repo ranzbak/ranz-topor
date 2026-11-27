@@ -97,17 +97,22 @@ def _via_band_side(tmp_path: Path, sets: tuple[str, ...]) -> dict:
     return r
 
 
-def test_via_band_side_graded_site_price(tmp_path):
+def test_via_band_side_disc_height(tmp_path):
     """M1 via_band_side (approved 2026-11-27, draw-loss-shorts): A's via stands where S's straight path runs; S bends
     round it on the plan's side and the wide Q bends round S: 1 via, no DRC, within 5 % of the reference. Pinned to
-    [vias] site_price = "graded": the plan then puts A straight across with its via beside the pad column."""
-    _via_band_side(tmp_path, ('vias.site_price="graded"',))
+    [capacity] via_disc_height = "on" (verifier r1 §3: the plan side of the pattern rests on the via disc's real
+    height, with site_price "off" or "graded" alike; site_price "graded" passed only because "auto" turns the disc on
+    with it). The pattern tests the disc model (VIA-SITE-TRUTH), not this branch's own drawing rules (B, C, D, E):
+    with the disc on, all six draw-loss-shorts options off match the expected answer too; those rules are tested by
+    the Rust fixtures (engine/tests/topo_via_band_side.rs and the lib tests)."""
+    _via_band_side(tmp_path, ('capacity.via_disc_height="on"',))
 
 
-@pytest.mark.xfail(strict=True, reason="VIA-SITE-TRUTH: with [vias] site_price = \"off\" (the default) every via site in the "
-                   "pad column is siteless at one flat price, so the plan detours A round the pads' ends and puts its via "
-                   "beside S's pad, where no drawing can keep S's clearance (draw-loss-shorts report 2026-11-27); passes "
-                   "once the site_price default is graded")
+@pytest.mark.xfail(strict=True, reason="VIA-SITE-TRUTH: with [capacity] via_disc_height at its default (\"auto\" = off with "
+                   "[vias] site_price = \"off\", the default) the plan measures A's via disc on the triangle edge line, "
+                   "detours A round the pads' ends and puts its via beside S's pad, where no drawing can keep S's clearance "
+                   "(8 routing violations); passes once the disc height is on at the defaults (verifier r1 §3: disc on with "
+                   "site_price off matches, site_price graded with the disc off reproduces)")
 def test_via_band_side_defaults(tmp_path):
-    """M1 via_band_side at the defaults: the expected answer (see test_via_band_side_graded_site_price)."""
+    """M1 via_band_side at the defaults: the expected answer (see test_via_band_side_disc_height)."""
     _via_band_side(tmp_path, ())

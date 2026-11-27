@@ -94,6 +94,8 @@ In core.rs:8625-8628, when a wire fails in the main pass, its **track** ids are 
 (core.rs ~8752) takes those vias as its sites:
 - the wire's forced redraw starts from them, with no VIAMISS / FORCEVIA re-pick;
 - they are released only when the forced redraw chooses another site, or when the wire is dropped by the time limit.
+- r5 (verifier r1, lead 2026-11-27): never drop releases them first and places the vias again, legal sites first;
+  the kept vias are only the fallback where that placement has no legal site, priced (§7.6).
 
 This replaces a silent loss (a neighbour takes the room, then the forced via shorts) with a priced, visible one.
 Option: `[drawing] keep_failed_vias = true`.
@@ -293,12 +295,35 @@ keep the drawing's own via search off sites that take another wire's planned roo
 
 ### 7.5 Fix round r4 (2026-11-27): reach shorts priced
 
-- qm HPD_C x HDMI5V: wire 1258's via 1 had no planned site; the search found two in-class sites in traversal 158,
-  both with reaches over HPD_C's drawn F.Cu track (violation amounts 21.5 and 39.1). The class test lets a reach
-  cross a net the plan crosses in that traversal on that layer, and `[vias] reach_price` is off (measured +26 DRC
-  on a test board when on), so the reach was free and HPD_C ended crossing the via's run.
+- qm HPD_C x HDMI5V: wire 1258's via 1 had no planned site; the search found two in-class sites in traversal 158.
+  The r4 hypothesis was that their reaches ran over HPD_C's drawn F.Cu track (violation amounts 21.5 and 39.1 at
+  the r3 tip); the r4 VIADBG run showed reach_short 0 at both (HPD_C is drawn after the via is placed), so the
+  reach price below does not touch this pair. The verifier (r1 §2.2) found its true owner: D's forced redraw on the
+  kept via (fixed in r5, §7.6). The class test lets a reach cross a net the plan crosses in that traversal on that
+  layer, and `[vias] reach_price` is off (measured +26 DRC on a test board when on).
 - `[drawing] via_reach_short` (default true): `via_reach_` also returns the reach's short depth (the deepest overlap,
   `-gap`, of a reach segment with another net's drawn copper, from the class test's own report: no extra check).
   The search prices it with the r3 ramp (`search_short_room`: one short per site, the deeper of planned room and
   reach) and carries such a best site to the smaller sizes, like a site taking planned room. Not the full
   `reach_price` (graded violation amounts): only copper on copper is a short.
+
+### 7.6 Fix round r5 (2026-11-27): kept vias as fallback, the shrink price
+
+- Verifier r1 §2.2: two of the three qm new pairs were D's own (ADV_SDA x MAX_LRCLK, HDMI5V x HPD_C): never drop
+  redrew the wire on its kept via, which was a search pick in planned room (MAX_LRCLK: room -0.337 mm), where main
+  re-picks a legal site. Lead 2026-11-27: re-pick legal first, the kept via only as the priced never-drop fallback.
+- Now (core.rs never drop): the kept vias are released, their violations against the copper now are priced
+  (`Drawer::via_site_viols`, the forced-site price), and the vias are placed again (`place_vias`, legal sites first).
+  The kept vias come back only when that placement forces a via or finds none and they are cheaper
+  (`kept_vias_win`: `viol_key`, shorts first, a tie keeps the fresh placement); a drawing that fails on the first
+  choice tries the other. D keeps its point (the failed wire's room stays reserved through the main pass) without
+  pinning a forced redraw on it. Invariant line: no via is left in the copper without its drawn wire
+  (`Drawer::orphan_vias`); a wire the limit cuts in the main pass now releases its placed vias too.
+- Lead decision 1 (power via rule): the net class via is the default. `[drawing] via_shrink_price` (default 0.25)
+  prices a smaller size at `k x planned_room x d_class x (x + x^2)`, `x = (d_class - d) / d_class`, at the plan's
+  site (`via_size_room`) and in the search's carry over the sizes (`via_search_room`): a smaller via wins only by
+  the planned room it gives back (graded; Dayan & Dai 1991 §8 p. 6, the same convex form as the room price). A
+  smaller size keeps `pi x drill >= the trace width` (`carrying_sizes`, as `lead_via_sizes`). Every via smaller
+  than its class via is listed per net with its reason in one warning line (`shrunk_vias_line`).
+- Lead decision 2: the pattern via_band_side tests the disc height (VIA-SITE-TRUTH); its xfail reason now says so,
+  and its passing twin pins `[capacity] via_disc_height = "on"`. This branch's mechanisms have Rust fixture tests.
