@@ -2692,7 +2692,7 @@ impl<'a> Drawer<'a> {
                         // r3 (`via_search_room`): a site taking another wire's planned room is a
                         // forced wire (its run then crosses or shorts the via): the short price,
                         // ramped in the room's deficit ([`search_short_price`]).
-                        let price = if search_room { price + search_short_price(room, dv, self.model.rules.net_rule(net).clearance as f64, self.octi.room) } else { price };
+                        let price = search_site_price(search_room, price, room, dv, self.model.rules.net_rule(net).clearance as f64, self.octi.room);
                         if dbg {
                             eprintln!("VIACAND wire {w} via {i} k {k} at ({:.3},{:.3}) room {:.0} price {:.0} plan {plan_p:.0} squeeze {squeeze:.0} reach {reach:.2} in class {in_class}", p.x / 1e6, -p.y / 1e6, room, price);
                         }
@@ -3531,6 +3531,17 @@ fn room_size_better(best: Option<f64>, pp: f64) -> bool {
 pub fn search_short_price(room: f64, dv: f64, c: f64, w: f64) -> f64 {
     let x = 2.0 + c / dv.max(1.0);
     super::viaopt::short_ramp(-room, w * dv * (x + x * x))
+}
+
+/// draw-loss-shorts r3: the via search's price of a site, `price` plus the short price of a
+/// site taking planned room ([`search_short_price`]) when `[drawing] via_search_room` (`on`) is
+/// set, else `price` (main). O(1).
+pub fn search_site_price(on: bool, price: f64, room: f64, dv: f64, c: f64, w: f64) -> f64 {
+    if on {
+        price + search_short_price(room, dv, c, w)
+    } else {
+        price
+    }
 }
 
 /// draw-loss-shorts r3 (`[drawing] via_search_room`): the via search over the sizes (largest
@@ -7661,6 +7672,10 @@ mod tests {
         assert!(search_short_price(-4164.0, dv, c, w) > 0.7 * full);
         assert!(search_short_price(-1e5, dv, c, w) <= full && search_short_price(-1e5, dv, c, w) > 0.99 * full);
         assert!(search_short_price(-1.0, dv, c, w) < 0.001 * full);
+        // the option: on adds the short to the site's price, off keeps main's price.
+        assert_eq!(search_site_price(false, 3.0, -1e5, dv, c, w), 3.0);
+        assert!((search_site_price(true, 3.0, -1e5, dv, c, w) - 3.0 - search_short_price(-1e5, dv, c, w)).abs() < 1e-9);
+        assert_eq!(search_site_price(true, 3.0, 1e5, dv, c, w), 3.0);
         // sizes: a room < 0 best is carried until the last size, a legal smaller one wins.
         assert_eq!(search_size_pick(None, Some((5.0, -1.0, 'a')), false), (None, Some((5.0, -1.0, 'a'))));
         assert_eq!(search_size_pick(None, Some((5.0, -1.0, 'a')), true), (Some((5.0, -1.0, 'a')), None));

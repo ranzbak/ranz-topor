@@ -1639,4 +1639,73 @@ mod tests {
         }
         assert!(with_lanes > 200 && taut_only > 50, "{with_lanes} {taut_only}");
     }
+
+    /// draw-loss-shorts r3 (E): the short is charged on the deficits the drawing cannot push
+    /// away, each kind once: a foreign pad, another via, and the far side of a pushed wire that
+    /// runs into a pad; a push into a free wire stays graded only. Board: net 1 (the via's,
+    /// wire 1A) and net 2 (wire 2B) routed, a net-3 pad P at (12, 12) mm, 0.4 mm square.
+    #[test]
+    fn deficit_cost_charges_the_short_on_fixed_deficits_only() {
+        use crate::model::BoardModel;
+        use crate::topo::board::{self, BuildOpts};
+        use crate::topo::init::InitWeights;
+        let p = |v: f64| (v * 1e6) as i64;
+        let pad = |i: usize, net: i32, x: f64, y: f64| format!(r#"{{"uuid":"p{i}","ref":"U{i}","number":"1","net":{net},"attr":"smd","center":[{x},{y}],"rotation_deg":0,"layers":[0],"shapes":{{"0":{{"kind":"rect","w":{s},"h":{s}}}}},"drill":null}}"#, x = p(x), y = p(y), s = p(0.4));
+        let c4 = [(0.0, 0.0), (24.0, 0.0), (24.0, 24.0), (0.0, 24.0)];
+        let segs: Vec<String> = (0..4).map(|i| format!(r#"{{"kind":"seg","a":[{},{}],"b":[{},{}]}}"#, p(c4[i].0), p(c4[i].1), p(c4[(i + 1) % 4].0), p(c4[(i + 1) % 4].1))).collect();
+        let pads = [pad(0, 1, 2.0, 2.0), pad(1, 1, 2.0, 22.0), pad(2, 2, 22.0, 2.0), pad(3, 2, 22.0, 22.0), pad(4, 3, 12.0, 12.0)].join(",");
+        let js = format!(
+            r#"{{"units":"nm","board":"t","layers":[{{"id":0,"name":"F.Cu","kind":"signal"}},{{"id":2,"name":"B.Cu","kind":"signal"}}],"nets":[{{"code":1,"name":"A"}},{{"code":2,"name":"B"}},{{"code":3,"name":"C"}}],"pads":[{pads}],"outline":[{}],"rules":{{"per_net":{{}}}}}}"#,
+            segs.join(",")
+        );
+        let m = BoardModel::from_json(&js).unwrap();
+        let bd = board::build(&m, &BuildOpts::default()).unwrap();
+        let conns = bd.connections(&m);
+        let mut st = State::new(&bd.proj);
+        let mut wid = BTreeMap::new();
+        for net in [1, 2] {
+            let cn = conns.iter().find(|c| c.w > 0.0 && c.net == net).expect("a connection");
+            let (w, _) = st.route_conn(cn, &InitWeights::default(), (cn.w + cn.s) / 400_000.0).expect("routes");
+            wid.insert(net, w);
+        }
+        let (w1, w2) = (wid[&1], wid[&2]);
+        let po = st.proj.obstacles.iter().position(|o| o.net == Some(3)).expect("the net-3 pad");
+        let (rv, c, need) = (0.3e6, 0.2e6, 1.0e6);
+        let (via_r, clear, via_via, alt_r, via_via_k) = (|_: i32| rv, |_: i32| c, |_: i32, _: i32| need, |_: i32| Vec::new(), |_: i32, _: usize, _: i32| need);
+        let cx = ViaCtx { st: &st, outline: &[], edge_clear: 0.0, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: false, grid: None, site_slack: 0.0, window_taut: false, graded: true, alt_r: &alt_r, via_via_k: &via_via_k };
+        let short = short_price(rv, c);
+        let pr = |d: f64| deficit_price(d, c);
+        let ob = &st.proj.obstacles[po];
+        let (ymin, xc) = (ob.poly.iter().map(|q| q.y).fold(f64::INFINITY, f64::min), ob.poly.iter().map(|q| q.x).sum::<f64>() / ob.poly.len() as f64);
+        let line = |y: f64| Track { pts: vec![Vec2 { x: xc - 3e6, y }, Vec2 { x: xc + 3e6, y }], cum: vec![0.0, 6e6], sig: vec![] };
+        let mut tracks: Vec<Track> = (0..st.wires.len()).map(|_| line(-1e9)).collect();
+        let near = |obs: Vec<usize>, wires: Vec<WireId>| Near { obs, wires, lanes: Vec::new() };
+        let me = (w1, 0);
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-6 * (1.0 + b.abs());
+        // a foreign pad 0.05 mm too close: graded + short
+        let req = rv + c.max(ob.clear);
+        let at = Vec2 { x: xc, y: ymin - (req - 0.05e6) };
+        let d = req - dist_poly(at, &ob.poly);
+        assert!((d - 0.05e6).abs() < 1e3, "{d}");
+        let got = deficit_cost_k(&cx, &tracks, &near(vec![po], vec![]), &[], me, 1, rv, 0, c, at);
+        assert!(close(got, pr(d) + short_ramp(d, short)) && got > pr(d) + 0.9 * short, "pad: {got}");
+        // another via 0.05 mm too close: graded + short
+        let s2 = Site { wire: w2, i: 0, k: 0, p: Vec2 { x: at.x + need - 0.05e6, y: at.y } };
+        let got = deficit_cost_k(&cx, &tracks, &near(vec![], vec![]), &[s2], me, 1, rv, 0, c, at);
+        assert!(close(got, pr(0.05e6) + short_ramp(0.05e6, short)), "via: {got}");
+        // wire 2B pushed 0.1 mm: free beyond (no pad in reach) = graded only; with the pad P
+        // 0.02 mm beyond its rule gap, its far side is 0.08 mm short: graded + short.
+        let (ww, sw) = (st.wires[w2].w, st.wires[w2].s);
+        let gap = 0.5 * ww + sw.max(ob.clear);
+        let yt = ymin - gap - 0.02e6;
+        tracks[w2] = line(yt);
+        let def = 0.1e6;
+        let at = Vec2 { x: xc, y: yt - (rv + 0.5 * ww + c.max(sw) - def) };
+        assert!(dist_poly(at, &ob.poly) > req, "the via itself keeps the pad's rule");
+        let got = deficit_cost_k(&cx, &tracks, &near(vec![], vec![w2]), &[], me, 1, rv, 0, c, at);
+        assert!(close(got, pr(def)), "free push: {got} vs {}", pr(def));
+        let got = deficit_cost_k(&cx, &tracks, &near(vec![po], vec![w2]), &[], me, 1, rv, 0, c, at);
+        let beyond = def - 0.02e6;
+        assert!(close(got, pr(def) + pr(beyond) + short_ramp(beyond, short)) && got > pr(def) + pr(beyond) + 0.9 * short, "pinned push: {got}");
+    }
 }

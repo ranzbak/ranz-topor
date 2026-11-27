@@ -3,7 +3,7 @@ replacement in a copy of engine/; the targeted release tests run against it (lib
 integration binaries that route through E and the drawing's via search); killed = a test fails. Run on the VM (one
 tree, one target dir per group, mutants one after another so the build is incremental).
 
-usage: python3 tools/dls_r3_mut.py OUT_DIR GROUP     (GROUP: e | d; results OUT_DIR/mutants-GROUP.json)"""
+usage: python3 tools/dls_r3_mut.py OUT_DIR GROUP     (GROUP: e | d | r; results OUT_DIR/mutants-GROUP.json)"""
 import json
 import os
 import shutil
@@ -25,12 +25,16 @@ MUTANTS = {
         ("E5 short price = one clearance", V, "    deficit_price(2.0 * rv + c, c)\n", "    deficit_price(c + 0.0 * rv, c)\n"),
     ],
     "d": [
-        ("D1 no search short price", D, "let price = if search_room { price + search_short_price(", "let price = if false { price + search_short_price("),
+        ("D1 no search short price", D, "    if on {\n        price + search_short_price(", "    if false {\n        price + search_short_price("),
+        ("D1b call site ignores the option", D, "search_site_price(search_room, price,", "search_site_price(false, price,"),
         ("D3 first size decides", D, "Some(x) if x.1 < 0.0 && !last => (None, Some(x)),", "Some(x) if false && !last => (None, Some(x)),"),
         ("D4 carried site never preferred", D, "(Some(o), Some(b)) => Some(if o.0 <= b.0 { o } else { b }),", "(Some(_), Some(b)) => Some(b),"),
         ("D5 short price without ramp size", D, "    let x = 2.0 + c / dv.max(1.0);\n", "    let x = 0.0 * c / dv.max(1.0);\n"),
     ],
 }
+# r3 fix round: the survivors of the VM run (dlsr3) against the new killing tests; the killing
+# tests are lib tests, so `MUT_LIB_ONLY=1` runs only those.
+MUTANTS["r"] = [m for m in MUTANTS["e"] + MUTANTS["d"] if m[0].split()[0] in ("E2", "E3", "E4", "D1", "D1b")]
 
 
 def main():
@@ -57,7 +61,7 @@ def main():
             os.utime(tree / g)
         t0 = time.time()
         log = ""
-        for args in [["--lib", "--", *LIB]] + [["--test", t] for t in TESTS]:
+        for args in [["--lib", "--", *LIB]] + ([] if os.environ.get("MUT_LIB_ONLY") else [["--test", t] for t in TESTS]):
             cmd = ["cargo", "test", "--release", "--no-fail-fast", "--manifest-path", str(tree / "Cargo.toml"), *args]
             p = subprocess.run(cmd, env=env, capture_output=True, text=True)
             log += p.stdout + p.stderr
