@@ -1274,13 +1274,10 @@ fn erbs_stretch(sh: &LayerSheet, fg: &Grid, fclear: f64, s: &Stretch, si: usize,
             // The side of p at this crossing; where no band piece crosses, the sides alternate
             // along the cut from the first crossing (each crossing of a simple band changes side).
             let a_left = p_left_of(s, c, x).unwrap_or(region0 ^ (k % 2 == 1));
-            // B: a cut between two vertices of one sided via lies inside it (its grown points
-            // hold the room); a cut from a sided via takes the via's side at its via end only
-            // (its other end keeps its own: a feature on the via's side is no longer crossed).
+            // B: a cut from a sided via takes the via's side at its via end only (its other end
+            // keeps its own: a feature on the via's side is no longer crossed). No cut joins two
+            // vertices of one feature (`LayerSheet` builds none), so none lies inside the via.
             let (sp, sq) = (via_side_of(c.fp), via_side_of(c.fq));
-            if sp.is_some() && c.fp == c.fq {
-                continue;
-            }
             let (la, lb) = (sp.unwrap_or(a_left), sq.unwrap_or(!a_left));
             let gi = gates.len();
             gates.push(Gate { a, b, w: x.w_tip, src: GateSrc::Cut(ci), p: c.p, q: c.q, p_left: la });
