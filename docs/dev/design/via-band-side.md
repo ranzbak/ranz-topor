@@ -290,3 +290,15 @@ keep the drawing's own via search off sites that take another wire's planned roo
   measured and dropped: it cleared qm ADV_SDA x MAX_LRCLK (room -0.67 mm in the first traversal), but on esp
   IO8_SCL's via then took a legal site in the interval's other end triangle and the USB pair, drawn later, crossed
   its run (two crossings): the room and class tests see the via's own triangle and drawn copper only.
+
+### 7.5 Fix round r4 (2026-11-27): reach shorts priced
+
+- qm HPD_C x HDMI5V: wire 1258's via 1 had no planned site; the search found two in-class sites in traversal 158,
+  both with reaches over HPD_C's drawn F.Cu track (violation amounts 21.5 and 39.1). The class test lets a reach
+  cross a net the plan crosses in that traversal on that layer, and `[vias] reach_price` is off (measured +26 DRC
+  on a test board when on), so the reach was free and HPD_C ended crossing the via's run.
+- `[drawing] via_reach_short` (default true): `via_reach_` also returns the reach's short depth (the deepest overlap,
+  `-gap`, of a reach segment with another net's drawn copper, from the class test's own report: no extra check).
+  The search prices it with the r3 ramp (`search_short_room`: one short per site, the deeper of planned room and
+  reach) and carries such a best site to the smaller sizes, like a site taking planned room. Not the full
+  `reach_price` (graded violation amounts): only copper on copper is a short.
