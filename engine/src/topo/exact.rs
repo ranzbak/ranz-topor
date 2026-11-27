@@ -1959,15 +1959,20 @@ mod tests {
     /// The via-size field of the draw-loss-shorts r5 tests: net 1 (wire A) straight from (2, 12) to
     /// (22, 12) mm, nets 2 and 3 (wires B, C, not drawn) parallel `g` mm above and below it, all
     /// `width` wide; the class
-    /// via 0.8 / 0.4 mm, the board's smaller via 0.56 / 0.3 mm. Returns the model and the board.
-    fn size_field(g: f64, width: i64) -> (BoardModel, board::Board) {
+    /// via 0.8 / 0.4 mm, the board's smaller via 0.56 / 0.3 mm; `extra`: single pads of net 4 (no
+    /// connection, obstacles only). Returns the model and the board.
+    fn size_field(g: f64, width: i64, extra: &[(f64, f64)]) -> (BoardModel, board::Board) {
         let p = |v: f64| (v * MM) as i64;
         let pad = |i: usize, net: i32, x: f64, y: f64| format!(r#"{{"uuid":"p{i}","ref":"U{i}","number":"1","net":{net},"attr":"smd","center":[{x},{y}],"rotation_deg":0,"layers":[0],"shapes":{{"0":{{"kind":"rect","w":{s},"h":{s}}}}},"drill":null}}"#, x = p(x), y = p(y), s = p(0.3));
         let c = [(0.0, 0.0), (24.0, 0.0), (24.0, 24.0), (0.0, 24.0)];
         let segs: Vec<String> = (0..4).map(|i| format!(r#"{{"kind":"seg","a":[{},{}],"b":[{},{}]}}"#, p(c[i].0), p(c[i].1), p(c[(i + 1) % 4].0), p(c[(i + 1) % 4].1))).collect();
-        let pads = [pad(0, 1, 2.0, 12.0), pad(1, 1, 22.0, 12.0), pad(2, 2, 2.0, 12.0 - g), pad(3, 2, 22.0, 12.0 - g), pad(4, 3, 2.0, 12.0 + g), pad(5, 3, 22.0, 12.0 + g)].join(",");
+        let pads = [pad(0, 1, 2.0, 12.0), pad(1, 1, 22.0, 12.0), pad(2, 2, 2.0, 12.0 - g), pad(3, 2, 22.0, 12.0 - g), pad(4, 3, 2.0, 12.0 + g), pad(5, 3, 22.0, 12.0 + g)]
+            .into_iter()
+            .chain(extra.iter().enumerate().map(|(i, &(x, y))| pad(6 + i, 4, x, y)))
+            .collect::<Vec<_>>()
+            .join(",");
         let js = format!(
-            r#"{{"units":"nm","board":"t","layers":[{{"id":0,"name":"F.Cu","kind":"signal"}},{{"id":2,"name":"B.Cu","kind":"signal"}}],"nets":[{{"code":1,"name":"A"}},{{"code":2,"name":"B"}},{{"code":3,"name":"C"}}],"pads":[{pads}],"outline":[{}],"rules":{{"per_net":{{}}}}}}"#,
+            r#"{{"units":"nm","board":"t","layers":[{{"id":0,"name":"F.Cu","kind":"signal"}},{{"id":2,"name":"B.Cu","kind":"signal"}}],"nets":[{{"code":1,"name":"A"}},{{"code":2,"name":"B"}},{{"code":3,"name":"C"}},{{"code":4,"name":"D"}}],"pads":[{pads}],"outline":[{}],"rules":{{"per_net":{{}}}}}}"#,
             segs.join(",")
         );
         let mut m = BoardModel::from_json(&js).unwrap();
@@ -1998,7 +2003,7 @@ mod tests {
         for gi in 0..=20 {
             let g = 0.6 + 0.03 * gi as f64;
             for width in [200_000, 1_000_000] {
-                let (m, bd) = size_field(g, width);
+                let (m, bd) = size_field(g, width, &[]);
                 let conns = bd.connections(&m);
                 let mut st = State::new(&bd.proj);
                 let mut wid = BTreeMap::new();
@@ -2069,6 +2074,45 @@ mod tests {
         // between B and C, where some class site keeps the room): no shrink there
         let _ = searched_small;
         assert!(wide_room > 0, "no gap where the wide trace's class via takes planned room");
+    }
+
+    /// draw-loss-shorts r5 (the shrink's reason at the plan's site): in [`size_field`] (B and C
+    /// 1.5 mm off A, no planned room taken) a net-4 pad (0.3 mm) 0.69 mm off A's path at the plan's
+    /// site leaves the class via (0.8 mm) less than its 0.2 mm clearance (0.69 - 0.15 - 0.4) and the
+    /// smaller one (0.56 mm) its clearance: the smaller via at the plan's site, reason "no legal site
+    /// for the class via" (never "takes planned room": the class via is not legal there), options
+    /// on and off; the pad 0.9 mm off keeps the class via.
+    #[test]
+    fn planned_site_without_a_legal_class_via_shrinks_for_no_site() {
+        let (cls, small) = (ViaSize { d: 800_000, drill: 400_000 }, ViaSize { d: 560_000, drill: 300_000 });
+        let site = Vec2 { x: 12.0 * MM, y: -12.0 * MM };
+        for (dy, want) in [(0.69, small), (0.9, cls)] {
+            let (m, bd) = size_field(1.5, 200_000, &[(12.0, 12.0 + dy)]);
+            let conns = bd.connections(&m);
+            let mut st = State::new(&bd.proj);
+            let mut wid = BTreeMap::new();
+            for net in [1, 2, 3] {
+                let cn = conns.iter().find(|c| c.w > 0.0 && c.net == net).expect("a connection");
+                let (w, _) = st.route_conn(cn, &InitWeights::default(), (cn.w + cn.s) / 400_000.0).expect("routes");
+                wid.insert(net, w);
+            }
+            let wa = wid[&1];
+            let km = st.wires[wa].passes.len() / 2;
+            let plan = crate::topo::draw::Plan { layers: vec![0, 1], vias: vec![(km, km)], at: vec![km] };
+            for on in [true, false] {
+                let opts = Options { via_size_room: on, via_search_room: on, ..Options::default() };
+                let checker = Checker::new(&m, &opts);
+                let mut dr = Drawer::new(&m, &opts, &bd, &st, &checker);
+                dr.via_site.insert((wa, 0), (km, site));
+                let mut ids = Vec::new();
+                let v = dr.place_vias(wa, &plan, &mut ids).expect("a via site");
+                assert_eq!(v.len(), 1, "dy {dy} on {on}: one via");
+                assert!((v[0].1 - site).len() < 1.0, "dy {dy} on {on}: at the plan's site: {:?}", v[0]);
+                assert_eq!(v[0].2, want, "dy {dy} on {on}: the via size");
+                let why = dr.shrink_why.get(&(wa, 0)).copied();
+                assert_eq!(why, (want == small).then_some(crate::topo::draw::SHRINK_NO_SITE), "dy {dy} on {on}: the reason");
+            }
+        }
     }
 
     /// first-draw-45 r7 (`[drawing] short_leg_mm`, the esp +3V3 staircase): a net-1 run from A
