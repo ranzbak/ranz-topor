@@ -1,0 +1,73 @@
+"""draw-loss-shorts r7 mutants: kept vias stepping aside (core.rs draw_beside_kept), the forced via's terminal
+sites and the shorting class site giving way (draw.rs). Each mutant is one text replacement in a copy of engine/;
+the targeted release tests run against it; killed = a test fails.
+
+usage: python3 tools/dls_r7_mut.py OUT_DIR r7     (results OUT_DIR/mutants-r7.json)"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+C, D = "src/topo/core.rs", "src/topo/draw.rs"
+FILES = [C, D]
+TESTS = {"r7": (["topo::core::tests::kept_vias", "a_shorting_class_via", "force_sites", "force_via"], ["topo_via_band_side"])}
+MUTANTS = {
+    "r7": [
+        ("A1 no step aside", C, "        if !wo.ok && !kept_vias.is_empty() {\n            wo = draw_beside_kept(", "        if false {\n            wo = draw_beside_kept("),
+        ("A2 kept sets never yield", C, "if viols.iter().any(|v| draw::against_item(&v.against).is_some_and(|i| mine.contains(&i))) {", "if false {"),
+        ("A3 kept sets always yield", C, "if viols.iter().any(|v| draw::against_item(&v.against).is_some_and(|i| mine.contains(&i))) {", "if true {"),
+        ("A4 kept sets not committed again", C, "        dr.commit_vias(f, &plans[&f], &vs, Vec::new(), &mut hs);\n", ""),
+        ("A5 yield not counted", C, "            kept.remove(&f);\n            *yielded += 1;", "            kept.remove(&f);"),
+        ("F1 no terminal sites", D, "        sites.extend([(ka == 0).then(|| (0, pr.pos[wi.a])), (kb >= wi.passes.len()).then(|| (kb, pr.pos[wi.b]))].into_iter().flatten());\n", ""),
+        ("F2 only the start terminal", D, "(kb >= wi.passes.len()).then(|| (kb, pr.pos[wi.b]))", "None"),
+        ("G1 class site never gives way (body)", D, "    in_class[0] > 0.0 && any.is_some_and(|a| force_via_better(a, in_class))", "    false"),
+        ("G2 gives way without a short", D, "    in_class[0] > 0.0 && any.is_some_and(|a| force_via_better(a, in_class))", "    any.is_some_and(|a| force_via_better(a, in_class))"),
+        ("G3 shorting class site kept (call site)", D, "let (forced_in, short_in) = if forced_in.as_ref().is_some_and(|f| viol_key(&f.3).0 > 0.0) {", "let (forced_in, short_in) = if false {"),
+    ],
+}
+
+
+def main():
+    out = Path(sys.argv[1])
+    group = sys.argv[2]
+    out.mkdir(parents=True, exist_ok=True)
+    tree = out / f"mut-tree-{group}"
+    target = out / f"mut-target-{group}"
+    if tree.exists():
+        shutil.rmtree(tree)
+    shutil.copytree(ROOT / "engine", tree, ignore=shutil.ignore_patterns("target"))
+    env = dict(os.environ, CARGO_TARGET_DIR=str(target), CARGO_BUILD_JOBS=os.environ.get("RAYON_NUM_THREADS", "4"), RUST_TEST_THREADS="4")
+    lib, bins = TESTS[group]
+    res = []
+    for name, f, old, new in MUTANTS[group]:
+        src = (ROOT / "engine" / f).read_text()
+        if src.count(old) != 1:
+            res.append({"mutant": name, "result": f"NOT APPLIED ({src.count(old)} matches)"})
+            print(name, "NOT APPLIED", flush=True)
+            continue
+        for g in FILES:
+            shutil.copy(ROOT / "engine" / g, tree / g)
+        (tree / f).write_text(src.replace(old, new))
+        for g in FILES:
+            os.utime(tree / g)
+        t0 = time.time()
+        log = ""
+        for args in [["--lib", "--", *lib]] + [["--test", t] for t in bins]:
+            cmd = ["cargo", "test", "--release", "--no-fail-fast", "--manifest-path", str(tree / "Cargo.toml"), *args]
+            p = subprocess.run(cmd, env=env, capture_output=True, text=True)
+            log += p.stdout + p.stderr
+        failed = sorted({ln.split()[1] for ln in log.splitlines() if ln.startswith("test ") and ln.rstrip().endswith("FAILED")})
+        built = "test result:" in log
+        verdict = "BUILD FAILED" if not built else ("killed" if failed else "survived")
+        res.append({"mutant": name, "result": verdict, "failed": failed, "s": round(time.time() - t0)})
+        (out / f"mut-{name.split()[0]}.log").write_text(log[-20000:])
+        print(name, verdict, failed, flush=True)
+    (out / f"mutants-{group}.json").write_text(json.dumps(res, indent=1))
+
+
+if __name__ == "__main__":
+    main()

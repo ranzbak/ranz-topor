@@ -96,6 +96,15 @@ In core.rs:8625-8628, when a wire fails in the main pass, its **track** ids are 
 - they are released only when the forced redraw chooses another site, or when the wire is dropped by the time limit.
 - r5 (verifier r1, lead 2026-11-27): never drop releases them first and places the vias again, legal sites first;
   the kept vias are only the fallback where that placement has no legal site, priced (§7.6).
+- r7 (lead 2026-11-28: reserve planned room, adapt on conflict): kept vias give way to a later wire. When a main-pass
+  wire fails beside kept vias, it is drawn again without them (core.rs `draw_beside_kept`); a kept set that the new
+  copper takes gives its room up (never drop places it afresh), the others come back. qm real r25 (TOPO_KEPTDBG,
+  hz-runs/dlsr7d): DDCSCL failed first and kept its via; ADV_SDA and DDCSDA then failed beside it, and never drop
+  forced them over DDCSCL's via and across ADV_INT.
+- r7, forced vias (draw.rs `force_sites`, `class_short_gives_way`): the wire's own terminal centre is a forced site
+  when the interval holds it (E moved MAX_SCLK's plan site off the chord's end, so the pad centre main uses was gone),
+  and an in-class forced site that shorts gives way to a legal site out of the class, else to the forced site of every
+  site when that ranks better (shorts first). Via-in-pad policy is unchanged (plan item 5a).
 
 This replaces a silent loss (a neighbour takes the room, then the forced via shorts) with a priced, visible one.
 Option: `[drawing] keep_failed_vias = true`.
