@@ -1719,6 +1719,59 @@ pub struct Options {
     /// true (default since defaults-flip-a1, user-approved 2026-11-27); false = such places stay
     /// violations at full width (the copper before the flip).
     pub forced_shrink: bool,
+    /// draw-loss-shorts D (`[drawing] keep_failed_vias`, docs/dev/design/via-band-side.md §3 D):
+    /// a wire whose drawing fails in the main pass keeps its placed vias committed (reserved
+    /// planned room, owned by the wire) until never drop redraws it on those vias; they go only
+    /// when that redraw fails (it is then tried once more on freshly placed vias, as before) or
+    /// when the wire is not redrawn (time limit, allow_violations off). Without it a neighbour
+    /// drawn later could take the via's site, and the forced redraw put its via onto that
+    /// neighbour (qm ADV_BGVDD). With fresh and kept vias at hand, never drop draws the wire on
+    /// both as a trial and keeps the cheaper drawing (r8). true (default); false = the failed
+    /// wire's vias go with it.
+    pub keep_failed_vias: bool,
+    /// draw-loss-shorts B+C (`[drawing] via_band_side`, docs/dev/design/via-band-side.md §3 B, C):
+    /// a planned via keeps the plan's side of every track in the drawing. The ERBS takes a via
+    /// disc its band runs through as an obstacle on the plan's side (no side-less "through"
+    /// feature), and the octilinear redraw of a run takes every foreign via in its sleeve as a
+    /// wall on its plan side. true (default); false = main's drawing.
+    pub via_band_side: bool,
+    /// draw-loss-shorts r2 (`[drawing] via_size_room`): at the plan's via site the drawing takes
+    /// the first via size that keeps every rule and the planned corridors of the wires not drawn
+    /// yet (P6 `via_plan_price` 0), else the legal size that takes the least of them (reserve
+    /// planned room; power via rules: the smaller Board Setup via at a narrow site). false =
+    /// the first legal size against the copper drawn so far (main).
+    pub via_size_room: bool,
+    /// draw-loss-shorts r3 (`[drawing] via_search_room`): when the plan's via site is not free,
+    /// the drawing's search prices a site that takes another wire's planned room (free room
+    /// below 0) at a short price, ramped in the deficit (`draw::search_short_price`), and tries
+    /// the smaller via sizes while the best site takes planned room. false = the first size's
+    /// best site (main).
+    pub via_search_room: bool,
+    /// draw-loss-shorts r5 (`[drawing] via_shrink_price`, lead 2026-11-27 power via rule): with
+    /// `via_size_room` / `via_search_room`, a via smaller than the net class via pays
+    /// `k x planned_room x d_class x (x + x^2)`, `x = (d_class - d) / d_class` (the same price
+    /// unit as the planned room it saves, [`crate::topo::draw::via_shrink_price`]): the net class
+    /// via stays where it keeps the room, a smaller size wins only by the room it gives back
+    /// (graded, never a free choice); a smaller size keeps `pi x drill >= the trace width` in the
+    /// legal search; a forced via (never drop) may take a non-carrying drill at the graded
+    /// `draw::carry_price` (r8, below any short).
+    /// 0 = no price (the r2-r4 free choice).
+    pub via_shrink_price: f64,
+    /// draw-loss-shorts r4 (`[drawing] via_reach_short`): the via search prices a site whose reach
+    /// (the straight runs from the plan's path to the site on the via's layers, [`crate::topo::draw::Drawer::via_reach`])
+    /// overlaps another net's drawn copper, though in the plan's class, as a short ramped in the
+    /// overlap depth (the same price as a site taking planned room, `via_search_room`; one short
+    /// per site), and such a best site waits for the smaller sizes like one taking planned room
+    /// (qm HPD_C x HDMI5V: a reach over HPD_C's track was free, HPD_C crossed the via's run).
+    /// false = reaches only decide the class (as before).
+    pub via_reach_short: bool,
+    /// draw-loss-shorts E (`[vias] relocate_cost`, docs/dev/design/via-band-side.md §3 E): how the
+    /// plan's via relocation judges a move. "graded" = by the graded price of the site's
+    /// clearance deficits (and of the push a neighbour cannot take on its far side), a move kept
+    /// only when that price drops; equal prices (every site with room) by the maximin as before.
+    /// Beside a coupled diff pair one extra clearance from the pair's envelope (r8).
+    /// "maximin" = the largest smallest gap, never to a new violation (main).
+    pub via_relocate_cost: String,
     /// draw-absorb A3 (`[drawing] band_passes`, docs/dev/design/draw-absorb.md): with realise =
     /// "erbs", passes of the iterated band realise per layer before any copper: the band of each
     /// model gap's yielding wire is realised again with its partner's band as a sided obstacle
@@ -2164,6 +2217,13 @@ impl Default for Options {
             refit_forced: false,
             erbs_gap_keep_max_mm: 0.15,
             forced_shrink: true,
+            keep_failed_vias: true,
+            via_band_side: true,
+            via_size_room: true,
+            via_search_room: true,
+            via_reach_short: true,
+            via_shrink_price: 0.25,
+            via_relocate_cost: "graded".into(),
             band_passes: 0,
             erbs_length_weight: 1.0,
             erbs_margin: 0.05,

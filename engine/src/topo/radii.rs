@@ -1646,6 +1646,190 @@ mod tests {
         assert!(xmin <= -0.25e6 + 1.0, "beside the band: pushed out to {xmin}: {:?}", es[0].path);
     }
 
+    /// draw-loss-shorts B (docs/dev/design/via-band-side.md §3 B): a band running through a
+    /// planned via's disc (the via 0.1 mm right of a straight 6 mm band, disc r 0.3) keeps the
+    /// plan's side: with `via_band_side` the via is an obstacle on the side of its centre (right),
+    /// no "through" feature, and the ERBS is pushed left to the full rule
+    /// (x <= 0.1 - r - clearance - w/2); without it the via is through (no side) and the ERBS
+    /// stays on the band. With the disc's centre on the other side (x = -0.1) the push is right.
+    #[test]
+    fn erbs_via_through_the_band_keeps_the_plan_side() {
+        use crate::topo::erbs::check_layer;
+        use crate::topo::sheet::ViaFeat;
+        let obs = vec![(pad(0.0, 0.0), 100), (pad(0.0, 6.0), 100)];
+        let curves = [vec![v(0.0, 0.0), v(0.0, 6.0)]];
+        let pr = proj_n(obs);
+        let (w, cl, r) = (0.25e6, 0.2e6, 0.3e6);
+        for xv in [0.1, -0.1] {
+            let vias = [ViaFeat { at: v(xv, 3.0), r, net: 7, clear: cl }];
+            let terms: Vec<Vec2> = vec![curves[0][0], curves[0][1]];
+            let inp = SheetInput { proj: &pr, outline: &[], vias: &vias, junctions: &[], terminals: &terms };
+            let sh = LayerSheet::build(&inp, 0, &SheetOpts { norm: Norm::Octagonal, ..SheetOpts::default() }).expect("sheet");
+            let (b, wr) = band(&sh, &curves[0]).expect("band");
+            let sts = vec![Stretch {
+                wire: 0,
+                conn: None,
+                net: 100,
+                layer: 0,
+                s: cl,
+                w,
+                w_floor: w,
+                curve: curves[0].clone(),
+                curve_k: vec![0; 2],
+                pass_w: Vec::new(),
+                nosite: false,
+                via_ends: [false; 2],
+                band: b,
+                wraps: wr,
+            }];
+            let fv = (0..sh.feats.len()).find(|&f| matches!(sh.feats[f].kind, crate::topo::sheet::FeatKind::Via(0))).expect("via feature");
+            let run = |on: bool| {
+                let mut o = order_layer(&sh, &sts, &[0], 0.0);
+                radii_layer(&sh, &sts, &[0], &mut o, true, &|_| None);
+                let es = erbs_layer(&sh, &sts, &[0], &o, &ErbsOpts { via_band_side: on, ..ErbsOpts::default() });
+                let vs = check_layer(&sh, &sts, &o, &es);
+                (es, vs)
+            };
+            let (es, vs) = run(true);
+            assert!(!es[0].through.contains(&fv), "xv {xv}: the via is sided, not through: {:?}", es[0].through);
+            // the centreline keeps r + clearance + w/2 from the via centre (the octagonal norm's
+            // circumscribed polygon: at least the circle's rule)
+            let need = r + cl + 0.5 * w;
+            let dmin = es[0].pts.windows(2).map(|x| crate::topo::draw::seg_seg_dist(v(xv, 3.0), v(xv, 3.0), x[0], x[1])).fold(f64::INFINITY, f64::min);
+            assert!(dmin >= need - 1.0, "xv {xv}: path {dmin} from the via centre, needs {need}: {:?}", es[0].path);
+            let side = es[0].path.iter().map(|p| p.x).fold(0.0f64, |m, x| if x.abs() > m.abs() { x } else { m });
+            assert!(side * xv < 0.0, "xv {xv}: pushed away from the via's side, got {side}: {:?}", es[0].path);
+            assert!(!vs.iter().any(|x| x.other == Party::Feature(fv)), "xv {xv}: no violation against the via: {vs:?}");
+            // B (verifier r1 mutant B6, an equivalent mutant: the sheet builds no cut between two
+            // vertices of one feature, so erbs.rs's guard for one was dead and is gone): no gate of
+            // a cut inside the sided via.
+            let on_via = |q: Vec2| (0..sh.pos.len()).any(|i| sh.vfeat[i] == Some(fv) && (sh.pos[i] - q).len() < 1.0);
+            let inner = |e: &crate::topo::erbs::Erbs| e.gate_list.iter().filter(|g| matches!(g.src, crate::topo::erbs::GateSrc::Cut(_)) && on_via(g.p) && on_via(g.q)).count();
+            assert_eq!(inner(&es[0]), 0, "xv {xv}: no gate of a cut inside the sided via: {:?}", es[0].gate_list);
+            let (off, _) = run(false);
+            assert!(off[0].through.contains(&fv), "xv {xv}: main keeps the via through: {:?}", off[0].through);
+            assert!(off[0].path.iter().all(|p| p.x.abs() < 1.0), "xv {xv}: main's ERBS stays on the band: {:?}", off[0].path);
+        }
+    }
+
+    /// draw-loss-shorts r2 (esp IO8_SCL x USB_D+): a band that runs through a via disc as a chord
+    /// between two of its vertices wraps both, with opposite labels: the first on the via's side
+    /// (outside), the second on the inside (the band turns away round it). The via's side is the
+    /// side of its centre, never the label of whichever wrap comes last: the ERBS passes the via
+    /// on the plan side (here west, the via on its right), at the full rule. The band is built by
+    /// hand (the shape of the esp band: along the via's west face, a chord to its north-west
+    /// vertex, then west).
+    #[test]
+    fn erbs_via_chord_wraps_take_the_centre_side() {
+        use crate::topo::erbs::check_layer;
+        use crate::topo::sheet::ViaFeat;
+        let obs = vec![(pad(0.0, 0.0), 100), (pad(-4.0, 3.4), 100)];
+        let pr = proj_n(obs);
+        let (w, cl, r) = (0.25e6, 0.2e6, 0.3e6);
+        let vc = v(0.25, 3.0);
+        let vias = [ViaFeat { at: vc, r, net: 7, clear: cl }];
+        let terms: Vec<Vec2> = vec![v(0.0, 0.0), v(-4.0, 3.4)];
+        let inp = SheetInput { proj: &pr, outline: &[], vias: &vias, junctions: &[], terminals: &terms };
+        let sh = LayerSheet::build(&inp, 0, &SheetOpts { norm: Norm::Octagonal, ..SheetOpts::default() }).expect("sheet");
+        let fv = (0..sh.feats.len()).find(|&f| matches!(sh.feats[f].kind, crate::topo::sheet::FeatKind::Via(0))).expect("via feature");
+        let vv: Vec<usize> = (0..sh.pos.len()).filter(|&i| sh.vfeat[i] == Some(fv)).collect();
+        let ang = |i: usize| {
+            let d = sh.pos[i] - vc;
+            d.y.atan2(d.x).to_degrees().rem_euclid(360.0)
+        };
+        // a: the via's lower west vertex (180-225 deg), b: its upper one past the west (90-135 deg);
+        // the chord a b skips the vertex between them (through the disc).
+        let a = vv.iter().copied().filter(|&i| (180.0..225.0).contains(&ang(i))).min_by(|&x, &y| ang(x).total_cmp(&ang(y))).expect("lower west vertex");
+        let b = vv.iter().copied().filter(|&i| (90.0..135.0).contains(&ang(i))).max_by(|&x, &y| ang(x).total_cmp(&ang(y))).expect("upper vertex");
+        let (s, e) = (v(0.0, 0.0), v(-4.0, 3.4));
+        let bnd = vec![s, sh.pos[a], sh.pos[b], e];
+        // a: a right turn, the via on the right (outside); b: a left turn away from the body (inside)
+        let wraps = vec![None, Some((a, false)), Some((b, true)), None];
+        let sts = vec![Stretch {
+            wire: 0,
+            conn: None,
+            net: 100,
+            layer: 0,
+            s: cl,
+            w,
+            w_floor: w,
+            curve: vec![s, e],
+            curve_k: vec![0; 2],
+            pass_w: Vec::new(),
+            nosite: false,
+            via_ends: [false; 2],
+            band: bnd,
+            wraps,
+        }];
+        let mut o = order_layer(&sh, &sts, &[0], 0.0);
+        radii_layer(&sh, &sts, &[0], &mut o, true, &|_| None);
+        let es = erbs_layer(&sh, &sts, &[0], &o, &ErbsOpts { via_band_side: true, ..ErbsOpts::default() });
+        let vs = check_layer(&sh, &sts, &o, &es);
+        assert!(!es[0].through.contains(&fv), "the via is sided, not through: {:?}", es[0].through);
+        let need = r + cl + 0.5 * w;
+        let dmin = es[0].pts.windows(2).map(|x| crate::topo::draw::seg_seg_dist(vc, vc, x[0], x[1])).fold(f64::INFINITY, f64::min);
+        assert!(dmin >= need - 1.0, "path {dmin} from the via centre, needs {need}: {:?}", es[0].path);
+        // west of the via: every path point at the via's height lies west of its centre
+        assert!(es[0].path.iter().all(|p| p.x < vc.x), "the path keeps the via on its right (west of it): {:?}", es[0].path);
+        assert!(!vs.iter().any(|x| x.other == Party::Feature(fv)), "no violation against the via: {vs:?}");
+    }
+
+    /// draw-loss-shorts r2 (thick_dive_grouping, B2 over B3's via): a band over a via's centre
+    /// (it passes one vertex of the disc and runs on through the centre) has no side; the wrap
+    /// label of that vertex is none either. With either label the via stays "through" (main's
+    /// rule): no push, the path stays on the band.
+    #[test]
+    fn erbs_via_centre_on_the_band_stays_through() {
+        use crate::topo::sheet::ViaFeat;
+        let (w, cl, r) = (0.25e6, 0.2e6, 0.3e6);
+        let vc = v(0.0, 3.0);
+        let probe = {
+            let pr = proj_n(vec![(pad(0.0, 6.0), 100), (pad(0.0, 0.0), 100)]);
+            let vias = [ViaFeat { at: vc, r, net: 7, clear: cl }];
+            let terms: Vec<Vec2> = vec![v(0.0, 6.0), v(0.0, 0.0)];
+            let inp = SheetInput { proj: &pr, outline: &[], vias: &vias, junctions: &[], terminals: &terms };
+            let sh = LayerSheet::build(&inp, 0, &SheetOpts { norm: Norm::Octagonal, ..SheetOpts::default() }).expect("sheet");
+            let fv = (0..sh.feats.len()).find(|&f| matches!(sh.feats[f].kind, crate::topo::sheet::FeatKind::Via(0))).expect("via feature");
+            // the top vertex of the disc
+            let t = (0..sh.pos.len()).filter(|&i| sh.vfeat[i] == Some(fv)).max_by(|&x, &y| sh.pos[x].y.total_cmp(&sh.pos[y].y)).expect("vertex");
+            sh.pos[t]
+        };
+        // the band: straight through the top vertex and the centre, ends 3 mm out on that line
+        let dir = (probe - vc) * (1.0 / (probe - vc).len());
+        let (s, e) = (probe + dir * 2.7e6, vc - dir * 3.0e6);
+        let pr = proj_n(vec![(pad(s.x / 1e6, s.y / 1e6), 100), (pad(e.x / 1e6, e.y / 1e6), 100)]);
+        let vias = [ViaFeat { at: vc, r, net: 7, clear: cl }];
+        let terms: Vec<Vec2> = vec![s, e];
+        let inp = SheetInput { proj: &pr, outline: &[], vias: &vias, junctions: &[], terminals: &terms };
+        let sh = LayerSheet::build(&inp, 0, &SheetOpts { norm: Norm::Octagonal, ..SheetOpts::default() }).expect("sheet");
+        let fv = (0..sh.feats.len()).find(|&f| matches!(sh.feats[f].kind, crate::topo::sheet::FeatKind::Via(0))).expect("via feature");
+        let t = (0..sh.pos.len()).filter(|&i| sh.vfeat[i] == Some(fv)).min_by(|&x, &y| (sh.pos[x] - probe).len().total_cmp(&(sh.pos[y] - probe).len())).expect("top vertex");
+        for label in [false, true] {
+            let sts = vec![Stretch {
+                wire: 0,
+                conn: None,
+                net: 100,
+                layer: 0,
+                s: cl,
+                w,
+                w_floor: w,
+                curve: vec![s, e],
+                curve_k: vec![0; 2],
+                pass_w: Vec::new(),
+                nosite: false,
+                via_ends: [false; 2],
+                band: vec![s, sh.pos[t], e],
+                wraps: vec![None, Some((t, label)), None],
+            }];
+            let mut o = order_layer(&sh, &sts, &[0], 0.0);
+            radii_layer(&sh, &sts, &[0], &mut o, true, &|_| None);
+            let es = erbs_layer(&sh, &sts, &[0], &o, &ErbsOpts { via_band_side: true, ..ErbsOpts::default() });
+            assert!(es[0].through.contains(&fv), "label {label}: the via is through: {:?}", es[0].through);
+            let off = es[0].path.iter().map(|p| (*p - vc).cross(dir).abs()).fold(0.0, f64::max);
+            assert!(off < 0.05e6, "label {label}: the path stays on the band ({off} nm off): {:?}", es[0].path);
+        }
+    }
+
     /// erbs-margin: the grown features carry the placement margin. The pad 0.2 mm beside the
     /// middle of a 6 mm band pushes the ERBS out to `edge - w/2 - clearance - margin` (x <= -0.25
     /// mm - 10 nm), where margin 0 puts it at exactly -0.25 mm.

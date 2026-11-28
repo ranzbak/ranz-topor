@@ -353,6 +353,25 @@ pub struct ViaCtx<'a> {
     /// `[vias] site_window = "taut"`: the window ends at the bounding crossers' taut crossings
     /// (they bend away from the via only); the gap is still measured with the slack.
     pub window_taut: bool,
+    /// draw-loss-shorts E (`[vias] relocate_cost = "graded"`, docs/dev/design/via-band-side.md
+    /// §3 E): a move is judged by the graded deficit price of the site ([`deficit_cost`]), not by
+    /// the largest smallest gap with a hard "no new violation" rule; the maximin (ties: the least
+    /// potential) decides between sites of equal price (every site with room: price 0, so the
+    /// force balance there is main's). false = main's maximin.
+    pub graded: bool,
+    /// draw-loss-shorts r2 (E): the reaches (nm) of a net's smaller via sizes, after the first
+    /// ([`crate::vias::via_sizes`] order): the drawing places the first size that keeps every rule
+    /// at a site (draw.rs `place_vias`), so E prices a site at the best of them. Empty = the
+    /// first size only.
+    pub alt_r: &'a dyn Fn(i32) -> Vec<f64>,
+    /// draw-loss-shorts r2 (E): the centre distance (nm) a via of net `a` at its size `k` (0 =
+    /// the first) needs to the first-size via of net `b` ([`crate::vias::via_via_need`]).
+    pub via_via_k: &'a dyn Fn(i32, usize, i32) -> f64,
+    /// draw-loss-shorts r8 (E, lead 2026-11-28): whether a net is a coupled diff pair's planning
+    /// net (its wire is the pair's envelope, [`super::diffpair::alias`]): the graded price keeps
+    /// one more clearance of room to it ([`deficit_cost`]; the drawn pair leaves the taut envelope
+    /// at its bends and pad ends).
+    pub pair_net: &'a dyn Fn(i32) -> bool,
 }
 
 /// One via of the plan as the relocation sees it.
@@ -474,6 +493,171 @@ fn gap_at(cx: &ViaCtx, tracks: &[Track], near: &Near, sites: &[Site], pair: &Pai
     (grule, gforce, pot)
 }
 
+/// draw-loss-shorts E: the graded price of a via of `net` (reach `rv`, clearance `c`) at `p`
+/// (docs/dev/design/via-band-side.md §3 E): per rule neighbour `n` (other nets' obstacles, the
+/// board edge, other nets' wires, other vias) its deficit `def_n` (the rule gap below 0) priced
+/// `P(d) = (d/c)^2 + d/c` (graded and convex, no threshold), plus for a wire pushed by the via
+/// the part of that push its own far side cannot take, `beyond_n`: the rule gap of the wire's
+/// nearest track point moved away from the via by `def_n`, against the copper around it other
+/// than the wire and the via (Su & Dai 1997 PDF pp. 2-3: the obstructing branches flex round a
+/// moved via; a neighbour pinned by a pad cannot). In units of one violation of depth `c`, so
+/// the scale is the plan's violation price; 0 = every rule kept. O(near items^2) for the pushed
+/// wires (few: only those in deficit).
+#[allow(clippy::too_many_arguments)]
+fn deficit_cost(cx: &ViaCtx, tracks: &[Track], near: &Near, sites: &[Site], me: (WireId, usize), net: i32, rv: f64, c: f64, p: Vec2) -> f64 {
+    // draw-loss-shorts r2: the price of the site at the via the drawing places there, the first
+    // size that keeps the rules (draw.rs `place_vias`: the plan's site at each size in order):
+    // the cheapest of the sizes. A site the drawing realises legally with a smaller via is no
+    // deficit (esp Net-(D6-Pad2): -0.115 mm for the 0.8 mm via, legal with the 0.4 mm one; E
+    // moved it to a site of zero slack against the USB pair's taut path, the drawn octilinear
+    // pair then had no legal room: two clearances. Power via rules: smaller vias are the
+    // drawing's fallback at a narrow site.)
+    let alts = (cx.alt_r)(net);
+    cheapest_size(std::iter::once(rv).chain(alts).enumerate().map(|(k, r)| move || deficit_cost_k(cx, tracks, near, sites, me, net, r, k, c, p)))
+}
+
+/// draw-loss-shorts r2 (E): the price of a site at the cheapest of the via sizes, largest first,
+/// evaluated lazily: no smaller size is priced once a size has no deficit (the drawing places
+/// the first size that keeps the rules). `INFINITY` for no size. O(sizes evaluated).
+fn cheapest_size<F: FnOnce() -> f64>(costs: impl Iterator<Item = F>) -> f64 {
+    let mut best = f64::INFINITY;
+    for f in costs {
+        best = best.min(f());
+        if best <= 0.0 {
+            break;
+        }
+    }
+    best
+}
+
+/// [`deficit_cost`] of the via at its size `k` (reach `rv`). O(near items^2).
+#[allow(clippy::too_many_arguments)]
+fn deficit_cost_k(cx: &ViaCtx, tracks: &[Track], near: &Near, sites: &[Site], me: (WireId, usize), net: i32, rv: f64, k: usize, c: f64, p: Vec2) -> f64 {
+    let st = cx.st;
+    let price = |d: f64| deficit_price(d, c);
+    let mut cost = 0.0;
+    // draw-loss-shorts r3: the deepest deficit the drawing cannot push away (a pad or other
+    // obstacle, the board edge, another via, the far side of a pushed wire): at such a site the
+    // drawing forces the via, a short ([`short_ramp`]).
+    let mut fixed = 0.0f64;
+    for &o in &near.obs {
+        let ob = &st.proj.obstacles[o];
+        if !st.proj.via_foreign(ob, net) {
+            continue;
+        }
+        let req = rv + if ob.bare { ob.clear } else { c.max(ob.clear) };
+        let d = req - dist_poly(p, &ob.poly);
+        fixed = fixed.max(d);
+        cost += price(d);
+    }
+    for &(a, b) in cx.outline {
+        let d = rv + cx.edge_clear - seg_point(p, a, b).0;
+        fixed = fixed.max(d);
+        cost += price(d);
+    }
+    for s2 in sites {
+        if (s2.wire, s2.i) == me {
+            continue;
+        }
+        let nu = st.wires[s2.wire].net;
+        let mut need = if k == 0 { (cx.via_via)(net, nu) } else { (cx.via_via_k)(net, k, nu) };
+        if s2.wire == me.0 {
+            need = need.max(rv + (cx.via_r)(nu));
+        }
+        let d = need - (p - s2.p).len();
+        fixed = fixed.max(d);
+        cost += price(d);
+    }
+    for &u in &near.wires {
+        let wu = &st.wires[u];
+        let cu = c.max(wu.s);
+        let def = rv + 0.5 * wu.w + cu - near.dist(tracks, u, p);
+        // r8: a coupled pair's envelope keeps one more clearance, priced on the same graded curve
+        // (bh26 ADV_CEC's via moved beside ADV_TXC+/-: the drawn N half shorted it)
+        let soft = if (cx.pair_net)(wu.net) { cu } else { 0.0 };
+        if def + soft <= 0.0 {
+            continue;
+        }
+        cost += price(def + soft);
+        if def <= 0.0 {
+            continue;
+        }
+        // beyond: the wire's nearest track point pushed by `def` away from the via.
+        let q = tracks[u].pts.windows(2).map(|x| seg_point(p, x[0], x[1]).1).min_by(|a, b| (*a - p).len2().total_cmp(&(*b - p).len2()));
+        let Some(q) = q else { continue };
+        let Some(dir) = (q - p).unit() else { continue };
+        let q2 = q + dir * def;
+        let mut room = f64::INFINITY;
+        for &o in &near.obs {
+            let ob = &st.proj.obstacles[o];
+            if ob.net == Some(wu.net) {
+                continue;
+            }
+            room = room.min(dist_poly(q2, &ob.poly) - 0.5 * wu.w - wu.s.max(ob.clear));
+        }
+        for &(a, b) in cx.outline {
+            room = room.min(seg_point(q2, a, b).0 - 0.5 * wu.w - cx.edge_clear);
+        }
+        for &v in &near.wires {
+            let wv = &st.wires[v];
+            if v == u || wv.net == wu.net || wv.net == net {
+                continue;
+            }
+            room = room.min(near.dist(tracks, v, q2) - 0.5 * wu.w - 0.5 * wv.w - wu.s.max(wv.s));
+        }
+        for s2 in sites {
+            let nv = st.wires[s2.wire].net;
+            if (s2.wire, s2.i) == me || nv == wu.net {
+                continue;
+            }
+            room = room.min((q2 - s2.p).len() - (cx.via_r)(nv) - 0.5 * wu.w - wu.s.max((cx.clear)(nv)));
+        }
+        fixed = fixed.max(-room);
+        cost += price(-room);
+    }
+    cost + short_ramp(fixed, short_price((cx.via_r)(net), c))
+}
+
+/// draw-loss-shorts r3 (E): the width (nm) of [`short_ramp`]'s rise: a deficit of a few
+/// micrometres already is a forced via in the drawing (its checker has no tolerance), so the ramp
+/// is near its top there; below it the price stays continuous (no threshold at 0).
+pub const SHORT_RAMP_NM: f64 = 3_000.0;
+
+/// draw-loss-shorts r3 (E, lead 2026-11-27): the price of a site whose deepest fixed deficit
+/// (one the drawing cannot push away) is `d`: `short x (1 - exp(-d / SHORT_RAMP_NM))`, 0 for no
+/// deficit, rising smoothly to `short` within a few micrometres. A planned via at such a site is
+/// forced by the drawing (its search finds no legal site in the plan's class, or another wire's
+/// copper is then forced): a short, priced once per via like the plan prices a via without a
+/// site (layers.rs `site_amount`: 1 + graded). O(1).
+pub fn short_ramp(d: f64, short: f64) -> f64 {
+    if d > 0.0 {
+        short * (1.0 - (-d / SHORT_RAMP_NM).exp())
+    } else {
+        0.0
+    }
+}
+
+/// draw-loss-shorts r3 (E): the short price in [`deficit_price`]'s units for a via of reach `rv`
+/// at clearance `c`: the graded price of a deficit of one via diameter plus its clearance. The
+/// plan prices a via without a site at `1 + deficit / (d + s)` violations (layers.rs
+/// `site_amount`, Dayan & Dai 1993 p. 13), so its step equals the graded part at a deficit of
+/// `d + s`; the same ratio here keeps E's step and graded part in the plan's proportion. O(1).
+pub fn short_price(rv: f64, c: f64) -> f64 {
+    deficit_price(2.0 * rv + c, c)
+}
+
+/// draw-loss-shorts E: the price of a rule gap `d` below 0 (deficit, nm) at clearance `c`:
+/// `(d/c)^2 + d/c`, 0 without a deficit, graded and convex (no threshold), 2 for a deficit of one
+/// clearance.
+fn deficit_price(d: f64, c: f64) -> f64 {
+    let s = c.max(1.0);
+    if d > 0.0 {
+        (d / s) * (d / s) + d / s
+    } else {
+        0.0
+    }
+}
+
 /// TW6 D: per (wire, via `i`) the room (nm) the other nets' wires crossing the wire between its
 /// vias `i` and `i + 1` need on the line between them: the sum of each crosser's width and the
 /// larger of the two clearances (the via side's clearance is added once more by the caller).
@@ -539,6 +723,16 @@ pub(crate) fn track_crossing(tw: &Track, to: &Track, lo: f64, hi: f64) -> Option
 
 /// The planned via sites: `(wire, via index)` -> `(traversal, point)`.
 pub type Sites = BTreeMap<(WireId, usize), (usize, Vec2)>;
+
+/// Whether the relocation may move a via to a site whose predicted smallest gap is `r` (nm, below
+/// 0 = a predicted violation) when its current site's is `rc`: maximin (`graded` false) allows a
+/// site that predicts no violation or none worse than the current one; graded (E, `[vias]
+/// relocate_cost = "graded"`) allows every site and judges it by its deficit price (gating the
+/// graded price by the maximin rule brought esp IO9_BOOT's short back: design note via-band-side
+/// §7). O(1).
+pub fn site_allowed(graded: bool, r: f64, rc: f64) -> bool {
+    graded || r >= 0.0 || r >= rc
+}
 
 /// Relocate the vias of `plans` (wire -> plan, its `at` updated) by the force balance (module
 /// doc). `events` are the layering's per-wire events. Returns the planned site per
@@ -705,19 +899,24 @@ pub fn relocate_vias(cx: &ViaCtx, plans: &mut BTreeMap<WireId, super::draw::Plan
             let ok_k = |k: usize| k >= v.ka && k <= v.kb && !turn_k.contains(&k) && !st.proj.tri_out[st.wires[v.w].tris[k.min(st.wires[v.w].tris.len() - 1)]];
             let cur = sites[vi];
             let (rc, gc, pc) = gap_at(cx, &tracks, &v.near, &sites, &pair, (v.w, v.i), net, rv, c, cur.p);
-            // A site is allowed when it predicts no violation, or none worse than the old site.
-            let rule_ok = |r: f64| r >= 0.0 || r >= rc;
-            let eval = |s: f64, sites: &[Site]| -> Option<(f64, f64, usize, Vec2)> {
+            // A site is allowed when it predicts no violation, or none worse than the old site
+            // (maximin); graded (E): every site, judged by its deficit price first (gating the
+            // graded price by the maximin rule brought esp IO9_BOOT's short back: §7).
+            let rule_ok = |r: f64| site_allowed(cx.graded, r, rc);
+            let cost = |p: Vec2, sites: &[Site]| if cx.graded { deficit_cost(cx, &tracks, &v.near, sites, (v.w, v.i), net, rv, c, p) } else { 0.0 };
+            let eval = |s: f64, sites: &[Site]| -> Option<(f64, f64, usize, Vec2, f64)> {
                 let k = tr.trav(s);
                 if !ok_k(k) {
                     return None;
                 }
                 let p = tr.at(s);
                 let (r, g, pot) = gap_at(cx, &tracks, &v.near, sites, &pair, (v.w, v.i), net, rv, c, p);
-                rule_ok(r).then_some((g, pot, k, p))
+                rule_ok(r).then(|| (g, pot, k, p, cost(p, sites)))
             };
-            let better = |a: &(f64, f64, usize, Vec2), b: &(f64, f64, usize, Vec2)| a.0 > b.0 + 1.0 || (a.0 > b.0 - 1.0 && a.1 < b.1 - 1e-12);
-            let mut best = (gc, pc, cur.k, cur.p);
+            // E: a lower price wins (by more than 1e-6 of one violation); at an equal price the
+            // maximin (ties: the least potential), as before.
+            let better = |a: &(f64, f64, usize, Vec2, f64), b: &(f64, f64, usize, Vec2, f64)| a.4 < b.4 - 1e-6 || (a.4 <= b.4 + 1e-6 && (a.0 > b.0 + 1.0 || (a.0 > b.0 - 1.0 && a.1 < b.1 - 1e-12)));
+            let mut best = (gc, pc, cur.k, cur.p, cost(cur.p, &sites));
             let span = v.hi - v.lo;
             let mut best_s = None;
             for j in 0..=SAMPLES {
@@ -749,9 +948,12 @@ pub fn relocate_vias(cx: &ViaCtx, plans: &mut BTreeMap<WireId, super::draw::Plan
             }
             // TW6 D: a via whose site predicts a violation moves only for a larger smallest gap.
             if cx.pair_room && rc < 0.0 && best.0 <= gc + 1.0 {
-                best = (gc, pc, cur.k, cur.p);
+                best = (gc, pc, cur.k, cur.p, cost(cur.p, &sites));
             }
             sites[vi] = Site { wire: v.w, i: v.i, k: best.2, p: best.3 };
+            if cx.graded && std::env::var_os("TOPO_VIAREL").is_some() && (best.3 - cur.p).len() > 1.0 {
+                eprintln!("VIARELCOST wire {} via {} cost {:.3} -> {:.3}", v.w, v.i, cost(cur.p, &sites), best.4);
+            }
         }
     }
     // grid-snap: the via grid after the force balance (graded: a site off the grid pays the
@@ -1292,6 +1494,73 @@ mod tests {
         assert!(l.on(got.1) && got.1.y.abs() < 1.0, "{got:?}");
     }
 
+    /// draw-loss-shorts E: the deficit price is 0 with room, grows with the deficit, faster the
+    /// deeper it is (convex: two half deficits cost less than one whole), 2 at one clearance.
+    /// draw-loss-shorts r2 (E): a site is priced at its cheapest via size; a smaller size that
+    /// keeps the rules makes the site free (esp Net-(D6-Pad2): the 0.8 mm via 0.115 mm short of
+    /// the rule, the 0.4 mm one legal), and sizes after a free one are not priced.
+    #[test]
+    fn site_price_is_the_cheapest_via_size() {
+        use std::cell::Cell;
+        let n = Cell::new(0);
+        let c = |v: f64| {
+            let n = &n;
+            move || {
+                n.set(n.get() + 1);
+                v
+            }
+        };
+        assert_eq!(cheapest_size([c(2.383), c(0.0), c(7.0)].into_iter()), 0.0);
+        assert_eq!(n.get(), 2, "no size priced after a free one");
+        n.set(0);
+        assert_eq!(cheapest_size([c(5.0), c(3.0)].into_iter()), 3.0);
+        assert_eq!(cheapest_size([c(1.0), c(3.0)].into_iter()), 1.0);
+        assert_eq!(cheapest_size([c(0.0), c(3.0)].into_iter()), 0.0);
+        assert_eq!(cheapest_size(std::iter::empty::<fn() -> f64>()), f64::INFINITY);
+    }
+
+    /// draw-loss-shorts r3 (E): a fixed deficit costs a short, ramped: 0 without a deficit,
+    /// continuous at 0 (no threshold), rising, near the full short price a few micrometres
+    /// deep, never above it; the short price keeps the plan's proportion (step = the graded part
+    /// at a deficit of one via diameter plus the clearance).
+    #[test]
+    fn short_ramp_is_continuous_and_reaches_the_short_price() {
+        let (c, rv) = (0.2e6, 0.4e6);
+        let short = short_price(rv, c);
+        assert!((short - deficit_price(2.0 * rv + c, c)).abs() < 1e-9);
+        assert!((short - 30.0).abs() < 1e-9, "(1.0/0.2)^2 + 1.0/0.2 = 30: {short}");
+        assert_eq!(short_ramp(0.0, short), 0.0);
+        assert_eq!(short_ramp(-1e5, short), 0.0);
+        assert!(short_ramp(1.0, short) < 0.02, "1 nm: {}", short_ramp(1.0, short));
+        assert!(short_ramp(4.0 * SHORT_RAMP_NM, short) > 0.98 * short);
+        assert!(short_ramp(1e6, short) <= short);
+        let mut last = 0.0;
+        for i in 1..=50 {
+            let p = short_ramp(i as f64 * 200.0, short);
+            assert!(p > last, "{i}: {p} <= {last}");
+            last = p;
+        }
+        // A site with a fixed deficit never ties a site with only pushable ones of the same
+        // graded price: the short decides (qm: E moved ADV_DDCSDA's via from one pad deficit to
+        // another; a push into a free wire is no short).
+        assert!(short_ramp(0.05e6, short) + deficit_price(0.05e6, c) > deficit_price(0.15e6, c));
+    }
+
+    #[test]
+    fn deficit_price_is_graded_and_convex() {
+        let c = 0.2e6;
+        assert_eq!(deficit_price(0.0, c), 0.0);
+        assert_eq!(deficit_price(-0.1e6, c), 0.0);
+        assert!((deficit_price(c, c) - 2.0).abs() < 1e-12);
+        let mut last = 0.0;
+        for i in 1..=40 {
+            let p = deficit_price(i as f64 * 0.01e6, c);
+            assert!(p > last, "{i}: {p} <= {last}");
+            last = p;
+        }
+        assert!(2.0 * deficit_price(0.05e6, c) < deficit_price(0.1e6, c));
+    }
+
     #[test]
     fn polyline_and_polygon_distances() {
         let sq = [v(0.0, 0.0), v(1.0, 0.0), v(1.0, 1.0), v(0.0, 1.0)];
@@ -1390,5 +1659,94 @@ mod tests {
             assert!((got - want).abs() <= 0.003e6, "{tr:?} {sh:?} p {p:?} r {rf:?}: {got} against {want}");
         }
         assert!(with_lanes > 200 && taut_only > 50, "{with_lanes} {taut_only}");
+    }
+
+    /// draw-loss-shorts r3 (E): the short is charged on the deficits the drawing cannot push
+    /// away, each kind once: a foreign pad, another via, and the far side of a pushed wire that
+    /// runs into a pad; a push into a free wire stays graded only. Board: net 1 (the via's,
+    /// wire 1A) and net 2 (wire 2B) routed, a net-3 pad P at (12, 12) mm, 0.4 mm square.
+    /// draw-loss-shorts E (verifier r1 mutant E6): graded allows a site deeper in deficit than the
+    /// current one (its price decides); maximin allows only no violation or no worse one.
+    #[test]
+    fn graded_relocation_allows_every_site_maximin_only_no_worse() {
+        assert!(site_allowed(true, -0.3e6, -0.1e6), "graded: a deeper deficit is allowed (priced)");
+        assert!(!site_allowed(false, -0.3e6, -0.1e6), "maximin: a deeper deficit is refused");
+        assert!(site_allowed(false, -0.1e6, -0.3e6), "maximin: a shallower deficit is allowed");
+        assert!(site_allowed(false, -0.1e6, -0.1e6), "maximin: an equal deficit is allowed");
+        assert!(site_allowed(false, 0.0, -0.3e6) && site_allowed(false, 0.05e6, 0.2e6), "maximin: no violation is allowed");
+        assert!(site_allowed(true, 0.05e6, 0.2e6), "graded: every site");
+    }
+
+    #[test]
+    fn deficit_cost_charges_the_short_on_fixed_deficits_only() {
+        use crate::model::BoardModel;
+        use crate::topo::board::{self, BuildOpts};
+        use crate::topo::init::InitWeights;
+        let p = |v: f64| (v * 1e6) as i64;
+        let pad = |i: usize, net: i32, x: f64, y: f64| format!(r#"{{"uuid":"p{i}","ref":"U{i}","number":"1","net":{net},"attr":"smd","center":[{x},{y}],"rotation_deg":0,"layers":[0],"shapes":{{"0":{{"kind":"rect","w":{s},"h":{s}}}}},"drill":null}}"#, x = p(x), y = p(y), s = p(0.4));
+        let c4 = [(0.0, 0.0), (24.0, 0.0), (24.0, 24.0), (0.0, 24.0)];
+        let segs: Vec<String> = (0..4).map(|i| format!(r#"{{"kind":"seg","a":[{},{}],"b":[{},{}]}}"#, p(c4[i].0), p(c4[i].1), p(c4[(i + 1) % 4].0), p(c4[(i + 1) % 4].1))).collect();
+        let pads = [pad(0, 1, 2.0, 2.0), pad(1, 1, 2.0, 22.0), pad(2, 2, 22.0, 2.0), pad(3, 2, 22.0, 22.0), pad(4, 3, 12.0, 12.0)].join(",");
+        let js = format!(
+            r#"{{"units":"nm","board":"t","layers":[{{"id":0,"name":"F.Cu","kind":"signal"}},{{"id":2,"name":"B.Cu","kind":"signal"}}],"nets":[{{"code":1,"name":"A"}},{{"code":2,"name":"B"}},{{"code":3,"name":"C"}}],"pads":[{pads}],"outline":[{}],"rules":{{"per_net":{{}}}}}}"#,
+            segs.join(",")
+        );
+        let m = BoardModel::from_json(&js).unwrap();
+        let bd = board::build(&m, &BuildOpts::default()).unwrap();
+        let conns = bd.connections(&m);
+        let mut st = State::new(&bd.proj);
+        let mut wid = BTreeMap::new();
+        for net in [1, 2] {
+            let cn = conns.iter().find(|c| c.w > 0.0 && c.net == net).expect("a connection");
+            let (w, _) = st.route_conn(cn, &InitWeights::default(), (cn.w + cn.s) / 400_000.0).expect("routes");
+            wid.insert(net, w);
+        }
+        let (w1, w2) = (wid[&1], wid[&2]);
+        let po = st.proj.obstacles.iter().position(|o| o.net == Some(3)).expect("the net-3 pad");
+        let (rv, c, need) = (0.3e6, 0.2e6, 1.0e6);
+        let (via_r, clear, via_via, alt_r, via_via_k) = (|_: i32| rv, |_: i32| c, |_: i32, _: i32| need, |_: i32| Vec::new(), |_: i32, _: usize, _: i32| need);
+        let cx = ViaCtx { st: &st, outline: &[], edge_clear: 0.0, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: false, grid: None, site_slack: 0.0, window_taut: false, graded: true, alt_r: &alt_r, via_via_k: &via_via_k, pair_net: &|_| false };
+        let short = short_price(rv, c);
+        let pr = |d: f64| deficit_price(d, c);
+        let ob = &st.proj.obstacles[po];
+        let (ymin, xc) = (ob.poly.iter().map(|q| q.y).fold(f64::INFINITY, f64::min), ob.poly.iter().map(|q| q.x).sum::<f64>() / ob.poly.len() as f64);
+        let line = |y: f64| Track { pts: vec![Vec2 { x: xc - 3e6, y }, Vec2 { x: xc + 3e6, y }], cum: vec![0.0, 6e6], sig: vec![] };
+        let mut tracks: Vec<Track> = (0..st.wires.len()).map(|_| line(-1e9)).collect();
+        let near = |obs: Vec<usize>, wires: Vec<WireId>| Near { obs, wires, lanes: Vec::new() };
+        let me = (w1, 0);
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-6 * (1.0 + b.abs());
+        // a foreign pad 0.05 mm too close: graded + short
+        let req = rv + c.max(ob.clear);
+        let at = Vec2 { x: xc, y: ymin - (req - 0.05e6) };
+        let d = req - dist_poly(at, &ob.poly);
+        assert!((d - 0.05e6).abs() < 1e3, "{d}");
+        let got = deficit_cost_k(&cx, &tracks, &near(vec![po], vec![]), &[], me, 1, rv, 0, c, at);
+        assert!(close(got, pr(d) + short_ramp(d, short)) && got > pr(d) + 0.9 * short, "pad: {got}");
+        // another via 0.05 mm too close: graded + short
+        let s2 = Site { wire: w2, i: 0, k: 0, p: Vec2 { x: at.x + need - 0.05e6, y: at.y } };
+        let got = deficit_cost_k(&cx, &tracks, &near(vec![], vec![]), &[s2], me, 1, rv, 0, c, at);
+        assert!(close(got, pr(0.05e6) + short_ramp(0.05e6, short)), "via: {got}");
+        // wire 2B pushed 0.1 mm: free beyond (no pad in reach) = graded only; with the pad P
+        // 0.02 mm beyond its rule gap, its far side is 0.08 mm short: graded + short.
+        let (ww, sw) = (st.wires[w2].w, st.wires[w2].s);
+        let gap = 0.5 * ww + sw.max(ob.clear);
+        let yt = ymin - gap - 0.02e6;
+        tracks[w2] = line(yt);
+        let def = 0.1e6;
+        let at = Vec2 { x: xc, y: yt - (rv + 0.5 * ww + c.max(sw) - def) };
+        assert!(dist_poly(at, &ob.poly) > req, "the via itself keeps the pad's rule");
+        let got = deficit_cost_k(&cx, &tracks, &near(vec![], vec![w2]), &[], me, 1, rv, 0, c, at);
+        assert!(close(got, pr(def)), "free push: {got} vs {}", pr(def));
+        let got = deficit_cost_k(&cx, &tracks, &near(vec![po], vec![w2]), &[], me, 1, rv, 0, c, at);
+        let beyond = def - 0.02e6;
+        assert!(close(got, pr(def) + pr(beyond) + short_ramp(beyond, short)) && got > pr(def) + pr(beyond) + 0.9 * short, "pinned push: {got}");
+        // r8: 0.05 mm clear of wire 2B: free for a single wire; a coupled pair's envelope keeps
+        // one more clearance, priced on the same curve.
+        let at = Vec2 { x: xc, y: yt - (rv + 0.5 * ww + c.max(sw) + 0.05e6) };
+        assert_eq!(deficit_cost_k(&cx, &tracks, &near(vec![], vec![w2]), &[], me, 1, rv, 0, c, at), 0.0, "single wire, room kept");
+        let pair = |n: i32| n == 2;
+        let cxp = ViaCtx { pair_net: &pair, ..cx };
+        let got = deficit_cost_k(&cxp, &tracks, &near(vec![], vec![w2]), &[], me, 1, rv, 0, c, at);
+        assert!(close(got, pr(c.max(sw) - 0.05e6)), "pair: {got}");
     }
 }

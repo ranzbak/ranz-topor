@@ -350,7 +350,9 @@ fn thick_dive_grouping_end_sites_only() {
     let m = thick_dive_grouping();
     // defaults-flip-a1: main's drawing also has draw-absorb A1 off (`forced_shrink`, on by default
     // since 2026-11-27): with A1 the control arm shrinks P's forced runs (3 items, 3 shorts).
-    let dvn_off = [("via_shift_mm", serde_json::json!(0.0)), ("neck_trim", serde_json::json!(false)), ("pad_tip_anchor", serde_json::json!(false)), ("forced_shrink", serde_json::json!(false))];
+    // draw-loss-shorts r2 (rule 14c): and the via-band-side keys off (B+C `via_band_side`, D
+    // `keep_failed_vias`, E `via_relocate_cost`, `via_size_room`, default on since r1/r2).
+    let dvn_off = [("via_shift_mm", serde_json::json!(0.0)), ("neck_trim", serde_json::json!(false)), ("pad_tip_anchor", serde_json::json!(false)), ("forced_shrink", serde_json::json!(false)), ("via_band_side", serde_json::json!(false)), ("keep_failed_vias", serde_json::json!(false)), ("via_relocate_cost", serde_json::json!("maximin")), ("via_size_room", serde_json::json!(false))];
     let o = |on: bool, main_draw: bool| {
         let mut v = vec![main_cap(), ("via_priority_weight", serde_json::json!([0.0, 0.0])), ("via_site_planned", serde_json::json!(on)), ("via_site_slack", serde_json::json!(0.0))];
         if main_draw {
@@ -525,7 +527,11 @@ fn window_fixture() -> BoardModel {
 
 /// The drawn vias and the planned via x of P (both sorted by x), under a window mode.
 fn window_vias(m: &BoardModel, win: &str) -> (Vec<f64>, Vec<f64>) {
-    let r = route(m, &[main_cap(), ("via_priority_weight", serde_json::json!([0.0, 0.0])), ("via_site_planned", serde_json::json!(true)), ("via_site_window", serde_json::json!(win))]);
+    // draw-loss-shorts r2 (rule 14c): with `[drawing] keep_failed_vias` (D, default on) P's failed
+    // via 2 stays at the main pass's pick (x 9.48, room -0.045 mm) in both modes and P draws with
+    // 1 short instead of 3; the x > 12.5 of "farthest" below is the never-drop re-pick of main's
+    // drawing (FORCEVIA, short-free site at x 13.19), so this test pins D off.
+    let r = route(m, &[main_cap(), ("via_priority_weight", serde_json::json!([0.0, 0.0])), ("via_site_planned", serde_json::json!(true)), ("via_site_window", serde_json::json!(win)), ("keep_failed_vias", serde_json::json!(false))]);
     let p = plan(&r);
     let w = p["wires"].as_array().unwrap().iter().find(|w| w["net_name"] == "P").unwrap().clone();
     let mut planned: Vec<f64> = w["vias"].as_array().unwrap().iter().map(|v| v["at"][0].as_f64().unwrap()).collect();

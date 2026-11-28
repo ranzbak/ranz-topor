@@ -45,6 +45,8 @@ use std::f64::consts::FRAC_PI_4;
 const MM: f64 = 1e6;
 /// Most nodes of one run (taut vertices always kept); above it the farthest octagon nodes go.
 const MAX_NODES: usize = 260;
+/// draw-loss-shorts C: the longest via side wall ([`Drawer::via_side_walls`], nm).
+const VIA_WALL_MAX: f64 = 5.0 * MM;
 /// Connector window: a node connects to the next `WINDOW` nodes in path order, and to every node
 /// up to `REACH_MM` further along the taut path (at most `WINDOW_MAX` nodes).
 /// par-draw (docs/dev/design/par-draw.md section 13): a node of the octilinear DP whose
@@ -752,6 +754,72 @@ impl Drawer<'_> {
         r
     }
 
+    /// draw-loss-shorts C (`[drawing] via_band_side`, docs/dev/design/via-band-side.md §3 C): a
+    /// wall per foreign via near the run, so the octilinear form keeps the side the run's taut
+    /// path passes it on (Dayan 1997 PDF pp. 60-61: a via never changes a wire's side; TopoR 6.3
+    /// manual p. 65, p. 239: FreeStyle redraws the shape, the topology stays). The wall runs from
+    /// the via's centre away from the taut path (the direction from its nearest point on the path)
+    /// to where it leaves the sleeve, at most [`VIA_WALL_MAX`], and stops short of the taut path
+    /// should it meet it again. A via (live drawn copper of another net: a placed via) counts
+    /// when its disc is within its clearance plus two pitches of the path; one whose centre lies on
+    /// the path (within 1 µm) has no side and gets no wall. The taut segments stay available as
+    /// drawn (module doc), so a wall never leaves a run without a chain. O(vias near x (path +
+    /// wall steps)).
+    pub(super) fn via_side_walls(&self, w: WireId, layer: usize, taut: &[Vec2], strip: &Strip) -> Vec<(Vec2, Vec2)> {
+        let wi = &self.st.wires[w];
+        if taut.len() < 2 {
+            return Vec::new();
+        }
+        let pitch = wi.w + wi.s;
+        let region: Aabb = bbox_of(taut).grow(2.0 * MM + 4.0 * pitch);
+        let mut out = Vec::new();
+        let mut ids = self.grid.query(region);
+        ids.sort_unstable();
+        ids.dedup();
+        for i in ids {
+            let e = &self.ents[i];
+            let Core::Pt(c) = e.core else { continue };
+            if i < self.n_static || !e.live || e.grow <= 0.0 || (e.mask >> layer) & 1 == 0 || e.net.is_none_or(|n| n == wi.net) {
+                continue;
+            }
+            // Nearest point of the taut path.
+            let (mut d, mut q) = (f64::INFINITY, c);
+            for x in taut.windows(2) {
+                let ab = x[1] - x[0];
+                let t = ((c - x[0]).dot(ab) / ab.len2().max(1e-18)).clamp(0.0, 1.0);
+                let p = x[0] + ab * t;
+                if (c - p).len() < d {
+                    (d, q) = ((c - p).len(), p);
+                }
+            }
+            if d > e.grow + e.clear.max(wi.s) + 0.5 * wi.w + 2.0 * pitch || d < e.grow || !strip.contains(c) {
+                continue;
+            }
+            let Some(u) = (c - q).unit() else { continue };
+            // March out of the sleeve (20 µm steps), never past the taut path again.
+            let step = 20_000.0;
+            let mut r = 0.0;
+            while r < VIA_WALL_MAX && strip.contains(c + u * (r + step)) {
+                r += step;
+            }
+            let mut end = c + u * r.max(step);
+            for x in taut.windows(2) {
+                let (d1, d2) = (end - c, x[1] - x[0]);
+                let den = d1.cross(d2);
+                if den.abs() < 1e-9 {
+                    continue;
+                }
+                let t = (x[0] - c).cross(d2) / den;
+                let v = (x[0] - c).cross(d1) / den;
+                if t > 1e-9 && t < 1.0 && (0.0..=1.0).contains(&v) {
+                    end = c + d1 * (t * 0.999);
+                }
+            }
+            out.push((c, end));
+        }
+        out
+    }
+
     /// Debug (`TOPO_OCTIDBG`, forced-draw): the forced DP's violation amounts `[clearance,
     /// short]` per leg of `pts` (the near set the DP builds for this run). Read only.
     pub(super) fn forced_leg_deficits(&self, w: WireId, layer: usize, pts: &[Vec2], neck: Option<Neck>) -> Vec<[f64; 2]> {
@@ -794,6 +862,10 @@ impl Drawer<'_> {
             b
         };
         strip.walls.extend(self.via_walls(w, k0, k1, layer));
+        if self.opts.via_band_side {
+            let vw = self.via_side_walls(w, layer, &taut, &strip);
+            strip.walls.extend(vw);
+        }
         // The wire's own lane on every edge it crosses (Bast et al.: the grid restricted to the
         // line's corridor): the parts of the edge outside the span its packing leaves it are
         // walls, so the octilinear shape takes no room a wire not drawn yet needs to fit. That

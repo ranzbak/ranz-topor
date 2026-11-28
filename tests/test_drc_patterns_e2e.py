@@ -2,7 +2,8 @@
 
 Marker `drcpat` (deselected by default, about 30 s per pattern): run with
     TOPOR_ENGINE_SITE=<wheel site> [TOPOR_VENV=<venv>] .venv/bin/python -m pytest tests/test_drc_patterns_e2e.py -m drcpat
-Only approved patterns are here (round 3: via_in_fanin, K7); the others are PROPOSED (scratch gallery).
+Only approved patterns are here (round 3: via_in_fanin, K7; draw-loss-shorts M1 via_band_side from harness/dls_patterns.py);
+the others are PROPOSED (scratch gallery).
 """
 import json
 import os
@@ -69,3 +70,49 @@ def test_jst_fanout_45_close_octilinear_bundle(tmp_path):
     form crossed the reserved bands of the undrawn neighbours; fixed by the sweep order (first-draw-45 P3,
     [drawing] octi_order = "sweep", the default since first-draw-45 r9)."""
     _bundle_octilinear("jst_fanout_45_close", tmp_path, ())
+
+
+def _route_dls(name: str, tmp_path: Path, sets: tuple[str, ...] = ()) -> tuple[dict, Path]:
+    """The draw-loss-shorts patterns (harness/dls_patterns.py), routed as `_route` does."""
+    subprocess.run([sys.executable, "-m", "harness.dls_patterns", str(tmp_path / "boards"), name], check=True, cwd=ROOT,
+                   env={**os.environ, "PYTHONPATH": str(ROOT)}, capture_output=True, timeout=120)
+    pcb = tmp_path / "boards" / name / "problem" / f"{name}.kicad_pcb"
+    out = tmp_path / "run"
+    env = {**os.environ, "RAYON_NUM_THREADS": os.environ.get("RAYON_NUM_THREADS", "2"), "TOPOR_HAND_LABEL": "problem",
+           "TOPOR_UNRELEASED_SETTINGS": "1"}
+    r = subprocess.run([str(ROOT / "tools" / "route_board.sh"), str(pcb), str(out), "--keep-copper", "--no-png", *[a for x in sets for a in ("--set", x)]],
+                       env=env, capture_output=True, text=True, timeout=600)
+    assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-3000:]
+    return json.loads((out / f"{name}--metrics.json").read_text()), out
+
+
+def _via_band_side(tmp_path: Path, sets: tuple[str, ...]) -> dict:
+    from harness import dls_patterns as dl
+
+    name = "via_band_side"
+    m, out = _route_dls(name, tmp_path, sets)
+    segs, vias = read_copper(out / f"{name}-topor" / f"{name}.kicad_pcb")
+    r = judge(dl.via_band_side(), segs, vias, m, _drc_new(out, name))
+    assert r["verdict"] == "matches expected", json.dumps(r, default=str)
+    return r
+
+
+def test_via_band_side_disc_height(tmp_path):
+    """M1 via_band_side (approved 2026-11-27, draw-loss-shorts): A's via stands where S's straight path runs; S bends
+    round it on the plan's side and the wide Q bends round S: 1 via, no DRC, within 5 % of the reference. Pinned to
+    [capacity] via_disc_height = "on" (verifier r1 §3: the plan side of the pattern rests on the via disc's real
+    height, with site_price "off" or "graded" alike; site_price "graded" passed only because "auto" turns the disc on
+    with it). The pattern tests the disc model (VIA-SITE-TRUTH), not this branch's own drawing rules (B, C, D, E):
+    with the disc on, all six draw-loss-shorts options off match the expected answer too; those rules are tested by
+    the Rust fixtures (engine/tests/topo_via_band_side.rs and the lib tests)."""
+    _via_band_side(tmp_path, ('capacity.via_disc_height="on"',))
+
+
+@pytest.mark.xfail(strict=True, reason="VIA-SITE-TRUTH: with [capacity] via_disc_height at its default (\"auto\" = off with "
+                   "[vias] site_price = \"off\", the default) the plan measures A's via disc on the triangle edge line, "
+                   "detours A round the pads' ends and puts its via beside S's pad, where no drawing can keep S's clearance "
+                   "(8 routing violations); passes once the disc height is on at the defaults (verifier r1 §3: disc on with "
+                   "site_price off matches, site_price graded with the disc off reproduces)")
+def test_via_band_side_defaults(tmp_path):
+    """M1 via_band_side at the defaults: the expected answer (see test_via_band_side_disc_height)."""
+    _via_band_side(tmp_path, ())

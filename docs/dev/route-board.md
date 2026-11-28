@@ -60,6 +60,12 @@ and the feedback counts. Environment variables of the engine (debugging only, no
   slow.
 - `TOPO_DUMP=<file>`: the drawn copper, pad polygons and the failed runs' polylines (for `plotfail`-style plots).
 - `TOPO_VIADBG=1`: why a via interval had no site.
+  Also prints, for a never-drop via whose in-class site shorts while a legal site out of the class exists, a
+  `VIAWAY` line: that site's chord reach (`reach_short`), its way from the previous / next anchor (`way`, the
+  lower of reach and straight run per layer, priced by `way_cross_short`) and the in-class short it competes with.
+- `TOPO_VIAFINAL=1`: copper-neutral via RCA. `VIAPLACE wire w via i <origin> at (x,y) d .. viols [..]` for every via
+  as placed (origin: lead, planned, searched, out_of_class, forced) against the copper drawn so far, and
+  `VIAFINAL ...` for every via of the final drawing against the final copper (kind, object, depth in nm).
 - `TOPO_PLANDUMP=<file>`: the plan handed to the drawing (`<file>.r<round>`, JSON): per wire its net,
   connection, taut points, the layering's stretches and events, its passes (edge ends, room per layer, need)
   and crossings, in KiCad mm. Compare with `TOPO_DUMP` to tell a plan error from a drawing error. Note: the
