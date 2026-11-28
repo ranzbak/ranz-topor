@@ -1204,6 +1204,14 @@ pub fn force_via_better(a: [f64; 3], b: [f64; 3]) -> bool {
     false
 }
 
+/// draw-loss-shorts r7 (lead 2026-11-28: a short always costs more than a clearance shortfall):
+/// the forced via of the plan's class (key `in_class`, [`force_via_key`] without the extras) gives
+/// way to the forced site of every site (`any`) only when it shorts and `any` ranks better (qm real
+/// r25: MAX_SCLK's in-class site on MAX_I2S0's via over its own pad's centre, clearance only). O(1).
+pub fn class_short_gives_way(in_class: [f64; 3], any: Option<[f64; 3]>) -> bool {
+    in_class[0] > 0.0 && any.is_some_and(|a| force_via_better(a, in_class))
+}
+
 
 /// forced-draw (docs/dev/design/forced-draw.md): the graded choice key of one form of a forced
 /// run (never drop), its taut candidate or that candidate's octilinear form: `(short amount,
@@ -2569,9 +2577,6 @@ impl<'a> Drawer<'a> {
                     out.push((k, ve, sz));
                     self.lead_via.insert((w, end), ve);
                     self.stats.planned_sites += 1;
-                    if std::env::var_os("TOPO_KEPTDBG").is_some() {
-                        eprintln!("KEPTVIA net {net} at ({:.4}, {:.4}) mm d {} drill {}", ve.x / 1e6, -ve.y / 1e6, sz.d, sz.drill);
-                    }
                     continue;
                 }
             }
@@ -2898,6 +2903,11 @@ impl<'a> Drawer<'a> {
             // its violations (costly, not failed); with no site in the class at all, the cheapest
             // legal one out of it (as before the class test), counted and reported.
             let forced_in = if !done && self.force { self.force_via(w, plan, i, ka, kb.max(ka), &sizes, Some(&crossed)) } else { None };
+            // draw-loss-shorts r7 (lead 2026-11-28, qm real MAX_SCLK x MAX_I2S0): a short costs more
+            // than any clearance shortfall, the class test included: an in-class forced site that
+            // shorts gives way to a legal site out of the class, else to the forced site of every
+            // site where that ranks better ([`class_short_gives_way`]).
+            let (forced_in, short_in) = if forced_in.as_ref().is_some_and(|f| viol_key(&f.3).0 > 0.0) { (None, forced_in) } else { (forced_in, None) };
             if !done && forced_in.is_none() {
                 if let Some((_, room, k, p, sz)) = oob {
                     if std::env::var("TOPO_VIADBG").is_ok() {
@@ -2918,7 +2928,15 @@ impl<'a> Drawer<'a> {
             if !done && self.force {
                 // Never drop (M-B1): the site with the least violation price.
                 let any_site = forced_in.is_none();
-                if let Some((k, p, sz, vs)) = forced_in.or_else(|| self.force_via(w, plan, i, ka, kb.max(ka), &sizes, None)) {
+                let pick = forced_in.or_else(|| {
+                    let any = self.force_via(w, plan, i, ka, kb.max(ka), &sizes, None);
+                    let m = self.opts.margin_nm.max(0) as f64;
+                    match short_in {
+                        Some(s) if !class_short_gives_way(force_via_key(&s.3, 0.0, m), any.as_ref().map(|a| force_via_key(&a.3, 0.0, m))) => Some(s),
+                        _ => any,
+                    }
+                });
+                if let Some((k, p, sz, vs)) = pick {
                     // A site forced over every site may be out of the class: counted like the legal one.
                     if any_site && !self.via_in_class(w, k, p, plan.layers[i], plan.layers[i + 1], &crossed) {
                         self.stats.via_out_of_class += 1;
@@ -3045,17 +3063,7 @@ impl<'a> Drawer<'a> {
         for &sz in sizes {
             let need_r = crate::vias::via_need_copper(&self.model.rules, net, sz, 0.0, self.opts.margin_nm.max(0) as f64);
             let at = plan.at.get(i).copied().filter(|&k| (ka..=kb).contains(&k));
-            let mut sites = at.map_or(Vec::new(), |k| self.chord_sites(w, k));
-            sites.extend(self.via_candidates(w, ka, kb, need_r, at));
-            for k in ka..=kb.min(wi.tris.len().saturating_sub(1)) {
-                let t = wi.tris[k];
-                if pr.tri_out[t] {
-                    continue;
-                }
-                let [a, b, c] = pr.tris[t].map(|v| pr.pos[v]);
-                sites.extend(super::pack::tri_site_points(a, b, c).into_iter().map(|p| (k, p)));
-            }
-            for (k, p) in sites {
+            for (k, p) in self.force_sites(w, ka, kb, need_r, at) {
                 if turn_at(k).is_some_and(|q| (q - p).len() > 1.0) {
                     continue;
                 }
@@ -3104,6 +3112,27 @@ impl<'a> Drawer<'a> {
             );
         }
         best.map(|b| (b.2, b.3, b.4, b.5))
+    }
+
+    /// The candidate sites of [`Drawer::force_via`] in the interval `ka..=kb` of wire `w` (via
+    /// copper radius `need_r`, the plan's traversal `at`): the plan's chord there, the wire's own
+    /// terminal centre when the interval holds it (r7, qm real r25 MAX_SCLK: E moved the plan's
+    /// site off the chord's end, and the forced via shorted MAX_I2S0's via beside the pad centre
+    /// main uses), the legal search's candidates, every triangle's site points. O(interval).
+    fn force_sites(&self, w: WireId, ka: usize, kb: usize, need_r: f64, at: Option<usize>) -> Vec<(usize, Vec2)> {
+        let (wi, pr) = (&self.st.wires[w], &self.b.proj);
+        let mut sites = at.map_or(Vec::new(), |k| self.chord_sites(w, k));
+        sites.extend([(ka == 0).then(|| (0, pr.pos[wi.a])), (kb >= wi.passes.len()).then(|| (kb, pr.pos[wi.b]))].into_iter().flatten());
+        sites.extend(self.via_candidates(w, ka, kb, need_r, at));
+        for k in ka..=kb.min(wi.tris.len().saturating_sub(1)) {
+            let t = wi.tris[k];
+            if pr.tri_out[t] {
+                continue;
+            }
+            let [a, b, c] = pr.tris[t].map(|v| pr.pos[v]);
+            sites.extend(super::pack::tri_site_points(a, b, c).into_iter().map(|p| (k, p)));
+        }
+        sites
     }
 
     /// The violations a via `sz` of wire `w` at `p` has against the copper indexed now: the
@@ -6736,6 +6765,40 @@ mod tests {
         assert_eq!(force_via_key(&[viol("hole_clearance", 0.05)], 0.0, 0.05e6)[1], 0.0);
         assert!(force_via_key(&[viol("hole_clearance", 0.15)], 0.0, 0.05e6)[1] > 0.0);
         assert!(!force_via_better(c, c));
+    }
+
+    /// draw-loss-shorts r7: the class's forced via gives way only when it shorts and the forced
+    /// site of every site ranks better (shorts first): a clearance-only site out of the class beats
+    /// an in-class short; a short-free in-class site, a deeper short and no site keep the class's.
+    #[test]
+    fn a_shorting_class_via_gives_way_to_a_clearance_site() {
+        let viol = |kind: &'static str, depth_mm: f64| Viol { kind, at: v(0.0, 0.0), layer: 0, depth_nm: depth_mm * 1e6, len_nm: 0.56e6, against: "x".into(), via: true, src: ViolSrc::default() };
+        let k = |vs: &[Viol]| force_via_key(vs, 0.0, 0.0);
+        let (short, clear) = (k(&[viol("short", 0.15)]), k(&[viol("clearance", 0.055), viol("clearance", 0.055), viol("hole_clearance", 0.025)]));
+        assert!(class_short_gives_way(short, Some(clear)), "{short:?} {clear:?}");
+        assert!(!class_short_gives_way(clear, Some(k(&[]))), "a short-free class site stays");
+        assert!(!class_short_gives_way(short, Some(k(&[viol("short", 0.3)]))), "a deeper short does not win");
+        assert!(!class_short_gives_way(short, Some(short)), "a tie keeps the class's site");
+        assert!(!class_short_gives_way(short, None), "no other site");
+    }
+
+    /// draw-loss-shorts r7: the forced via's sites hold the wire's own terminal centres when its
+    /// interval reaches them, also without the plan's traversal there (`at` None: no chord sites).
+    #[test]
+    fn force_sites_hold_the_terminal_centres() {
+        let m = BoardModel::from_json(&fx_json(&[(1, 5.0, 15.0), (1, 35.0, 15.0)], false).to_string()).unwrap();
+        let b = super::super::board::build(&m, &super::super::board::BuildOpts::default()).unwrap();
+        let pr = &b.proj;
+        let o = Options::default();
+        let ck = Checker::new(&m, &o);
+        let mut st = State::new(&b.proj);
+        let obs = |x: f64, y: f64| (0..pr.obstacles.len()).find(|&i| (pr.obstacles[i].center - fp(x, y)).len() < 1e3).unwrap();
+        let w = fx_wire(&mut st, &b, obs(5.0, 15.0), obs(35.0, 15.0));
+        let dr = Drawer::new(&m, &o, &b, &st, &ck);
+        let sites = dr.force_sites(w, 0, 0, 0.0, None);
+        for c in [fp(5.0, 15.0), fp(35.0, 15.0)] {
+            assert!(sites.iter().any(|x| (x.1 - c).len() < 1.0), "terminal {c:?} missing: {sites:?}");
+        }
     }
 
     /// forced-draw (T4): the graded choice of a forced run's form ([`forced_form_key`],

@@ -254,14 +254,48 @@ fn shrunk_text(n: usize, per: &BTreeMap<(String, i64, i64, &'static str), usize>
     format!("vias smaller than the net class via ([drawing] via_size_room, via_search_room, via_shrink_price): {n} on {} nets: {}", nets.len(), items.join("; "))
 }
 
+/// draw-loss-shorts D (r7, lead 2026-11-28: reserve planned room, adapt on conflict, price not
+/// gate): wire `w` failed in the main pass beside the vias `kept` from earlier failed wires. They
+/// step aside: `w` is drawn again without them; a kept via set its copper now takes (a violation
+/// of one of its vias against `w`'s new copper) gives way for good, its wire placing its vias
+/// afresh in never drop (counted in `yielded`); every other set goes back as it was. The
+/// reservation keeps a failed wire's site only where no later wire needs it (qm real r25: kept
+/// vias forced ADV_SDA over DDCSCL's via and DDCSDA across ADV_INT). O(kept vias x checker query
+/// + one drawing).
+#[allow(clippy::type_complexity)]
+fn draw_beside_kept(dr: &mut draw::Drawer, w: WireId, plans: &BTreeMap<WireId, draw::Plan>, vias: &[(usize, Vec2, crate::vias::ViaSize)], ids: &mut Vec<usize>, kept: &mut BTreeMap<WireId, (Vec<(usize, Vec2, crate::vias::ViaSize)>, Vec<usize>)>, yielded: &mut usize) -> WireOut {
+    for (_, hs) in kept.values() {
+        for &h in hs {
+            dr.uncommit(h);
+        }
+    }
+    let wo = dr.draw_wire(w, &plans[&w], vias, ids);
+    let mine: BTreeSet<usize> = if wo.ok { wo.handles.iter().map(|&h| dr.handles[h].0).collect() } else { BTreeSet::new() };
+    let held: Vec<WireId> = kept.keys().copied().collect();
+    for f in held {
+        let vs = kept[&f].0.clone();
+        let viols: Vec<draw::Viol> = vs.iter().flat_map(|&(_, p, sz)| dr.via_site_viols(f, p, sz)).collect();
+        if viols.iter().any(|v| draw::against_item(&v.against).is_some_and(|i| mine.contains(&i))) {
+            kept.remove(&f);
+            *yielded += 1;
+            continue;
+        }
+        let mut hs = Vec::new();
+        dr.commit_vias(f, &plans[&f], &vs, Vec::new(), &mut hs);
+        kept.insert(f, (vs, hs));
+    }
+    wo
+}
+
 /// The warning line of `[drawing] keep_failed_vias` (draw-loss-shorts D, r5): of the wires whose
 /// drawing failed in the main pass with their vias kept, how many never drop placed again on a
 /// legal site (`repicked`), redrew on the kept vias (`reused`: the placement had no legal site
 /// and the kept vias were cheaper) and left undrawn (`released`: no drawing on either, or never
-/// drop did not reach the wire). O(1).
-pub(crate) fn kept_vias_line(repicked: usize, reused: usize, released: usize) -> String {
+/// drop did not reach the wire); r7: `yielded` of them gave their kept vias up to a later wire
+/// whose drawing needed the room ([`draw_beside_kept`]; not in the other three). O(1).
+pub(crate) fn kept_vias_line(repicked: usize, reused: usize, released: usize, yielded: usize) -> String {
     format!(
-        "kept failed vias ([drawing] keep_failed_vias): of the wires whose drawing failed with their vias kept, never drop placed {repicked} again on a legal site, redrew {reused} on the kept vias (no legal site, the kept vias cheaper) and left {released} undrawn (their kept vias released)"
+        "kept failed vias ([drawing] keep_failed_vias): of the wires whose drawing failed with their vias kept, never drop placed {repicked} again on a legal site, redrew {reused} on the kept vias (no legal site, the kept vias cheaper) and left {released} undrawn (their kept vias released); {yielded} more gave their kept vias up to a later trace that needed the room (placed afresh in never drop)"
     )
 }
 
@@ -8777,6 +8811,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
     // draw-loss-shorts D (`[drawing] keep_failed_vias`): the placed vias (sites, handles) of each
     // wire whose drawing failed in the main pass, still committed until never drop redraws it.
     let mut kept_vias: BTreeMap<WireId, (Vec<(usize, Vec2, crate::vias::ViaSize)>, Vec<usize>)> = BTreeMap::new();
+    let mut kept_yielded = 0usize;
     for &w in &live {
         if expired() {
             timed_out = true;
@@ -8803,10 +8838,18 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
         if let Some((key, q)) = joint_of(w, &drawn, &plans) {
             dr.end_at.insert(key, q);
         }
-        let mut wo = dr.draw_wire(w, &plans[&w], &placed[&w], &mut ids);
+        // test-only: the first drawing of a wire beside kept vias fails (the adapt step below)
+        let mut wo = if !kept_vias.is_empty() && ctl.test_point("main pass: a wire beside kept vias fails once") {
+            WireOut { reason: "drawing: injected by the test hook (beside kept vias)".into(), ..WireOut::default() }
+        } else {
+            dr.draw_wire(w, &plans[&w], &placed[&w], &mut ids)
+        };
         if !wo.ok && dr.split_at.remove(&w).is_some() {
             // 5.4: the moved junction did not draw; the wire as before.
             wo = dr.draw_wire(w, &plans[&w], &placed[&w], &mut ids);
+        }
+        if !wo.ok && !kept_vias.is_empty() {
+            wo = draw_beside_kept(&mut dr, w, &plans, &placed[&w], &mut ids, &mut kept_vias, &mut kept_yielded);
         }
         if wo.ok {
             via_h.insert(w, vh);
@@ -9158,8 +9201,8 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
             dr.uncommit(h);
         }
     }
-    if kept_reused + kept_repicked + kept_released > 0 {
-        warnings.push(kept_vias_line(kept_repicked, kept_reused, kept_released));
+    if kept_reused + kept_repicked + kept_released + kept_yielded > 0 {
+        warnings.push(kept_vias_line(kept_repicked, kept_reused, kept_released, kept_yielded));
     }
     // draw-loss-shorts r5 (invariant 0): no via is left in the drawing's copper without its wire
     // drawn (a kept via not released would be an obstacle no wire owns).
@@ -11505,7 +11548,8 @@ mod tests {
     /// draw-loss-shorts r5: the kept-vias line names the three outcomes with their counts.
     #[test]
     fn kept_vias_line_counts_each_outcome() {
-        let l = super::kept_vias_line(3, 2, 1);
+        let l = super::kept_vias_line(3, 2, 1, 4);
+        assert!(l.ends_with("; 4 more gave their kept vias up to a later trace that needed the room (placed afresh in never drop)"), "{l}");
         assert!(l.starts_with("kept failed vias ([drawing] keep_failed_vias): "), "{l}");
         assert!(l.contains("never drop placed 3 again on a legal site"), "{l}");
         assert!(l.contains("redrew 2 on the kept vias (no legal site, the kept vias cheaper)"), "{l}");

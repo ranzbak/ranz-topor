@@ -120,6 +120,23 @@ fn kept_vias_in_planned_room_lose_to_a_forced_fresh_via() {
     no_orphan_vias(&r);
 }
 
+/// D (r7, lead 2026-11-28: reserve planned room, adapt on conflict): A fails in the main pass
+/// (hook) and keeps its via; the next wire's first drawing beside it fails too (hook). The kept via
+/// steps aside, that wire is drawn again without it, and the via comes back where the new copper
+/// leaves it legal (S and Q bend round it in the plan): the copper is the clean answer, every
+/// connection routed, no via left without its wire.
+#[test]
+fn kept_vias_step_aside_for_a_failed_later_wire() {
+    let clean = route(&[], &[]);
+    let r = route(&[], &["fail via wire in main pass", "main pass: a wire beside kept vias fails once"]);
+    let line = r.warnings.iter().find(|w| w.contains("kept failed vias")).unwrap_or_else(|| panic!("no kept-vias line: {}", summary(&r)));
+    assert!(r.connections.iter().all(|c| c.status == "routed"), "{}", summary(&r));
+    assert_eq!(vias(&r), vias(&clean), "{}", summary(&r));
+    assert_eq!(violations(&r), 0, "{}", summary(&r));
+    assert!(line.contains("never drop placed 1 again on a legal site") && line.contains("; 0 more gave"), "{line}");
+    no_orphan_vias(&r);
+}
+
 /// r5: the limit passes while the main pass draws its first wire (the draw order reversed, so the
 /// via wire A comes last): the wires it cuts before their drawing lose their placed vias with them
 /// (no via without its wire).
@@ -170,7 +187,9 @@ fn kept_vias_of_a_wire_never_drawn_are_released() {
 }
 
 /// D (verifier r1 mutant D2): the limit passes before never drop reaches the failed wire: its
-/// kept vias are released all the same (no via without its wire), and the line counts it.
+/// kept vias are released all the same (no via without its wire), and the line counts it. r7: in
+/// this setup (the whole-route cycles) a later wire's drawing fails beside A's kept via, so the
+/// via steps aside for it and gives its room up (counted as such) before the cut.
 #[test]
 fn kept_vias_are_released_when_never_drop_is_cut() {
     let path = format!("{}/tests/fixtures/drcpat/model-via_band_side.json", env!("CARGO_MANIFEST_DIR"));
@@ -200,7 +219,7 @@ fn kept_vias_are_released_when_never_drop_is_cut() {
     });
     let r = topor_engine::route::route_with(&m, &o, &ctl);
     let line = r.warnings.iter().find(|w| w.contains("kept failed vias")).unwrap_or_else(|| panic!("no kept-vias line: {}", summary(&r)));
-    assert!(line.contains("never drop placed 0 again on a legal site, redrew 0 on the kept vias (no legal site, the kept vias cheaper) and left 1 undrawn"), "{line}");
+    assert!(line.contains("never drop placed 0 again on a legal site, redrew 0 on the kept vias (no legal site, the kept vias cheaper) and left 0 undrawn (their kept vias released); 1 more gave"), "{line}");
     assert!(vias(&r).is_empty(), "{}", summary(&r));
     no_orphan_vias(&r);
 }
