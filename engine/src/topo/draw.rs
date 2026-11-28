@@ -3410,6 +3410,7 @@ impl<'a> Drawer<'a> {
     /// previous anchor `prev` (on `la`; the previous via or the terminal) or to the next anchor
     /// `next` (on `lb`; `None` = not known: the reach alone), the deeper of the two layers. Priced by
     /// [`way_cross_short`]. O(4 checker queries).
+    /// shortcut: the min of two proxies (chord reach, straight run from / to an anchor) is optimistic: a far terminal's straight run is not the drawn path, and a middle via without a planned site (`next` None) is judged by its reach alone; upgrade when a drawn trace crosses where this said 0 (VIAWAY print, `TOPO_VIADBG`).
     #[allow(clippy::too_many_arguments)]
     pub fn way_depth(&self, w: WireId, k: usize, p: Vec2, la: usize, lb: usize, prev: Vec2, next: Option<Vec2>) -> f64 {
         let q = self.chord_foot(w, k, p);
@@ -7811,6 +7812,30 @@ mod tests {
         assert!(dr.run_cross_depth(0, 0, &[dr.chord_foot(0, k, p).unwrap(), p]) > 0.0, "the reach from the chord crosses the track");
         assert_eq!(dr.way_depth(0, k, p, 0, 1, fp(5.0, 18.0), None), 0.0, "the run from (5, 18) passes beside it");
         assert!(dr.way_depth(0, k, p, 0, 1, fp(20.0, 12.0), None) > 0.0, "a run through the track pays");
+    }
+
+    /// draw-loss-shorts r11 (verifier mutant V4): the way counts the layer AFTER the via too: a
+    /// track on that layer only crosses the reach (and a run through it pays, a clear next anchor
+    /// frees it), while the layer before the via stays clear.
+    #[test]
+    fn the_way_counts_the_layer_after_the_via() {
+        let j = fx_json(&[(1, 5.0, 15.0), (1, 35.0, 15.0)], false);
+        let m = BoardModel::from_json(&j.to_string()).unwrap();
+        let b = super::super::board::build(&m, &super::super::board::BuildOpts { steiner_mm: 0.0, ..super::super::board::BuildOpts::default() }).unwrap();
+        let o = Options::default();
+        let ck = Checker::new(&m, &o);
+        let mut st = State::new(&b.proj);
+        let conns = b.connections(&m);
+        let c = conns.iter().find(|c| c.net == 1).unwrap();
+        st.route_conn(c, &super::super::init::InitWeights::default(), (c.w + c.s) / 400_000.0).expect("routes");
+        let mut dr = Drawer::new(&m, &o, &b, &st, &ck);
+        dr.commit(&track_item(3, 2, 0.25 * FMM, fp(18.0, 16.5), fp(22.0, 16.5), None));
+        let (k, p) = (st.wires[0].passes.len() / 2, fp(20.0, 18.0));
+        let prev = fp(5.0, 18.0);
+        assert!(dr.run_cross_depth(0, 1, &[dr.chord_foot(0, k, p).unwrap(), p]) > 0.0, "the reach crosses the track on layer 1");
+        assert_eq!(dr.way_depth(0, k, p, 0, 1, prev, Some(fp(35.0, 18.0))), 0.0, "a clear run to the next anchor frees layer 1");
+        assert!(dr.way_depth(0, k, p, 0, 1, prev, None) > 0.0, "no next anchor: the reach on the layer after the via");
+        assert!(dr.way_depth(0, k, p, 0, 1, prev, Some(fp(20.0, 12.0))) > 0.0, "a run to the next anchor through the track");
     }
 
     /// draw-loss-shorts r9 (verifier mutant H4): never drop's forced via in the plan's class takes

@@ -11610,6 +11610,35 @@ mod tests {
         assert_eq!(d, [800_000, 560_000, 560_000, 600_000], "the larger shared via stays first");
     }
 
+    /// draw-loss-shorts r9/r11 (verifier mutant V5): two connections of one net with a via on the
+    /// same spot are one via in the result AND one in the totals (`tot_vias`), as the report sums
+    /// `r.vias` per connection and takes the shared one off again.
+    #[test]
+    fn a_shared_via_counts_once_in_the_totals() {
+        use crate::model::{Item, Pt, ViaItem};
+        let pad = |i: usize, x: i64| format!(r#"{{"uuid":"p{i}","ref":"R{i}","number":"1","net":1,"attr":"smd","center":[{x},6000000],"rotation_deg":0.0,"layers":[0],"shapes":{{"0":{{"kind":"rect","w":1000000,"h":1000000}}}}}}"#);
+        let s = format!(
+            r#"{{"units":"nm","board":"t","layers":[{{"id":0,"name":"F.Cu","kind":"signal","routable":true}},{{"id":2,"name":"B.Cu","kind":"signal","routable":true}}],
+            "nets":[{{"code":1,"name":"N"}}],"pads":[{},{},{}],"kept":[],"vias":[],"outline":[],
+            "rules":{{"default":{{"clearance":200000,"width":250000}},"min_connection":127000,"max_error":5000,"per_net":{{}}}}}}"#,
+            pad(0, 3_000_000),
+            pad(1, 12_000_000),
+            pad(2, 21_000_000)
+        );
+        let m = BoardModel::from_json(&s).expect("model");
+        let opts = Options::default();
+        let dec = crate::decompose::decompose(&m, &opts, &[0, 2]);
+        assert_eq!(dec.connections.len(), 2, "three pads, two connections");
+        let via = |layers: Vec<u32>| Item::Via(ViaItem { kind: "via".into(), net: 1, at: Pt { x: 7_000_000, y: 7_000_000 }, d: 600_000, drill: 300_000, layers, group: None, wire: None });
+        let sz = crate::vias::ViaSize { d: 600_000, drill: 300_000 };
+        let mk = || Outcome { routed: true, items: vec![via(vec![])], vias: vec![(Vec2 { x: 7e6, y: -7e6 }, sz)], layers: vec![0, 2], ..Outcome::default() };
+        let out = vec![mk(), mk()];
+        let (reg, _) = Registry::from_config(standard_factors(), &opts.factors);
+        let a = super::assemble(&m, &dec, &out, &BTreeMap::new(), 0, &reg);
+        assert_eq!(a.items.iter().filter(|it| matches!(it, Item::Via(_))).count(), 1, "one shared via");
+        assert_eq!(a.tot_vias, 1, "and it counts once");
+    }
+
     /// draw-loss-shorts r5 (verifier r1 fix 1): the kept vias win only where the fresh placement
     /// has no legal site and they are cheaper, shorts first; a tie and a legal placement keep the
     /// fresh one.
