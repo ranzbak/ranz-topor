@@ -2950,7 +2950,13 @@ impl<'a> Drawer<'a> {
             // No legal site in the plan's class: in force mode the cheapest site in the class with
             // its violations (costly, not failed); with no site in the class at all, the cheapest
             // legal one out of it (as before the class test), counted and reported.
-            let forced_in = if !done && self.force { self.force_via(w, plan, i, ka, kb.max(ka), &all_sizes, &crossed, true) } else { None };
+            // r10: the trace's anchors either side of the via (the way out of the class, [`Drawer::way_depth`])
+            let (st, bd) = (self.st, self.b);
+            let pos = &bd.proj.pos;
+            let wi = &st.wires[w];
+            let prev = out.last().map_or(pos[wi.a], |x| x.1);
+            let next = if i + 1 == plan.vias.len() { Some(pos[wi.b]) } else { self.via_site.get(&(w, i + 1)).map(|x| x.1) };
+            let forced_in = if !done && self.force { self.force_via(w, plan, i, ka, kb.max(ka), &all_sizes, &crossed, true, (prev, next)) } else { None };
             // draw-loss-shorts r7 (lead 2026-11-28, qm real MAX_SCLK x MAX_I2S0): a short costs more
             // than any clearance shortfall, the class test included: an in-class forced site that
             // shorts gives way to a legal site out of the class, else to the forced site of every
@@ -2959,7 +2965,11 @@ impl<'a> Drawer<'a> {
             // r9: the legal site out of the class pays its trace's way across the drawn track
             // that puts it out of the class ([`way_cross_short`]); it beats a shorting class site
             // only when that is the smaller short.
-            let oob_wins = |o: &(f64, f64, usize, Vec2, ViaSize, f64)| short_in.as_ref().is_none_or(|s| class_short_gives_way(s.4, Some([way_cross_short(o.5, self.st.wires[w].w), 0.0, 0.0])));
+            let oob_wins = |o: &(f64, f64, usize, Vec2, ViaSize, f64)| short_in.as_ref().is_none_or(|s| class_short_gives_way(s.4, Some([way_cross_short(self.way_depth(w, o.2, o.3, plan.layers[i], plan.layers[i + 1], prev, next), wi.w), 0.0, 0.0])));
+            if let (Some(o), Some(sh), true) = (oob.as_ref(), short_in.as_ref(), std::env::var_os("TOPO_VIADBG").is_some()) {
+                // r10 RCA (copper-neutral): the out-of-class site's chord reach vs its way from the anchors
+                eprintln!("VIAWAY wire {w} via {i} oob ({:.3},{:.3}) reach_short {:.0} way {:.0} short_in {:?}", o.3.x / 1e6, -o.3.y / 1e6, o.5, self.way_depth(w, o.2, o.3, plan.layers[i], plan.layers[i + 1], prev, next), sh.4);
+            }
             if !done && forced_in.is_none() && oob.as_ref().is_some_and(oob_wins) {
                 if let Some((_, room, k, p, sz, _)) = oob {
                     if std::env::var("TOPO_VIADBG").is_ok() {
@@ -2982,7 +2992,7 @@ impl<'a> Drawer<'a> {
                 // Never drop (M-B1): the site with the least violation price.
                 let any_site = forced_in.is_none();
                 let pick = forced_in.or_else(|| {
-                    let any = self.force_via(w, plan, i, ka, kb.max(ka), &all_sizes, &crossed, false);
+                    let any = self.force_via(w, plan, i, ka, kb.max(ka), &all_sizes, &crossed, false, (prev, next));
                     match short_in {
                         Some(s) if !class_short_gives_way(s.4, any.as_ref().map(|a| a.4)) => Some(s),
                         _ => any,
@@ -3105,7 +3115,7 @@ impl<'a> Drawer<'a> {
     /// trace (the power via rule): they pay [`carry_price`], below any short.
     #[allow(clippy::type_complexity)]
     #[allow(clippy::too_many_arguments)]
-    pub fn force_via(&self, w: WireId, plan: &Plan, i: usize, ka: usize, kb: usize, sizes: &[ViaSize], crossed: &ClassCrossings, class_only: bool) -> Option<(usize, Vec2, ViaSize, Vec<Viol>, [f64; 3])> {
+    pub fn force_via(&self, w: WireId, plan: &Plan, i: usize, ka: usize, kb: usize, sizes: &[ViaSize], crossed: &ClassCrossings, class_only: bool, anchors: (Vec2, Option<Vec2>)) -> Option<(usize, Vec2, ViaSize, Vec<Viol>, [f64; 3])> {
         let net = self.st.wires[w].net;
         let (st, pr) = (self.st, &self.b.proj);
         let wi = &st.wires[w];
@@ -3131,7 +3141,7 @@ impl<'a> Drawer<'a> {
                 let side = if self.via_side_ok(w, k, p, plan.layers[i], plan.layers[i + 1]) { 0.0 } else { 1.0 };
                 // In the class only (`class_only`), its reach priced; over every site (r9) a site
                 // out of the class pays its trace's way across the drawn track ([`way_cross_short`]).
-                let (in_class, reach, depth) = self.via_reach_short(w, k, p, plan.layers[i], plan.layers[i + 1], crossed);
+                let (in_class, reach, _) = self.via_reach_short(w, k, p, plan.layers[i], plan.layers[i + 1], crossed);
                 if class_only && !in_class {
                     continue;
                 }
@@ -3140,7 +3150,7 @@ impl<'a> Drawer<'a> {
                 let planned = self.opts.via_search_room.then(|| self.chord_room(w, k, p, sz.d as f64, true));
                 let mut key = force_site_key(&vs, extra, self.opts.margin_nm.max(0) as f64, planned, sz.d as f64);
                 if !in_class {
-                    key[0] += way_cross_short(depth, wi.w);
+                    key[0] += way_cross_short(self.way_depth(w, k, p, plan.layers[i], plan.layers[i + 1], anchors.0, anchors.1), wi.w);
                 }
                 let room = self.via_room(w, k, p, sz.d as f64);
                 if dbg {
@@ -3361,13 +3371,13 @@ impl<'a> Drawer<'a> {
         self.via_reach_short_(w, k, p, la, lb, crossed, reach_priced(self.opts))
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn via_reach_short_(&self, w: WireId, k: usize, p: Vec2, la: usize, lb: usize, crossed: &ClassCrossings, priced: bool) -> (bool, f64, f64) {
-        let net = self.st.wires[w].net;
+    /// The point of the plan's chord of wire `w` in traversal `k` ([`Drawer::taut_chord`]) nearest
+    /// `p` (the class test's reach start); `None` for an empty chord. O(chord).
+    fn chord_foot(&self, w: WireId, k: usize, p: Vec2) -> Option<Vec2> {
         let chord = self.taut_chord(w, k);
-        let q = match chord.len() {
-            0 => return (true, 0.0, 0.0),
-            1 => chord[0],
+        match chord.len() {
+            0 => None,
+            1 => Some(chord[0]),
             _ => chord
                 .windows(2)
                 .map(|x| {
@@ -3376,9 +3386,44 @@ impl<'a> Drawer<'a> {
                     let t = if l2 > 0.0 { ((p - x[0]).dot(d) / l2).clamp(0.0, 1.0) } else { 0.0 };
                     x[0] + d * t
                 })
-                .min_by(|a, b| (*a - p).len2().total_cmp(&(*b - p).len2()))
-                .unwrap_or(chord[0]),
-        };
+                .min_by(|a, b| (*a - p).len2().total_cmp(&(*b - p).len2())),
+        }
+    }
+
+    /// draw-loss-shorts r10: the deepest overlap (nm, `-gap`) of wire `w`'s straight run through
+    /// `pts` on layer `l` with another net's drawn copper (indexed items), 0 for none. O(checker query).
+    fn run_cross_depth(&self, w: WireId, l: usize, pts: &[Vec2]) -> f64 {
+        let net = self.st.wires[w].net;
+        let items = self.run_items(w, l, pts);
+        let rep = self.checker.check_against(&self.idx, &items, &[]);
+        rep.violations
+            .iter()
+            .filter(|v| v.gap <= 0 && v.against.strip_prefix("item:").and_then(|x| x.parse::<usize>().ok()).and_then(|id| self.idx.net_of(id)).is_some_and(|(n, _)| n != net))
+            .map(|v| -(v.gap as f64))
+            .fold(0.0, f64::max)
+    }
+
+    /// draw-loss-shorts r10 (lead 2026-11-28, det qm DDCSCL via 1: the reach from the plan's chord
+    /// crossed a drawn track the run from the previous via never crossed): the crossing depth (nm)
+    /// of the trace's way to via site `p` (traversal `k`, run layers `la` before and `lb` after the
+    /// via): per layer the lower of the reach from the plan's chord and the straight run from the
+    /// previous anchor `prev` (on `la`; the previous via or the terminal) or to the next anchor
+    /// `next` (on `lb`; `None` = not known: the reach alone), the deeper of the two layers. Priced by
+    /// [`way_cross_short`]. O(4 checker queries).
+    #[allow(clippy::too_many_arguments)]
+    pub fn way_depth(&self, w: WireId, k: usize, p: Vec2, la: usize, lb: usize, prev: Vec2, next: Option<Vec2>) -> f64 {
+        let q = self.chord_foot(w, k, p);
+        let reach = |l: usize| q.map_or(0.0, |q| self.run_cross_depth(w, l, &[q, p]));
+        let a = reach(la).min(self.run_cross_depth(w, la, &[prev, p]));
+        let r = reach(lb);
+        let b = next.map_or(r, |n| r.min(self.run_cross_depth(w, lb, &[p, n])));
+        a.max(b)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn via_reach_short_(&self, w: WireId, k: usize, p: Vec2, la: usize, lb: usize, crossed: &ClassCrossings, priced: bool) -> (bool, f64, f64) {
+        let net = self.st.wires[w].net;
+        let Some(q) = self.chord_foot(w, k, p) else { return (true, 0.0, 0.0) };
         if (p - q).len2() <= 1.0 {
             return (true, 0.0, 0.0);
         }
@@ -7713,7 +7758,7 @@ mod tests {
             assert!(!vs.iter().any(|v| v.kind == "short") && sum(&vs) > sum(&v0) + 2.0, "site {p:?}: {vs:?} vs {v0:?}");
         }
         let plan = Plan { layers: vec![0, 1], vias: vec![(0, 0)], at: vec![0] };
-        let (_, p, _, vs, _) = dr.force_via(w, &plan, 0, 0, 0, &[sz], &ClassCrossings::new(), false).expect("a forced site");
+        let (_, p, _, vs, _) = dr.force_via(w, &plan, 0, 0, 0, &[sz], &ClassCrossings::new(), false, (fp(5.0, 15.0), Some(fp(35.0, 15.0)))).expect("a forced site");
         assert!((p - s0).len() > 1.0 && !vs.is_empty() && !vs.iter().any(|v| v.kind == "short"), "took {p:?}: {vs:?}");
     }
 
