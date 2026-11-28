@@ -104,7 +104,18 @@ In core.rs:8625-8628, when a wire fails in the main pass, its **track** ids are 
 - r7, forced vias (draw.rs `force_sites`, `class_short_gives_way`): the wire's own terminal centre is a forced site
   when the interval holds it (E moved MAX_SCLK's plan site off the chord's end, so the pad centre main uses was gone),
   and an in-class forced site that shorts gives way to a legal site out of the class, else to the forced site of every
-  site when that has no short (a smaller short out of the class does not win: det qm moved DDCSDA's via onto a GND pad). Via-in-pad policy is unchanged (plan item 5a).
+  site when that has no short. Via-in-pad policy is unchanged (plan item 5a).
+- r8 (lead 2026-11-28), forced vias see planned room and price the power via rule (draw.rs `force_site_key`,
+  `carry_price`):
+  - Forced vias are placed before any track is drawn. So, with `via_search_room` on, a forced site in the planned
+    room of a wire that is not drawn yet pays that room as a short ([`core::room_short`]), the legal search's own
+    test. Det qm: DDCSCL's forced via on pad 53's centre took ADV_DVDD's pad exit, and DVDD was forced into it.
+  - With the carrying-size filter on, the forced search also tries the sizes whose drill does not carry the trace.
+    Each pays `x + x^2`, `x = (w - pi drill) / w`: graded, below any short. This is reported per net as
+    `SHRINK_NOT_CARRYING`. bh26 USB_VBUS: only the 0.8/0.4 class via was left, and it shorted U1's pads.
+- r8, never drop draws on both via sets when both are at hand (fresh placement and kept vias). It keeps the via set
+  whose drawing has the smaller key: `via_set_key` of the run's violations, where a crossing of drawn copper is a
+  short. A tie keeps the via-key order. qm real r25: DDCSDA's forced run on the fresh vias crossed ADV_INT.
 
 This replaces a silent loss (a neighbour takes the room, then the forced via shorts) with a priced, visible one.
 Option: `[drawing] keep_failed_vias = true`.
@@ -117,6 +128,7 @@ site and at the candidate:
 `cost(site) = Σ_n P(def_n(site)) + P(beyond_n(site)) + λ·move`
 
 - `def_n` is the deficit to neighbour n (copper, wire taut track or via) at the full rule.
+- r8 (lead 2026-11-28): to a coupled diff pair's envelope wire (`ViaCtx::pair_net`), `def_n` is taken at one more clearance, priced on the same curve. The drawn pair leaves the taut envelope at its bends and pad ends. bh26: E moved ADV_CEC's via beside ADV_TXC+/-, and the drawn N half shorted it.
 - `P(d) = K·(d/s)² + K·d/s` is graded and convex. K is very high: the same scale as the predicted-violation price of
   the plan, `[cost] violation`. There is no threshold.
 - `beyond_n` is the part of the push on neighbour n's taut track that its own far side cannot absorb: the slack of the

@@ -79,6 +79,21 @@ fn a_failed_wire_keeps_its_via_for_never_drop() {
     no_orphan_vias(&r);
 }
 
+/// r8 (costly not failed): never drop draws on both via sets and keeps the cheaper drawing. The
+/// fresh placement is legal and first by the via keys, but its drawing crosses drawn copper (hook:
+/// one short more), so A is redrawn on its kept via (legal), the clean answer.
+#[test]
+fn never_drop_draws_on_the_via_set_whose_drawing_is_cheaper() {
+    let clean = route(&[], &[]);
+    let r = route(&[], &["fail via wire in main pass", "never drop: the fresh drawing crosses drawn copper"]);
+    let line = r.warnings.iter().find(|w| w.contains("kept failed vias")).unwrap_or_else(|| panic!("no kept-vias line: {}", summary(&r)));
+    assert!(line.contains("never drop placed 0 again on a legal site, redrew 1 on the kept vias"), "{line}");
+    assert!(r.connections.iter().all(|c| c.status == "routed"), "{}", summary(&r));
+    assert_eq!(vias(&r), vias(&clean), "{}", summary(&r));
+    assert_eq!(violations(&r), 0, "{}", summary(&r));
+    no_orphan_vias(&r);
+}
+
 /// D (r5): where never drop's fresh placement has no site (hook), the kept vias are the fallback:
 /// A is redrawn on its kept via (legal: S and Q were drawn round it), the clean answer again.
 #[test]

@@ -12,9 +12,10 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-C, D = "src/topo/core.rs", "src/topo/draw.rs"
-FILES = [C, D]
-TESTS = {"r7": (["topo::core::tests::kept_vias", "a_shorting_class_via", "force_sites", "force_via"], ["topo_via_band_side"])}
+C, D, V = "src/topo/core.rs", "src/topo/draw.rs", "src/topo/viaopt.rs"
+FILES = [C, D, V]
+TESTS = {"r7": (["topo::core::tests::kept_vias", "a_shorting_class_via", "force_sites", "force_via"], ["topo_via_band_side"]),
+         "r8": (["topo::core::tests::kept_vias", "a_shorting_class_via", "force_sites", "force_via", "force_site_key", "carry_price", "deficit_cost"], ["topo_via_band_side"])}
 MUTANTS = {
     "r7": [
         ("A1 no step aside", C, "        if !wo.ok && !kept_vias.is_empty() {\n            wo = draw_beside_kept(", "        if false {\n            wo = draw_beside_kept("),
@@ -28,6 +29,19 @@ MUTANTS = {
         ("G2 gives way without a short", D, "    in_class[0] > 0.0 && any.is_some_and(|a| a[0] <= 0.0)", "    any.is_some_and(|a| a[0] <= 0.0)"),
         ("G4 gives way to a smaller short", D, "    in_class[0] > 0.0 && any.is_some_and(|a| a[0] <= 0.0)", "    in_class[0] > 0.0 && any.is_some_and(|a| force_via_better(a, in_class))"),
         ("G3 shorting class site kept (call site)", D, "let (forced_in, short_in) = if forced_in.as_ref().is_some_and(|f| viol_key(&f.3).0 > 0.0) {", "let (forced_in, short_in) = if false {"),
+    ],
+    # r8 (usage: python3 tools/dls_r7_mut.py OUT_DIR r8): forced vias' planned room and carry price, E's pair margin,
+    # never drop's priced drawing on both via sets; A4/G3 again
+    "r8": [
+        ("H1 forced key ignores planned room", D, "        key[0] += super::core::room_short(r, dv);\n", ""),
+        ("H2 planned room counts drawn wires", D, "|| (undrawn && self.drawn_once[o])", ""),
+        ("H3 no carry price", D, "    let x = ((w - std::f64::consts::PI * drill) / w).max(0.0);\n    x + x * x", "    0.0"),
+        ("H4 forced search keeps the carrying sizes only", D, "self.force_via(w, plan, i, ka, kb.max(ka), &all_sizes, Some(&crossed))", "self.force_via(w, plan, i, ka, kb.max(ka), &sizes, Some(&crossed))"),
+        ("H5 no pair margin", V, "let soft = if (cx.pair_net)(wu.net) { cu } else { 0.0 };", "let soft = 0.0;"),
+        ("H6 no drawing probe", C, "if let (Some((kvs, kv, _)), Some((Ok(fvs), _))) = (fallback.as_ref(), fresh.as_ref()) {", "if let (Some((kvs, kv, _)), Some((Ok(fvs), _)), true) = (fallback.as_ref(), fresh.as_ref(), false) {"),
+        ("H7 probe ties flip the order", C, "                    if k != f {\n", "                    if true {\n"),
+        ("A4 kept sets not committed again", C, "        dr.commit_vias(f, &plans[&f], &vs, Vec::new(), &mut hs);\n", ""),
+        ("G3 shorting class site kept (call site)", D, "let (forced_in, short_in) = if forced_in.as_ref().is_some_and(|f| f.4[0] > 0.0) {", "let (forced_in, short_in) = if false {"),
     ],
 }
 

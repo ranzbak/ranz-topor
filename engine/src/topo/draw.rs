@@ -1191,6 +1191,20 @@ pub fn force_via_key(vs: &[Viol], extra: f64, margin: f64) -> [f64; 3] {
     [viol_key(vs).0, hole, vs.iter().map(Viol::amount).sum::<f64>() + extra]
 }
 
+/// draw-loss-shorts r8 (lead 2026-11-28: a terminal-centre site passes the same short test as any
+/// site): the key of a forced site, [`force_via_key`] plus, as a short, the planned room of a wire
+/// not drawn yet that the via of diameter `dv` takes (`room`, [`Drawer::chord_room`]; `None` with
+/// `[drawing] via_search_room` off): the legal search's own short test (forced vias are placed
+/// before any track is drawn, so the planned room is all they can see of the later copper; det qm:
+/// DDCSCL's forced via on pad 53's centre took ADV_DVDD's exit and DVDD was forced into it). O(vs).
+pub fn force_site_key(vs: &[Viol], extra: f64, margin: f64, room: Option<f64>, dv: f64) -> [f64; 3] {
+    let mut key = force_via_key(vs, extra, margin);
+    if let Some(r) = room {
+        key[0] += super::core::room_short(r, dv);
+    }
+    key
+}
+
 /// `a` is strictly better than `b` on [`force_via_key`] (lexicographic, 1e-9 ties).
 pub fn force_via_better(a: [f64; 3], b: [f64; 3]) -> bool {
     for k in 0..3 {
@@ -2188,17 +2202,27 @@ impl<'a> Drawer<'a> {
             let need = if e.fixed { e.clear } else { e.clear.max(own) };
             room = room.min(dist - e.grow - 0.5 * d - need);
         }
+        let _ = pr;
+        room.min(self.chord_room(w, k, p, d, false))
+    }
+
+    /// The part of [`Drawer::via_room`] the packed chords of the other nets' wires through the
+    /// via's triangle leave; `undrawn`: only of wires not drawn yet (r8: a forced via's planned
+    /// room, its deficits against drawn copper being in its violations). O(traversals of the triangle).
+    pub fn chord_room(&self, w: WireId, k: usize, p: Vec2, d: f64, undrawn: bool) -> f64 {
+        let st = self.st;
+        let wi = &st.wires[w];
+        let mut room = f64::INFINITY;
         let t = wi.tris[k];
         for &(o, ok) in &st.tri_trav[t] {
             let oi = &st.wires[o];
-            if o == w || !oi.alive || oi.net == wi.net {
+            if o == w || !oi.alive || oi.net == wi.net || (undrawn && self.drawn_once[o]) {
                 continue;
             }
             if let Some((a, b)) = self.nom_chord(o, ok) {
                 room = room.min(seg_dist(p, a, b) - 0.5 * oi.w - 0.5 * d - oi.s.max(wi.s));
             }
         }
-        let _ = pr;
         room
     }
 
@@ -2540,6 +2564,8 @@ impl<'a> Drawer<'a> {
     pub fn place_vias(&mut self, w: WireId, plan: &Plan, ids: &mut Vec<usize>) -> Result<Vec<(usize, Vec2, ViaSize)>, String> {
         let net = self.st.wires[w].net;
         let sizes = via_sizes(&self.model.rules, net, self.opts);
+        // r8: never drop's forced via may take the sizes that do not carry, priced ([`carry_price`])
+        let all_sizes = sizes.clone();
         // draw-loss-shorts r5 (power via rule, lead 2026-11-27): with the room-driven size choice
         // a smaller via keeps `pi x drill >= the trace width` (the net class via stays first).
         let sizes = if self.opts.via_size_room || self.opts.via_search_room { carrying_sizes(&sizes, self.st.wires[w].w) } else { sizes };
@@ -2575,6 +2601,7 @@ impl<'a> Drawer<'a> {
                 if self.via_side_ok(w, k, ve, plan.layers[i], plan.layers[i + 1]) && self.check_ok(&item) && self.via_hole_ok(ve, sz, net) && self.via_own_pad_ok(ve, sz, net) && self.pair_via_ok(w, ve, sz, net) {
                     let id = self.commit(&item);
                     self.via_marks.push((w, k, ve, plan.layers[i], plan.layers[i + 1], id));
+                    self.via_place_dbg(w, i, ve, sz, "lead");
                     ids.push(id);
                     out.push((k, ve, sz));
                     self.lead_via.insert((w, end), ve);
@@ -2635,6 +2662,7 @@ impl<'a> Drawer<'a> {
                     let why = (sz != sizes[0]).then(|| if self.check_ok(&via_item(net, p, sizes[0], Some(w))) && self.via_hole_ok(p, sizes[0], net) { SHRINK_ROOM } else { SHRINK_NO_SITE });
                     let id = self.commit(&item);
                     self.via_marks.push((w, k, p, plan.layers[i], plan.layers[i + 1], id));
+                    self.via_place_dbg(w, i, p, sz, "planned");
                     ids.push(id);
                     out.push((k, p, sz));
                     if let Some(why) = why {
@@ -2888,6 +2916,7 @@ impl<'a> Drawer<'a> {
                     }
                     let id = self.commit(&via_item(net, p, sz, Some(w)));
                     self.via_marks.push((w, k, p, plan.layers[i], plan.layers[i + 1], id));
+                    self.via_place_dbg(w, i, p, sz, "searched");
                     ids.push(id);
                     out.push((k, p, sz));
                     if sz != sizes[0] {
@@ -2904,12 +2933,12 @@ impl<'a> Drawer<'a> {
             // No legal site in the plan's class: in force mode the cheapest site in the class with
             // its violations (costly, not failed); with no site in the class at all, the cheapest
             // legal one out of it (as before the class test), counted and reported.
-            let forced_in = if !done && self.force { self.force_via(w, plan, i, ka, kb.max(ka), &sizes, Some(&crossed)) } else { None };
+            let forced_in = if !done && self.force { self.force_via(w, plan, i, ka, kb.max(ka), &all_sizes, Some(&crossed)) } else { None };
             // draw-loss-shorts r7 (lead 2026-11-28, qm real MAX_SCLK x MAX_I2S0): a short costs more
             // than any clearance shortfall, the class test included: an in-class forced site that
             // shorts gives way to a legal site out of the class, else to the forced site of every
             // site where that has no short ([`class_short_gives_way`]).
-            let (forced_in, short_in) = if forced_in.as_ref().is_some_and(|f| viol_key(&f.3).0 > 0.0) { (None, forced_in) } else { (forced_in, None) };
+            let (forced_in, short_in) = if forced_in.as_ref().is_some_and(|f| f.4[0] > 0.0) { (None, forced_in) } else { (forced_in, None) };
             if !done && forced_in.is_none() {
                 if let Some((_, room, k, p, sz)) = oob {
                     if std::env::var("TOPO_VIADBG").is_ok() {
@@ -2917,6 +2946,7 @@ impl<'a> Drawer<'a> {
                     }
                     let id = self.commit(&via_item(net, p, sz, Some(w)));
                     self.via_marks.push((w, k, p, plan.layers[i], plan.layers[i + 1], id));
+                    self.via_place_dbg(w, i, p, sz, "out_of_class");
                     ids.push(id);
                     out.push((k, p, sz));
                     if sz != sizes[0] {
@@ -2931,24 +2961,25 @@ impl<'a> Drawer<'a> {
                 // Never drop (M-B1): the site with the least violation price.
                 let any_site = forced_in.is_none();
                 let pick = forced_in.or_else(|| {
-                    let any = self.force_via(w, plan, i, ka, kb.max(ka), &sizes, None);
-                    let m = self.opts.margin_nm.max(0) as f64;
+                    let any = self.force_via(w, plan, i, ka, kb.max(ka), &all_sizes, None);
                     match short_in {
-                        Some(s) if !class_short_gives_way(force_via_key(&s.3, 0.0, m), any.as_ref().map(|a| force_via_key(&a.3, 0.0, m))) => Some(s),
+                        Some(s) if !class_short_gives_way(s.4, any.as_ref().map(|a| a.4)) => Some(s),
                         _ => any,
                     }
                 });
-                if let Some((k, p, sz, vs)) = pick {
+                if let Some((k, p, sz, vs, _)) = pick {
                     // A site forced over every site may be out of the class: counted like the legal one.
                     if any_site && !self.via_in_class(w, k, p, plan.layers[i], plan.layers[i + 1], &crossed) {
                         self.stats.via_out_of_class += 1;
                     }
                     let id = self.commit(&via_item(net, p, sz, Some(w)));
                     self.via_marks.push((w, k, p, plan.layers[i], plan.layers[i + 1], id));
+                    self.via_place_dbg(w, i, p, sz, "forced");
                     ids.push(id);
                     out.push((k, p, sz));
                     if sz != sizes[0] {
-                        self.shrink_why.insert((w, out.len() - 1), SHRINK_FORCED);
+                        let carries = sizes.contains(&sz);
+                        self.shrink_why.insert((w, out.len() - 1), if carries { SHRINK_FORCED } else { SHRINK_NOT_CARRYING });
                     }
                     self.pair_via_dbg(w, i, if self.via_site.contains_key(&(w, i)) { "forced (planned site not free)" } else { "forced (no planned site)" }, p, sz, vs.len());
                     let mut vs = vs;
@@ -3049,7 +3080,10 @@ impl<'a> Drawer<'a> {
     /// `class`: the plan's crossings of `w` ([`Drawer::class_crossings`]); `Some` = only sites in the
     /// plan's class ([`Drawer::via_reach`]), their reach violations added to the price with
     /// `[vias] reach_price`; `None` = every site.
-    pub fn force_via(&self, w: WireId, plan: &Plan, i: usize, ka: usize, kb: usize, sizes: &[ViaSize], class: Option<&ClassCrossings>) -> Option<(usize, Vec2, ViaSize, Vec<Viol>)> {
+    /// r8: the chosen site's key comes last; `sizes` may hold sizes whose drill does not carry the
+    /// trace (the power via rule): they pay [`carry_price`], below any short.
+    #[allow(clippy::type_complexity)]
+    pub fn force_via(&self, w: WireId, plan: &Plan, i: usize, ka: usize, kb: usize, sizes: &[ViaSize], class: Option<&ClassCrossings>) -> Option<(usize, Vec2, ViaSize, Vec<Viol>, [f64; 3])> {
         let net = self.st.wires[w].net;
         let (st, pr) = (self.st, &self.b.proj);
         let wi = &st.wires[w];
@@ -3062,6 +3096,8 @@ impl<'a> Drawer<'a> {
         // TOPO_VIADBG (copper-neutral): every priced site as (price, short amount, k, site, size).
         let dbg = std::env::var_os("TOPO_VIADBG").is_some();
         let mut seen: Vec<(f64, f64, usize, Vec2, i64)> = Vec::new();
+        // r8: the trace width the power via rule prices a smaller drill against (0 = rule off)
+        let carry_w = if self.opts.via_size_room || self.opts.via_search_room { wi.w } else { 0.0 };
         for &sz in sizes {
             let need_r = crate::vias::via_need_copper(&self.model.rules, net, sz, 0.0, self.opts.margin_nm.max(0) as f64);
             let at = plan.at.get(i).copied().filter(|&k| (ka..=kb).contains(&k));
@@ -3078,11 +3114,13 @@ impl<'a> Drawer<'a> {
                     },
                     None => 0.0,
                 };
-                let key = force_via_key(&vs, side + reach, self.opts.margin_nm.max(0) as f64);
-                if dbg {
-                    seen.push((key[2], viol_key(&vs).0, k, p, sz.d));
-                }
+                let extra = side + reach + carry_price(carry_w, sz.drill as f64, sz == sizes[0]);
+                let planned = self.opts.via_search_room.then(|| self.chord_room(w, k, p, sz.d as f64, true));
+                let key = force_site_key(&vs, extra, self.opts.margin_nm.max(0) as f64, planned, sz.d as f64);
                 let room = self.via_room(w, k, p, sz.d as f64);
+                if dbg {
+                    seen.push((key[2], key[0], k, p, sz.d));
+                }
                 if fdbg {
                     cands.push((key[2], k, p, sz.d, vs.iter().map(|v| format!("{} {} d{:.0} l{:.0}", v.kind, v.against, v.depth_nm / 1e3, v.len_nm / 1e3)).collect::<Vec<_>>().join("; ")));
                 }
@@ -3113,7 +3151,16 @@ impl<'a> Drawer<'a> {
                 by_short.iter().take(4).map(line).collect::<Vec<_>>().join("; ")
             );
         }
-        best.map(|b| (b.2, b.3, b.4, b.5))
+        best.map(|b| (b.2, b.3, b.4, b.5, b.0))
+    }
+
+    /// r8 RCA (`TOPO_VIAFINAL`, copper-neutral): a via just placed, how (`origin`), and its
+    /// violations against the copper indexed now.
+    fn via_place_dbg(&self, w: WireId, i: usize, p: Vec2, sz: ViaSize, origin: &str) {
+        if std::env::var_os("TOPO_VIAFINAL").is_some() {
+            let v = self.via_site_viols(w, p, sz);
+            eprintln!("VIAPLACE wire {w} via {i} {origin} at ({:.4},{:.4}) d {} viols [{}]", p.x / 1e6, -p.y / 1e6, sz.d, v.iter().map(|x| format!("{} {} {:.0}", x.kind, x.against, x.depth_nm)).collect::<Vec<_>>().join("; "));
+        }
     }
 
     /// The candidate sites of [`Drawer::force_via`] in the interval `ka..=kb` of wire `w` (via
@@ -3799,6 +3846,19 @@ pub fn carrying_sizes(sizes: &[ViaSize], w: f64) -> Vec<ViaSize> {
     sizes.iter().enumerate().filter(|&(i, z)| i == 0 || std::f64::consts::PI * z.drill as f64 >= w).map(|(_, z)| *z).collect()
 }
 
+/// draw-loss-shorts r8 (lead 2026-11-28, power via rule as a price in never drop): the price, in
+/// violation units, of a forced via whose drill does not carry a trace of width `w` nm:
+/// `x + x^2`, `x = (w - pi x drill) / w` (graded, at most 2: below any short in
+/// [`force_via_key`]'s order, so a smaller via beats a short and a carrying one beats it at equal
+/// violations). 0 for the net class via (`class`), a carrying drill or `w = 0` (rule off). O(1).
+pub fn carry_price(w: f64, drill: f64, class: bool) -> f64 {
+    if class || w <= 0.0 {
+        return 0.0;
+    }
+    let x = ((w - std::f64::consts::PI * drill) / w).max(0.0);
+    x + x * x
+}
+
 /// Why a via is smaller than its net class via (draw-loss-shorts r5, reported per net): at the
 /// plan's site the class via fits the copper but takes planned room (`via_size_room`).
 pub const SHRINK_ROOM: &str = "the class via takes a trace's planned room at the plan's site";
@@ -3808,6 +3868,9 @@ pub const SHRINK_SEARCH_ROOM: &str = "the class via's best site takes a trace's 
 pub const SHRINK_NO_SITE: &str = "no legal site for the class via";
 /// Placed by force (never drop): the least violating site was of a smaller size.
 pub const SHRINK_FORCED: &str = "forced via (no legal site of any size)";
+/// r8: forced, and its drill does not carry the trace (`pi x drill < width`, the power via rule
+/// priced, [`carry_price`]): the other sizes shorted.
+pub const SHRINK_NOT_CARRYING: &str = "forced via whose drill does not carry the trace (pi x drill < width; the carrying sizes shorted)";
 /// Another placement (a continued dangling end's lead via, its own size list).
 pub const SHRINK_OTHER: &str = "a lead via of a continued end";
 
@@ -6787,6 +6850,32 @@ mod tests {
 
     /// draw-loss-shorts r7: the forced via's sites hold the wire's own terminal centres when its
     /// interval reaches them, also without the plan's traversal there (`at` None: no chord sites).
+    /// r8: a forced site in a later wire's planned room pays it as a short (option on), so a
+    /// clearance-only site wins over it; off: main's key; free room adds nothing.
+    #[test]
+    fn force_site_key_prices_planned_room_as_a_short() {
+        let clear = vec![Viol { kind: "clearance", at: Vec2::default(), layer: 0, depth_nm: 50_000.0, len_nm: 500_000.0, against: "x".into(), via: true, src: ViolSrc::default() }];
+        let dv = 600_000.0;
+        let in_room = force_site_key(&[], 0.0, 0.0, Some(-100_000.0), dv);
+        assert!(in_room[0] > 0.0, "{in_room:?}");
+        assert!(force_via_better(force_site_key(&clear, 0.0, 0.0, Some(2e5), dv), in_room), "a clearance-only site beats one in planned room");
+        assert_eq!(force_site_key(&[], 0.0, 0.0, None, dv), force_via_key(&[], 0.0, 0.0), "option off");
+        assert_eq!(force_site_key(&clear, 1.0, 0.0, Some(2e5), dv), force_via_key(&clear, 1.0, 0.0), "free room");
+    }
+
+    /// r8: the power via rule as a price on a forced via: 0 for the class via, a carrying drill or
+    /// the rule off; graded in the drill's shortfall, at most 2 (below a short).
+    #[test]
+    fn carry_price_is_graded_below_a_short() {
+        assert_eq!(carry_price(1_000_000.0, 400_000.0, true), 0.0);
+        assert_eq!(carry_price(1_000_000.0, 400_000.0, false), 0.0, "pi x 0.4 mm carries 1 mm");
+        assert_eq!(carry_price(0.0, 100_000.0, false), 0.0, "rule off");
+        let (a, b) = (carry_price(1_200_000.0, 300_000.0, false), carry_price(1_200_000.0, 200_000.0, false));
+        assert!(a > 0.0 && b > a && b < 2.0, "{a} {b}");
+        let short = vec![Viol { kind: "short", at: Vec2::default(), layer: 0, depth_nm: 10_000.0, len_nm: 100_000.0, against: "x".into(), via: true, src: ViolSrc::default() }];
+        assert!(force_via_better(force_via_key(&[], b, 0.0), force_via_key(&short, 0.0, 0.0)), "a non-carrying via beats a short");
+    }
+
     #[test]
     fn force_sites_hold_the_terminal_centres() {
         let m = BoardModel::from_json(&fx_json(&[(1, 5.0, 15.0), (1, 35.0, 15.0)], false).to_string()).unwrap();
@@ -7583,7 +7672,7 @@ mod tests {
             assert!(!vs.iter().any(|v| v.kind == "short") && sum(&vs) > sum(&v0) + 2.0, "site {p:?}: {vs:?} vs {v0:?}");
         }
         let plan = Plan { layers: vec![0, 1], vias: vec![(0, 0)], at: vec![0] };
-        let (_, p, _, vs) = dr.force_via(w, &plan, 0, 0, 0, &[sz], None).expect("a forced site");
+        let (_, p, _, vs, _) = dr.force_via(w, &plan, 0, 0, 0, &[sz], None).expect("a forced site");
         assert!((p - s0).len() > 1.0 && !vs.is_empty() && !vs.iter().any(|v| v.kind == "short"), "took {p:?}: {vs:?}");
     }
 

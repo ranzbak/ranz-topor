@@ -367,6 +367,11 @@ pub struct ViaCtx<'a> {
     /// draw-loss-shorts r2 (E): the centre distance (nm) a via of net `a` at its size `k` (0 =
     /// the first) needs to the first-size via of net `b` ([`crate::vias::via_via_need`]).
     pub via_via_k: &'a dyn Fn(i32, usize, i32) -> f64,
+    /// draw-loss-shorts r8 (E, lead 2026-11-28): whether a net is a coupled diff pair's planning
+    /// net (its wire is the pair's envelope, [`super::diffpair::alias`]): the graded price keeps
+    /// one more clearance of room to it ([`deficit_cost`]; the drawn pair leaves the taut envelope
+    /// at its bends and pad ends).
+    pub pair_net: &'a dyn Fn(i32) -> bool,
 }
 
 /// One via of the plan as the relocation sees it.
@@ -567,10 +572,16 @@ fn deficit_cost_k(cx: &ViaCtx, tracks: &[Track], near: &Near, sites: &[Site], me
         let wu = &st.wires[u];
         let cu = c.max(wu.s);
         let def = rv + 0.5 * wu.w + cu - near.dist(tracks, u, p);
+        // r8: a coupled pair's envelope keeps one more clearance, priced on the same graded curve
+        // (bh26 ADV_CEC's via moved beside ADV_TXC+/-: the drawn N half shorted it)
+        let soft = if (cx.pair_net)(wu.net) { cu } else { 0.0 };
+        if def + soft <= 0.0 {
+            continue;
+        }
+        cost += price(def + soft);
         if def <= 0.0 {
             continue;
         }
-        cost += price(def);
         // beyond: the wire's nearest track point pushed by `def` away from the via.
         let q = tracks[u].pts.windows(2).map(|x| seg_point(p, x[0], x[1]).1).min_by(|a, b| (*a - p).len2().total_cmp(&(*b - p).len2()));
         let Some(q) = q else { continue };
@@ -1694,7 +1705,7 @@ mod tests {
         let po = st.proj.obstacles.iter().position(|o| o.net == Some(3)).expect("the net-3 pad");
         let (rv, c, need) = (0.3e6, 0.2e6, 1.0e6);
         let (via_r, clear, via_via, alt_r, via_via_k) = (|_: i32| rv, |_: i32| c, |_: i32, _: i32| need, |_: i32| Vec::new(), |_: i32, _: usize, _: i32| need);
-        let cx = ViaCtx { st: &st, outline: &[], edge_clear: 0.0, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: false, grid: None, site_slack: 0.0, window_taut: false, graded: true, alt_r: &alt_r, via_via_k: &via_via_k };
+        let cx = ViaCtx { st: &st, outline: &[], edge_clear: 0.0, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: false, grid: None, site_slack: 0.0, window_taut: false, graded: true, alt_r: &alt_r, via_via_k: &via_via_k, pair_net: &|_| false };
         let short = short_price(rv, c);
         let pr = |d: f64| deficit_price(d, c);
         let ob = &st.proj.obstacles[po];
@@ -1729,5 +1740,13 @@ mod tests {
         let got = deficit_cost_k(&cx, &tracks, &near(vec![po], vec![w2]), &[], me, 1, rv, 0, c, at);
         let beyond = def - 0.02e6;
         assert!(close(got, pr(def) + pr(beyond) + short_ramp(beyond, short)) && got > pr(def) + pr(beyond) + 0.9 * short, "pinned push: {got}");
+        // r8: 0.05 mm clear of wire 2B: free for a single wire; a coupled pair's envelope keeps
+        // one more clearance, priced on the same curve.
+        let at = Vec2 { x: xc, y: yt - (rv + 0.5 * ww + c.max(sw) + 0.05e6) };
+        assert_eq!(deficit_cost_k(&cx, &tracks, &near(vec![], vec![w2]), &[], me, 1, rv, 0, c, at), 0.0, "single wire, room kept");
+        let pair = |n: i32| n == 2;
+        let cxp = ViaCtx { pair_net: &pair, ..cx };
+        let got = deficit_cost_k(&cxp, &tracks, &near(vec![], vec![w2]), &[], me, 1, rv, 0, c, at);
+        assert!(close(got, pr(c.max(sw) - 0.05e6)), "pair: {got}");
     }
 }

@@ -8366,7 +8366,8 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
             (Some(sa), Some(sb)) => crate::vias::via_via_need(&model.rules, a, sa, b, sb, margin),
             _ => 0.0,
         };
-        let cx = super::viaopt::ViaCtx { st: &st, outline: &outline, edge_clear: proj.edge_clear + margin, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: opts.via_pair_room, grid: super::gridsnap::via_grid(opts), site_slack: if packer.site_planned { packer.site_slack } else { 0.0 }, window_taut: packer.site_window_taut, graded: opts.via_relocate_cost == "graded", alt_r: &alt_r, via_via_k: &via_via_k };
+        let pair_net = |n: i32| model.rules.pair_disc(n);
+        let cx = super::viaopt::ViaCtx { st: &st, outline: &outline, edge_clear: proj.edge_clear + margin, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: opts.via_pair_room, grid: super::gridsnap::via_grid(opts), site_slack: if packer.site_planned { packer.site_slack } else { 0.0 }, window_taut: packer.site_window_taut, graded: opts.via_relocate_cost == "graded", alt_r: &alt_r, via_via_k: &via_via_k, pair_net: &pair_net };
         let (mut sites, rr) = super::viaopt::relocate_vias(&cx, &mut plans, &lr.events);
         // grid-snap r2: a via moved onto the grid must not change the plan's pour cut-offs (the
         // pour term the plan priced, [`super::pourplan`]): with the grid moves the plan copper
@@ -9079,6 +9080,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
             // graded): a kept via is never reused for free (qm real r25: a kept via in that room
             // won once and forced DDCSDA across ADV_INT).
             let mut fallback: Option<(Vec<(usize, Vec2, crate::vias::ViaSize)>, Vec<super::draw::Viol>, (f64, f64))> = None;
+            let mut kept_extra = 0.0;
             if let Some((vs, hs)) = kept_vias.remove(&w) {
                 for h in hs {
                     dr.uncommit(h);
@@ -9087,6 +9089,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
                 // r6: a kept via in an undrawn wire's planned room pays that as a short (test hook:
                 // every kept via 0.1 mm deeper in planned room)
                 let extra = if ctl.test_point("never drop: kept vias take planned room") { 100_000.0 } else { 0.0 };
+                kept_extra = extra;
                 let key = via_set_key(&dr, w, &vs, &viols, extra);
                 fallback = Some((vs, viols, key));
             }
@@ -9109,8 +9112,42 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
             }
             let fresh_key = fresh.as_ref().ok().map(|vs| via_set_key(&dr, w, vs, dr.via_viol.get(&w).map_or(&[][..], |v| &v[..]), 0.0));
             let had_kept = fallback.is_some();
-            let kept_first = fallback.as_ref().is_some_and(|(_, _, kk)| kept_vias_win(*kk, fresh_key));
+            let mut kept_first = fallback.as_ref().is_some_and(|(_, _, kk)| kept_vias_win(*kk, fresh_key));
             let mut fresh = Some((fresh, ids));
+            // r8 (lead 2026-11-28, costly not failed): with both via sets at hand, the forced drawing
+            // on each is priced ([`via_set_key`] of the run's violations: a crossing of drawn copper
+            // is a short) and the cheaper is drawn (qm real r25: DDCSDA's forced run on the fresh
+            // vias crossed ADV_INT, the vias alone could not tell). A tie keeps the via-key order.
+            if let (Some((kvs, kv, _)), Some((Ok(fvs), _))) = (fallback.as_ref(), fresh.as_ref()) {
+                let (kvs, kv, fvs) = (kvs.clone(), kv.clone(), fvs.clone());
+                let once = dr.drawn_once[w];
+                let probe = |dr: &mut draw::Drawer, vs: &[(usize, Vec2, crate::vias::ViaSize)], ids: &mut Vec<usize>, extra: f64| -> Option<(f64, f64)> {
+                    if let Some((key, q)) = joint_of(w, &drawn, &plans) {
+                        dr.end_at.insert(key, q);
+                    }
+                    let wo = dr.draw_wire(w, &plans[&w], vs, ids);
+                    let k = wo.ok.then(|| via_set_key(dr, w, vs, &wo.viol, extra));
+                    for id in ids.drain(..) {
+                        dr.uncommit(id);
+                    }
+                    dr.via_viol.remove(&w);
+                    k
+                };
+                let Some((_, mut fids)) = fresh.take() else { unreachable!() };
+                let fk = probe(&mut dr, &fvs, &mut fids, 0.0);
+                // test-only: the forced drawing on the fresh vias crosses drawn copper (one short more)
+                let fk = fk.map(|k| if ctl.test_point("never drop: the fresh drawing crosses drawn copper") { (k.0 + 1.0, k.1 + 1.0) } else { k });
+                let mut kids = Vec::new();
+                dr.commit_vias(w, &plans[&w], &kvs, kv, &mut kids);
+                let kk = probe(&mut dr, &kvs, &mut kids, kept_extra);
+                dr.stats = stats0;
+                dr.drawn_once[w] = once;
+                if let (Some(k), Some(f)) = (kk, fk) {
+                    if k != f {
+                        kept_first = kept_vias_win(k, Some(f));
+                    }
+                }
+            }
             let mut drawn_w: Option<(Vec<(usize, Vec2, crate::vias::ViaSize)>, Vec<usize>, WireOut)> = None;
             let mut on_kept = false;
             for kept_try in if kept_first { [true, false] } else { [false, true] } {
@@ -9199,6 +9236,17 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
         kept_released += 1;
         for h in hs {
             dr.uncommit(h);
+        }
+    }
+    // r8 RCA (`TOPO_VIAFINAL`, copper-neutral): every placed via's violations against the final
+    // copper, as the drawing's checker sees them (det qm: a via KiCad finds on C22.1).
+    if std::env::var_os("TOPO_VIAFINAL").is_some() {
+        for (&w, vs) in &placed {
+            for &(k, p, sz) in vs {
+                let v = dr.via_site_viols(w, p, sz);
+                let deep = v.iter().map(|x| x.depth_nm).fold(0.0, f64::max);
+                eprintln!("VIAFINAL wire {w} net {} k {k} at ({:.4},{:.4}) d {} viols {} deepest {:.0} [{}]", st.wires[w].net, p.x / 1e6, -p.y / 1e6, sz.d, v.len(), deep, v.iter().map(|x| format!("{} {} {:.0}", x.kind, x.against, x.depth_nm)).collect::<Vec<_>>().join("; "));
+            }
         }
     }
     if kept_reused + kept_repicked + kept_released + kept_yielded > 0 {
