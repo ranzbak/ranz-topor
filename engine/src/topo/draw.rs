@@ -1219,13 +1219,30 @@ pub fn force_via_better(a: [f64; 3], b: [f64; 3]) -> bool {
 }
 
 /// draw-loss-shorts r7 (lead 2026-11-28: a short always costs more than a clearance shortfall):
-/// the forced via of the plan's class (key `in_class`, [`force_via_key`] without the extras) gives
-/// way to the forced site of every site (`any`) only when it shorts and `any` does not (qm real
-/// r25: MAX_SCLK's in-class site on MAX_I2S0's via over its own pad's centre, clearance only). A
-/// smaller short out of the class does not win: it pays a crossing the class test saw (det qm:
-/// DDCSDA's via moved from DDCSCL's via onto a GND pad). O(1).
+/// the forced via of the plan's class (key `in_class`, [`force_via_key`]) gives way to the other
+/// site (`any`: the forced site of every site or the legal one out of the class) only when it
+/// shorts and `any` is strictly better (qm real r25: MAX_SCLK's in-class site on MAX_I2S0's via
+/// over its own pad's centre, clearance only). r9 (lead 2026-11-28): `any` carries the price of
+/// its trace's way out of the class ([`way_cross_short`]: a crossing of a drawn track, very high),
+/// so a smaller short out of the class wins only when it stays smaller with that crossing (det qm
+/// r7: DDCSDA's via moved from DDCSCL's via onto a GND pad across a drawn track). O(1).
 pub fn class_short_gives_way(in_class: [f64; 3], any: Option<[f64; 3]>) -> bool {
-    in_class[0] > 0.0 && any.is_some_and(|a| a[0] <= 0.0)
+    in_class[0] > 0.0 && any.is_some_and(|a| force_via_better(a, in_class))
+}
+
+/// draw-loss-shorts r9: the weight of a via trace's way across a drawn track ([`way_cross_short`]):
+/// very high against a via's own short of the same area (the via can still be nudged off a pad or
+/// via; a run across a drawn track is a crossing no nudge fixes, KiCad `tracks_crossing`).
+pub const WAY_CROSS_WEIGHT: f64 = 100.0;
+
+/// draw-loss-shorts r9 (lead 2026-11-28: price the trace's way to a site out of the plan's class):
+/// the short, in [`force_via_key`]'s units, of a via site whose straight reach from the plan's path
+/// overlaps another net's drawn track by `depth` nm ([`Drawer::via_reach_short`]; a site is out of
+/// the class exactly when such an overlap is with a net the plan does not cross there) for a trace
+/// of width `w` nm: [`WAY_CROSS_WEIGHT`] x the violation amount of the overlap, ramped from 0 at
+/// depth 0 ([`super::viaopt::short_ramp`]; graded, no threshold). O(1).
+pub fn way_cross_short(depth: f64, w: f64) -> f64 {
+    super::viaopt::short_ramp(depth, WAY_CROSS_WEIGHT * super::factors::violation_amount(depth, w))
 }
 
 
@@ -2611,7 +2628,7 @@ impl<'a> Drawer<'a> {
             }
             // The cheapest legal site out of the plan's class ([`Drawer::via_reach`]): taken only
             // when no site in the class exists at all.
-            let mut oob: Option<(f64, f64, usize, Vec2, ViaSize)> = None;
+            let mut oob: Option<(f64, f64, usize, Vec2, ViaSize, f64)> = None;
             // P6 (d): the planned site when it is not free: the search then starts next to it.
             let mut missed: Option<Vec2> = None;
             // 5.4: the plan's site first, as it is, when every rule holds there.
@@ -2874,7 +2891,7 @@ impl<'a> Drawer<'a> {
                         }
                         if !in_class {
                             if oob.as_ref().is_none_or(|o| price < o.0 - 1.0 || (price <= o.0 + 1.0 && room > o.1 + 1.0)) {
-                                oob = Some((price, room, k, p, sz));
+                                oob = Some((price, room, k, p, sz, reach_short));
                             }
                             continue;
                         }
@@ -2933,14 +2950,18 @@ impl<'a> Drawer<'a> {
             // No legal site in the plan's class: in force mode the cheapest site in the class with
             // its violations (costly, not failed); with no site in the class at all, the cheapest
             // legal one out of it (as before the class test), counted and reported.
-            let forced_in = if !done && self.force { self.force_via(w, plan, i, ka, kb.max(ka), &all_sizes, Some(&crossed)) } else { None };
+            let forced_in = if !done && self.force { self.force_via(w, plan, i, ka, kb.max(ka), &all_sizes, &crossed, true) } else { None };
             // draw-loss-shorts r7 (lead 2026-11-28, qm real MAX_SCLK x MAX_I2S0): a short costs more
             // than any clearance shortfall, the class test included: an in-class forced site that
             // shorts gives way to a legal site out of the class, else to the forced site of every
             // site where that has no short ([`class_short_gives_way`]).
             let (forced_in, short_in) = if forced_in.as_ref().is_some_and(|f| f.4[0] > 0.0) { (None, forced_in) } else { (forced_in, None) };
-            if !done && forced_in.is_none() {
-                if let Some((_, room, k, p, sz)) = oob {
+            // r9: the legal site out of the class pays its trace's way across the drawn track
+            // that puts it out of the class ([`way_cross_short`]); it beats a shorting class site
+            // only when that is the smaller short.
+            let oob_wins = |o: &(f64, f64, usize, Vec2, ViaSize, f64)| short_in.as_ref().is_none_or(|s| class_short_gives_way(s.4, Some([way_cross_short(o.5, self.st.wires[w].w), 0.0, 0.0])));
+            if !done && forced_in.is_none() && oob.as_ref().is_some_and(oob_wins) {
+                if let Some((_, room, k, p, sz, _)) = oob {
                     if std::env::var("TOPO_VIADBG").is_ok() {
                         eprintln!("VIAPICK wire {w} net {net} via {i} out of class at ({:.3},{:.3}) room {room:.0} size {}", p.x / 1e6, -p.y / 1e6, sz.d);
                     }
@@ -2961,7 +2982,7 @@ impl<'a> Drawer<'a> {
                 // Never drop (M-B1): the site with the least violation price.
                 let any_site = forced_in.is_none();
                 let pick = forced_in.or_else(|| {
-                    let any = self.force_via(w, plan, i, ka, kb.max(ka), &all_sizes, None);
+                    let any = self.force_via(w, plan, i, ka, kb.max(ka), &all_sizes, &crossed, false);
                     match short_in {
                         Some(s) if !class_short_gives_way(s.4, any.as_ref().map(|a| a.4)) => Some(s),
                         _ => any,
@@ -3083,7 +3104,8 @@ impl<'a> Drawer<'a> {
     /// r8: the chosen site's key comes last; `sizes` may hold sizes whose drill does not carry the
     /// trace (the power via rule): they pay [`carry_price`], below any short.
     #[allow(clippy::type_complexity)]
-    pub fn force_via(&self, w: WireId, plan: &Plan, i: usize, ka: usize, kb: usize, sizes: &[ViaSize], class: Option<&ClassCrossings>) -> Option<(usize, Vec2, ViaSize, Vec<Viol>, [f64; 3])> {
+    #[allow(clippy::too_many_arguments)]
+    pub fn force_via(&self, w: WireId, plan: &Plan, i: usize, ka: usize, kb: usize, sizes: &[ViaSize], crossed: &ClassCrossings, class_only: bool) -> Option<(usize, Vec2, ViaSize, Vec<Viol>, [f64; 3])> {
         let net = self.st.wires[w].net;
         let (st, pr) = (self.st, &self.b.proj);
         let wi = &st.wires[w];
@@ -3107,16 +3129,19 @@ impl<'a> Drawer<'a> {
                 }
                 let vs = self.via_site_viols(w, p, sz);
                 let side = if self.via_side_ok(w, k, p, plan.layers[i], plan.layers[i + 1]) { 0.0 } else { 1.0 };
-                let reach = match class {
-                    Some(c) => match self.via_reach_for_price(w, k, p, plan.layers[i], plan.layers[i + 1], c) {
-                        (false, _) => continue,
-                        (true, r) => self.reach_cost(r, 1.0),
-                    },
-                    None => 0.0,
-                };
+                // In the class only (`class_only`), its reach priced; over every site (r9) a site
+                // out of the class pays its trace's way across the drawn track ([`way_cross_short`]).
+                let (in_class, reach, depth) = self.via_reach_short(w, k, p, plan.layers[i], plan.layers[i + 1], crossed);
+                if class_only && !in_class {
+                    continue;
+                }
+                let reach = if class_only { self.reach_cost(reach, 1.0) } else { 0.0 };
                 let extra = side + reach + carry_price(carry_w, sz.drill as f64, sz == sizes[0]);
                 let planned = self.opts.via_search_room.then(|| self.chord_room(w, k, p, sz.d as f64, true));
-                let key = force_site_key(&vs, extra, self.opts.margin_nm.max(0) as f64, planned, sz.d as f64);
+                let mut key = force_site_key(&vs, extra, self.opts.margin_nm.max(0) as f64, planned, sz.d as f64);
+                if !in_class {
+                    key[0] += way_cross_short(depth, wi.w);
+                }
                 let room = self.via_room(w, k, p, sz.d as f64);
                 if dbg {
                     seen.push((key[2], key[0], k, p, sz.d));
@@ -3131,7 +3156,7 @@ impl<'a> Drawer<'a> {
         }
         if fdbg {
             cands.sort_by(|a, b| a.0.total_cmp(&b.0));
-            eprintln!("FORCEVIA wire {w} net {net} via {i} class {} chosen {:?} of {} sites", class.is_some(), best.as_ref().map(|b| (b.0, b.3.x / 1e6, -b.3.y / 1e6)), cands.len());
+            eprintln!("FORCEVIA wire {w} net {net} via {i} class {class_only} chosen {:?} of {} sites", best.as_ref().map(|b| (b.0, b.3.x / 1e6, -b.3.y / 1e6)), cands.len());
             for c in cands.iter().take(8) {
                 eprintln!("  FORCEVIA cand price {:.3} k {} ({:.4},{:.4}) d {} [{}]", c.0, c.1, c.2.x / 1e6, -c.2.y / 1e6, c.3, c.4);
             }
@@ -3143,8 +3168,7 @@ impl<'a> Drawer<'a> {
             let mut by_short = seen.clone();
             by_short.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.total_cmp(&b.0)));
             eprintln!(
-                "FORCEVIASITES wire {w} via {i} class {} sites {} short-free {} | cheapest [{}] | least short [{}]",
-                class.is_some(),
+                "FORCEVIASITES wire {w} via {i} class {class_only} sites {} short-free {} | cheapest [{}] | least short [{}]",
                 seen.len(),
                 seen.iter().filter(|x| x.1 <= 0.0).count(),
                 by_price.iter().take(6).map(line).collect::<Vec<_>>().join("; "),
@@ -6832,9 +6856,11 @@ mod tests {
         assert!(!force_via_better(c, c));
     }
 
-    /// draw-loss-shorts r7: the class's forced via gives way only when it shorts and the forced
-    /// site of every site does not: a clearance-only site out of the class beats an in-class short;
-    /// a short-free in-class site, any short out of the class and no site keep the class's.
+    /// draw-loss-shorts r7/r9: the class's forced via gives way only when it shorts and the other
+    /// site is strictly better: a clearance-only site out of the class beats an in-class short; a
+    /// smaller short out of the class wins (r9: its key carries its way's crossing,
+    /// [`way_cross_short`]); a short-free in-class site, a deeper short, a tie and no site keep the
+    /// class's.
     #[test]
     fn a_shorting_class_via_gives_way_to_a_clearance_site() {
         let viol = |kind: &'static str, depth_mm: f64| Viol { kind, at: v(0.0, 0.0), layer: 0, depth_nm: depth_mm * 1e6, len_nm: 0.56e6, against: "x".into(), via: true, src: ViolSrc::default() };
@@ -6843,9 +6869,24 @@ mod tests {
         assert!(class_short_gives_way(short, Some(clear)), "{short:?} {clear:?}");
         assert!(!class_short_gives_way(clear, Some(k(&[]))), "a short-free class site stays");
         assert!(!class_short_gives_way(short, Some(k(&[viol("short", 0.3)]))), "a deeper short does not win");
-        assert!(!class_short_gives_way(short, Some(k(&[viol("short", 0.05)]))), "nor a smaller short out of the class");
+        assert!(class_short_gives_way(short, Some(k(&[viol("short", 0.05)]))), "a smaller short wins");
         assert!(!class_short_gives_way(short, Some(short)), "a tie keeps the class's site");
         assert!(!class_short_gives_way(short, None), "no other site");
+        // r9: the same smaller short with its way across a drawn 0.25 mm track loses
+        let mut way = k(&[viol("short", 0.05)]);
+        way[0] += way_cross_short(0.25e6, 0.25e6);
+        assert!(!class_short_gives_way(short, Some(way)), "{short:?} {way:?}");
+    }
+
+    /// draw-loss-shorts r9: the way across a drawn track is graded (0 at no overlap, continuous,
+    /// growing with depth) and very high: [`WAY_CROSS_WEIGHT`] x a via short of the same area.
+    #[test]
+    fn way_cross_short_is_graded_and_very_high() {
+        assert_eq!(way_cross_short(0.0, 0.25e6), 0.0);
+        let (a, b, c) = (way_cross_short(1.0, 0.25e6), way_cross_short(0.05e6, 0.25e6), way_cross_short(0.25e6, 0.25e6));
+        assert!(0.0 < a && a < 0.01 * c && a < b && b < c, "{a} {b} {c}");
+        let via_short = super::super::factors::violation_amount(0.25e6, 0.25e6);
+        assert!((c - WAY_CROSS_WEIGHT * via_short).abs() < 1e-6 * c && c > 10.0 * via_short, "{c} vs {via_short}");
     }
 
     /// draw-loss-shorts r7: the forced via's sites hold the wire's own terminal centres when its
@@ -7672,8 +7713,108 @@ mod tests {
             assert!(!vs.iter().any(|v| v.kind == "short") && sum(&vs) > sum(&v0) + 2.0, "site {p:?}: {vs:?} vs {v0:?}");
         }
         let plan = Plan { layers: vec![0, 1], vias: vec![(0, 0)], at: vec![0] };
-        let (_, p, _, vs, _) = dr.force_via(w, &plan, 0, 0, 0, &[sz], None).expect("a forced site");
+        let (_, p, _, vs, _) = dr.force_via(w, &plan, 0, 0, 0, &[sz], &ClassCrossings::new(), false).expect("a forced site");
         assert!((p - s0).len() > 1.0 && !vs.is_empty() && !vs.iter().any(|v| v.kind == "short"), "took {p:?}: {vs:?}");
+    }
+
+    /// draw-loss-shorts r9 (verifier mutant H2): a forced via's planned room
+    /// ([`Drawer::chord_room`] with `undrawn`) leaves out the wires drawn already (their copper is
+    /// in the via's violations); the plain room counts every wire's chord.
+    #[test]
+    fn chord_room_of_undrawn_wires_skips_the_drawn_ones() {
+        let j = fx_json(&[(1, 5.0, 15.0), (1, 35.0, 15.0), (2, 20.0, 5.0), (2, 20.0, 25.0)], false);
+        let m = BoardModel::from_json(&j.to_string()).unwrap();
+        let b = super::super::board::build(&m, &super::super::board::BuildOpts::default()).unwrap();
+        let pr = &b.proj;
+        let o = Options::default();
+        let ck = Checker::new(&m, &o);
+        let mut st = State::new(&b.proj);
+        let obs = |x: f64, y: f64| (0..pr.obstacles.len()).find(|&i| (pr.obstacles[i].center - fp(x, y)).len() < 1e3).unwrap();
+        let w = fx_wire(&mut st, &b, obs(5.0, 15.0), obs(35.0, 15.0));
+        // A net-2 wire through w's one triangle, its chord through (20, 15).
+        let (a, z) = (b.centre[obs(20.0, 5.0)].unwrap(), b.centre[obs(20.0, 25.0)].unwrap());
+        let t = st.wires[w].tris[0];
+        let o2 = st.insert(super::super::state::Wire { net: 2, w: 0.25 * FMM, s: 0.2 * FMM, a, b: z, pa: obs(20.0, 5.0), pb: obs(20.0, 25.0), turns: vec![], passes: vec![], tris: vec![], alive: true }, &[], vec![t]);
+        let mut dr = Drawer::new(&m, &o, &b, &st, &ck);
+        let p = fp(20.0, 15.0);
+        let r = dr.chord_room(w, 0, p, 0.6 * FMM, true);
+        assert!(r < 0.0, "undrawn: the chord through the site takes room: {r}");
+        assert_eq!(dr.chord_room(w, 0, p, 0.6 * FMM, false), r);
+        dr.drawn_once[o2] = true;
+        assert_eq!(dr.chord_room(w, 0, p, 0.6 * FMM, true), f64::INFINITY, "drawn: not planned room");
+        assert_eq!(dr.chord_room(w, 0, p, 0.6 * FMM, false), r, "the plain room still sees it");
+    }
+
+    /// draw-loss-shorts r9 (verifier mutant H4): never drop's forced via in the plan's class takes
+    /// the smaller sizes that do not carry the trace, priced ([`carry_price`], below a violation):
+    /// a 0.8 mm trace whose class via (0.6/0.3) has a clearance deficit at every site in the class
+    /// (net-3 tracks 0.5 mm either side of the chord) gets the legal 0.4/0.2 via (pi x 0.2 < 0.8).
+    #[test]
+    fn a_forced_class_via_takes_a_non_carrying_size_over_a_deficit() {
+        let mut j = fx_json(&[(1, 5.0, 15.0), (1, 35.0, 15.0)], false);
+        j["nets"] = serde_json::json!([{"code": 1, "name": "N"}, {"code": 2, "name": "M"}, {"code": 3, "name": "S"}]);
+        j["rules"]["predefined_vias"] = serde_json::json!([[400_000, 200_000]]);
+        j["rules"]["min_via_drill"] = serde_json::json!(200_000);
+        j["rules"]["per_net"]["1"]["width"] = serde_json::json!(800_000);
+        let m = BoardModel::from_json(&j.to_string()).unwrap();
+        let b = super::super::board::build(&m, &super::super::board::BuildOpts { steiner_mm: 0.0, ..super::super::board::BuildOpts::default() }).unwrap();
+        let o = Options::default();
+        let ck = Checker::new(&m, &o);
+        let mut st = State::new(&b.proj);
+        let conns = b.connections(&m);
+        let c = conns.iter().find(|c| c.net == 1).unwrap();
+        st.route_conn(c, &super::super::init::InitWeights::default(), (c.w + c.s) / 400_000.0).expect("routes");
+        let w = 0;
+        assert_eq!(st.wires[w].w, 0.8 * FMM);
+        let sizes = crate::vias::via_sizes(&m.rules, 1, &o);
+        assert_eq!(sizes.iter().map(|z| (z.d, z.drill)).collect::<Vec<_>>(), [(600_000, 300_000), (400_000, 200_000)]);
+        let mut dr = Drawer::new(&m, &o, &b, &st, &ck);
+        dr.force = true;
+        for y in [14.5, 15.5] {
+            dr.commit(&track_item(3, 0, 0.1 * FMM, fp(1.0, y), fp(39.0, y), None));
+        }
+        let k = st.wires[w].passes.len() / 2;
+        let plan = Plan { layers: vec![0, 1], vias: vec![(k, k)], at: vec![k] };
+        let mut ids = Vec::new();
+        let vias = dr.place_vias(w, &plan, &mut ids).expect("never drop: a via");
+        assert_eq!((vias.len(), vias[0].2.d), (1, 400_000), "{vias:?} {:?}", dr.stats);
+        assert_eq!((dr.stats.via_forced, dr.stats.via_out_of_class), (1, 0), "{:?}", dr.stats);
+    }
+
+    /// draw-loss-shorts r9 (verifier mutant A4): a wire drawn beside kept via sets
+    /// ([`super::super::core::draw_beside_kept`]) leaves every set its copper does not touch in the
+    /// copper again (the reservation stays), and the set it runs over gives way.
+    #[test]
+    fn kept_vias_beside_a_drawn_wire_stay_committed() {
+        let j = fx_json(&[(1, 5.0, 15.0), (1, 35.0, 15.0), (2, 5.0, 25.0), (2, 35.0, 25.0)], false);
+        let m = BoardModel::from_json(&j.to_string()).unwrap();
+        let b = super::super::board::build(&m, &super::super::board::BuildOpts::default()).unwrap();
+        let pr = &b.proj;
+        let o = Options::default();
+        let ck = Checker::new(&m, &o);
+        let mut st = State::new(&b.proj);
+        let obs = |x: f64, y: f64| (0..pr.obstacles.len()).find(|&i| (pr.obstacles[i].center - fp(x, y)).len() < 1e3).unwrap();
+        let w = fx_wire(&mut st, &b, obs(5.0, 15.0), obs(35.0, 15.0));
+        let (a, z) = (b.centre[obs(5.0, 25.0)].unwrap(), b.centre[obs(35.0, 25.0)].unwrap());
+        let mk = |st: &mut State| st.insert(super::super::state::Wire { net: 2, w: 0.25 * FMM, s: 0.2 * FMM, a, b: z, pa: obs(5.0, 25.0), pb: obs(35.0, 25.0), turns: vec![], passes: vec![], tris: vec![], alive: true }, &[], vec![b.proj.vert_tris[a][0]]);
+        let (f, g) = (mk(&mut st), mk(&mut st));
+        let sz = ViaSize { d: 600_000, drill: 300_000 };
+        let plans: BTreeMap<WireId, Plan> = [(w, Plan { layers: vec![0], vias: vec![], at: vec![] }), (f, Plan { layers: vec![0, 1], vias: vec![(0, 0)], at: vec![0] }), (g, Plan { layers: vec![0, 1], vias: vec![(0, 0)], at: vec![0] })].into_iter().collect();
+        let mut dr = Drawer::new(&m, &o, &b, &st, &ck);
+        let mut kept = BTreeMap::new();
+        // f's kept via far from w's track, g's on it
+        for (x, at) in [(f, fp(20.0, 25.0)), (g, fp(20.0, 15.0))] {
+            let vs = vec![(0, at, sz)];
+            let mut hs = Vec::new();
+            dr.commit_vias(x, &plans[&x], &vs, Vec::new(), &mut hs);
+            kept.insert(x, (vs, hs));
+        }
+        let (mut ids, mut yielded) = (Vec::new(), 0);
+        let wo = super::super::core::draw_beside_kept(&mut dr, w, &plans, &[], &mut ids, &mut kept, &mut yielded);
+        assert!(wo.ok, "{:?}", wo.reason);
+        assert_eq!((yielded, kept.keys().copied().collect::<Vec<_>>()), (1, vec![f]), "g's via was on w's copper");
+        assert_eq!(kept[&f].1.len(), 1);
+        assert_eq!(dr.orphan_vias(&|x| x == w), 1, "f's kept via is in the copper again");
     }
 
     /// Math-frame point of the KiCad-frame mm coordinates.

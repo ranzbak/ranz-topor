@@ -263,7 +263,7 @@ fn shrunk_text(n: usize, per: &BTreeMap<(String, i64, i64, &'static str), usize>
 /// vias forced ADV_SDA over DDCSCL's via and DDCSDA across ADV_INT). O(kept vias x checker query
 /// + one drawing).
 #[allow(clippy::type_complexity)]
-fn draw_beside_kept(dr: &mut draw::Drawer, w: WireId, plans: &BTreeMap<WireId, draw::Plan>, vias: &[(usize, Vec2, crate::vias::ViaSize)], ids: &mut Vec<usize>, kept: &mut BTreeMap<WireId, (Vec<(usize, Vec2, crate::vias::ViaSize)>, Vec<usize>)>, yielded: &mut usize) -> WireOut {
+pub(super) fn draw_beside_kept(dr: &mut draw::Drawer, w: WireId, plans: &BTreeMap<WireId, draw::Plan>, vias: &[(usize, Vec2, crate::vias::ViaSize)], ids: &mut Vec<usize>, kept: &mut BTreeMap<WireId, (Vec<(usize, Vec2, crate::vias::ViaSize)>, Vec<usize>)>, yielded: &mut usize) -> WireOut {
     for (_, hs) in kept.values() {
         for &h in hs {
             dr.uncommit(h);
@@ -9121,6 +9121,8 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
             if let (Some((kvs, kv, _)), Some((Ok(fvs), _))) = (fallback.as_ref(), fresh.as_ref()) {
                 let (kvs, kv, fvs) = (kvs.clone(), kv.clone(), fvs.clone());
                 let once = dr.drawn_once[w];
+                // r9: the probe drawings leave no count behind (the joint's too: erbs.forced_shrunk)
+                let joint0 = dr.joint.clone();
                 let probe = |dr: &mut draw::Drawer, vs: &[(usize, Vec2, crate::vias::ViaSize)], ids: &mut Vec<usize>, extra: f64| -> Option<(f64, f64)> {
                     if let Some((key, q)) = joint_of(w, &drawn, &plans) {
                         dr.end_at.insert(key, q);
@@ -9140,7 +9142,10 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
                 let mut kids = Vec::new();
                 dr.commit_vias(w, &plans[&w], &kvs, kv, &mut kids);
                 let kk = probe(&mut dr, &kvs, &mut kids, kept_extra);
+                // test-only: both drawings cost the same (the via keys' order stands)
+                let kk = if ctl.test_point("never drop: the probe drawings tie") { fk } else { kk };
                 dr.stats = stats0;
+                dr.joint = joint0;
                 dr.drawn_once[w] = once;
                 if let (Some(k), Some(f)) = (kk, fk) {
                     if k != f {
@@ -11167,6 +11172,32 @@ fn with_parts(r: &RouteResult, a: Assembled) -> RouteResult {
     }
 }
 
+/// draw-loss-shorts r9 (lead 2026-11-28, bh26 USB_VBUS: two wires' forced vias on one terminal
+/// centre, KiCad `holes_co_located`): own-net vias on one spot (same net, centre and layers) are
+/// one shared via in the result, the larger kept; `seen` maps (net, centre, layers) to its index in
+/// `items`. Pushes `it` unless it is such a via; whether it was pushed. O(log vias).
+/// shortcut: only exact co-location; own-net vias nearer than the hole-to-hole distance stay two
+/// (priced as a drill deficit), upgrade if a board shows them.
+fn push_shared(items: &mut Vec<Item>, seen: &mut BTreeMap<(i32, i64, i64, Vec<u32>), usize>, it: &Item) -> bool {
+    if let Item::Via(v) = it {
+        match seen.entry((v.net, v.at.x, v.at.y, v.layers.clone())) {
+            std::collections::btree_map::Entry::Occupied(e) => {
+                if let Item::Via(u) = &mut items[*e.get()] {
+                    if v.d > u.d {
+                        *u = v.clone();
+                    }
+                }
+                return false;
+            }
+            std::collections::btree_map::Entry::Vacant(e) => {
+                e.insert(items.len());
+            }
+        }
+    }
+    items.push(it.clone());
+    true
+}
+
 /// The connection reports, items, net reports and totals of the outcomes `out`.
 struct Assembled {
     items: Vec<Item>,
@@ -11191,6 +11222,7 @@ fn assemble(model: &BoardModel, dec: &crate::decompose::Decomposition, out: &[Ou
     let mut reports: Vec<ConnReport> = Vec::with_capacity(nconn);
     let mut length_by_layer: BTreeMap<String, i64> = BTreeMap::new();
     let (mut tot_len, mut tot_vias) = (0i64, 0usize);
+    let mut seen_vias = BTreeMap::new();
     for c in &dec.connections {
         let o = &out[c.id];
         let (from, to) = term_over.get(&c.id).map_or_else(|| (term_out(&c.from), term_out(&c.to)), |(f, t)| (term_out(f), term_out(t)));
@@ -11231,8 +11263,11 @@ fn assemble(model: &BoardModel, dec: &crate::decompose::Decomposition, out: &[Ou
                 }
             }
             for it in &o.items {
-                items.push(it.clone());
-                item_conn.push(c.id);
+                if push_shared(&mut items, &mut seen_vias, it) {
+                    item_conn.push(c.id);
+                } else {
+                    tot_vias -= 1;
+                }
             }
         }
         reports.push(r);
@@ -11561,6 +11596,20 @@ fn pattern_moves_line(kinds: &[String], share: f64, stuck_w: f64, pour_on: bool,
 
 #[cfg(test)]
 mod tests {
+    /// draw-loss-shorts r9 (bh26 USB_VBUS holes_co_located): own-net vias on one spot are one via
+    /// in the result (the larger kept, at the first one's place in the list); another net, another
+    /// spot or other layers stay separate.
+    #[test]
+    fn co_located_own_net_vias_are_one_shared_via() {
+        use crate::model::{Item, Pt, ViaItem};
+        let via = |net: i32, x: i64, d: i64, layers: Vec<u32>| Item::Via(ViaItem { kind: "via".into(), net, at: Pt { x, y: 7 }, d, drill: 300_000, layers, group: None, wire: None });
+        let (mut items, mut seen) = (Vec::new(), std::collections::BTreeMap::new());
+        let pushed: Vec<bool> = [via(1, 0, 560_000, vec![]), via(2, 0, 560_000, vec![]), via(1, 0, 800_000, vec![]), via(1, 1, 560_000, vec![]), via(1, 0, 600_000, vec![0, 1]), via(1, 0, 560_000, vec![])].iter().map(|it| super::push_shared(&mut items, &mut seen, it)).collect();
+        assert_eq!(pushed, [true, true, false, true, true, false]);
+        let d: Vec<i64> = items.iter().map(|it| if let Item::Via(v) = it { v.d } else { 0 }).collect();
+        assert_eq!(d, [800_000, 560_000, 560_000, 600_000], "the larger shared via stays first");
+    }
+
     /// draw-loss-shorts r5 (verifier r1 fix 1): the kept vias win only where the fresh placement
     /// has no legal site and they are cheaper, shorts first; a tie and a legal placement keep the
     /// fresh one.

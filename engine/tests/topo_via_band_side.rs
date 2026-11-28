@@ -122,6 +122,19 @@ fn kept_vias_win_over_a_forced_fresh_via() {
     no_orphan_vias(&r);
 }
 
+/// r9 (verifier mutant H7): where never drop's two trial drawings cost the same (hook), the via
+/// keys' order stands: the forced fresh via (hook) loses to the legal kept via, as without the
+/// trial drawings.
+#[test]
+fn a_tie_of_the_trial_drawings_keeps_the_via_order() {
+    let clean = route(&[], &[]);
+    let r = route(&[], &["fail via wire in main pass", "never drop: fresh via forced", "never drop: the probe drawings tie"]);
+    let line = r.warnings.iter().find(|w| w.contains("kept failed vias")).unwrap_or_else(|| panic!("no kept-vias line: {}", summary(&r)));
+    assert!(line.contains("never drop placed 0 again on a legal site, redrew 1 on the kept vias"), "{line}");
+    assert_eq!(vias(&r), vias(&clean), "{}", summary(&r));
+    no_orphan_vias(&r);
+}
+
 /// D (r6, lead 2026-11-28: reserve planned room, never a free reuse): the same forced fresh via,
 /// but the kept via sits 0.1 mm deep in an undrawn wire's planned room (hook): that counts as a
 /// short, the forced fresh via's clearance deficit does not, so the fresh placement wins and the

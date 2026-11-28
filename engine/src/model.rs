@@ -1725,7 +1725,9 @@ pub struct Options {
     /// when that redraw fails (it is then tried once more on freshly placed vias, as before) or
     /// when the wire is not redrawn (time limit, allow_violations off). Without it a neighbour
     /// drawn later could take the via's site, and the forced redraw put its via onto that
-    /// neighbour (qm ADV_BGVDD). true (default); false = the failed wire's vias go with it.
+    /// neighbour (qm ADV_BGVDD). With fresh and kept vias at hand, never drop draws the wire on
+    /// both as a trial and keeps the cheaper drawing (r8). true (default); false = the failed
+    /// wire's vias go with it.
     pub keep_failed_vias: bool,
     /// draw-loss-shorts B+C (`[drawing] via_band_side`, docs/dev/design/via-band-side.md §3 B, C):
     /// a planned via keeps the plan's side of every track in the drawing. The ERBS takes a via
@@ -1750,7 +1752,9 @@ pub struct Options {
     /// `k x planned_room x d_class x (x + x^2)`, `x = (d_class - d) / d_class` (the same price
     /// unit as the planned room it saves, [`crate::topo::draw::via_shrink_price`]): the net class
     /// via stays where it keeps the room, a smaller size wins only by the room it gives back
-    /// (graded, never a free choice); a smaller size keeps `pi x drill >= the trace width`.
+    /// (graded, never a free choice); a smaller size keeps `pi x drill >= the trace width` in the
+    /// legal search; a forced via (never drop) may take a non-carrying drill at the graded
+    /// `draw::carry_price` (r8, below any short).
     /// 0 = no price (the r2-r4 free choice).
     pub via_shrink_price: f64,
     /// draw-loss-shorts r4 (`[drawing] via_reach_short`): the via search prices a site whose reach
@@ -1765,6 +1769,7 @@ pub struct Options {
     /// plan's via relocation judges a move. "graded" = by the graded price of the site's
     /// clearance deficits (and of the push a neighbour cannot take on its far side), a move kept
     /// only when that price drops; equal prices (every site with room) by the maximin as before.
+    /// Beside a coupled diff pair one extra clearance from the pair's envelope (r8).
     /// "maximin" = the largest smallest gap, never to a new violation (main).
     pub via_relocate_cost: String,
     /// draw-absorb A3 (`[drawing] band_passes`, docs/dev/design/draw-absorb.md): with realise =

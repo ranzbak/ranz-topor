@@ -2,7 +2,7 @@
 sites and the shorting class site giving way (draw.rs). Each mutant is one text replacement in a copy of engine/;
 the targeted release tests run against it; killed = a test fails.
 
-usage: python3 tools/dls_r7_mut.py OUT_DIR r7     (results OUT_DIR/mutants-r7.json)"""
+usage: python3 tools/dls_r7_mut.py OUT_DIR r7|r8|r9     (results OUT_DIR/mutants-<group>.json)"""
 import json
 import os
 import shutil
@@ -15,7 +15,8 @@ ROOT = Path(__file__).resolve().parents[1]
 C, D, V = "src/topo/core.rs", "src/topo/draw.rs", "src/topo/viaopt.rs"
 FILES = [C, D, V]
 TESTS = {"r7": (["topo::core::tests::kept_vias", "a_shorting_class_via", "force_sites", "force_via"], ["topo_via_band_side"]),
-         "r8": (["topo::core::tests::kept_vias", "a_shorting_class_via", "force_sites", "force_via", "force_site_key", "carry_price", "deficit_cost"], ["topo_via_band_side"])}
+         "r8": (["topo::core::tests::kept_vias", "a_shorting_class_via", "force_sites", "force_via", "force_site_key", "carry_price", "deficit_cost"], ["topo_via_band_side"]),
+         "r9": (["topo::core::tests", "a_shorting_class_via", "way_cross_short", "chord_room_of_undrawn", "a_forced_class_via_takes", "kept_vias_beside", "force_via"], ["topo_via_band_side", "topo_d2", "topo_draw_absorb"])}
 MUTANTS = {
     "r7": [
         ("A1 no step aside", C, "        if !wo.ok && !kept_vias.is_empty() {\n            wo = draw_beside_kept(", "        if false {\n            wo = draw_beside_kept("),
@@ -42,6 +43,22 @@ MUTANTS = {
         ("H7 probe ties flip the order", C, "                    if k != f {\n", "                    if true {\n"),
         ("A4 kept sets not committed again", C, "        dr.commit_vias(f, &plans[&f], &vs, Vec::new(), &mut hs);\n", ""),
         ("G3 shorting class site kept (call site)", D, "let (forced_in, short_in) = if forced_in.as_ref().is_some_and(|f| f.4[0] > 0.0) {", "let (forced_in, short_in) = if false {"),
+    ],
+    # r9 (usage: python3 tools/dls_r7_mut.py OUT_DIR r9): the trace's way out of the class priced, the probe's joint
+    # restored, co-located own-net vias shared in the result; the r8 survivors A4/G3/H2/H4/H7 again
+    "r9": [
+        ("W1 any site: way not priced", D, "                if !in_class {\n                    key[0] += way_cross_short(depth, wi.w);\n                }\n", ""),
+        ("W2 out-of-class legal site always wins", D, "forced_in.is_none() && oob.as_ref().is_some_and(oob_wins)", "forced_in.is_none() && oob.is_some()"),
+        ("W3 gives way only to a short-free site", D, "    in_class[0] > 0.0 && any.is_some_and(|a| force_via_better(a, in_class))", "    in_class[0] > 0.0 && any.is_some_and(|a| a[0] <= 0.0)"),
+        ("W4 way weight 1", D, "WAY_CROSS_WEIGHT * super::factors::violation_amount(depth, w)", "super::factors::violation_amount(depth, w)"),
+        ("J1 probe leaves the joint counts", C, "                dr.joint = joint0;\n", ""),
+        ("S1 co-located vias not shared", C, "    if let Item::Via(v) = it {\n        match seen.entry(", "    if let (Item::Via(v), true) = (it, false) {\n        match seen.entry("),
+        ("S2 shared via keeps the first size", C, "                    if v.d > u.d {", "                    if false {"),
+        ("A4 kept sets not committed again", C, "        dr.commit_vias(f, &plans[&f], &vs, Vec::new(), &mut hs);\n", ""),
+        ("G3 shorting class site kept (call site)", D, "let (forced_in, short_in) = if forced_in.as_ref().is_some_and(|f| f.4[0] > 0.0) {", "let (forced_in, short_in) = if false {"),
+        ("H2 planned room counts drawn wires", D, "|| (undrawn && self.drawn_once[o])", ""),
+        ("H4 forced search keeps the carrying sizes only", D, "self.force_via(w, plan, i, ka, kb.max(ka), &all_sizes, &crossed, true)", "self.force_via(w, plan, i, ka, kb.max(ka), &sizes, &crossed, true)"),
+        ("H7 probe ties flip the order", C, "                    if k != f {\n", "                    if true {\n"),
     ],
 }
 
