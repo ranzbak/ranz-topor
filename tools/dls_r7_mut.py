@@ -16,7 +16,7 @@ C, D, V = "src/topo/core.rs", "src/topo/draw.rs", "src/topo/viaopt.rs"
 FILES = [C, D, V]
 TESTS = {"r7": (["topo::core::tests::kept_vias", "a_shorting_class_via", "force_sites", "force_via"], ["topo_via_band_side"]),
          "r8": (["topo::core::tests::kept_vias", "a_shorting_class_via", "force_sites", "force_via", "force_site_key", "carry_price", "deficit_cost"], ["topo_via_band_side"]),
-         "r9": (["topo::core::tests", "a_shorting_class_via", "way_cross_short", "chord_room_of_undrawn", "a_forced_class_via_takes", "kept_vias_beside", "force_via"], ["topo_via_band_side", "topo_d2", "topo_draw_absorb"])}
+         "r9": (["topo::core::tests", "a_shorting_class_via", "way_cross_short", "chord_room_of_undrawn", "a_forced_class_via_takes", "kept_vias_beside", "force_via", "the_way_to_a_site"], ["topo_via_band_side", "topo_d2", "topo_draw_absorb"])}
 MUTANTS = {
     "r7": [
         ("A1 no step aside", C, "        if !wo.ok && !kept_vias.is_empty() {\n            wo = draw_beside_kept(", "        if false {\n            wo = draw_beside_kept("),

@@ -7790,6 +7790,29 @@ mod tests {
         assert_eq!(dr.chord_room(w, 0, p, 0.6 * FMM, false), r, "the plain room still sees it");
     }
 
+    /// draw-loss-shorts r10 (mutant W5, det qm DDCSCL via 1): the way to a site off the plan's
+    /// chord is the lower of the reach from the chord and the straight run from the previous
+    /// anchor: a net-3 track between the chord and the site crosses the reach only, so a run
+    /// beside it is free, a run through it is not.
+    #[test]
+    fn the_way_to_a_site_is_the_run_from_the_previous_anchor_when_that_is_clear() {
+        let j = fx_json(&[(1, 5.0, 15.0), (1, 35.0, 15.0)], false);
+        let m = BoardModel::from_json(&j.to_string()).unwrap();
+        let b = super::super::board::build(&m, &super::super::board::BuildOpts { steiner_mm: 0.0, ..super::super::board::BuildOpts::default() }).unwrap();
+        let o = Options::default();
+        let ck = Checker::new(&m, &o);
+        let mut st = State::new(&b.proj);
+        let conns = b.connections(&m);
+        let c = conns.iter().find(|c| c.net == 1).unwrap();
+        st.route_conn(c, &super::super::init::InitWeights::default(), (c.w + c.s) / 400_000.0).expect("routes");
+        let mut dr = Drawer::new(&m, &o, &b, &st, &ck);
+        dr.commit(&track_item(3, 0, 0.25 * FMM, fp(18.0, 16.5), fp(22.0, 16.5), None));
+        let (k, p) = (st.wires[0].passes.len() / 2, fp(20.0, 18.0));
+        assert!(dr.run_cross_depth(0, 0, &[dr.chord_foot(0, k, p).unwrap(), p]) > 0.0, "the reach from the chord crosses the track");
+        assert_eq!(dr.way_depth(0, k, p, 0, 1, fp(5.0, 18.0), None), 0.0, "the run from (5, 18) passes beside it");
+        assert!(dr.way_depth(0, k, p, 0, 1, fp(20.0, 12.0), None) > 0.0, "a run through the track pays");
+    }
+
     /// draw-loss-shorts r9 (verifier mutant H4): never drop's forced via in the plan's class takes
     /// the smaller sizes that do not carry the trace, priced ([`carry_price`], below a violation):
     /// a 0.8 mm trace whose class via (0.6/0.3) has a clearance deficit at every site in the class
