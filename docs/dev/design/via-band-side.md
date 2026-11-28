@@ -104,7 +104,7 @@ In core.rs:8625-8628, when a wire fails in the main pass, its **track** ids are 
 - r7, forced vias (draw.rs `force_sites`, `class_short_gives_way`): the wire's own terminal centre is a forced site
   when the interval holds it (E moved MAX_SCLK's plan site off the chord's end, so the pad centre main uses was gone),
   and an in-class forced site that shorts gives way to a legal site out of the class, else to the forced site of every
-  site when that ranks better (shorts first). Via-in-pad policy is unchanged (plan item 5a).
+  site when that has no short (a smaller short out of the class does not win: det qm moved DDCSDA's via onto a GND pad). Via-in-pad policy is unchanged (plan item 5a).
 
 This replaces a silent loss (a neighbour takes the room, then the forced via shorts) with a priced, visible one.
 Option: `[drawing] keep_failed_vias = true`.

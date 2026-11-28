@@ -1206,10 +1206,12 @@ pub fn force_via_better(a: [f64; 3], b: [f64; 3]) -> bool {
 
 /// draw-loss-shorts r7 (lead 2026-11-28: a short always costs more than a clearance shortfall):
 /// the forced via of the plan's class (key `in_class`, [`force_via_key`] without the extras) gives
-/// way to the forced site of every site (`any`) only when it shorts and `any` ranks better (qm real
-/// r25: MAX_SCLK's in-class site on MAX_I2S0's via over its own pad's centre, clearance only). O(1).
+/// way to the forced site of every site (`any`) only when it shorts and `any` does not (qm real
+/// r25: MAX_SCLK's in-class site on MAX_I2S0's via over its own pad's centre, clearance only). A
+/// smaller short out of the class does not win: it pays a crossing the class test saw (det qm:
+/// DDCSDA's via moved from DDCSCL's via onto a GND pad). O(1).
 pub fn class_short_gives_way(in_class: [f64; 3], any: Option<[f64; 3]>) -> bool {
-    in_class[0] > 0.0 && any.is_some_and(|a| force_via_better(a, in_class))
+    in_class[0] > 0.0 && any.is_some_and(|a| a[0] <= 0.0)
 }
 
 
@@ -2906,7 +2908,7 @@ impl<'a> Drawer<'a> {
             // draw-loss-shorts r7 (lead 2026-11-28, qm real MAX_SCLK x MAX_I2S0): a short costs more
             // than any clearance shortfall, the class test included: an in-class forced site that
             // shorts gives way to a legal site out of the class, else to the forced site of every
-            // site where that ranks better ([`class_short_gives_way`]).
+            // site where that has no short ([`class_short_gives_way`]).
             let (forced_in, short_in) = if forced_in.as_ref().is_some_and(|f| viol_key(&f.3).0 > 0.0) { (None, forced_in) } else { (forced_in, None) };
             if !done && forced_in.is_none() {
                 if let Some((_, room, k, p, sz)) = oob {
@@ -6768,8 +6770,8 @@ mod tests {
     }
 
     /// draw-loss-shorts r7: the class's forced via gives way only when it shorts and the forced
-    /// site of every site ranks better (shorts first): a clearance-only site out of the class beats
-    /// an in-class short; a short-free in-class site, a deeper short and no site keep the class's.
+    /// site of every site does not: a clearance-only site out of the class beats an in-class short;
+    /// a short-free in-class site, any short out of the class and no site keep the class's.
     #[test]
     fn a_shorting_class_via_gives_way_to_a_clearance_site() {
         let viol = |kind: &'static str, depth_mm: f64| Viol { kind, at: v(0.0, 0.0), layer: 0, depth_nm: depth_mm * 1e6, len_nm: 0.56e6, against: "x".into(), via: true, src: ViolSrc::default() };
@@ -6778,6 +6780,7 @@ mod tests {
         assert!(class_short_gives_way(short, Some(clear)), "{short:?} {clear:?}");
         assert!(!class_short_gives_way(clear, Some(k(&[]))), "a short-free class site stays");
         assert!(!class_short_gives_way(short, Some(k(&[viol("short", 0.3)]))), "a deeper short does not win");
+        assert!(!class_short_gives_way(short, Some(k(&[viol("short", 0.05)]))), "nor a smaller short out of the class");
         assert!(!class_short_gives_way(short, Some(short)), "a tie keeps the class's site");
         assert!(!class_short_gives_way(short, None), "no other site");
     }

@@ -24,8 +24,9 @@ MUTANTS = {
         ("A5 yield not counted", C, "            kept.remove(&f);\n            *yielded += 1;", "            kept.remove(&f);"),
         ("F1 no terminal sites", D, "        sites.extend([(ka == 0).then(|| (0, pr.pos[wi.a])), (kb >= wi.passes.len()).then(|| (kb, pr.pos[wi.b]))].into_iter().flatten());\n", ""),
         ("F2 only the start terminal", D, "(kb >= wi.passes.len()).then(|| (kb, pr.pos[wi.b]))", "None"),
-        ("G1 class site never gives way (body)", D, "    in_class[0] > 0.0 && any.is_some_and(|a| force_via_better(a, in_class))", "    false"),
-        ("G2 gives way without a short", D, "    in_class[0] > 0.0 && any.is_some_and(|a| force_via_better(a, in_class))", "    any.is_some_and(|a| force_via_better(a, in_class))"),
+        ("G1 class site never gives way (body)", D, "    in_class[0] > 0.0 && any.is_some_and(|a| a[0] <= 0.0)", "    false"),
+        ("G2 gives way without a short", D, "    in_class[0] > 0.0 && any.is_some_and(|a| a[0] <= 0.0)", "    any.is_some_and(|a| a[0] <= 0.0)"),
+        ("G4 gives way to a smaller short", D, "    in_class[0] > 0.0 && any.is_some_and(|a| a[0] <= 0.0)", "    in_class[0] > 0.0 && any.is_some_and(|a| force_via_better(a, in_class))"),
         ("G3 shorting class site kept (call site)", D, "let (forced_in, short_in) = if forced_in.as_ref().is_some_and(|f| viol_key(&f.3).0 > 0.0) {", "let (forced_in, short_in) = if false {"),
     ],
 }
