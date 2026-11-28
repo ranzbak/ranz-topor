@@ -47,7 +47,8 @@ MUTANTS = {
     # r9 (usage: python3 tools/dls_r7_mut.py OUT_DIR r9): the trace's way out of the class priced, the probe's joint
     # restored, co-located own-net vias shared in the result; the r8 survivors A4/G3/H2/H4/H7 again
     "r9": [
-        ("W1 any site: way not priced", D, "                if !in_class {\n                    key[0] += way_cross_short(depth, wi.w);\n                }\n", ""),
+        ("W1 any site: way not priced", D, "                    key[0] += way_cross_short(self.way_depth(w, k, p, plan.layers[i], plan.layers[i + 1], anchors.0, anchors.1), wi.w);\n", ""),
+        ("W5 way = chord reach only (r10)", D, "        let a = reach(la).min(self.run_cross_depth(w, la, &[prev, p]));", "        let a = reach(la);"),
         ("W2 out-of-class legal site always wins", D, "forced_in.is_none() && oob.as_ref().is_some_and(oob_wins)", "forced_in.is_none() && oob.is_some()"),
         ("W3 gives way only to a short-free site", D, "    in_class[0] > 0.0 && any.is_some_and(|a| force_via_better(a, in_class))", "    in_class[0] > 0.0 && any.is_some_and(|a| a[0] <= 0.0)"),
         ("W4 way weight 1", D, "WAY_CROSS_WEIGHT * super::factors::violation_amount(depth, w)", "super::factors::violation_amount(depth, w)"),
