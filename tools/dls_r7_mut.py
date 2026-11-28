@@ -44,7 +44,10 @@ def main():
     env = dict(os.environ, CARGO_TARGET_DIR=str(target), CARGO_BUILD_JOBS=os.environ.get("RAYON_NUM_THREADS", "4"), RUST_TEST_THREADS="4")
     lib, bins = TESTS[group]
     res = []
+    only = os.environ.get("MUT_ONLY", "").split(",")
     for name, f, old, new in MUTANTS[group]:
+        if only != [""] and name.split()[0] not in only:
+            continue
         src = (ROOT / "engine" / f).read_text()
         if src.count(old) != 1:
             res.append({"mutant": name, "result": f"NOT APPLIED ({src.count(old)} matches)"})
