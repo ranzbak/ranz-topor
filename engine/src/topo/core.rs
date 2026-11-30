@@ -11012,20 +11012,19 @@ fn realise_pairs(model: &BoardModel, opts: &Options, pairs: &Pairs, out: &mut [O
         let pt = |p: usize| model.pads[p].center.to_vec2();
         let long = |a: usize, b: usize| diffpair::pad_long(&model.pads[a]).max(diffpair::pad_long(&model.pads[b]));
         let (ea, eb) = (diffpair::Ends { p: pt(pa), n: pt(na), long: long(pa, na) }, diffpair::Ends { p: pt(pb), n: pt(nb), long: long(pb, nb) });
-        // Centred on the pad pairs first; the centre line as drawn when that breaks more rules.
+        // Centred on the pad pairs first; the centre line as drawn when its violations price lower
+        // (graded by violation size, shorts at `short_weight`: [`diffpair::viol_price`]).
         let score = |rz: &diffpair::Realised| {
-            let (a, x) = diffpair::viol_count(&ctx, &idx, &rz.p_items, None);
-            let (b, y) = diffpair::viol_count(&ctx, &idx, &rz.n_items, Some(&diffpair::index_of(&ctx, &rz.p_items)));
-            (a + b, x + y)
+            diffpair::viol_price(&ctx, &idx, &rz.p_items, None) + diffpair::viol_price(&ctx, &idx, &rz.n_items, Some(&diffpair::index_of(&ctx, &rz.p_items)))
         };
         let rc = diffpair::realise(&ctx, cp, &runs, ea, eb, &idx, true);
         let sc = score(&rc);
-        let rz = if sc.0 == 0 {
+        let rz = if sc == 0.0 {
             rc
         } else {
             let ru = diffpair::realise(&ctx, cp, &runs, ea, eb, &idx, false);
             let su = score(&ru);
-            if su.0 < sc.0 || (su.0 == sc.0 && su.1 < sc.1) { ru } else { rc }
+            if su < sc - diffpair::PRICE_TOL { ru } else { rc }
         };
         let dp_src = |mut v: Vec<draw::Viol>| {
             for x in v.iter_mut() {
@@ -11124,13 +11123,13 @@ fn realise_pairs(model: &BoardModel, opts: &Options, pairs: &Pairs, out: &mut [O
             }
         }
     }
-    // Connection pairs routed as two single tracks (P and N swap sides): their vias are unpaired.
-    for &(ip, jn, ri) in &pairs.single {
+    // Connection pairs routed as two single tracks (P and N swap sides, a pin between): their vias are unpaired.
+    for &(ip, jn, ri, why) in &pairs.single {
         let r = &model.rules.diff_pairs[ri];
         let (vp, vn) = (out[ip].vias.len(), out[jn].vias.len());
         if out[ip].routed && out[jn].routed {
             lines.push(format!(
-                "diff pair {} / {} {} -> {}: routed as two single tracks (P and N swap sides between the ends), length P {:.3} mm, N {:.3} mm, skew {:+.3} mm, vias {vp} / {vn}",
+                "diff pair {} / {} {} -> {}: routed as two single tracks ({why}), length P {:.3} mm, N {:.3} mm, skew {:+.3} mm, vias {vp} / {vn}",
                 r.p_name, r.n_name, dec.connections[ip].from.label, dec.connections[ip].to.label, out[ip].length_nm / MM, out[jn].length_nm / MM, (out[ip].length_nm - out[jn].length_nm) / MM
             ));
             let ev = Event::DpViaUnpaired { count: vp.abs_diff(vn) as u32 };
