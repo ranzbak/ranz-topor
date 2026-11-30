@@ -890,6 +890,12 @@ Topor routes differential pairs as coupled pairs (`[diffpair] enabled = true`, t
 - **Polarity.** P and N never cross in a coupled pair. A connection whose pads swap sides between its ends (the A
   and B rows of a USB-C connector, or a part placed mirrored) is routed as two single tracks at the pair width,
   and the run log says so; such a pair needs a via on one track, as in KiCad.
+- **Pin between the + and - pads.** Where another net's pin sits between the two pads of a pair end (HDMI
+  connectors and flow-through ESD chips: P - GND - N), each track leaves its own pad along the pad's axis past the
+  pin tips before the two converge; the pin is never bridged. When the fan-out this needs (KiCad's 1.5 x the pad's
+  long side at such an end, plus the 45 degree convergence) leaves less coupled length than the convergence costs
+  (the `dp_uncoupled` price of both choices), the connection is routed as two single tracks from each own pad,
+  and the run log says so.
 - **Report.** One line per pair connection in the engine notes (report.md and result.json `diff_pairs`): length of
   P and N, skew (and the 45 degree bend estimate, 0.83 x pitch per bend; opposite bends cancel), the coupled share
   at the gap, the uncoupled length at each end, vias. KiCad's own violation texts ("Differential uncoupled length

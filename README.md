@@ -306,6 +306,9 @@ by the board minimums; via gap as KiCad's `EffectiveDiffPairViaGap`. Reference: 
 - **Polarity**: a connection pair whose pads swap sides is routed as two single tracks (qmtech USB_C_D, private-badge-b
   USB-C A/B rows); a coupled wire that arrives at its end pad pair from the side that swaps P and N is drawn and
   priced (`dp_polarity_cross`, the checker's violations): the planner does not choose the approach side yet.
+- **Pin between P and N** (HDMI, flow-through ESD: P - GND - N): no bridge over the pin; each track leaves its own pad
+  past the pin tips; two single tracks when the fan-out leaves less coupled length than the convergence costs
+  (`dp_uncoupled` price of both). The fan-out picks are priced by violation size (shorts x `[optimize] short_weight`).
 - **Report and factors**: one line per pair connection (lengths, skew and the bend estimate, coupled share at the gap,
   uncoupled length at each end, vias), `result.json` `diff_pairs`, finding `DIFF_PAIRS`; graded factors
   `dp_uncoupled`, `dp_skew`, `dp_gap_deviation`, `dp_via_unpaired`, `dp_polarity_cross`; KiCad's violation wording
