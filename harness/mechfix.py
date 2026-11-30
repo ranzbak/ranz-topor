@@ -660,6 +660,29 @@ def fx_dp_no_partner(d: Path) -> Path:
     return f.save(Path(d) / "fx_dp_no_partner.kicad_pcb", classes=[DP_CLASS])
 
 
+def fx_dp_pin_between(d: Path, length: float = 5.2, name: str = "fx_dp_pin_between") -> Path:
+    """diffpair-pin-bridge: P-GND-N at both ends (qm-bh26 HDMI: connector USB1.1-6 to the ESD chip U3.35-30).
+    Connector row J (0.3 x 2.6 mm pads) at y = 3 and chip row U (0.3 x 1.475 mm) at y = 3 + `length`, each
+    TX2+ (x 9.5) - pin - TX2- (x 10.5) - TX1+ (x 11) - pin - TX1- (x 12) at 0.5 mm pitch; the pins are single-pad
+    nets (nothing to route). At 5.2 mm the fan-out past the pin tips (KiCad: 1.5 x the long side at each end)
+    leaves nothing to couple: two straight singles per pair, each from its own pad centre (main: P bridged over the
+    pin in the plan, N without its own way out). `fx_dp_pin_between_long` (30 mm): coupled after the pin tips."""
+    pins = [f"G{i}" for i in range(4)]
+    f = Fx(20, length + 6.0, nets=("TX2+", "TX2-", "TX1+", "TX1-", *pins))
+    y2 = 3.0 + length
+    for r, (ref, y, size) in enumerate((("J", 3.0, (0.3, 2.6)), ("U", y2, (0.3, 1.475)))):
+        row = ("TX2+", pins[2 * r], "TX2-", "TX1+", pins[2 * r + 1], "TX1-")
+        for k, net in enumerate(row):
+            f.pad(f"{ref}{k + 1}", net, (9.5 + 0.5 * k, y), size)
+    return f.save(Path(d) / f"{name}.kicad_pcb", classes=[DP_CLASS])
+
+
+def fx_dp_pin_between_long(d: Path) -> Path:
+    """diffpair-pin-bridge: `fx_dp_pin_between` 30 mm long: each track leaves its own pad along the pad axis past the
+    pin tips, then the two converge and run coupled (no bridge over the pin in the plan)."""
+    return fx_dp_pin_between(d, 30.0, "fx_dp_pin_between_long")
+
+
 # ---------------------------------------------------------------- cleanup-safe output (KiCad's Cleanup Tracks & Vias)
 
 
