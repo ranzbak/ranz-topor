@@ -1508,19 +1508,21 @@ class ProgressDialog(_Base):
         # error-kinds: every pick key is a column, so the table is wider than the text column: it scrolls
         # horizontally inside a window as wide as the verdict line (user: "horizontal scroll bar is okay")
         self.score_scroll = sw = wx.ScrolledWindow(self, style=wx.HSCROLL, name="score_table")
-        grid = wx.FlexGridSizer(1 + len(self.SCORE_COLS), self.row // 2, self.group)
-        grid.Add((0, 0))
+        grid = wx.FlexGridSizer(len(self.SCORE_COLS), self.row // 2, self.group)
+        # the row names stay outside the scrolled window: scrolled right, the rows keep their names
+        names = wx.FlexGridSizer(1, self.row // 2, 0)
         self.score_heads: dict[str, wx.StaticText] = {}
         for col, *_ in self.SCORE_COLS:
             head = self.text(sw, "progress", f"score_head_{col}", style=wx.ALIGN_RIGHT)
             self.score_heads[col] = head
             grid.Add(head, 0, wx.ALIGN_RIGHT)
+        names.Add(wx.StaticText(self, label=" "), 0)
         self._score_tips(())
         self.score_cells: dict[str, dict[str, wx.StaticText]] = {}
         for row in self.SCORE_ROWS:
-            name = self.text(sw, "progress", f"score_{row}")
+            name = self.text(self, "progress", f"score_{row}")
             name.SetToolTip(W["score_hint"])
-            grid.Add(name, 0)
+            names.Add(name, 0, wx.RIGHT, self.group)
             self.score_cells[row] = {}
             for col, width, *samples in self.SCORE_COLS:
                 cell = self._num(f"{row}_{col}", width, *samples, parent=sw)
@@ -1534,14 +1536,19 @@ class ProgressDialog(_Base):
         sw.SetVirtualSize(full)
         bar = wx.SystemSettings.GetMetric(wx.SYS_HSCROLL_Y, sw)
         # GTK's overlay bar has no metric but covers the last row: keep room for it
-        sw.SetMinSize(wx.Size(min(full.width, self.FromDIP(self.TEXT_WIDTH)), full.height + max(bar, self.FromDIP(12))))
-        self.score_grid = sw
+        label_w = names.CalcMin().width + self.group
+        sw.SetMinSize(wx.Size(min(full.width, max(self.FromDIP(self.TEXT_WIDTH) - label_w, self.FromDIP(100))),
+                              full.height + max(bar, self.FromDIP(12))))
+        table = wx.BoxSizer(wx.HORIZONTAL)
+        table.Add(names, 0)
+        table.Add(sw, 1, wx.EXPAND)
+        self.score_grid = table
         self.score_waiting = self.text(self, "progress", "score_waiting")
         self.score_waiting.SetForegroundColour(wx.SystemSettings.GetColour(wx.SYS_COLOUR_GRAYTEXT))
         self.score_box = wx.BoxSizer(wx.VERTICAL)
-        self.score_box.Add(sw, 0, wx.EXPAND)
+        self.score_box.Add(table, 0, wx.EXPAND)
         self.score_box.Add(self.score_waiting, 0, wx.TOP, self.row)
-        self.score_box.SetMinSize(sw.GetMinSize())  # the slot keeps the table's size either way
+        self.score_box.SetMinSize(table.GetMinSize())  # the slot keeps the table's size either way
         self._left.Add(self.score_box, 0, wx.BOTTOM | wx.EXPAND, self.row)  # as wide as the column: fewer hidden
         self._show_scores(False)
         # the verdict: a fixed box of two lines (a wrapped verdict never resizes the dialog)

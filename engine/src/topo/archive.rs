@@ -472,8 +472,8 @@ impl<T> Archive<T> {
 
     /// Champion names of variant `i` (each within the fewest errors, plus "fewest errors").
     pub fn champions(&self, i: usize) -> Vec<String> {
-        let Some(min_err) = self.items.iter().map(|v| v.crit.errors).min() else { return Vec::new() };
-        let pool: Vec<usize> = (0..self.items.len()).filter(|&j| self.items[j].crit.errors == min_err).collect();
+        let Some(min_err) = self.items.iter().map(|v| v.crit.ranked()).min_by(f64::total_cmp) else { return Vec::new() };
+        let pool: Vec<usize> = (0..self.items.len()).filter(|&j| self.items[j].crit.ranked() <= min_err + 1e-9).collect();
         let mut out = Vec::new();
         let best = |key: &dyn Fn(&Criteria) -> f64| -> Option<usize> {
             pool.iter().copied().min_by(|&a, &b| key(&self.items[a].crit).total_cmp(&key(&self.items[b].crit)).then(a.cmp(&b)))
@@ -485,7 +485,7 @@ impl<T> Archive<T> {
             ("fewest shrinkages", &|c| c.shrinkages as f64),
             ("fewest warnings", &|c| c.warnings as f64),
         ];
-        if best(&|c| c.errors as f64) == Some(i) {
+        if best(&|c| c.ranked()) == Some(i) {
             out.push("fewest errors".to_string());
         }
         for (n, k) in names {
@@ -663,6 +663,17 @@ mod tests {
             a.offer(Variant { label: format!("v{i}"), crit: *x, payload: i }, &obj);
         }
         a
+    }
+
+    #[test]
+    fn fewest_errors_champion_is_by_the_ranked_count() {
+        // v0: 2 errors, both shorts at weight 3 = ranked 6; v1: 3 plain errors = ranked 3, longer.
+        let v0 = Criteria { errors: 2, shorts: 2, kinds: [2, 0, 0, 0, 0], kind_extra: [2.0, 0.0, 0.0, 0.0, 0.0], length_mm: 90.0, ..Criteria::default() };
+        let v1 = Criteria { errors: 3, length_mm: 100.0, ..Criteria::default() };
+        let a = arch(&[v0, v1]);
+        assert_eq!(a.items.len(), 2);
+        assert!(a.champions(1).contains(&"fewest errors".to_string()));
+        assert!(!a.champions(0).contains(&"fewest errors".to_string()), "fewer raw errors but a higher ranked count: no champion");
     }
 
     #[test]
@@ -927,6 +938,16 @@ mod tests {
         // clearance > edge > width); anything unknown is a clearance.
         assert_eq!(count_kinds([vec!["clearance", "short"], vec!["connection_width", "hole_clearance"], vec!["edge_clearance", "connection_width"], vec!["via"], vec![]]), [1, 1, 1, 1, 0]);
         assert_eq!(count_kinds([vec!["connection_width"]]), [0, 0, 0, 0, 1]);
+        // every single kind and every adjacent pair (a swap of two indices is seen)
+        let (h, c, e, w) = ("hole_clearance", "clearance", "edge_clearance", "connection_width");
+        assert_eq!(count_kinds([vec!["short"]]), [1, 0, 0, 0, 0]);
+        assert_eq!(count_kinds([vec![h]]), [0, 1, 0, 0, 0]);
+        assert_eq!(count_kinds([vec![c]]), [0, 0, 1, 0, 0]);
+        assert_eq!(count_kinds([vec![e]]), [0, 0, 0, 1, 0]);
+        assert_eq!(count_kinds([vec![h, "short"]]), [1, 0, 0, 0, 0]);
+        assert_eq!(count_kinds([vec![c, h]]), [0, 1, 0, 0, 0]);
+        assert_eq!(count_kinds([vec![e, c]]), [0, 0, 1, 0, 0]);
+        assert_eq!(count_kinds([vec![w, e]]), [0, 0, 0, 1, 0]);
         // Weights from the options: missing = 1, the short's alias short_weight, the table wins,
         // below 1 counts 1, pick_shorts off = no short weight.
         let o = |sw: f64, on: bool, w: &[(&str, f64)]| crate::model::Options { short_weight: sw, pick_shorts: on, error_weights: w.iter().map(|(k, v)| (k.to_string(), *v)).collect(), ..crate::model::Options::default() };

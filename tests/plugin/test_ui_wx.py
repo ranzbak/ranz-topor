@@ -1222,6 +1222,8 @@ def test_score_table_scrolls_and_its_kind_hints_carry_the_weight(app):
     try:
         sw = dlg.score_scroll
         assert sw.GetVirtualSize().width > sw.GetClientSize().width, "wider than its slot: scrolls horizontally"
+        names = [w for w in dlg.GetChildren() if isinstance(w, ui_wx.wx.StaticText) and w.GetLabel() in ("Last round", "Last run", "Best so far")]
+        assert len(names) == 3, "the row names sit outside the scrolled window"
         assert "Weight 1 " in dlg.score_heads["short"].GetToolTipText()
         dlg.update(_scored(error_weights=[3.0, 1, 1, 1, 1]))
         assert "Weight 3 ([optimize] error_weights.short)" in dlg.score_heads["short"].GetToolTipText()

@@ -454,6 +454,8 @@ pub fn route_topo(model: &BoardModel, opts: &Options, ctl: &RunControl, post: &m
     ctl.with_progress(|p| {
         p.runs = n as u32;
         p.rounds = opts.topo_rounds.max(1) as u32;
+        // the run's weights (header hints), not the last written criteria's
+        p.error_weights = super::archive::kind_extra(opts).map(|x| x + 1.0);
     });
     // The soft step the wait counts (TIME_LIMIT_WAIT): with loop = "cycles" the whole-route cycle.
     ctl.limit.set_whole_cycle(opts.opt_loop != "topor");
@@ -1794,7 +1796,6 @@ impl<'a> Coord<'a> {
                 p.best_open = b.crit.open;
                 p.best_shrinkages = b.crit.shrinkages;
                 p.best_score = b.crit.score_row(&self.obj);
-                p.error_weights = b.crit.kind_extra.map(|x| x + 1.0);
                 p.best_round = b.cycle as u32;
                 // last-preview: drawn (a run's drawn pick) or predicted (a TopoR loop's pick)
                 p.best_kind = if self.best_of(&s).is_some() { "copper" } else { "plan" }.into();
@@ -1867,7 +1868,6 @@ fn note_loop_cycle(p: &mut crate::control::Progress, run: u32, cycle: usize, res
     p.loop_length_mm = c.length_mm;
     p.loop_shrinkages = c.shrinkages;
     p.loop_score = c.score_row(obj);
-    p.error_weights = c.kind_extra.map(|x| x + 1.0);
 }
 
 /// last-preview: run `run`'s own pick changed (the Last run row): it came from cycle `cycle`,
@@ -2067,13 +2067,13 @@ impl Run {
         let interrupted = ro.result.timed_out;
         let loop_end = ro.lp;
         let routed = ro.result.routed;
-        let (mut cyc_err, mut cyc_viol) = (ro.crit.errors, ro.crit.violations);
+        let (mut cyc_err, mut cyc_viol, mut cyc_rank) = (ro.crit.errors, ro.crit.violations, ro.crit.ranked());
         let total = ro.result.connections_total;
         self.first.get_or_insert(routed);
         // An interrupted cycle is offered only when nothing else is there: what OK returns is the
         // best of the cycles that finished.
         // Errors of the best result before this cycle (for the soft cuts below).
-        let best_before = self.arch.pick(&obj).map(|i| self.arch.items[i].crit.errors);
+        let best_before = self.arch.pick(&obj).map(|i| self.arch.items[i].crit.ranked());
         // cancel-fix: after Cancel / OK a cycle is not stitched and judged any more when there is a
         // result already (this run's, or another run's): what OK / Cancel returns is the best of the
         // cycles that finished before; the stitching of a big board takes seconds.
@@ -2245,7 +2245,7 @@ impl Run {
                 eprintln!("STITCH variant: round {cycle} (reduced + fused)");
             }
             let (r, c) = stitched(with_counts(result), crit);
-            (cyc_err, cyc_viol) = (c.errors, c.violations);
+            (cyc_err, cyc_viol, cyc_rank) = (c.errors, c.violations, c.ranked());
             if !past() || self.arch.items.is_empty() {
                 note_judged(c, r.routed, false);
                 keep_items(&c, &r);
@@ -2288,7 +2288,7 @@ impl Run {
         // Soft cuts (M-B2, Haas 2026 §VI-E: "every hard cut so far becomes a soft cost"): a cycle
         // worse than the best so far turns the lowered rooms into a price on their passages (edge
         // history, which fades like the rest), so they no longer forbid what the plan needs.
-        if opts.soft_cuts && !self.all.is_empty() && best_before.is_some_and(|b| cyc_err > b) {
+        if opts.soft_cuts && !self.all.is_empty() && best_before.is_some_and(|b| cyc_rank > b + 1e-9) {
             let n = self.all.len();
             for &(e, _) in self.all.keys() {
                 if self.mem.edge.len() <= e {
@@ -2297,7 +2297,7 @@ impl Run {
                 self.mem.edge[e] += 1.0;
             }
             self.all.clear();
-            self.notes.push(format!("{cycle}: worse than the best ({cyc_err} > {} errors): {n} lowered rooms turned soft", best_before.unwrap_or(0)));
+            self.notes.push(format!("{cycle}: worse than the best ({cyc_rank} > {} ranked errors): {n} lowered rooms turned soft", best_before.unwrap_or(0.0)));
         }
         let gained = self.meter.push(super::schedule::Score { incomplete: pc.errors, shorts: pc.shorts, ranked: pc.ranked(), value: obj.value(&pc), scale: obj.base(&pc) });
         if gained {
@@ -12487,6 +12487,7 @@ mod tests {
     #[test]
     fn progress_carries_the_last_round_and_the_best_in_the_pick_order() {
         let ctl = RunControl::new();
+        ctl.with_progress(|p| p.error_weights = [3.0, 1.0, 1.0, 1.0, 1.0]);
         let obj = Objective::from_options("length_vias", 25.0, "errors_vias_length");
         let coord = Coord::new(&ctl, 2, obj, 1);
         let crit = |errors: usize, open: usize, vias: usize, length_mm: f64| Criteria { errors, open, violations: errors - open, vias, length_mm, shrinkages: 1, ..Criteria::default() };
@@ -12509,7 +12510,7 @@ mod tests {
         // error-kinds: the score rows carry every pick key; no kinds here, so the open-only rest decides.
         assert_eq!((p.last_score.errors, p.last_score.vias, p.last_score.length_mm, p.best_score.vias, p.best_score.shrinkages), (5.0, 150, 7000.0, 166, 1));
         assert_eq!(p.last_decider_kind, "open", "no kinds counted: the difference is in the connections of no kind");
-        assert_eq!(p.error_weights, [1.0; 5]);
+        assert_eq!(p.error_weights, [3.0, 1.0, 1.0, 1.0, 1.0], "the run's weights, not the criteria's");
         assert_eq!((p.best_run, p.best_round, p.best_errors), (1, 1, 3), "fewer vias do not outweigh errors");
         // Run 1, round 2: worse on vias; its run keeps round 1.
         let p = round(0, 2, crit(3, 0, 168, 7300.0), a, 1);
