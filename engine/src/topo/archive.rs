@@ -47,12 +47,18 @@ pub struct Criteria {
     /// any other connection with violations). 0 when `[optimize] pick_shorts` is off (the ranking
     /// before 2026-11-12; the cap pruning in [`Archive::offer`] keeps the pick either way).
     pub shorts: usize,
-    /// `[optimize] short_weight` k minus 1 (PS1, user 2026-11-13): what a connection with a short
-    /// counts on top of its one error in the ranked count [`Criteria::ranked`]. 0 (k = 1, the
-    /// default and `Default`): a short counts once, like any error, as TopoR's variant table
-    /// counts violations (6.3 manual p. 72: "sorted by number of violations, then by ascending
-    /// length"). Set by the builders; 0 when `pick_shorts` is off.
-    pub short_extra: f64,
+    /// error-kinds (user 2026-12-01): of `errors`, the connections per error kind ([`KINDS`]:
+    /// short, hole, clearance, edge, width), each under its worst kind; the rest of `errors` are
+    /// open connections without a violation. A plan counts its predicted places (short:
+    /// unlayerable crossings and foreign-copper shorts; clearance: over-full edges / cuts, vias
+    /// without a site, rule-area traversals) and cannot predict hole, edge or width (0 there).
+    pub kinds: [usize; 5],
+    /// The kind weights minus 1 ([`kind_extra`]; PS1 `short_weight` is the short's): what a
+    /// connection of that kind counts on top of its one error in [`Criteria::ranked`]. All 0 (the
+    /// default and `Default`): every error counts once, as TopoR's variant table counts
+    /// violations (6.3 manual p. 72: "sorted by number of violations, then by ascending length").
+    /// Set by the builders; the short's is 0 when `pick_shorts` is off.
+    pub kind_extra: [f64; 5],
     /// Connections without copper (unrouted: no path, the time limit, legal-only output).
     pub open: usize,
     /// Rule violations of the written copper (never drop).
@@ -83,25 +89,96 @@ pub struct Criteria {
 }
 
 impl Criteria {
-    /// The ranked error count (PS1): `errors + (k - 1) x shorts` with k = `[optimize]
-    /// short_weight`, so a connection with a short counts k errors and any other incomplete
-    /// connection one. Graded, no hard key: k = 1 is the plain error count (TopoR p. 72), a k
-    /// above 1 lets a variant with fewer shorts win over one with somewhat fewer errors. Still
+    /// The ranked error count (PS1, error-kinds): `errors + Σ (w[kind] - 1) x kinds[kind]`, i.e.
+    /// `Σ w[kind] x kinds[kind]` plus the open connections without a violation at 1 (open is no
+    /// kind, user 2026-12-01), w = `[optimize] error_weights` (short: `short_weight`). Graded, no
+    /// hard key: all weights 1 is the plain error count (TopoR p. 72); a larger weight lets a
+    /// variant with fewer errors of that kind win over one with somewhat fewer errors. Still
     /// first in every pick: "a design-rule violation cannot be compensated by any reduction of
     /// wire length" (Polubasov 2010, «Многовариантная оптимизация»). O(1).
     pub fn ranked(&self) -> f64 {
-        self.errors as f64 + self.short_extra * self.shorts as f64
+        self.errors as f64 + (0..5).map(|k| self.kind_extra[k] * self.kinds[k] as f64).sum::<f64>()
     }
-    /// At least as good on all four criteria (errors with their shorts and their price, vias,
-    /// length, shrinkages). The shorts are part of the errors criterion, so a variant with more
-    /// shorts never covers one with fewer: the archive keeps what the pick prefers.
+    /// error-kinds: the progress table's row of this variant under `obj`. O(1).
+    pub fn score_row(&self, obj: &Objective) -> crate::control::ScoreRow {
+        crate::control::ScoreRow {
+            errors: self.ranked(),
+            kinds: self.kinds,
+            shorts: self.shorts,
+            open: self.open,
+            vias: self.vias,
+            length_mm: self.length_mm,
+            necking: self.necking,
+            area_mm2: self.area_mm2,
+            score: obj.ranked_value(self),
+            shrinkages: self.shrinkages,
+            violations: self.violations,
+            penalty: self.penalty,
+        }
+    }
+    /// At least as good on all four criteria (errors with their shorts, their ranked count and
+    /// their price, vias, length, shrinkages). The shorts and the ranked count are part of the
+    /// errors criterion, so a variant the pick ranks worse never covers one it ranks better: the
+    /// archive keeps what the pick prefers (with all weights 1 the ranked count follows from
+    /// errors and shorts).
     pub fn covers(&self, o: &Criteria) -> bool {
-        self.errors <= o.errors && self.shorts <= o.shorts && self.penalty <= o.penalty + 1e-9 && self.vias <= o.vias && self.length_mm <= o.length_mm + 1e-9 && self.shrinkages <= o.shrinkages && self.necking <= o.necking + 1e-9
+        self.errors <= o.errors && self.shorts <= o.shorts && self.ranked() <= o.ranked() + 1e-9 && self.penalty <= o.penalty + 1e-9 && self.vias <= o.vias && self.length_mm <= o.length_mm + 1e-9 && self.shrinkages <= o.shrinkages && self.necking <= o.necking + 1e-9
     }
     /// Covers `o` and is better on at least one criterion.
     pub fn dominates(&self, o: &Criteria) -> bool {
-        self.covers(o) && (self.errors < o.errors || self.shorts < o.shorts || self.penalty < o.penalty - 1e-9 || self.vias < o.vias || self.length_mm < o.length_mm - 1e-9 || self.shrinkages < o.shrinkages || self.necking < o.necking - 1e-9)
+        self.covers(o) && (self.errors < o.errors || self.shorts < o.shorts || self.ranked() < o.ranked() - 1e-9 || self.penalty < o.penalty - 1e-9 || self.vias < o.vias || self.length_mm < o.length_mm - 1e-9 || self.shrinkages < o.shrinkages || self.necking < o.necking - 1e-9)
     }
+}
+
+/// error-kinds (user 2026-12-01): the error kinds, worst first; per connection its worst kind
+/// counts ([`Criteria::kinds`]). The names are the `[optimize] error_weights` keys and the
+/// progress table's columns.
+pub const KINDS: [&str; 5] = ["short", "hole", "clearance", "edge", "width"];
+
+/// The kind index ([`KINDS`]) of a drawn violation kind ([`super::draw::Viol::kind`]): `short`,
+/// `hole_clearance`, `edge_clearance`, `connection_width`; anything else is a clearance. O(1).
+pub fn kind_of(viol_kind: &str) -> usize {
+    match viol_kind {
+        "short" => 0,
+        "hole_clearance" => 1,
+        "edge_clearance" => 3,
+        "connection_width" => 4,
+        _ => 2,
+    }
+}
+
+/// The connections per kind ([`Criteria::kinds`]) of `conns`, each given by the kinds of its
+/// violations: counted once, under its worst kind; a connection without violations counts
+/// nowhere. O(violations).
+pub fn count_kinds<'a, C: IntoIterator<Item = &'a str>>(conns: impl IntoIterator<Item = C>) -> [usize; 5] {
+    let mut n = [0usize; 5];
+    for c in conns {
+        if let Some(k) = c.into_iter().map(kind_of).min() {
+            n[k] += 1;
+        }
+    }
+    n
+}
+
+/// The weight of kind `k` ([`KINDS`]): `[optimize] error_weights.<kind>`, a missing key = 1; the
+/// short's falls back to `short_weight` (its alias). At least 1. O(log keys).
+pub fn kind_weight(opts: &crate::model::Options, k: usize) -> f64 {
+    let alias = if k == 0 { opts.short_weight } else { 1.0 };
+    opts.error_weights.get(KINDS[k]).copied().unwrap_or(alias).max(1.0)
+}
+
+/// The kind weights minus 1 ([`Criteria::kind_extra`]); the short's 0 with `[optimize]
+/// pick_shorts` off (as before error-kinds). O(1).
+pub fn kind_extra(opts: &crate::model::Options) -> [f64; 5] {
+    std::array::from_fn(|k| if k == 0 && !opts.pick_shorts { 0.0 } else { kind_weight(opts, k) - 1.0 })
+}
+
+/// The worst kind whose count differs between `a` and `b` ([`KINDS`]), else `"open"` when their
+/// open connections without a violation differ; `None` when neither does (the verdict line names
+/// it when the ranked count decides). O(1).
+pub fn decider_kind(a: &Criteria, b: &Criteria) -> Option<&'static str> {
+    let rest = |c: &Criteria| c.errors.saturating_sub(c.kinds.iter().sum::<usize>());
+    (0..5).find(|&k| a.kinds[k] != b.kinds[k]).map(|k| KINDS[k]).or_else(|| (rest(a) != rest(b)).then_some("open"))
 }
 
 /// The board objective (`[optimize] objective`).
@@ -347,6 +424,13 @@ pub struct Variant<T> {
 pub struct VariantRow {
     pub label: String,
     pub errors: usize,
+    /// error-kinds: the ranked error count ([`Criteria::ranked`]), the errors per kind ([`KINDS`]),
+    /// the open connections and the value the pick compares ([`Objective::ranked_value`]): every
+    /// key of the pick, as in the progress table.
+    pub ranked: f64,
+    pub kinds: [usize; 5],
+    pub open: usize,
+    pub score: f64,
     /// Of `errors`: rule violations of the written copper (never drop).
     pub violations: usize,
     /// Of `errors`: connections with a short ([`Criteria::shorts`]).
@@ -479,8 +563,9 @@ impl<T> Archive<T> {
         best
     }
 
-    /// The variant table, sorted by errors, then length; `picked` marks the pick.
-    pub fn table(&self, picked: Option<usize>) -> Vec<VariantRow> {
+    /// The variant table, sorted by errors, then length; `picked` marks the pick; `obj` gives
+    /// the pick's value ([`VariantRow::score`]).
+    pub fn table(&self, picked: Option<usize>, obj: &Objective) -> Vec<VariantRow> {
         let mut idx: Vec<usize> = (0..self.items.len()).collect();
         idx.sort_by(|&a, &b| {
             let (ca, cb) = (&self.items[a].crit, &self.items[b].crit);
@@ -496,6 +581,10 @@ impl<T> Archive<T> {
             rows.push(VariantRow {
                 label: self.items[i].label.clone(),
                 errors: c.errors,
+                ranked: (c.ranked() * 1000.0).round() / 1000.0,
+                kinds: c.kinds,
+                open: c.open,
+                score: (obj.ranked_value(c) * 1000.0).round() / 1000.0,
                 violations: c.violations,
                 shorts: c.shorts,
                 penalty_mm: c.penalty.round(),
@@ -525,10 +614,10 @@ pub fn table_text(rows: &[VariantRow], obj: &Objective) -> String {
         Objective::Area => "area".to_string(),
         Objective::Best { mm_per_via, penalty } => format!("length_vias, pick best (errors, shorts, then length + {mm_per_via} mm/via + necking{})", if *penalty { " + violation price" } else { "" }),
     };
-    let mut s = format!("variants ({} kept, objective {objective}; errors (violations, shorts) / vias / length mm / shrinkages / necking mm-eq (necked mm2 + neck vias) / warnings / area mm2 / mm per via):", rows.len());
+    let mut s = format!("variants ({} kept, objective {objective}; errors (violations, shorts) / vias / length mm / shrinkages / necking mm-eq (necked mm2 + neck vias) / warnings / area mm2 / mm per via / ranked errors [short hole clearance edge width] open / pick value):", rows.len());
     for r in rows {
         s.push_str(&format!(
-            " [{}{}] {} ({}, {}) / {} / {:.1} / {} / {:.1} ({:.1} + {}) / {} / {:.1} / {}{};",
+            " [{}{}] {} ({}, {}) / {} / {:.1} / {} / {:.1} ({:.1} + {}) / {} / {:.1} / {} / {} {:?} {} / {:.1}{};",
             if r.picked { "PICKED " } else { "" },
             r.label,
             r.errors,
@@ -543,6 +632,10 @@ pub fn table_text(rows: &[VariantRow], obj: &Objective) -> String {
             r.warnings,
             r.area_mm2,
             r.mm_per_via.map_or("-".to_string(), |x| format!("{x:.1}")),
+            r.ranked,
+            r.kinds,
+            r.open,
+            r.score,
             if r.champion.is_empty() { String::new() } else { format!(" ({})", r.champion.join(", ")) }
         ));
     }
@@ -555,6 +648,11 @@ mod tests {
 
     fn c(errors: usize, vias: usize, length_mm: f64, shrinkages: usize, warnings: usize) -> Criteria {
         Criteria { errors, open: errors, vias, length_mm, shrinkages, warnings, area_mm2: length_mm * 0.4 + vias as f64 * 2.0, ..Criteria::default() }
+    }
+
+    /// `c` with its shorts as the short kind at short weight `k` (the builders' `kinds[0]`).
+    fn sw(c: Criteria, k: f64) -> Criteria {
+        Criteria { kinds: [c.shorts, 0, 0, 0, 0], kind_extra: [k - 1.0, 0.0, 0.0, 0.0, 0.0], ..c }
     }
 
     fn arch(cs: &[Criteria]) -> Archive<usize> {
@@ -583,7 +681,7 @@ mod tests {
         let a = arch(&[c(0, 20, 500.0, 0, 0), c(0, 18, 540.0, 0, 0), c(0, 16, 600.0, 0, 0), c(3, 5, 300.0, 0, 0)]);
         let p = a.pick(&obj).unwrap();
         assert_eq!(a.items[p].label, "v1");
-        let t = a.table(Some(p));
+        let t = a.table(Some(p), &obj);
         assert_eq!(t.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(), vec!["v0", "v1", "v2", "v3"]);
         assert_eq!(t[1].mm_per_via, Some(20.0));
         assert_eq!(t[2].mm_per_via, Some(30.0));
@@ -609,7 +707,7 @@ mod tests {
         assert_eq!(obj.base(&drawn), 155.0);
         assert_eq!(obj.value(&drawn), 3155.0);
         let a = arch(&[open, drawn]);
-        let t = a.table(a.pick(&obj));
+        let t = a.table(a.pick(&obj), &obj);
         assert!(t.iter().any(|r| r.picked && r.violations == 1 && r.penalty_mm == 3000.0), "{t:?}");
     }
 
@@ -618,7 +716,7 @@ mod tests {
         let a = arch(&[c(0, 10, 100.0, 1, 5), c(0, 12, 120.0, 2, 1), c(0, 9, 90.0, 0, 3)]);
         let labels: Vec<&str> = a.items.iter().map(|v| v.label.as_str()).collect();
         assert_eq!(labels, vec!["v1", "v2"], "v0 dominated by v2; v1 dominated too but has the fewest warnings");
-        let t = a.table(None);
+        let t = a.table(None, &Objective::Area);
         assert!(t.iter().find(|r| r.label == "v1").unwrap().champion.contains(&"fewest warnings".to_string()));
     }
 
@@ -784,7 +882,7 @@ mod tests {
         let a = arch(&[cheap_short, clear]);
         assert_eq!(a.items.len(), 2, "both kept: neither dominates");
         assert_eq!(a.items[a.pick(&n).unwrap()].crit.shorts, 0, "the pick takes the one without a short");
-        let t = a.table(a.pick(&n));
+        let t = a.table(a.pick(&n), &n);
         assert!(t.iter().any(|r| r.picked && r.shorts == 0) && t.iter().any(|r| !r.picked && r.shorts == 1), "{t:?}");
         assert!(table_text(&t, &n).contains("(2, 1)"), "the table shows violations and shorts");
         // `pick_shorts` off: the builders leave `shorts` at 0 and the order is the old one.
@@ -795,7 +893,7 @@ mod tests {
     #[test]
     fn short_weight_grades_the_error_count_and_k_1_is_the_plain_count() {
         // PS1 (user 2026-11-13): ranked errors = errors + (k - 1) x shorts, the shorts only a
-        // tie-break after it; k = 1 (short_extra 0) is the plain error count (TopoR 6.3 p. 72).
+        // tie-break after it; k = 1 (kind_extra 0) is the plain error count (TopoR 6.3 p. 72).
         let n = Objective::from_options("length_vias", 25.0, "errors_vias_length");
         let w = Objective::from_options("length_vias", 25.0, "errors_weighted");
         let few_err = Criteria { errors: 50, shorts: 25, violations: 50, vias: 190, length_mm: 4700.0, ..Criteria::default() };
@@ -804,22 +902,64 @@ mod tests {
             assert!(obj.better(&few_err, &few_sh), "{obj:?}: k = 1: fewer errors win (the 2026-11-12 order)");
             assert_eq!(obj.decider(&few_err, &few_sh), Some(("errors", -5.0)), "{obj:?}");
             // k = 2: 50 + 25 = 75 against 55 + 17 = 72: the one with fewer shorts wins, graded.
-            let k = |c: Criteria, k: f64| Criteria { short_extra: k - 1.0, ..c };
+            let k = sw;
             assert!(obj.better(&k(few_sh, 2.0), &k(few_err, 2.0)), "{obj:?}: k = 2: 8 shorts fewer outweigh 5 errors more");
             assert_eq!(obj.decider(&k(few_sh, 2.0), &k(few_err, 2.0)), Some(("errors", -3.0)), "{obj:?}");
             // k = 1.5: 62.5 against 63.5: fewer errors still win; no hard shorts key.
             assert!(obj.better(&k(few_err, 1.5), &k(few_sh, 1.5)), "{obj:?}: k = 1.5: not enough");
             // The same ranked count: the shorts break the tie.
-            let a = Criteria { errors: 10, shorts: 2, short_extra: 1.0, ..Criteria::default() };
-            let b = Criteria { errors: 12, shorts: 0, short_extra: 1.0, vias: 0, ..Criteria::default() };
+            let a = sw(Criteria { errors: 10, shorts: 2, ..Criteria::default() }, 2.0);
+            let b = sw(Criteria { errors: 12, shorts: 0, vias: 0, ..Criteria::default() }, 2.0);
             assert!((a.ranked() - b.ranked()).abs() < 1e-9 && obj.better(&b, &a), "{obj:?}: at 12 = 12 the one without shorts");
         }
         // The stable meter ranks the same way.
         use super::super::schedule::Meter;
         let sc = |c: &Criteria| super::super::schedule::Score { incomplete: c.errors, shorts: c.shorts, ranked: c.ranked(), value: 1.0, scale: 1.0 };
         let mut m = Meter::new(4, 0.5);
-        assert!(m.push(sc(&Criteria { short_extra: 1.0, ..few_err })));
-        assert!(m.push(sc(&Criteria { short_extra: 1.0, ..few_sh })), "k = 2: fewer shorts is a gain for the meter too");
+        assert!(m.push(sc(&sw(few_err, 2.0))));
+        assert!(m.push(sc(&sw(few_sh, 2.0))), "k = 2: fewer shorts is a gain for the meter too");
+    }
+
+    #[test]
+    fn error_kinds_worst_kind_per_connection_and_weighted_rank() {
+        // error-kinds (user 2026-12-01): each connection once, under its worst kind (short > hole >
+        // clearance > edge > width); anything unknown is a clearance.
+        assert_eq!(count_kinds([vec!["clearance", "short"], vec!["connection_width", "hole_clearance"], vec!["edge_clearance", "connection_width"], vec!["via"], vec![]]), [1, 1, 1, 1, 0]);
+        assert_eq!(count_kinds([vec!["connection_width"]]), [0, 0, 0, 0, 1]);
+        // Weights from the options: missing = 1, the short's alias short_weight, the table wins,
+        // below 1 counts 1, pick_shorts off = no short weight.
+        let o = |sw: f64, on: bool, w: &[(&str, f64)]| crate::model::Options { short_weight: sw, pick_shorts: on, error_weights: w.iter().map(|(k, v)| (k.to_string(), *v)).collect(), ..crate::model::Options::default() };
+        assert_eq!(kind_extra(&crate::model::Options::default()), [0.0; 5], "defaults: the plain count");
+        assert_eq!(kind_extra(&o(3.0, true, &[])), [2.0, 0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(kind_extra(&o(3.0, true, &[("short", 2.0), ("edge", 4.0), ("width", 0.5)])), [1.0, 0.0, 0.0, 3.0, 0.0]);
+        assert_eq!(kind_extra(&o(3.0, false, &[("short", 2.0), ("hole", 2.0)])), [0.0, 1.0, 0.0, 0.0, 0.0]);
+        // Two variants tie on errors and differ by kind: weight 1 = the old order (fewer vias
+        // win); a hole weight 2 makes the one without the hole violation win, and the decider
+        // names the errors with the kind.
+        let obj = Objective::from_options("length_vias", 25.0, "best");
+        let ext = [0.0, 1.0, 0.0, 0.0, 0.0];
+        let hole = Criteria { errors: 2, kinds: [0, 1, 1, 0, 0], violations: 2, vias: 10, length_mm: 100.0, ..Criteria::default() };
+        let clear = Criteria { errors: 2, kinds: [0, 0, 2, 0, 0], violations: 2, vias: 12, length_mm: 100.0, ..Criteria::default() };
+        assert!(obj.better(&hole, &clear) && hole.ranked() == 2.0);
+        let (h2, c2) = (Criteria { kind_extra: ext, ..hole }, Criteria { kind_extra: ext, ..clear });
+        assert_eq!(h2.ranked(), 3.0);
+        assert!(obj.better(&c2, &h2));
+        assert_eq!(obj.decider(&c2, &h2), Some(("errors", -1.0)));
+        assert_eq!(decider_kind(&c2, &h2), Some("hole"));
+        let open = Criteria { errors: 3, open: 1, kinds: [0, 0, 2, 0, 0], ..Criteria::default() };
+        assert_eq!(decider_kind(&open, &clear), Some("open"), "same kinds, one more open connection");
+        assert_eq!(decider_kind(&clear, &clear), None);
+        // The archive keeps what the pick prefers: the hole variant does not cover the clearance one at weight 2.
+        assert!(hole.covers(&clear) && !h2.covers(&c2) && !c2.covers(&h2));
+        let mut a: Archive<usize> = Archive::new(8);
+        a.offer(Variant { label: "h".into(), crit: h2, payload: 0 }, &obj);
+        a.offer(Variant { label: "c".into(), crit: c2, payload: 1 }, &obj);
+        assert_eq!(a.items[a.pick(&obj).unwrap()].payload, 1);
+        let t = a.table(a.pick(&obj), &obj);
+        assert!(t.iter().any(|r| r.picked && r.kinds == [0, 0, 2, 0, 0] && r.ranked == 2.0 && r.score == 400.0), "{t:?}");
+        assert!(table_text(&t, &obj).contains("2 [0, 0, 2, 0, 0] 0 / 400.0"), "{}", table_text(&t, &obj));
+        let row = h2.score_row(&obj);
+        assert_eq!((row.errors, row.kinds, row.vias, row.score), (3.0, [0, 1, 1, 0, 0], 10, 350.0));
     }
 
     #[test]

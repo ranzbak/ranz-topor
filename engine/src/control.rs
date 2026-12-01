@@ -24,6 +24,36 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+/// error-kinds (user 2026-11-29: "if there are hidden variables they need to be included in the UI
+/// table"): one row of the progress dialog's score table: every key the pick compares
+/// ([`crate::topo::archive::Objective::decider`]) and the parts of the combined value, plus the
+/// errors per kind. Filled by [`crate::topo::archive::Criteria::score_row`].
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct ScoreRow {
+    /// The ranked error count ([`crate::topo::archive::Criteria::ranked`], weighted by kind).
+    pub errors: f64,
+    /// Of the errors: connections (drawn) or predicted places (plan) per kind, worst first
+    /// ([`crate::topo::archive::KINDS`]: short, hole, clearance, edge, width); a plan cannot
+    /// predict hole, edge and width (0 there; the dialog shows "–").
+    pub kinds: [usize; 5],
+    pub shorts: usize,
+    pub open: usize,
+    pub vias: usize,
+    pub length_mm: f64,
+    /// The necking term (mm equivalent; 0 for a plan).
+    pub necking: f64,
+    pub area_mm2: f64,
+    /// The value the pick compares within one ranked error count
+    /// ([`crate::topo::archive::Objective::ranked_value`]: `best` = length + mm_per_via x vias +
+    /// necking; mm, or mm² for `area`).
+    pub score: f64,
+    pub shrinkages: usize,
+    pub violations: usize,
+    /// The graded violation price (mm; read by `errors_weighted` and `best_penalty`).
+    pub penalty: f64,
+}
+
 /// Progress snapshot of a run. Monotone over a run: `iteration` is cumulative over the
 /// pour-completion passes, `routed` / `total` / `elapsed_s` never decrease (high-water marks).
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -137,6 +167,25 @@ pub struct Progress {
     /// (count, mm or mm²).
     #[serde(default)]
     pub last_decider: String,
+    /// error-kinds: with `last_decider` = `"errors"`, the worst kind whose count differs
+    /// ([`crate::topo::archive::decider_kind`]: a kind name or `"open"`); `""` otherwise.
+    #[serde(default)]
+    pub last_decider_kind: String,
+    /// error-kinds: the score rows of the best, the last judged round, the last loop cycle and
+    /// the last run's pick (the `best_*`, `last_*`, `loop_*`, `runbest_*` numbers with every pick
+    /// key; the older fields stay for the harness).
+    #[serde(default)]
+    pub best_score: ScoreRow,
+    #[serde(default)]
+    pub last_score: ScoreRow,
+    #[serde(default)]
+    pub loop_score: ScoreRow,
+    #[serde(default)]
+    pub runbest_score: ScoreRow,
+    /// error-kinds: the kind weights in force ([`crate::topo::archive::KINDS`] order; the
+    /// short's 1 with `pick_shorts` off), for the table's header hints.
+    #[serde(default)]
+    pub error_weights: [f64; 5],
     #[serde(default)]
     pub last_delta: f64,
     /// Rounds that ended so far over all runs (judged or not), and the log lines of the last

@@ -1484,6 +1484,11 @@ pub struct Options {
     /// below 1 count as 1. A k above 1 is not chosen yet: it needs a run that checks the
     /// alternative variants in KiCad.
     pub short_weight: f64,
+    /// Topological core (`topor.toml [optimize] error_weights`, error-kinds, user 2026-12-01): the
+    /// weight per error kind (`short`, `hole`, `clearance`, `edge`, `width`) in the ranked error
+    /// count ([`crate::topo::archive::Criteria::ranked`]); a missing key = 1, values below 1 count
+    /// as 1. `short` is the same weight as `short_weight` (the table's key wins when both are set).
+    pub error_weights: BTreeMap<String, f64>,
     /// Topological core (`topor.toml [optimize] neck_via_mm`, pick-necks, user 2026-11-27): price
     /// of one necked via (smaller than its net class via) in mm of length + vias, added to the
     /// necking term of the `pick = best` value (a guess, 10).
@@ -2175,6 +2180,7 @@ impl Default for Options {
             pick: "best".into(),
             pick_shorts: true,
             short_weight: 1.0,
+            error_weights: BTreeMap::new(),
             neck_via_mm: 10.0,
             neck_mm_per_mm2: 10.0,
             variants: 8,

@@ -112,6 +112,10 @@ def coerce(s: Setting, raw):
     elif s.type == "table":
         if not isinstance(raw, dict):
             err = "must be a table, e.g. { NET = 1 }"
+        elif s.choices and any(k not in s.choices for k in raw):
+            err = "has keys other than " + ", ".join(s.choices)
+        elif s.range and not all(_is_num(x) and s.range[0] <= x <= s.range[1] for x in raw.values()):
+            err = f"must have values in {_fmt_num(s.range[0])} .. {_fmt_num(s.range[1])}"
     if not err and s.type in ("list", "table") and _has_nonfinite(raw):
         err = "must be finite (no inf or nan inside)"
     if err:
@@ -131,6 +135,8 @@ def _has_nonfinite(v) -> bool:
 
 
 def _range_text(s: Setting) -> str:
+    if s.type == "table" and s.choices and s.range:
+        return f"keys {'|'.join(s.choices)}, values {_fmt_num(s.range[0])} .. {_fmt_num(s.range[1])}"
     if s.choices:
         return "|".join(s.choices)
     if s.type == "bool":
@@ -427,6 +433,15 @@ def load_config(project_dir: Path) -> tuple[Config, list[Finding]]:
                 pin = _pinned_old_default(s, v, key_line(text, sec, key))
                 if pin:
                     findings.append(pin)
+    opt = data.get("optimize") if isinstance(data.get("optimize"), dict) else {}
+    ew = values.get(("optimize", "error_weights")) or {}
+    if "short_weight" in opt and "short" in ew and float(ew["short"]) != float(values[("optimize", "short_weight")]):
+        findings.append(Finding("CFG_WEIGHT_CONFLICT", "warning",
+                                f"{CONFIG_NAME} sets optimize.short_weight = {toml_value(opt['short_weight'])} and "
+                                f"optimize.error_weights.short = {toml_value(ew['short'])}: one weight, two values; "
+                                f"error_weights.short = {toml_value(ew['short'])} is used.",
+                                "Keep one of the two lines (short_weight is the older name of error_weights.short).",
+                                ("optimize.short_weight", "optimize.error_weights")))
     return Config(values, layer_roles), findings
 
 
