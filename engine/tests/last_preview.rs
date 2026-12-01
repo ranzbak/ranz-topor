@@ -378,8 +378,10 @@ fn plan_sketches_carry_the_places_of_their_predicted_violations() {
 #[test]
 fn every_plan_sketch_has_one_dot_per_predicted_violation() {
     let mut any = 0;
-    for fixture in [EPROM, "esp-rust-board-usb-crop.json"] {
-        let m = BoardModel::from_json(&fixture_text(fixture)).expect("fixture parses");
+    // via-room-split (via-site-truth r11): with the board edge in the plan's via room the usb crop plans clean (7 -> 1
+    // predicted over the cycles before, 0 now); `channel_overfull` keeps a predicted violation.
+    for fixture in [EPROM, "esp-rust-board-usb-crop.json", "channel_overfull"] {
+        let m = if fixture == "channel_overfull" { channel_overfull() } else { BoardModel::from_json(&fixture_text(fixture)).expect("fixture parses") };
         let o = Options::from_json(r#"{"wall_clock_s": 86400.0, "opt_loop": "topor", "initial": "once", "search_length": "taut", "topo_rounds": 4, "runs": 1, "refine_lanes": 1}"#).expect("options parse");
         let seen = plan_sketches(&m, &o);
         assert!(!seen.is_empty(), "{fixture}: no plan sketch");

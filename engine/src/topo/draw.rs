@@ -1155,7 +1155,8 @@ pub fn viol_key(vs: &[Viol]) -> (f64, f64) {
 
 /// The DRC class of checker violation `v` of a via (`via`) or track item, as KiCad names it:
 /// `edge_clearance`; a via's drill check or a via against a hole (`hole:`, `viahole:`):
-/// `hole_clearance`; copper overlap: `short`; else `clearance`. grid-snap r3: by the checker's
+/// `hole_clearance`; copper overlap or touch (gap <= 0; KiCad's `shorting_items` is `actual == 0`
+/// against another net, via-site-truth r14 qm RTS's via touching U9's pad): `short`; else `clearance`. grid-snap r3: by the checker's
 /// `drill` flag, not by the rule value (with the hole clearance equal to the copper clearance a
 /// via's copper deficit read as `hole_clearance`). O(1).
 pub fn viol_kind(v: &Violation, via: bool) -> &'static str {
@@ -1163,7 +1164,7 @@ pub fn viol_kind(v: &Violation, via: bool) -> &'static str {
         "edge_clearance"
     } else if via && (v.drill || v.against.starts_with("hole") || v.against.starts_with("viahole")) {
         "hole_clearance"
-    } else if v.gap < 0 {
+    } else if v.gap <= 0 {
         "short"
     } else {
         "clearance"
@@ -6867,6 +6868,7 @@ mod tests {
         let v = |against: &str, gap: i64, drill: bool| Violation { item: 0, against: against.into(), layer: 0, gap, required: 127_000, drill };
         assert_eq!(viol_kind(&v("item:3", 20_000, false), true), "clearance");
         assert_eq!(viol_kind(&v("item:3", -5_000, false), true), "short");
+        assert_eq!(viol_kind(&v("item:3", 0, false), true), "short", "touching copper is KiCad's shorting_items");
         assert_eq!(viol_kind(&v("item:3", 120_000, true), true), "hole_clearance");
         assert_eq!(viol_kind(&v("viahole:u", 120_000, false), true), "hole_clearance");
         assert_eq!(viol_kind(&v("item:3", 120_000, true), false), "clearance");
