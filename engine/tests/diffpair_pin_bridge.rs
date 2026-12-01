@@ -43,7 +43,7 @@ fn board_x(len: f64, pin: Option<u32>, extra: Option<(f64, f64)>) -> BoardModel 
         .iter()
         .enumerate()
         .map(|(i, &(r, num, net, x, y, long))| {
-            let l = if net >= 3 && net < 5 { pin.unwrap_or(0) } else { 0 };
+            let l = if (3..5).contains(&net) { pin.unwrap_or(0) } else { 0 };
             format!(
                 r#"{{"uuid":"p{i}","ref":"{r}","number":"{num}","net":{net},"attr":"smd","center":[{},{}],
                     "rotation_deg":0.0,"layers":[{l}],"shapes":{{"{l}":{{"kind":"rect","w":{},"h":{}}}}},"drill":null}}"#,
@@ -207,4 +207,20 @@ fn the_cheaper_realisation_is_kept_centred_or_not() {
     let of = |net: i32| r.items.iter().filter(|it| matches!(it, Item::Track(t) if t.net == net)).cloned().collect::<Vec<_>>();
     let price = diffpair::viol_price(&ctx, &idx, &of(1), None) + diffpair::viol_price(&ctx, &idx, &of(2), None);
     assert!(price > 0.0 && price < 1.5, "kept realisation price {price} (centred 1.19, uncentred 1.84)");
+}
+
+/// Mutant M9b (never keep the uncentred realisation): a foreign pad X1 on the N pad's own axis
+/// (x 10.5, 2 mm up the row) is crossed by the centred line but cleared by the one as drawn, so the
+/// uncentred realisation prices lower and the pair must keep it.
+#[test]
+fn the_uncentred_realisation_is_kept_when_it_is_cheaper() {
+    let m = board_x(12.0, Some(0), Some((10.5, 5.0)));
+    let opts = Options::from_json(r#"{"runs": 1, "wall_clock_s": 60.0}"#).expect("options");
+    let r = route(&m, &opts);
+    let checker = Checker::new(&m, &Options::default());
+    let ctx = diffpair::Ctx { model: &m, opts: &Options::default(), checker: &checker, octi: true };
+    let idx = topor_engine::check::ItemIndex::new(checker.cell());
+    let of = |net: i32| r.items.iter().filter(|it| matches!(it, Item::Track(t) if t.net == net)).cloned().collect::<Vec<_>>();
+    let price = diffpair::viol_price(&ctx, &idx, &of(1), None) + diffpair::viol_price(&ctx, &idx, &of(2), None);
+    assert!(price < 0.01, "kept realisation price {price}");
 }
