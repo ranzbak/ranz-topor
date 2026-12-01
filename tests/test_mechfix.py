@@ -416,6 +416,41 @@ def test_fx_dp_no_partner(tmp_path):
     assert (d["p_name"], d["n_name"]) == ("RX_P1", "RX_N1"), d
 
 
+
+def _pad_exits(m: dict, case: str, ends: dict) -> None:
+    """Each listed net has a track that starts at each of its pad centres and runs along the pad's long (y) axis to
+    past the pad's tip (`ends`: net -> [(x, y, half length)], KiCad frame)."""
+    tr = _tracks(m, case)
+    for net, pads in ends.items():
+        for x, y, tip in pads:
+            legs = [(b if abs(a[0] - x) < 1e-4 and abs(a[1] - y) < 1e-4 else a) for (n, _l, a, b, *_r) in tr if n == net
+                    for a, b in [(a, b)] if (abs(a[0] - x) < 1e-4 and abs(a[1] - y) < 1e-4) or (abs(b[0] - x) < 1e-4 and abs(b[1] - y) < 1e-4)]
+            assert legs, (net, x, y, tr)
+            assert any(abs(o[0] - x) < 1e-4 and abs(o[1] - y) >= tip - 1e-4 for o in legs), (net, x, y, legs)
+
+
+def test_fx_dp_pin_between(tmp_path):
+    """diffpair-pin-bridge: a short P-GND-N pair is two clean singles, each leaving its own pad centre along its axis,
+    KiCad DRC and Cleanup clean (main: TX- through the GND pin and the TX+ pad, Cleanup deletes it)."""
+    m = _route("fx_dp_pin_between", tmp_path)
+    _clean(m)
+    r = _result(m)
+    assert not r["violations"], r["violations"]
+    assert m["cleanup_unstable"] == 0, m["cleanup_by_rule"]
+    assert sum(w.startswith("diff pair") and "routed as two single tracks (another net's pin between" in w for w in r["warnings"]) == 2, r["warnings"]
+    _pad_exits(m, "fx_dp_pin_between", {n: [(x, 3.0, 1.3), (x, 8.2, 0.7375)] for n, x in (("TX2+", 9.5), ("TX2-", 10.5), ("TX1+", 11.0), ("TX1-", 12.0))})
+
+
+def test_fx_dp_pin_between_long(tmp_path):
+    """diffpair-pin-bridge: a long P-GND-N pair stays coupled after the pin tips; each track leaves its own pad
+    centre along its axis; DRC and Cleanup clean."""
+    m = _route("fx_dp_pin_between_long", tmp_path)
+    for d in _dp_clean(m, 2, 80.0):
+        # fan-out = the pin tip (1.3 / 0.74 mm) plus the 45 degree convergence (0.3 x sqrt 2 mm), no more
+        assert max(d["uncoupled_start_nm"] + d["uncoupled_end_nm"]) <= 2_100_000 and min(max(d["uncoupled_start_nm"]), max(d["uncoupled_end_nm"])) <= 1_600_000, d
+    assert m["cleanup_unstable"] == 0, m["cleanup_by_rule"]
+    _pad_exits(m, "fx_dp_pin_between_long", {n: [(x, 3.0, 1.3), (x, 33.0, 0.7375)] for n, x in (("TX2+", 9.5), ("TX2-", 10.5), ("TX1+", 11.0), ("TX1-", 12.0))})
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-m", "mechfix", "-q"]))
 
