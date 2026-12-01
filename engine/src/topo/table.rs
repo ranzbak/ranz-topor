@@ -361,7 +361,7 @@ impl<V> SharedTable<V> {
         let mut g = self.lock();
         self.commit(&mut g);
         let p = g.st.arch.pick(&self.obj);
-        (g.st.arch.table(p), g.st.offers, self.stable_now(&g))
+        (g.st.arch.table(p, &self.obj), g.st.offers, self.stable_now(&g))
     }
 
     /// The restarts of all runs and how many of them led to a new row (an offer of that run taken

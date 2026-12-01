@@ -818,8 +818,9 @@ pub struct Predicted {
     /// `tracks_crossing`; a traversal of a no-tracks rule area is a violation, no short); the
     /// archive's [`Criteria::shorts`] of a plan. 0 with `[optimize] pick_shorts` off.
     pub shorts: usize,
-    /// `[optimize] short_weight` minus 1 ([`Criteria::short_extra`]); 0 with `pick_shorts` off.
-    pub short_extra: f64,
+    /// The kind weights minus 1 ([`Criteria::kind_extra`], [`super::archive::kind_extra`]; the
+    /// short's 0 with `pick_shorts` off); all 0 until [`Predicted::ranked_by`].
+    pub kind_extra: [f64; 5],
     /// loop-local: the parts it was made of (the capacity model's `(count, graded)`, the
     /// unlayerable crossings, the forced connections, the foreign-copper traversals), so a local
     /// judge can change one part by its local change and make it again ([`Predicted::from_parts`]).
@@ -857,7 +858,7 @@ pub struct MeasureParts {
 /// compared.
 impl PartialEq for Predicted {
     fn eq(&self, o: &Self) -> bool {
-        (self.count, self.graded, self.shrink_n, self.shrink_mm, self.shorts, self.short_extra) == (o.count, o.graded, o.shrink_n, o.shrink_mm, o.shorts, o.short_extra)
+        (self.count, self.graded, self.shrink_n, self.shrink_mm, self.shorts, self.kind_extra) == (o.count, o.graded, o.shrink_n, o.shrink_mm, o.shorts, o.kind_extra)
     }
 }
 
@@ -867,13 +868,21 @@ impl Predicted {
     pub fn of(cap: (usize, f64), unlayerable: usize, forced: usize) -> Predicted {
         let n = unlayerable + forced;
         let parts = MeasureParts { cap, unlayerable, forced, foreign: (0, 0.0, 0), neck: 0.0, pour: (0, 0.0) };
-        Predicted { count: cap.0 + n, graded: cap.1 + n as f64, shrink_n: 0, shrink_mm: 0.0, shorts: unlayerable, short_extra: 0.0, parts }
+        Predicted { count: cap.0 + n, graded: cap.1 + n as f64, shrink_n: 0, shrink_mm: 0.0, shorts: unlayerable, kind_extra: [0.0; 5], parts }
     }
-    /// loop-local: the prediction of `parts` (the per-edge model; no shrinkages), shorts ranked
-    /// as [`Predicted::shorts_ranked`]. Equal to the measure's own prediction of the same parts.
-    /// O(1).
-    pub fn from_parts(parts: MeasureParts, pick_shorts: bool, short_weight: f64) -> Predicted {
-        Predicted::of(parts.cap, parts.unlayerable, parts.forced).with_foreign(parts.foreign).with_neck(parts.neck).with_pour(parts.pour).shorts_ranked(pick_shorts, short_weight)
+    /// loop-local: the prediction of `parts` (the per-edge model; no shrinkages), ranked as
+    /// [`Predicted::ranked_by`]. Equal to the measure's own prediction of the same parts. O(1).
+    pub fn from_parts(parts: MeasureParts, opts: &crate::model::Options) -> Predicted {
+        Predicted::of(parts.cap, parts.unlayerable, parts.forced).with_foreign(parts.foreign).with_neck(parts.neck).with_pour(parts.pour).ranked_by(opts)
+    }
+    /// error-kinds: the predicted places per kind ([`super::archive::KINDS`]): short = the
+    /// unlayerable crossings and the traversals of another net's copper; clearance = the capacity
+    /// model's count (over-full edges / cuts, vias without a site) and the traversals of a
+    /// no-tracks rule area; hole, edge and width the plan cannot predict (0). The forced
+    /// connections and the cut-off pour terminals are of no kind (weight 1, like an open). O(1).
+    pub fn kinds(&self) -> [usize; 5] {
+        let f = self.parts.foreign;
+        [self.parts.unlayerable + f.2, 0, self.parts.cap.0 + f.0 - f.2, 0, 0]
     }
     /// Plus the traversals through foreign copper `(count, graded, shorts)` ([`foreign_copper`]:
     /// the ones through a no-tracks rule area are violations but no shorts). O(1).
@@ -898,11 +907,12 @@ impl Predicted {
         let parts = MeasureParts { pour: (self.parts.pour.0 + x.0, self.parts.pour.1 + x.1), ..self.parts };
         Predicted { count: self.count + x.0, graded: self.graded + x.1, parts, ..self }
     }
-    /// The same prediction with the shorts ranked at weight `k` (`[optimize] short_weight`, at
-    /// least 1) when `on` (`[optimize] pick_shorts`); off: not ranked (they stay in `count` and
+    /// The same prediction ranked by `opts`: the kinds at their weights ([`super::archive::kind_extra`]:
+    /// `[optimize] error_weights`, the short's `short_weight`), the shorts a key of their own
+    /// when `[optimize] pick_shorts` is on; off: shorts not ranked (they stay in `count` and
     /// `graded`, as before 2026-11-12). O(1).
-    pub fn shorts_ranked(self, on: bool, k: f64) -> Predicted {
-        Predicted { shorts: if on { self.shorts } else { 0 }, short_extra: if on { k.max(1.0) - 1.0 } else { 0.0 }, ..self }
+    pub fn ranked_by(self, opts: &crate::model::Options) -> Predicted {
+        Predicted { shorts: if opts.pick_shorts { self.shorts } else { 0 }, kind_extra: super::archive::kind_extra(opts), ..self }
     }
     /// With the cut model's shrinkages `(stretches added, price mm)` (2.4). O(1).
     pub fn with_shrink(self, n: usize, mm: f64) -> Predicted {
@@ -997,7 +1007,7 @@ pub fn foreign_copper_only(st: &State, layers: &[Vec<u64>], only: Option<&[bool]
 /// predicted count, shorts = the predicted shorts among them, penalty = its graded part
 /// ([`Predicted::penalty`]). O(1).
 pub fn criteria_of(p: Predicted, viol_mm: f64, vias: usize, length_mm: f64, shrinkages: usize, area_mm2: f64) -> Criteria {
-    Criteria { errors: p.count, shorts: p.shorts, short_extra: p.short_extra, open: 0, violations: p.count, penalty: p.penalty(viol_mm), vias, length_mm, shrinkages, neck_mm2: 0.0, neck_vias: 0, necking: 0.0, warnings: 0, area_mm2 }
+    Criteria { errors: p.count, shorts: p.shorts, kinds: p.kinds(), kind_extra: p.kind_extra, open: 0, violations: p.count, penalty: p.penalty(viol_mm), vias, length_mm, shrinkages, neck_mm2: 0.0, neck_vias: 0, necking: 0.0, warnings: 0, area_mm2 }
 }
 
 /// The evaluation of a whole topology that every whole-board loop move (layer re-optimisation,
@@ -1142,7 +1152,7 @@ mod tests {
         assert_eq!((p.count, p.graded), (4, 4.75));
         assert_eq!(p.parts.pour, (1, 1.25));
         // The loop-local prediction of the same parts (shorts ranked at weight 1 keep `of`'s shorts).
-        assert_eq!(Predicted::from_parts(p.parts, true, 1.0), p);
+        assert_eq!(Predicted::from_parts(p.parts, &crate::model::Options::default()), p);
         assert_eq!(Predicted::of((2, 2.5), 1, 0).with_pour((0, 0.0)), Predicted::of((2, 2.5), 1, 0));
     }
     use super::*;

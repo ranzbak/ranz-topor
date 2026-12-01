@@ -289,12 +289,20 @@ fn the_archive_criteria_and_the_move_price_are_one_measure() {
     let p = Predicted::of((2, 2.5), 1, 1);
     // The crossing no layer separates is a predicted short (a short when drawn), one of the four.
     assert_eq!(p, Predicted { count: 4, graded: 4.5, shorts: 1, ..Predicted::default() });
-    assert_eq!(p.shorts_ranked(false, 1.0).shorts, 0, "[optimize] pick_shorts off: not ranked");
+    let ranked = |pick_shorts: bool, short_weight: f64, w: &[(&str, f64)]| p.ranked_by(&Options { pick_shorts, short_weight, error_weights: w.iter().map(|(k, v)| (k.to_string(), *v)).collect(), ..Options::default() });
+    assert_eq!(ranked(false, 1.0, &[]).shorts, 0, "[optimize] pick_shorts off: not ranked");
     assert_eq!(p.with_foreign((2, 3.0, 2)).shorts, 3, "a traversal through foreign copper is a predicted short too");
-    let k3 = p.shorts_ranked(true, 3.0);
-    assert_eq!((k3.shorts, k3.short_extra), (1, 2.0), "short_weight 3: a predicted short counts 3 in the ranked count");
+    let k3 = ranked(true, 3.0, &[]);
+    assert_eq!((k3.shorts, k3.kind_extra[0]), (1, 2.0), "short_weight 3: a predicted short counts 3 in the ranked count");
     assert_eq!(criteria_of(k3, 1000.0, 3, 100.0, 1, 0.0).ranked(), 6.0, "4 errors + (3 - 1) x 1 short");
-    assert_eq!(p.shorts_ranked(true, 0.5).short_extra, 0.0, "below 1 counts as 1");
+    assert_eq!(ranked(true, 0.5, &[]).kind_extra[0], 0.0, "below 1 counts as 1");
+    // error-kinds: the plan's kinds (short 1, clearance 2 over-full; the forced one no kind) at their weights.
+    assert_eq!(p.kinds(), [1, 0, 2, 0, 0]);
+    assert_eq!(p.with_foreign((3, 4.0, 1)).kinds(), [2, 0, 4, 0, 0], "a rule-area traversal is clearance, a foreign-copper one a short");
+    let w = ranked(true, 1.0, &[("clearance", 2.0), ("hole", 9.0)]);
+    assert_eq!(criteria_of(w, 1000.0, 3, 100.0, 1, 0.0).ranked(), 6.0, "4 errors + (2 - 1) x 2 clearance; hole unpredicted");
+    assert_eq!(ranked(true, 3.0, &[("short", 2.0)]).kind_extra[0], 1.0, "error_weights.short wins over its alias short_weight");
+    assert_eq!(ranked(false, 3.0, &[("short", 2.0)]).kind_extra[0], 0.0, "pick_shorts off: no short weight");
     let rule_area = p.with_foreign((1, 1.5, 0));
     assert_eq!((rule_area.count, rule_area.shorts), (5, 1), "a traversal of a no-tracks rule area: a violation, no short");
     assert_eq!(p.price(1000.0), 4500.0);

@@ -209,6 +209,49 @@ WORDING: dict[str, dict[str, str]] = {
         "score_head_open": "Open",
         "score_head_vias": "Vias",
         "score_head_length": "Length",
+        # error-kinds (user 2026-11-29): every key the pick compares has a column, plus one per error kind; the
+        # header hints say what each is (and a kind's weight)
+        "score_head_short": "Short",
+        "score_head_hole": "Hole",
+        "score_head_clearance": "Clear.",
+        "score_head_edge": "Edge",
+        "score_head_width": "Width",
+        "score_head_shorts": "Shorted",
+        "score_head_necking": "Necking",
+        "score_head_area": "Area",
+        "score_head_score": "Score",
+        "score_head_shrinkages": "Shrink.",
+        "score_head_violations": "Viol.",
+        "score_head_penalty": "Penalty",
+        "score_tip_run": "The seeded run the row comes from.",
+        "score_tip_round": "Its round (a TopoR loop round; \"draw N\" = the N-th drawing).",
+        "score_tip_source": "predicted = a plan of the TopoR loop (nothing drawn yet); drawn = copper.",
+        "score_tip_errors": "Ranked errors, compared first: each connection with errors counts once, under its worst "
+                            "kind, times that kind's weight ([optimize] error_weights); errors of no kind count 1: an open "
+                            "connection, a pour island the stitching could not join, a plan's connection placed "
+                            "without a legal path. A plan counts its predicted places.",
+        "score_tip_kind": "Errors of kind {kind}: {what} Weight {w} ([optimize] error_weights.{kind}). Counted under "
+                          "the worst kind of their connection (short > hole > clearance > edge > width); \"–\" = a "
+                          "plan cannot predict it.",
+        "kind_what_short": "copper over another net's copper (KiCad shorting_items / tracks_crossing).",
+        "kind_what_hole": "too close to a hole (KiCad hole_clearance).",
+        "kind_what_clearance": "copper clearance (KiCad clearance; a plan: over-full passages, vias without a site).",
+        "kind_what_edge": "too close to the board edge (KiCad copper_edge_clearance).",
+        "kind_what_width": "a sliver against an own-net pad or via (KiCad connection_width).",
+        "score_tip_shorts": "Connections with a short: the tie-break right after the ranked errors ([optimize] "
+                            "pick_shorts).",
+        "score_tip_open": "Open connections (no copper); pick = errors_vias_length compares them next.",
+        "score_tip_vias": "Vias (pick = errors_vias_length compares them next; part of Score otherwise).",
+        "score_tip_length": "Total trace length (pick = errors_vias_length compares it next; part of Score otherwise).",
+        "score_tip_necking": "Necking term, mm-eq: necked copper and neck vias ([optimize] neck_mm_per_mm2, "
+                             "neck_via_mm); part of Score with pick = best.",
+        "score_tip_area": "Occupied area, mm² (objective = area compares it after the errors).",
+        "score_tip_score": "The value the pick compares after the errors and shorts: length + mm_per_via x vias + "
+                           "necking (pick = best; + Penalty with errors_weighted or best_penalty), mm.",
+        "score_tip_shrinkages": "Necked stretches: the last tie-break.",
+        "score_tip_violations": "Rule violations of the copper (not compared; the errors count connections).",
+        "score_tip_penalty": "Graded violation price, mm (in Score with pick = errors_weighted or best_penalty).",
+        "delta_errors_kind": "errors {d} ({kind})",
         "score_last": "Last round",
         "score_run": "Last run",
         "score_best": "Best so far",
@@ -244,8 +287,9 @@ WORDING: dict[str, dict[str, str]] = {
         "preview_dots_copper": "Yellow dots: rule violations of the drawn copper ({n})",
         "score_length": "{length} m",
         "score_pending": "–",
-        "score_hint": "Scores compare in the pick order: fewest errors (open connections and connections with rule "
-                      "violations), then fewest connections with a short, then fewest open, fewest vias, the shortest length ([optimize] pick). The best "
+        "score_hint": "Scores compare in the pick order, left to right: fewest ranked errors (each connection once, "
+                      "under its worst kind, at its kind's weight), then fewest connections with a short, then by "
+                      "[optimize] pick: open, vias, length, or the Score (length + vias + necking). The best "
                       "so far is the board Accept keeps. Last round = the round that finished last, whatever its "
                       "score; Last run = the newest best of the run whose own best changed last. Predicted = a "
                       "plan of the TopoR loop (nothing drawn yet), drawn = copper.",
@@ -522,12 +566,25 @@ def open_path(path) -> bool:
         return False
 
 
-def score_delta(decider: str, delta: float) -> str:
+#: error-kinds: the error kinds, worst first (engine archive::KINDS); a plan cannot predict the PLAN_BLIND ones
+KINDS = ("short", "hole", "clearance", "edge", "width")
+PLAN_BLIND_KINDS = ("hole", "edge", "width")
+#: the score table's columns: every key the pick compares (engine archive.rs Objective::decider), in its order,
+#: with the kinds after the ranked errors and the parts of the value (vias, length, necking) before it
+SCORE_KEYS = ("run", "round", "source", "errors", *KINDS, "shorts", "open", "vias", "length", "necking", "area",
+              "score", "shrinkages", "violations", "penalty")
+
+
+def score_delta(decider: str, delta: float, kind: str = "") -> str:
     """The deciding criterion and last minus best on it, in the units the rows show ("errors +2", "length
-    -0.030 m"); "" for no decider. O(1)."""
+    -0.030 m", "errors +1.5 (short)": the ranked errors with the worst kind that differs, error-kinds); "" for no
+    decider. O(1)."""
     W = WORDING["progress"]
     if not decider:
         return ""
+    if decider == "errors":
+        d = f"{delta:+.0f}" if float(delta).is_integer() else f"{delta:+.1f}"
+        return W["delta_errors_kind"].format(d=d, kind=kind) if kind else W["delta_errors"].format(d=d)
     if decider == "length":
         return W["delta_length"].format(d=f"{delta / 1000:+.3f}")
     if decider in ("score", "area", "necking"):
@@ -560,34 +617,55 @@ def score_rows(p: Progress) -> tuple[dict, str]:
     round is 1 for every run, the user's "goes back to 1 / 1", 2026-11-19). O(1)."""
     W = WORDING["progress"]
     loop = loop_mode(p)
+    weights = list(getattr(p, "error_weights", None) or [])
+    whole = all(float(w).is_integer() for w in weights)
 
-    def cells(run, rnd, errors, open_, vias, length_mm, predicted):
+    def cells(run, rnd, errors, open_, vias, length_mm, predicted, sc=None):
         shown = str(rnd) if predicted or not loop else W["drawn_round"].format(n=rnd)
-        return {"run": str(run), "round": shown, "errors": str(errors), "open": str(open_), "vias": str(vias),
-                "length": W["score_length"].format(length=f"{length_mm / 1000:.3f}"),
-                "source": W["source_predicted" if predicted else "source_drawn"]}
+        out = {"run": str(run), "round": shown, "source": W["source_predicted" if predicted else "source_drawn"],
+               "errors": str(errors), "open": str(open_), "vias": str(vias),
+               "length": W["score_length"].format(length=f"{length_mm / 1000:.3f}")}
+        out.update({c: W["score_pending"] for c in SCORE_KEYS if c not in out})
+        if sc:  # error-kinds: the engine's row with every pick key (an older engine sends none: "–")
+            e = float(sc.get("errors", errors))
+            out["errors"] = str(int(round(e))) if whole and e.is_integer() else f"{e:.1f}"
+            kinds = list(sc.get("kinds") or [0] * 5)
+            for i, k in enumerate(KINDS):
+                out[k] = W["score_pending"] if predicted and k in PLAN_BLIND_KINDS else str(kinds[i])
+            for k in ("shorts", "shrinkages", "violations"):
+                out[k] = str(sc.get(k, 0))
+            out["necking"] = f"{float(sc.get('necking', 0.0)):.1f}"
+            out["area"] = f"{float(sc.get('area_mm2', 0.0)):.1f}"
+            out["score"] = f"{float(sc.get('score', 0.0)):.1f}"
+            out["penalty"] = f"{float(sc.get('penalty', 0.0)):.0f}"
+        return out
 
+    sc = lambda name: getattr(p, name, None) or None  # noqa: E731
     if last_is_predicted(p):
-        last = cells(p.loop_run, p.loop_cycle, p.loop_errors, p.loop_open, p.loop_vias, p.loop_length_mm, True)
+        last = cells(p.loop_run, p.loop_cycle, p.loop_errors, p.loop_open, p.loop_vias, p.loop_length_mm, True,
+                     sc("loop_score"))
     elif getattr(p, "last_round", 0):
-        last = cells(p.last_run, p.last_round, p.last_errors, p.last_open, p.last_vias, p.last_length_mm, False)
+        last = cells(p.last_run, p.last_round, p.last_errors, p.last_open, p.last_vias, p.last_length_mm, False,
+                     sc("last_score"))
     else:
         last = None
     run = None
     if getattr(p, "runbest_run", 0):
         pred = getattr(p, "runbest_kind", "") == "plan"
         run = cells(p.runbest_run, p.runbest_cycle, p.runbest_errors, p.runbest_open, p.runbest_vias,
-                    p.runbest_length_mm, pred)
+                    p.runbest_length_mm, pred, sc("runbest_score"))
     best = None
     if getattr(p, "best_round", 0):
         pred = getattr(p, "best_kind", "") == "plan"
         pc = list(getattr(p, "pick_cycles", []) or [])
         rnd = pc[p.best_run - 1] if pred and 0 < p.best_run <= len(pc) else p.best_round
-        best = cells(p.best_run, rnd, p.best_errors, p.best_open, p.best_vias, p.best_length_mm, pred)
+        best = cells(p.best_run, rnd, p.best_errors, p.best_open, p.best_vias, p.best_length_mm, pred,
+                     sc("best_score"))
     if last_is_predicted(p):
         return {"last": last, "run": run, "best": best}, W["vs_predicted"]
     vs = getattr(p, "last_vs_best", "")
-    delta = score_delta(getattr(p, "last_decider", ""), getattr(p, "last_delta", 0.0))
+    delta = score_delta(getattr(p, "last_decider", ""), getattr(p, "last_delta", 0.0),
+                        getattr(p, "last_decider_kind", ""))
     if last is None or not vs:
         verdict = ""
     elif vs == "new best":
@@ -1408,9 +1486,12 @@ class ProgressDialog(_Base):
         # limit it is Accept (the result dialog still follows), never Cancel.
         (self.limit if self.limit.IsEnabled() else self.accept_button).SetFocus()
 
-    SCORE_COLS = (("run", 30, "888"), ("round", 40, "88888", "draw 88"), ("errors", 44, "88888"),
+    #: (column, min width DIP, widest texts); the order is SCORE_KEYS (the pick order, tests check it)
+    SCORE_COLS = (("run", 30, "888"), ("round", 40, "88888", "draw 88"), ("source", 60, "predicted", "drawn"),
+                  ("errors", 44, "88888", "8888.8"), *((k, 36, "8888") for k in KINDS), ("shorts", 40, "8888"),
                   ("open", 40, "88888"), ("vias", 40, "888888"), ("length", 70, "888.888 m"),
-                  ("source", 60, "predicted", "drawn"))
+                  ("necking", 50, "8888.8"), ("area", 60, "88888.8"), ("score", 70, "888888.8"),
+                  ("shrinkages", 40, "8888"), ("violations", 40, "88888"), ("penalty", 60, "8888888"))
     SCORE_ROWS = ("last", "run", "best")
     #: the board image's size (DIP); the image is scaled to fit it, the dialog never resizes for it
     PREVIEW_DIP = (430, 240)
@@ -1424,29 +1505,51 @@ class ProgressDialog(_Base):
         the verdict line below. Fixed-width right-aligned cells: changing digits never shift the layout. Before the
         first round the table's place shows "Waiting for round 1…" (same height, so nothing moves when it comes)."""
         W = WORDING["progress"]
-        grid = wx.FlexGridSizer(1 + len(self.SCORE_COLS), self.row // 2, self.group)
-        grid.Add((0, 0))
+        # error-kinds: every pick key is a column, so the table is wider than the text column: it scrolls
+        # horizontally inside a window as wide as the verdict line (user: "horizontal scroll bar is okay")
+        self.score_scroll = sw = wx.ScrolledWindow(self, style=wx.HSCROLL, name="score_table")
+        grid = wx.FlexGridSizer(len(self.SCORE_COLS), self.row // 2, self.group)
+        # the row names stay outside the scrolled window: scrolled right, the rows keep their names
+        names = wx.FlexGridSizer(1, self.row // 2, 0)
+        self.score_heads: dict[str, wx.StaticText] = {}
         for col, *_ in self.SCORE_COLS:
-            grid.Add(self.text(self, "progress", f"score_head_{col}", style=wx.ALIGN_RIGHT), 0, wx.ALIGN_RIGHT)
+            head = self.text(sw, "progress", f"score_head_{col}", style=wx.ALIGN_RIGHT)
+            self.score_heads[col] = head
+            grid.Add(head, 0, wx.ALIGN_RIGHT)
+        names.Add(wx.StaticText(self, label=" "), 0)
+        self._score_tips(())
         self.score_cells: dict[str, dict[str, wx.StaticText]] = {}
         for row in self.SCORE_ROWS:
             name = self.text(self, "progress", f"score_{row}")
             name.SetToolTip(W["score_hint"])
-            grid.Add(name, 0)
+            names.Add(name, 0, wx.RIGHT, self.group)
             self.score_cells[row] = {}
             for col, width, *samples in self.SCORE_COLS:
-                cell = self._num(f"{row}_{col}", width, *samples)
+                cell = self._num(f"{row}_{col}", width, *samples, parent=sw)
                 cell.SetLabel(W["score_pending"])
                 self.score_cells[row][col] = cell
                 grid.Add(cell, 0, wx.ALIGN_RIGHT)
-        self.score_grid = grid
+        sw.SetSizer(grid)
+        sw.SetScrollRate(self.FromDIP(10), 0)
+        sw.ShowScrollbars(wx.SHOW_SB_ALWAYS, wx.SHOW_SB_NEVER)  # visible, so the hidden columns are found
+        full = grid.CalcMin()
+        sw.SetVirtualSize(full)
+        bar = wx.SystemSettings.GetMetric(wx.SYS_HSCROLL_Y, sw)
+        # GTK's overlay bar has no metric but covers the last row: keep room for it
+        label_w = names.CalcMin().width + self.group
+        sw.SetMinSize(wx.Size(min(full.width, max(self.FromDIP(self.TEXT_WIDTH) - label_w, self.FromDIP(100))),
+                              full.height + max(bar, self.FromDIP(12))))
+        table = wx.BoxSizer(wx.HORIZONTAL)
+        table.Add(names, 0)
+        table.Add(sw, 1, wx.EXPAND)
+        self.score_grid = table
         self.score_waiting = self.text(self, "progress", "score_waiting")
         self.score_waiting.SetForegroundColour(wx.SystemSettings.GetColour(wx.SYS_COLOUR_GRAYTEXT))
         self.score_box = wx.BoxSizer(wx.VERTICAL)
-        self.score_box.Add(grid, 0)
+        self.score_box.Add(table, 0, wx.EXPAND)
         self.score_box.Add(self.score_waiting, 0, wx.TOP, self.row)
-        self.score_box.SetMinSize(grid.CalcMin())  # the slot keeps the table's size either way
-        self._left.Add(self.score_box, 0, wx.BOTTOM, self.row)
+        self.score_box.SetMinSize(table.GetMinSize())  # the slot keeps the table's size either way
+        self._left.Add(self.score_box, 0, wx.BOTTOM | wx.EXPAND, self.row)  # as wide as the column: fewer hidden
         self._show_scores(False)
         # the verdict: a fixed box of two lines (a wrapped verdict never resizes the dialog)
         self.score_verdict = wx.StaticText(self, label=" ", name="score_verdict", style=wx.ST_NO_AUTORESIZE)
@@ -1575,6 +1678,19 @@ class ProgressDialog(_Base):
             time=time.strftime("%H:%M:%S", time.localtime(wall)) if wall else "–"))
         self.Layout()
 
+    def _score_tips(self, weights) -> None:
+        """error-kinds: the header hints, a kind's with its weight (`weights` in KINDS order; none known = 1). O(cols)."""
+        W = WORDING["progress"]
+        self._tip_weights = tuple(weights)
+        for col, head in self.score_heads.items():
+            if col in KINDS:
+                i = KINDS.index(col)
+                w = float(weights[i]) if i < len(weights) else 1.0
+                tip = W["score_tip_kind"].format(kind=col, what=W[f"kind_what_{col}"], w=f"{w:g}")
+            else:
+                tip = W[f"score_tip_{col}"]
+            head.SetToolTip(tip)
+
     def _show_scores(self, show: bool) -> None:
         self.scores_shown = show
         self.score_box.Show(self.score_grid, show, recursive=True)
@@ -1585,6 +1701,9 @@ class ProgressDialog(_Base):
         """Fill the score rows from the engine's progress (``score_rows``); the verdict in its tone's colour (green:
         the last round beat the best, amber: worse; ``verdict_tone``)."""
         rows, verdict = score_rows(p)
+        weights = tuple(getattr(p, "error_weights", None) or ())
+        if weights and weights != self._tip_weights:
+            self._score_tips(weights)
         if any(r is not None for r in rows.values()) != self.scores_shown:
             self._show_scores(not self.scores_shown)
         for row, cells in rows.items():
@@ -1669,11 +1788,11 @@ class ProgressDialog(_Base):
         if self.limit_open():
             self.request_limit(self.limit.GetValue())
 
-    def _num(self, name: str, width_dip: int, *samples: str) -> wx.StaticText:
+    def _num(self, name: str, width_dip: int, *samples: str, parent=None) -> wx.StaticText:
         """Right-aligned label of fixed width: at least `width_dip`, and as wide as the widest of `samples` (the
         longest text it can show, digits as 8) in the label's font. Changing digits never shift or widen the
         layout. O(len(samples))."""
-        st = wx.StaticText(self, label="", style=wx.ALIGN_RIGHT | wx.ST_NO_AUTORESIZE, name=name)
+        st = wx.StaticText(parent or self, label="", style=wx.ALIGN_RIGHT | wx.ST_NO_AUTORESIZE, name=name)
         w = max([self.FromDIP(width_dip)] + [st.GetTextExtent(x).width + self.FromDIP(4) for x in samples])
         st.SetMinSize(wx.Size(w, -1))
         return st

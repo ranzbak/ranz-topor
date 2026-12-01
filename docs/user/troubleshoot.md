@@ -292,6 +292,14 @@ bug](../dev/debug.md#filing-a-bug). `[output] plan_report = false` stops writing
 
 **Fix.** Set version = 1 at the top of topor.toml and check the keys (e.g. run.timeout_s) against docs/user/configuration.md.
 
+### CFG_WEIGHT_CONFLICT
+
+*Severity: warning.*
+
+**Cause.** topor.toml sets both optimize.short_weight and optimize.error_weights.short (one weight under two names) to different values; error_weights.short is used.
+
+**Fix.** Keep one of the two lines: optimize.error_weights.short (short_weight is its older name).
+
 ### CFG_WRITE
 
 *Severity: warning.*

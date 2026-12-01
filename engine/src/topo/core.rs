@@ -454,6 +454,8 @@ pub fn route_topo(model: &BoardModel, opts: &Options, ctl: &RunControl, post: &m
     ctl.with_progress(|p| {
         p.runs = n as u32;
         p.rounds = opts.topo_rounds.max(1) as u32;
+        // the run's weights (header hints), not the last written criteria's
+        p.error_weights = super::archive::kind_extra(opts).map(|x| x + 1.0);
     });
     // The soft step the wait counts (TIME_LIMIT_WAIT): with loop = "cycles" the whole-route cycle.
     ctl.limit.set_whole_cycle(opts.opt_loop != "topor");
@@ -1770,7 +1772,11 @@ impl<'a> Coord<'a> {
                     j.total,
                     if j.as_drawn { " (as drawn, before the via reduction)" } else { "" },
                 );
-                (cycle, Some((j, vs, dec)), line)
+                let dk = match (dec, reference) {
+                    (Some(("errors", _)), Some((_, b))) => super::archive::decider_kind(&j.crit, &b.crit).unwrap_or(""),
+                    _ => "",
+                };
+                (cycle, Some((j, vs, dec, dk)), line)
             }
         });
         self.ctl.with_progress(|p| {
@@ -1789,12 +1795,13 @@ impl<'a> Coord<'a> {
                 p.best_errors = b.crit.errors;
                 p.best_open = b.crit.open;
                 p.best_shrinkages = b.crit.shrinkages;
+                p.best_score = b.crit.score_row(&self.obj);
                 p.best_round = b.cycle as u32;
                 // last-preview: drawn (a run's drawn pick) or predicted (a TopoR loop's pick)
                 p.best_kind = if self.best_of(&s).is_some() { "copper" } else { "plan" }.into();
             }
             if let Some((cycle, judged, line)) = round {
-                if let Some((j, vs, dec)) = judged {
+                if let Some((j, vs, dec, dk)) = judged {
                     p.last_run = k as u32 + 1;
                     p.last_round = cycle as u32;
                     p.last_errors = j.crit.errors;
@@ -1803,10 +1810,12 @@ impl<'a> Coord<'a> {
                     p.last_vias = j.crit.vias;
                     p.last_length_mm = j.crit.length_mm;
                     p.last_shrinkages = j.crit.shrinkages;
+                    p.last_score = j.crit.score_row(&self.obj);
                     p.last_routed = j.routed;
                     p.last_vs_best = vs.to_string();
                     p.last_decider = dec.map_or(String::new(), |d| d.0.to_string());
                     p.last_delta = dec.map_or(0.0, |d| d.1);
+                    p.last_decider_kind = dk.to_string();
                     p.last_at_s = self.ctl.since_start_s();
                 }
                 p.push_round_line(line);
@@ -1844,7 +1853,7 @@ fn places_of(v: &[crate::route::ViolationReport]) -> Vec<[i64; 2]> {
 
 /// last-preview: loop cycle `cycle` of run `run` (1-based) ended at `at` s with its own state's
 /// predicted criteria `c` (the Last round row while the loop runs). O(1).
-fn note_loop_cycle(p: &mut crate::control::Progress, run: u32, cycle: usize, restarts: usize, at: f64, c: &Criteria) {
+fn note_loop_cycle(p: &mut crate::control::Progress, run: u32, cycle: usize, restarts: usize, at: f64, c: &Criteria, obj: &Objective) {
     if cycle > 0 {
         p.cycles_total += 1;
     }
@@ -1858,11 +1867,12 @@ fn note_loop_cycle(p: &mut crate::control::Progress, run: u32, cycle: usize, res
     p.loop_vias = c.vias;
     p.loop_length_mm = c.length_mm;
     p.loop_shrinkages = c.shrinkages;
+    p.loop_score = c.score_row(obj);
 }
 
 /// last-preview: run `run`'s own pick changed (the Last run row): it came from cycle `cycle`,
 /// `kind` "plan" (predicted) or "copper" (drawn). O(1).
-fn note_run_pick(p: &mut crate::control::Progress, run: u32, cycle: usize, at: f64, kind: &str, c: &Criteria) {
+fn note_run_pick(p: &mut crate::control::Progress, run: u32, cycle: usize, at: f64, kind: &str, c: &Criteria, obj: &Objective) {
     let k = (run as usize).saturating_sub(1);
     if p.pick_cycles.len() <= k {
         p.pick_cycles.resize(k + 1, 0);
@@ -1878,6 +1888,7 @@ fn note_run_pick(p: &mut crate::control::Progress, run: u32, cycle: usize, at: f
     p.runbest_vias = c.vias;
     p.runbest_length_mm = c.length_mm;
     p.runbest_shrinkages = c.shrinkages;
+    p.runbest_score = c.score_row(obj);
 }
 
 /// Seed of run `k` of a best-of-N call: run 0 keeps the configured seed.
@@ -2056,13 +2067,13 @@ impl Run {
         let interrupted = ro.result.timed_out;
         let loop_end = ro.lp;
         let routed = ro.result.routed;
-        let (mut cyc_err, mut cyc_viol) = (ro.crit.errors, ro.crit.violations);
+        let (mut cyc_err, mut cyc_viol, mut cyc_rank) = (ro.crit.errors, ro.crit.violations, ro.crit.ranked());
         let total = ro.result.connections_total;
         self.first.get_or_insert(routed);
         // An interrupted cycle is offered only when nothing else is there: what OK returns is the
         // best of the cycles that finished.
         // Errors of the best result before this cycle (for the soft cuts below).
-        let best_before = self.arch.pick(&obj).map(|i| self.arch.items[i].crit.errors);
+        let best_before = self.arch.pick(&obj).map(|i| self.arch.items[i].crit.ranked());
         // cancel-fix: after Cancel / OK a cycle is not stitched and judged any more when there is a
         // result already (this run's, or another run's): what OK / Cancel returns is the best of the
         // cycles that finished before; the stitching of a big board takes seconds.
@@ -2234,7 +2245,7 @@ impl Run {
                 eprintln!("STITCH variant: round {cycle} (reduced + fused)");
             }
             let (r, c) = stitched(with_counts(result), crit);
-            (cyc_err, cyc_viol) = (c.errors, c.violations);
+            (cyc_err, cyc_viol, cyc_rank) = (c.errors, c.violations, c.ranked());
             if !past() || self.arch.items.is_empty() {
                 note_judged(c, r.routed, false);
                 keep_items(&c, &r);
@@ -2259,7 +2270,7 @@ impl Run {
             if changed {
                 self.drawn_pick = Some(pc);
                 let bc = self.arch.items[pick].payload.cycle;
-                ctl.with_progress(|p| note_run_pick(p, run, bc, at, "copper", &pc));
+                ctl.with_progress(|p| note_run_pick(p, run, bc, at, "copper", &pc, &obj));
             }
             if ctl.sketches.enabled() {
                 let items_of = |i: usize| self.arch.items[i].payload.result.items.clone();
@@ -2277,7 +2288,7 @@ impl Run {
         // Soft cuts (M-B2, Haas 2026 §VI-E: "every hard cut so far becomes a soft cost"): a cycle
         // worse than the best so far turns the lowered rooms into a price on their passages (edge
         // history, which fades like the rest), so they no longer forbid what the plan needs.
-        if opts.soft_cuts && !self.all.is_empty() && best_before.is_some_and(|b| cyc_err > b) {
+        if opts.soft_cuts && !self.all.is_empty() && best_before.is_some_and(|b| cyc_rank > b + 1e-9) {
             let n = self.all.len();
             for &(e, _) in self.all.keys() {
                 if self.mem.edge.len() <= e {
@@ -2286,7 +2297,7 @@ impl Run {
                 self.mem.edge[e] += 1.0;
             }
             self.all.clear();
-            self.notes.push(format!("{cycle}: worse than the best ({cyc_err} > {} errors): {n} lowered rooms turned soft", best_before.unwrap_or(0)));
+            self.notes.push(format!("{cycle}: worse than the best ({cyc_rank} > {} ranked errors): {n} lowered rooms turned soft", best_before.unwrap_or(0.0)));
         }
         let gained = self.meter.push(super::schedule::Score { incomplete: pc.errors, shorts: pc.shorts, ranked: pc.ranked(), value: obj.value(&pc), scale: obj.base(&pc) });
         if gained {
@@ -2381,7 +2392,7 @@ impl Run {
         };
         let crit = self.arch.items[pick].crit;
         let mut best = self.arch.items[pick].payload.result.clone();
-        best.variants = self.arch.table(Some(pick));
+        best.variants = self.arch.table(Some(pick), &obj);
         best.warnings.push(format!("{} ({} offered)", table_text(&best.variants, &obj), self.arch.offered));
         let run = if opts.runs.max(1) == 1 { String::new() } else { format!("run {} ", self.k + 1) };
         let stable_txt = match self.stable_at {
@@ -2779,8 +2790,17 @@ fn near_weight(d: f64, r: f64) -> f64 {
 
 /// The P4 score of a plan: (objective, predicted violations, vias, graded over-full price of the
 /// cut model, 0 for the per-edge model; predicted shorts among the violations: crossings no layer
-/// separates and traversals through foreign copper, 0 with `[optimize] pick_shorts` off).
-type Score = (f64, usize, usize, f64, usize);
+/// separates and traversals through foreign copper, 0 with `[optimize] pick_shorts` off;
+/// error-kinds: predicted clearance-kind places among them, over-full edges / cuts and rule-area
+/// traversals, [`Predicted::kinds`]).
+type Score = (f64, usize, usize, f64, usize, usize);
+
+/// error-kinds: what the P4 score's predicted kinds add to its ranked count at the kind weights
+/// minus 1 `kx` ([`super::archive::kind_extra`]): the shorts (`s.4`) and the clearance places
+/// (`s.5`); the plan predicts no other kind. O(1).
+fn p4_kind_more(kx: &[f64; 5], s: &Score) -> f64 {
+    kx[0] * s.4 as f64 + kx[2] * s.5 as f64
+}
 
 /// The projection edges of the passes nearest to cut items `(wire, traversal)` (where a wire
 /// crosses or wraps the cut), ascending.
@@ -4479,18 +4499,20 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
         let fc = super::optimise::foreign_copper(st, &super::optimise::layers_now(st, &lr.events, bottom));
         let graded = if priced { cm.total() + overflow_mm * (lr.unlayerable.len() as f64 + fc.1) } else { 0.0 };
         let shorts = if opts.pick_shorts { lr.unlayerable.len() + fc.2 } else { 0 };
-        (own, cm.overfull() + lr.unlayerable.len() + fc.0, lr.vias, graded, shorts)
+        (own, cm.overfull() + lr.unlayerable.len() + fc.0, lr.vias, graded, shorts, cm.overfull() + fc.0 - fc.2)
     };
     // One graded sum (priced: the objective plus the over-full price, where a predicted short
-    // is already priced at least one violation and `[optimize] short_weight` k adds (k - 1)
-    // more at the `overflow` weight, PS1), or lexicographic: the ranked predicted violations (a
-    // predicted short counted k times), then the predicted shorts among them as a tie-break (as
-    // in the archive pick), then the objective. k = 1 adds nothing to either.
-    let short_extra = if opts.pick_shorts { opts.short_weight.max(1.0) - 1.0 } else { 0.0 };
-    let p4_ranked = |s: &Score| s.1 as f64 + short_extra * s.4 as f64;
+    // is already priced at least one violation and its kind weight w (`[optimize] error_weights`,
+    // the short's `short_weight`, PS1 / error-kinds) adds (w - 1) more at the `overflow` weight), or
+    // lexicographic: the ranked predicted violations (each counted w times, as
+    // [`Criteria::ranked`]), then the predicted shorts among them as a tie-break (as in the
+    // archive pick), then the objective. All weights 1 add nothing to either.
+    let kx = super::archive::kind_extra(opts);
+    let kind_more = |s: &Score| p4_kind_more(&kx, s);
+    let p4_ranked = |s: &Score| s.1 as f64 + kind_more(s);
     let p4_better = |a: &Score, b: &Score| {
         if priced {
-            let extra = |s: &Score| short_extra * overflow_mm * s.4 as f64;
+            let extra = |s: &Score| overflow_mm * kind_more(s);
             return a.0 + a.3 + extra(a) < b.0 + b.3 + extra(b) - 1e-6;
         }
         let (ra, rb) = (p4_ranked(a), p4_ranked(b));
@@ -4991,7 +5013,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
             let neck = if neck_k > 0.0 { neck_k * st.neck_depth(None) } else { 0.0 };
             // tw4 fix round 2 (verifier F2, test hook): the neck-depth part of the last whole-board measure.
             super::optimise::neckcheck::LAST.store(neck.to_bits(), std::sync::atomic::Ordering::Relaxed);
-            let pred = |viol: (usize, f64)| Predicted::of(viol, lr.unlayerable.len(), forced.borrow().len()).with_foreign(foreign_copper(st, &layers_now(st, &lr.events, bottom))).with_neck(neck).with_pour(pour).shorts_ranked(opts.pick_shorts, opts.short_weight);
+            let pred = |viol: (usize, f64)| Predicted::of(viol, lr.unlayerable.len(), forced.borrow().len()).with_foreign(foreign_copper(st, &layers_now(st, &lr.events, bottom))).with_neck(neck).with_pour(pour).ranked_by(opts);
             if let Some(v) = reused(st, lr) {
                 return pred(v);
             }
@@ -5225,7 +5247,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
                     (0, 0.0)
                 },
             };
-            let p = Predicted::from_parts(parts, opts.pick_shorts, opts.short_weight);
+            let p = Predicted::from_parts(parts, opts);
             if local_check {
                 let f = layers::partner_faults(st, &lr);
                 LoopCtr::add(&lctr.local_faults, f.len());
@@ -6785,12 +6807,12 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
                 // state, or a mid state taken in `offer_mid`), the end state when one is asked for.
                 let run = self.ctl.run.max(1);
                 let at = self.ctl.since_start_s();
-                self.ctl.with_progress(|p| note_loop_cycle(p, run, cycle, restarts, at, own));
+                self.ctl.with_progress(|p| note_loop_cycle(p, run, cycle, restarts, at, own, &self.obj));
                 let mid = std::mem::take(&mut self.sk.mid);
                 let changed = self.sk.pick.as_ref() != Some(pick);
                 if changed {
                     self.sk.pick = Some(*pick);
-                    self.ctl.with_progress(|p| note_run_pick(p, run, cycle, at, "plan", pick));
+                    self.ctl.with_progress(|p| note_run_pick(p, run, cycle, at, "plan", pick, &self.obj));
                 }
                 if !self.ctl.sketches.enabled() {
                     return;
@@ -7733,7 +7755,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
         let time_hit = rep.stop == "time limit" || rep.stop == "loop_time_share";
         loop_end = Some(LoopEnd { stable: rep.stable_at.is_some(), stopped_stable: rep.stop == "stable", time_hit, relay_stop: rep.stop == "re-lay budget", share_stop: rep.stop == "loop_time_share", cycles: rep.cycles, at_s: ctl.limit.elapsed_s() });
         let pc = arch.items[pick].crit;
-        let table = table_text(&arch.table(Some(pick)), &obj);
+        let table = table_text(&arch.table(Some(pick), &obj), &obj);
         // TW3: the restarts whose descent then gave the shared table a new row (before the next
         // restart of this run, or its end).
         let restarts_new_row = gate.1.table.as_ref().filter(|_| draw_row.is_none()).map_or(0, |t| {
@@ -11455,8 +11477,8 @@ fn viol_events(model: &BoardModel, dec: &crate::decompose::Decomposition, out: &
 
 /// The archive criteria of the assembled result `a` of outcomes `out` (`model` = the planning
 /// model, `model_real` = the board's own rules, which the necking is measured against; `warnings` = warning-level
-/// factor findings; `opts`: `[optimize] pick_shorts` counts the connections with a short, ranked
-/// at `short_weight`).
+/// factor findings; `opts`: `[optimize] pick_shorts` counts the connections with a short; the
+/// kinds ranked at `error_weights` / `short_weight`).
 /// O(items).
 #[allow(clippy::too_many_arguments)]
 fn criteria(model: &BoardModel, model_real: &BoardModel, dec: &crate::decompose::Decomposition, a: &Assembled, out: &[Outcome], warnings: usize, n_layers: usize, reg: &Registry, opts: &Options) -> Criteria {
@@ -11485,6 +11507,8 @@ fn criteria(model: &BoardModel, model_real: &BoardModel, dec: &crate::decompose:
     // Of those: the connections whose copper overlaps another net's ([`draw::viol_key`]'s short:
     // gap < 0, KiCad `shorting_items` / `tracks_crossing`). Each is already one of `errors`.
     let shorts = if shorts_on { out.iter().filter(|o| o.routed && o.viol.iter().any(|v| v.kind == "short")).count() } else { 0 };
+    // error-kinds: each violating connection under its worst kind (short > hole > clearance > edge > width).
+    let kinds = super::archive::count_kinds(out.iter().filter(|o| o.routed).map(|o| o.viol.iter().map(|v| v.kind)));
     let penalty = viol_events(model, dec, out).iter().map(|(ci, ev)| reg.price(ev, &WireCtx { net: dec.connections[*ci].net, tier: dec.connections[*ci].tier })).sum::<f64>()
         + dec.connections.iter().flat_map(|c| out[c.id].dp_events.iter().map(move |ev| (c, ev))).map(|(c, ev)| reg.price(ev, &WireCtx { net: c.net, tier: c.tier })).sum::<f64>();
     // pick-necks: necking measured on the drawn copper (`a.items`), against the REAL rules
@@ -11495,7 +11519,8 @@ fn criteria(model: &BoardModel, model_real: &BoardModel, dec: &crate::decompose:
     Criteria {
         errors: open + violating,
         shorts,
-        short_extra: if shorts_on { opts.short_weight.max(1.0) - 1.0 } else { 0.0 },
+        kinds,
+        kind_extra: super::archive::kind_extra(opts),
         open,
         violations,
         penalty,
@@ -12450,12 +12475,21 @@ mod tests {
         assert_eq!(diff_pair_nets(&m).into_iter().collect::<Vec<_>>(), vec![1, 2, 3, 4]);
     }
 
+    #[test]
+    fn p4_score_ranks_the_predicted_kinds_at_their_weights() {
+        // (own, count, vias, graded, shorts, clearance places)
+        let s: Score = (100.0, 5, 3, 0.0, 2, 3);
+        assert_eq!(p4_kind_more(&[0.0; 5], &s), 0.0, "weights 1: nothing added");
+        assert_eq!(p4_kind_more(&[2.0, 5.0, 0.5, 7.0, 9.0], &s), 2.0 * 2.0 + 0.5 * 3.0, "short and clearance only");
+    }
+
     /// The score display: every ended round publishes its criteria (`last_*`) against the best,
     /// and the best (`best_*`) is the pick of [`Objective::better`] over the runs' picks, ties to
     /// the lower run, exactly what [`route_topo`] picks at the end.
     #[test]
     fn progress_carries_the_last_round_and_the_best_in_the_pick_order() {
         let ctl = RunControl::new();
+        ctl.with_progress(|p| p.error_weights = [3.0, 1.0, 1.0, 1.0, 1.0]);
         let obj = Objective::from_options("length_vias", 25.0, "errors_vias_length");
         let coord = Coord::new(&ctl, 2, obj, 1);
         let crit = |errors: usize, open: usize, vias: usize, length_mm: f64| Criteria { errors, open, violations: errors - open, vias, length_mm, shrinkages: 1, ..Criteria::default() };
@@ -12475,6 +12509,10 @@ mod tests {
         let b = crit(5, 0, 150, 7000.0);
         let p = round(1, 1, b, b, 1);
         assert_eq!((p.last_run, p.last_round, p.last_vs_best.as_str(), p.last_decider.as_str(), p.last_delta), (2, 1, "worse", "errors", 2.0));
+        // error-kinds: the score rows carry every pick key; no kinds here, so the open-only rest decides.
+        assert_eq!((p.last_score.errors, p.last_score.vias, p.last_score.length_mm, p.best_score.vias, p.best_score.shrinkages), (5.0, 150, 7000.0, 166, 1));
+        assert_eq!(p.last_decider_kind, "open", "no kinds counted: the difference is in the connections of no kind");
+        assert_eq!(p.error_weights, [3.0, 1.0, 1.0, 1.0, 1.0], "the run's weights, not the criteria's");
         assert_eq!((p.best_run, p.best_round, p.best_errors), (1, 1, 3), "fewer vias do not outweigh errors");
         // Run 1, round 2: worse on vias; its run keeps round 1.
         let p = round(0, 2, crit(3, 0, 168, 7300.0), a, 1);

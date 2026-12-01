@@ -790,7 +790,7 @@ pub struct Realised {
 /// The graded price of the violations of `items` against the board and `idx`, and (when `other` is
 /// given) of `items` against the copper `other` only (P against N at the pair gap): the `violation`
 /// factor's amounts (1 + depth x length per 0.01 mm² each), a short's (copper overlap: its whole depth)
-/// times `[optimize] short_weight` (k, at least 1). One graded value, no count first: a deep short
+/// times the short weight (`[optimize] error_weights.short` / `short_weight`, k, at least 1). One graded value, no count first: a deep short
 /// costs more than a few shallow nicks, a deeper or longer violation more than a smaller one. 0 = clean.
 /// shortcut: unprobed lengths ([`super::draw::viols_measured`] `probe = false`: a track violation is
 /// one track width long, graded by depth), upgrade if two candidates differ only in nick length.
@@ -804,7 +804,7 @@ pub fn viol_price(ctx: &Ctx, idx: &ItemIndex, items: &[Item], other: Option<&Ite
         vs.extend(viols_measured(ctx.model, ctx.opts, ctx.checker, ix, items, &r2, false));
     }
     let (short, all) = super::draw::viol_key(&vs);
-    all + (ctx.opts.short_weight.max(1.0) - 1.0) * short
+    all + (super::archive::kind_weight(ctx.opts, 0) - 1.0) * short
 }
 
 /// Prices of [`viol_price`] closer than this count as equal (rounding of the depth sums).

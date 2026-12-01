@@ -157,7 +157,9 @@ def test_report_lists_the_variant_table_and_the_time_budget_warning(tmp_path):
     res = _result()
     res["variants"] = [
         {"label": "round 2", "errors": 1, "vias": 20, "length_mm": 500.0, "shrinkages": 0, "warnings": 0,
-         "necking": 12.5, "area_mm2": 210.0, "mm_per_via": None, "champion": ["fewest errors", "shortest"], "picked": True},
+         "necking": 12.5, "area_mm2": 210.0, "mm_per_via": None, "champion": ["fewest errors", "shortest"], "picked": True,
+         "ranked": 2.5, "kinds": [1, 0, 0, 0, 0], "shorts": 1, "open": 0, "score": 1012.5, "violations": 1,
+         "penalty_mm": 300.0},
         {"label": "round 2 as drawn", "errors": 1, "vias": 26, "length_mm": 490.0, "shrinkages": 1, "warnings": 1,
          "area_mm2": 230.0, "mm_per_via": None, "champion": [], "picked": False}]
     res["moves"] = {"reroute": 3, "channel swap": 1}
@@ -167,8 +169,10 @@ def test_report_lists_the_variant_table_and_the_time_budget_warning(tmp_path):
     rep.write()
     md = (tmp_path / "report.md").read_text()
     assert "## Variants\n" in md
-    assert "| round 2 | 1 | 20 | 500.0 | 0 | 12.5 | 0 | 210.0 | - | fewest errors, shortest | yes |" in md
-    assert "| round 2 as drawn |" in md and "reroute 3, channel swap 1" in md
+    # error-kinds: the progress table's columns (ranked errors, the kinds, every pick key); n/a from an older engine
+    assert ("| round 2 | 1 | 2.5 | 1 | 0 | 0 | 0 | 0 | 1 | 0 | 20 | 500.0 | 12.5 | 210.0 | 1012.5 | 0 | 1 | 300 | 0 | - | "
+            "fewest errors, shortest | yes |") in md, md
+    assert "| round 2 as drawn | 1 | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | 26 |" in md and "reroute 3, channel swap 1" in md
     assert any("time budget hit" in ln for ln in rep.summary_lines())
     assert len(rep.summary_lines()) <= SUMMARY_MAX_LINES
 

@@ -599,8 +599,8 @@ def test_progress_routes_stable_keeps_both_buttons(app):
     assert dlg.cancel_button.GetLabel().replace("&", "") == "Cancel"
     assert dlg.gain_value.GetLabel() == "2.5 % / 4 rounds"
     assert dlg.runs_value.GetLabel() == "2 of 5 stable"
-    assert _row(dlg, "best") == ["3", "2", "85", "85", "180", "2.310 m", "drawn"]
-    assert _row(dlg, "last") == ["–"] * 7, "no round judged yet"
+    assert _row7(dlg, "best") == ["3", "2", "85", "85", "180", "2.310 m", "drawn"]
+    assert _row(dlg, "last") == ["–"] * len(ui_wx.SCORE_KEYS), "no round judged yet"
     q = Progress("route", 1, 300, 426, 150, 60.0, "topological search", 7, 30, 65.0, stable=True, gain_pct=0.1,
                  runs=5, runs_stable=5, best_routed=346, best_total=426, best_length_mm=2300.0, best_vias=181,
                  best_run=1, best_round=4, best_errors=80, best_open=80)
@@ -611,7 +611,7 @@ def test_progress_routes_stable_keeps_both_buttons(app):
     assert dlg.GetTitle().endswith("— Routes stable")  # also in the window list (the live test waits for it)
     assert dlg.cancel_button.GetId() == wx.ID_CANCEL and dlg.accept_button.GetId() == wx.ID_OK
     assert dlg.accept_button.IsEnabled() and not ui.stop_discards()  # stable does not stop the run
-    assert _row(dlg, "best") == ["1", "4", "80", "80", "181", "2.300 m", "drawn"]
+    assert _row7(dlg, "best") == ["1", "4", "80", "80", "181", "2.300 m", "drawn"]
     _press(dlg.accept_button)
     assert dlg.phase.GetLabel() == "Accept pressed: finishing the current stage… 0 s"
     assert ui.progress(q) is False and ui.ok_at_press() is True and not ui.stop_discards()
@@ -620,6 +620,11 @@ def test_progress_routes_stable_keeps_both_buttons(app):
 
 def _row(dlg, row):
     return [dlg.score_cells[row][c].GetLabel() for c, *_ in dlg.SCORE_COLS]
+
+
+def _row7(dlg, row):
+    """The columns of the table before error-kinds (run, round, errors, open, vias, length, source)."""
+    return [dlg.score_cells[row][c].GetLabel() for c in ("run", "round", "errors", "open", "vias", "length", "source")]
 
 
 def _scored(**kw):
@@ -635,10 +640,12 @@ def test_score_rows_mark_worse_and_better_on_the_deciding_criterion():
     """User 2026-11-11: "It would help if I can see the current score, and the best score in the UI". The rows
     follow the pick order; the verdict names the first criterion that differs (why a round is not the best)."""
     rows, verdict = ui_wx.score_rows(_scored())
-    assert rows["last"] == {"run": "3", "round": "2", "errors": "5", "open": "0", "vias": "168", "length": "7.412 m",
-                            "source": "drawn"}
-    assert rows["best"] == {"run": "1", "round": "1", "errors": "3", "open": "0", "vias": "166", "length": "7.384 m",
-                            "source": "drawn"}
+    pick = lambda r: {k: r[k] for k in ("run", "round", "errors", "open", "vias", "length", "source")}  # noqa: E731
+    assert pick(rows["last"]) == {"run": "3", "round": "2", "errors": "5", "open": "0", "vias": "168",
+                                  "length": "7.412 m", "source": "drawn"}
+    assert pick(rows["best"]) == {"run": "1", "round": "1", "errors": "3", "open": "0", "vias": "166",
+                                  "length": "7.384 m", "source": "drawn"}
+    assert set(rows["last"]) == set(ui_wx.SCORE_KEYS) and rows["last"]["short"] == "–", "an older engine: no row"
     assert verdict == "Last round is worse than the best: errors +2."
     worse = "Last round is worse than the best: "
     assert ui_wx.score_rows(_scored(last_decider="vias", last_delta=2.0))[1] == worse + "vias +2."
@@ -666,15 +673,16 @@ def test_progress_dialog_shows_the_score_rows_at_its_size(app):
     dlg = ui_wx.ProgressDialog("qmtech", 600.0, 4)
     try:
         size = dlg.GetSize()
-        assert _row(dlg, "last") == ["–"] * 7 and _row(dlg, "best") == ["–"] * 7
+        n = len(ui_wx.SCORE_KEYS)
+        assert _row(dlg, "last") == ["–"] * n and _row(dlg, "best") == ["–"] * n
         dlg.update(_scored())
-        assert _row(dlg, "last") == ["3", "2", "5", "0", "168", "7.412 m", "drawn"]
-        assert _row(dlg, "best") == ["1", "1", "3", "0", "166", "7.384 m", "drawn"]
+        assert _row7(dlg, "last") == ["3", "2", "5", "0", "168", "7.412 m", "drawn"]
+        assert _row7(dlg, "best") == ["1", "1", "3", "0", "166", "7.384 m", "drawn"]
         assert dlg.score_verdict.GetLabel() == "Last round is worse than the best: errors +2."
         dlg.update(_scored(last_run=2, last_round=3, last_errors=3, last_vias=166, last_length_mm=7350.0,
                            best_run=2, best_round=3, best_length_mm=7350.0, last_vs_best="new best",
                            last_decider="length", last_delta=-34.0))
-        assert _row(dlg, "last") == _row(dlg, "best") == ["2", "3", "3", "0", "166", "7.350 m", "drawn"]
+        assert _row7(dlg, "last") == _row7(dlg, "best") == ["2", "3", "3", "0", "166", "7.350 m", "drawn"]
         assert dlg.score_verdict.GetLabel() == "Last round is the new best: length -0.034 m."
         dlg._grow_to_best()
         assert dlg.GetSize() == size, "the score fits the dialog's size"
@@ -1156,3 +1164,69 @@ def test_score_delta_has_a_text_for_every_decider():
         assert ui_wx.score_delta(decider, 2.0), decider
     assert ui_wx.score_delta("necking", -0.4) == "necking -0.4 mm-eq"
     assert ui_wx.score_delta("", 1.0) == ""
+
+
+def test_score_table_has_a_column_for_every_pick_key_in_the_comparator_order():
+    """error-kinds (user 2026-11-29: "if there are hidden variables they need to be included in the UI table"):
+    every key `Objective::decider` (engine archive.rs, the pick's comparator) can name is a column, in the order the
+    comparator reads them, and the kinds are the engine's. Fails when a key is added there without a column."""
+    src = (Path(__file__).resolve().parents[2] / "engine" / "src" / "topo" / "archive.rs").read_text()
+    body = src.split("pub fn decider(", 1)[1].split("\n    }\n", 1)[0]
+    keys = re.findall(r'Some\(\("(\w+)"|\{ "(\w+)" \}|else \{ "(\w+)" \}|\|\| \("(\w+)"', body)
+    keys = [next(k for k in t if k) for t in keys]
+    assert {"errors", "shorts", "open", "vias", "length", "necking", "area", "score", "shrinkages"} <= set(keys), keys
+    cols = [c for c, *_ in ui_wx.ProgressDialog.SCORE_COLS]
+    assert tuple(cols) == ui_wx.SCORE_KEYS
+    missing = [k for k in keys if k not in cols]
+    assert not missing, f"pick keys without a column: {missing}"
+    seen = list(dict.fromkeys(keys))
+    assert [cols.index(k) for k in seen] == sorted(cols.index(k) for k in seen), f"columns not in pick order: {seen}"
+    kinds = re.search(r'pub const KINDS: \[&str; 5\] = \[([^\]]*)\]', src).group(1)
+    assert tuple(re.findall(r'"(\w+)"', kinds)) == ui_wx.KINDS
+    assert cols.index("errors") < min(cols.index(k) for k in ui_wx.KINDS) < cols.index("shorts")
+    for c in cols:  # every column has a header and a hint (rule 13)
+        assert f"score_head_{c}" in ui_wx.WORDING["progress"], c
+        assert c in ui_wx.KINDS or f"score_tip_{c}" in ui_wx.WORDING["progress"], c
+
+
+def test_score_rows_show_every_key_the_kinds_and_dashes_for_what_a_plan_cannot_predict():
+    row = {"errors": 7.0, "kinds": [1, 2, 3, 0, 1], "shorts": 1, "open": 0, "vias": 166, "length_mm": 7384.0,
+           "necking": 1.25, "area_mm2": 50.0, "score": 11534.25, "shrinkages": 2, "violations": 9, "penalty": 412.6}
+    p = _scored(last_score=dict(row), best_score=dict(row, errors=10.5), error_weights=[2.5, 1, 1, 1, 1],
+                last_decider="errors", last_delta=-3.5, last_decider_kind="short", last_vs_best="better")
+    rows, verdict = ui_wx.score_rows(p)
+    assert rows["last"]["errors"] == "7.0" and rows["best"]["errors"] == "10.5", "weights not whole: one decimal"
+    assert [rows["last"][k] for k in ui_wx.KINDS] == ["1", "2", "3", "0", "1"]
+    assert [rows["last"][k] for k in ("shorts", "necking", "area", "score", "shrinkages", "violations", "penalty")] \
+        == ["1", "1.2", "50.0", "11534.2", "2", "9", "413"]
+    assert verdict == "Last round is better (errors -3.5 (short)), but the variant table kept the best."
+    whole = ui_wx.score_rows(_scored(last_score=dict(row), error_weights=[1, 1, 1, 1, 1], last_decider_kind="hole"))
+    assert whole[0]["last"]["errors"] == "7" and whole[1] == "Last round is worse than the best: errors +2 (hole)."
+    loop = _scored(loop_run=1, loop_cycle=4, loop_at_s=9.0, last_at_s=1.0, loop_errors=6, loop_vias=3,
+                   loop_score=dict(row, errors=6.0, kinds=[2, 0, 4, 0, 0]), error_weights=[1] * 5)
+    last = ui_wx.score_rows(loop)[0]["last"]
+    assert last["source"] == "predicted" and [last[k] for k in ui_wx.KINDS] == ["2", "–", "4", "–", "–"]
+
+
+def test_progress_reads_the_score_rows_from_the_engine_json():
+    d = {"best_score": {"errors": 3.0, "kinds": [1, 0, 0, 0, 0]}, "last_decider_kind": "short",
+         "error_weights": [2, 1, 1, 1, 1]}
+    p = Progress.from_json(d)
+    assert p.best_score["kinds"] == [1, 0, 0, 0, 0] and p.last_score == {} and p.last_decider_kind == "short"
+    assert p.error_weights == [2.0, 1.0, 1.0, 1.0, 1.0]
+    assert Progress.from_json({}).error_weights == [] and Progress.from_json({}).loop_score == {}
+
+
+def test_score_table_scrolls_and_its_kind_hints_carry_the_weight(app):
+    dlg = ui_wx.ProgressDialog("qmtech", 600.0, 4)
+    try:
+        sw = dlg.score_scroll
+        assert sw.GetVirtualSize().width > sw.GetClientSize().width, "wider than its slot: scrolls horizontally"
+        names = [w for w in dlg.GetChildren() if isinstance(w, ui_wx.wx.StaticText) and w.GetLabel() in ("Last round", "Last run", "Best so far")]
+        assert len(names) == 3, "the row names sit outside the scrolled window"
+        assert "Weight 1 " in dlg.score_heads["short"].GetToolTipText()
+        dlg.update(_scored(error_weights=[3.0, 1, 1, 1, 1]))
+        assert "Weight 3 ([optimize] error_weights.short)" in dlg.score_heads["short"].GetToolTipText()
+        assert dlg.score_heads["score"].GetToolTipText().startswith("The value the pick compares")
+    finally:
+        dlg.Destroy()

@@ -445,3 +445,25 @@ def test_opt_in_reaches_engine_options(monkeypatch):
     with_ = cfg.engine_options()
     assert "dangling_ends" not in str(without)
     assert "dangling_ends" in str(with_) and "fixed" in str(with_)
+
+
+def test_error_weights_table_keys_values_and_short_alias(tmp_path):
+    """error-kinds: [optimize] error_weights takes the five kind keys with values 1 .. 100 (else CFG_VALUE, the
+    default {} is used); short_weight and error_weights.short both set and different = CFG_WEIGHT_CONFLICT."""
+    def load(body):
+        (tmp_path / "topor.toml").write_text("version = 1\n[optimize]\n" + body)
+        cfg, findings = load_config(tmp_path)
+        return cfg.get("optimize", "error_weights"), {f.code for f in findings}, cfg.engine_options()
+
+    w, codes, eng = load("error_weights = { short = 3, hole = 2.5 }\n")
+    assert w == {"short": 3, "hole": 2.5} and not codes & {"CFG_VALUE", "CFG_WEIGHT_CONFLICT"}
+    assert eng["error_weights"] == {"short": 3, "hole": 2.5}
+    for bad in ("error_weights = { open = 2 }\n", "error_weights = { short = 0.5 }\n",
+                "error_weights = { short = 101 }\n", "error_weights = { short = \"x\" }\n"):
+        w, codes, _ = load(bad)
+        assert w == {} and "CFG_VALUE" in codes, bad
+    _, codes, _ = load("short_weight = 2.0\nerror_weights = { short = 3 }\n")
+    assert "CFG_WEIGHT_CONFLICT" in codes
+    for same in ("short_weight = 3.0\nerror_weights = { short = 3 }\n", "error_weights = { short = 3 }\n",
+                 "short_weight = 3.0\nerror_weights = { hole = 2 }\n"):
+        assert "CFG_WEIGHT_CONFLICT" not in load(same)[1], same

@@ -15,6 +15,15 @@ fn run(fixture: &str, shorts: bool) -> RouteResult {
     route(&m, &o)
 }
 
+/// Per connection of `r` with violations its worst kind ([`topor_engine::topo::archive::count_kinds`]'s order).
+fn worst_kinds(r: &RouteResult) -> [usize; 5] {
+    let mut by: std::collections::BTreeMap<usize, Vec<&str>> = Default::default();
+    for v in &r.violations {
+        by.entry(v.conn).or_default().push(v.kind.as_str());
+    }
+    topor_engine::topo::archive::count_kinds(by.into_values())
+}
+
 fn check(name: &str, fixture: &str) {
     let on = run(fixture, true);
     let picked = on.variants.iter().find(|v| v.picked).unwrap_or_else(|| panic!("{name}: a picked variant"));
@@ -23,8 +32,15 @@ fn check(name: &str, fixture: &str) {
     assert!(on.variants.iter().all(|v| v.shorts <= v.errors), "{name}: shorts are among the errors: {:?}", on.variants);
     assert!(on.variants.iter().all(|v| v.errors > picked.errors || v.errors == picked.errors && v.shorts >= picked.shorts), "{name}: fewest errors, then fewest shorts: {:?}", on.variants);
 
+    // error-kinds: the picked variant counts each connection once, under its worst violation kind.
+    assert_eq!(picked.kinds, worst_kinds(&on), "{name}: kinds of the picked variant = the result's violations per connection");
+    assert_eq!(picked.kinds[0], picked.shorts, "{name}: the short kind is the shorts key with the option on");
+    assert!(on.variants.iter().all(|v| v.kinds.iter().sum::<usize>() <= v.errors && v.ranked == v.errors as f64), "{name}: weights 1: ranked = errors: {:?}", on.variants);
+
     let off = run(fixture, false);
     assert!(off.variants.iter().all(|v| v.shorts == 0), "{name}: off: no variant counts a short: {:?}", off.variants);
+    let po = off.variants.iter().find(|v| v.picked).expect("off: a picked variant");
+    assert_eq!(po.kinds, worst_kinds(&off), "{name}: off: the kinds are still counted (shown), only not ranked");
     let p = off.variants.iter().find(|v| v.picked).unwrap_or_else(|| panic!("{name}: off: a picked variant"));
     assert!(off.variants.iter().all(|v| v.errors >= p.errors), "{name}: off: the pick takes the fewest errors: {:?}", off.variants);
 }
