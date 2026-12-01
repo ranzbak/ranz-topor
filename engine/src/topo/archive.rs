@@ -174,7 +174,8 @@ pub fn kind_extra(opts: &crate::model::Options) -> [f64; 5] {
 }
 
 /// The worst kind whose count differs between `a` and `b` ([`KINDS`]), else `"open"` when their
-/// open connections without a violation differ; `None` when neither does (the verdict line names
+/// errors of no kind differ (open connections, pour islands the stitching could not join, a
+/// plan's forced connections and cut-off pour terminals); `None` when neither does (the verdict line names
 /// it when the ranked count decides). O(1).
 pub fn decider_kind(a: &Criteria, b: &Criteria) -> Option<&'static str> {
     let rest = |c: &Criteria| c.errors.saturating_sub(c.kinds.iter().sum::<usize>());

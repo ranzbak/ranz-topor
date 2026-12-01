@@ -316,7 +316,7 @@ errors and, at the same error count, worse than an open connection: KiCad's DRC 
 removes the track. Errors come in kinds, worst first: short, hole (hole clearance), clearance, edge (board edge
 clearance), width (connection width); each connection counts once, under its worst kind. `[optimize] error_weights`
 (a weight per kind, default 1 each; `short_weight` is the short's) grades this: the ranked count is the sum of weight x
-count over the kinds plus the open connections, the shorts a tie-break after it. The progress dialog's score table
+count over the kinds plus the errors of no kind at 1 (open connections, pour islands the stitching could not join), the shorts a tie-break after it. The progress dialog's score table
 shows every key the pick compares (ranked errors, a column per kind, shorts, open, vias, length, necking, area, the
 score, shrinkages, plus violations and penalty), scrolling sideways; a plan cannot predict hole, edge and width
 ("–"). When the ranked errors decide, the verdict line names the kind ("errors +1 (short)"). The round lines in log.txt name the connections with a short. The same order decides when the

@@ -227,8 +227,9 @@ WORDING: dict[str, dict[str, str]] = {
         "score_tip_round": "Its round (a TopoR loop round; \"draw N\" = the N-th drawing).",
         "score_tip_source": "predicted = a plan of the TopoR loop (nothing drawn yet); drawn = copper.",
         "score_tip_errors": "Ranked errors, compared first: each connection with errors counts once, under its worst "
-                            "kind, times that kind's weight ([optimize] error_weights); an open connection without a "
-                            "violation counts 1. A plan counts its predicted places.",
+                            "kind, times that kind's weight ([optimize] error_weights); errors of no kind count 1: an open "
+                            "connection, a pour island the stitching could not join, a plan's connection placed "
+                            "without a legal path. A plan counts its predicted places.",
         "score_tip_kind": "Errors of kind {kind}: {what} Weight {w} ([optimize] error_weights.{kind}). Counted under "
                           "the worst kind of their connection (short > hole > clearance > edge > width); \"–\" = a "
                           "plan cannot predict it.",
