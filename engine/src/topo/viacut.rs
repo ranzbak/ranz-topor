@@ -299,6 +299,27 @@ pub fn pair_over(g: &ViaGeom, a: Item, q: Vec2, b: Item, norm: Norm, ramp: f64, 
     worst
 }
 
+/// via-room-split PAIR (docs/dev/design/via-room-split.md, from via-site-truth): the via-to-via cut between a via `a` at
+/// `p` and another planned via `b` at `q` with nothing crossing it (where [`pair_over`] has no
+/// items): Maley's cut between two islands (p. 32), capacity `|pq| - d_a / 2 - d_b / 2`
+/// (Euclidean: two discs), need the larger clearance; r11 (KiCad Board Setup -> Constraints
+/// `hole_to_hole`, any net): the centres also keep `hh` apart (the two drills' radii plus the
+/// rule; `-inf` = no drill), the binding of the two wins. Two planned vias closer than that are
+/// one via without room whatever lies between them (qmtech ADV_DDCSCL / ADV_DDCSDA: their vias
+/// 0.37 mm apart, both drawn by force, KiCad Cleanup deletes the shorting copper). `None` for the
+/// own net (shortcut: its drills' hole_to_hole is left to the relocation's `via_via`, the pair cut
+/// sees other nets' chords only; upgrade when own-net pairs show up in DRC) or when it fits; else [`price`] with the
+/// pitch `(d_a + d_b) / 2 + s` (the room deficit over the via size plus clearance, as the graded
+/// site price). O(1).
+pub fn disc_over(p: Vec2, a: Item, q: Vec2, b: Item, hh: f64, ramp: f64) -> Option<(f64, bool)> {
+    if a.net == b.net {
+        return None;
+    }
+    let s = a.s.max(b.s);
+    let dist = (q - p).len();
+    price((s - (dist - 0.5 * a.w - 0.5 * b.w)).max(hh - dist), (0.5 * (a.w + b.w) + s).max(1.0), ramp)
+}
+
 /// The price of one via cut over-full by `ov` (nm) with item pitch `pitch`: `None` when it
 /// fits; else `(graded, counted)`. `ramp` 0: `(1 + ov / pitch, true)`, a full violation from the
 /// first nm (the step at zero). `ramp > 0` (tw4-r2 `[capacity] via_over_ramp`): graded

@@ -406,6 +406,8 @@ pub struct Packer<'a> {
     /// built without a board model).
     via_hk: FxHashMap<i32, f64>,
     via_hk0: f64,
+    /// via-room-split PAIR: KiCad's `hole_to_hole` (nm; 0 without a board model).
+    via_h2h: f64,
     /// Free radius against other nets' obstacles at the incentre / centroid of a triangle, per
     /// (triangle, net). Cached.
     free_cache: Arc<Mutex<FxHashMap<(usize, i32), f64>>>,
@@ -454,6 +456,10 @@ pub struct Packer<'a> {
     /// of its room besides the count ([`Packer::site_room`]); the pad exits' via term (c) is then
     /// that price (counted once).
     pub site_price: bool,
+    /// via-room-split PAIR (lead 2026-11-27): the diff pairs' two nets, both orders
+    /// (`rules.diff_pairs`, p != n). The via-pair cut never prices a pair's two vias against each
+    /// other: a pair's vias stay side by side, coupled (diffpair rules).
+    pub dp_pair: std::collections::BTreeSet<(i32, i32)>,
     /// TW6 part C (with `site_price`): the continued dangling ends whose lead has a via end
     /// ([`super::board::KeptEndOut::via_end`], exist-term r4): the plan takes the via end as the
     /// site of a layer change at the lead end, as the drawing's `lead_via_site` does. Set by the
@@ -526,6 +532,7 @@ impl<'a> Packer<'a> {
             via_d0: 0.0,
             via_hk: fxmap(),
             via_hk0: f64::NEG_INFINITY,
+            via_h2h: 0.0,
             free_cache: Arc::new(Mutex::new(fxmap())),
             via_squeeze: 0.0,
             reserve_sites: false,
@@ -540,6 +547,7 @@ impl<'a> Packer<'a> {
             oblique_price: 0.0,
             via_disc_h: false,
             site_price: false,
+            dp_pair: std::collections::BTreeSet::new(),
             lead_ends: Vec::new(),
             pad_exits: false,
             pad_exit_static: false,
@@ -606,6 +614,13 @@ impl<'a> Packer<'a> {
         self.via_hk.get(&net).copied().unwrap_or(self.via_hk0)
     }
 
+    /// via-room-split PAIR: the centre distance (nm) two first-size vias of `a` and `b` keep under
+    /// KiCad's `hole_to_hole` (any net, the own net too): both drill radii plus the rule
+    /// (`via_hole_k + reach = drill / 2 + hole_to_hole` per net); `-inf` without a drill. O(1).
+    pub fn pair_hole_need(&self, a: i32, b: i32) -> f64 {
+        self.via_hole_k(a) + 0.5 * self.via_d(a) + self.via_hole_k(b) + 0.5 * self.via_d(b) - self.via_h2h
+    }
+
     /// TW6 part B search: the site rooms of this packer as a value the state can hold
     /// ([`SiteRooms`]; the same cache, so plan, layering and search read one measure). O(nets).
     pub fn site_rooms(&self) -> SiteRooms<'a> {
@@ -646,6 +661,7 @@ impl<'a> Packer<'a> {
         let hk = |net: i32| crate::vias::via_sizes(&model.rules, net, opts).first().map_or(f64::NEG_INFINITY, |&s| crate::vias::via_hole_need(&model.rules, s, 0.0) - crate::vias::via_reach(&model.rules, net, s));
         p.via_hk0 = hk(0);
         p.via_hk = model.nets.iter().map(|n| (n.code, hk(n.code))).collect();
+        p.via_h2h = model.rules.hole_to_hole as f64;
         p.reserve_sites = opts.reserve_via_sites;
         p.site_planned = opts.via_site_planned;
         p.site_lanes = opts.via_site_lanes && opts.via_site_planned; // documented "with site_planned" (r5 L3)
@@ -658,6 +674,7 @@ impl<'a> Packer<'a> {
         p.oblique_price = opts.oblique_price.max(0.0);
         p.via_disc_h = opts.via_disc_height;
         p.site_price = opts.via_site_price == "graded";
+        p.dp_pair = model.rules.diff_pairs.iter().filter(|r| r.p != r.n).flat_map(|r| [(r.p, r.n), (r.n, r.p)]).collect();
         p.pad_exits = opts.pad_exits && opts.via_cuts;
         p.pad_exit_static = opts.pad_exit_static;
         let floor = |net: i32| model.rules.min_track_width.max(model.rules.net_rule(net).min_width).max(2 * model.rules.min_connection) as f64;

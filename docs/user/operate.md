@@ -646,7 +646,10 @@ exits through the gap between two fine-pitch pins. The drawing step draws the pl
 it fits, the minimum only inside the planned stretches; it no longer narrows a trace on its own
 (the option that brought that back, `[search] neck_in_drawing`, was removed in M6, 2026-11-18). Every narrowed stretch is a warning in the report with its
 width and length. A via the plan puts at a layer change takes its spot: another net's via planned in the same
-small spot is moved or its trace rerouted before the drawing (`[vias] reserve_sites`).
+small spot is moved or its trace rerouted before the drawing (`[vias] reserve_sites`). The via room the plan and
+the via relocation read is the one KiCad's DRC checks (Board Setup → Constraints: clearance, hole clearance,
+hole to hole to every drill of any net, copper to edge; custom clearance areas, also layer-bound ones), and two
+planned vias of other nets keep their clearance and hole to hole even with nothing between them.
 
 **Octilinear drawing (M-45).** By default the traces are drawn with straight and 45 degree segments, as most
 boards are routed by hand (`[drawing] style = "octilinear"`; `"smooth"` keeps the shortest any-angle path). Every

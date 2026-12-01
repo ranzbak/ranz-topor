@@ -388,3 +388,46 @@ fn the_capacity_model_places_one_dot_per_counted_violation() {
     assert!(shown > 0, "the case shows: an over-full via cut");
 }
 
+/// via-room-split PAIR (via-site-truth r11, KiCad `hole_to_hole`): two parallel wires 1 mm apart
+/// that each change layer once (an F.Cu pad to a B.Cu pad) plan their vias in neighbouring
+/// triangles, 1.7 mm apart.
+/// With a hole_to_hole wider than that the plan's via-to-via cut (`viacut::disc_over` from
+/// `Frame::via_over_each`, priced at the default site test) is over-full there, so the plan
+/// moves a via out of the other's neighbourhood; at KiCad's usual 0.25 mm they stay, and so do a
+/// diff pair's two vias (`Packer::dp_pair`).
+#[test]
+fn the_via_pair_cut_keeps_hole_to_hole() {
+    use topor_engine::topo::board::{self as tb, BuildOpts};
+    use topor_engine::topo::init::InitWeights;
+    use topor_engine::topo::layers::{self, LayerParams};
+    use topor_engine::topo::pack::Packer;
+    use topor_engine::topo::refine::CapModel;
+    use topor_engine::topo::state::State;
+    let o = Options::default();
+    let apart = |h2h: i64, dp: bool| -> f64 {
+        let mut m = gap_with(&[("A1", 1, 3.0, 4.5, 0.5, 0.5, 0), ("A2", 1, 9.0, 4.5, 0.3, 0.3, 2), ("B1", 2, 3.0, 5.5, 0.5, 0.5, 0), ("B2", 2, 9.0, 5.5, 0.3, 0.3, 2)]);
+        m.rules.hole_to_hole = h2h;
+        if dp {
+            m.rules.diff_pairs.push(topor_engine::model::DiffPairRule { p: 1, n: 2, ..Default::default() });
+        }
+        let b = tb::build(&m, &BuildOpts::default()).unwrap();
+        let mut st = State::new(&b.proj);
+        for c in &b.connections(&m) {
+            st.route_conn(c, &InitWeights::default(), (c.w + c.s) / 400_000.0).expect("routes");
+        }
+        let packer = Packer::for_model(&m, &o, &b.proj);
+        let smd = |ob: usize| b.smd_layer(ob);
+        let lr = layers::assign_with(&st, &smd, &LayerParams::default(), Some(&packer));
+        let dirs = packer.taut_dirs(&st);
+        let cm = CapModel::new(&st, &packer, &dirs, &lr.events, 1, 1.0);
+        let v = |w: usize| cm.planned_via_points(w)[0].expect("a planned via");
+        assert_eq!(cm.violations(), (0, 0.0), "h2h {h2h}: a via pair with room");
+        (v(0) - v(1)).len() / MM
+    };
+    let (near, far) = (apart(250_000, false), apart(15_000_000, false));
+    assert!((near - 1.67).abs() < 0.01, "0.25 mm: the vias in neighbouring triangles ({near} mm)");
+    assert!(far > near + 0.5, "15 mm: one via leaves the other's neighbourhood ({far} vs {near} mm)");
+    // a diff pair's two vias are no via pair here (they stay side by side, coupled)
+    let pair = apart(15_000_000, true);
+    assert!((pair - near).abs() < 0.01, "a diff pair keeps its vias side by side ({pair} vs {near} mm)");
+}

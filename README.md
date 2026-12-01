@@ -218,7 +218,9 @@ The planner now decides what the drawing used to find out the hard way (TopoR's 
   own (the option `[search] neck_in_drawing` was removed in M6, 2026-11-18).
 - **Via room.** A via the plan puts at a layer change takes its spot: another net's via planned in the same small
   triangle has no site, so layer assignment and rip-up move it or reroute its trace (`[vias] reserve_sites`;
-  Polubasov 2001 via intervals).
+  Polubasov 2001 via intervals). The via room keeps KiCad's via rules: copper clearance (custom clearance areas
+  too), hole clearance, hole to hole to every drill (the own net's too) and copper to edge; two planned vias of
+  other nets keep their clearance and hole to hole even with nothing between them (via-room-split, 2026-12-01).
 
 Scorecard (same setup as M-B2; default / median [range] of seeds 1–5; violations = the engine's report):
 

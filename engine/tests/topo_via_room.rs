@@ -2,12 +2,16 @@
 //! is KiCad's binding rule: copper clearance (a custom clearance region's where one matches,
 //! layer-bound ones too), the drill's hole clearance (the via reach), hole_to_hole to every board
 //! drill (any net, the own net's too) and the copper-to-edge clearance. The approved patterns
-//! cross_via_squeezed and via_pair_room guard the via sites.
+//! cross_via_squeezed and via_pair_room guard the via sites. PAIR: two planned vias of other
+//! nets with nothing between them keep their discs' clearance and hole_to_hole
+//! (`viacut::disc_over`, priced in the plan's capacity model).
 
 use topor_engine::control::RunControl;
 use topor_engine::geom::Vec2;
 use topor_engine::model::{BoardModel, Options};
 use topor_engine::route::{route_with, RouteResult};
+use topor_engine::topo::demand::Item;
+use topor_engine::topo::viacut::disc_over;
 
 const MM: f64 = 1e6;
 
@@ -33,6 +37,47 @@ fn run_defaults(m: &BoardModel, extra: &[(&str, serde_json::Value)]) -> RouteRes
 
 fn lengths(r: &RouteResult) -> Vec<(String, f64, usize)> {
     r.connections.iter().map(|c| (c.name.clone(), c.length_nm as f64 / 1e6, c.violations)).collect()
+}
+
+/// The disc pair term: none for the own net or when the discs keep their clearance; else one
+/// counted violation plus the deficit over the pitch, growing with the overlap (no step above 0).
+#[test]
+fn disc_over_is_graded_and_own_net_free() {
+    let p = Vec2 { x: 0.0, y: 0.0 };
+    let at = |d: f64| Vec2 { x: d * MM, y: 0.0 };
+    let a = Item { net: 1, w: 0.6 * MM, s: 0.15 * MM };
+    let b = Item { net: 2, w: 0.6 * MM, s: 0.2 * MM };
+    let none = f64::NEG_INFINITY;
+    // need: 0.3 + 0.3 + 0.2 = 0.8 mm centre to centre
+    assert_eq!(disc_over(p, a, at(0.8), b, none, 0.0), None);
+    assert_eq!(disc_over(p, a, at(1.5), b, none, 0.0), None);
+    assert_eq!(disc_over(p, a, at(0.37), Item { net: 1, ..b }, none, 0.0), None, "the own net's discs are no obstacle");
+    let (f1, c1) = disc_over(p, a, at(0.75), b, none, 0.0).expect("0.05 mm short");
+    let (f2, c2) = disc_over(p, a, at(0.37), b, none, 0.0).expect("0.43 mm short (the qmtech DDC pair)");
+    assert!(c1 && c2);
+    assert!((f1 - (1.0 + 0.05 / 0.8)).abs() < 1e-6 && (f2 - (1.0 + 0.43 / 0.8)).abs() < 1e-6, "{f1} {f2}");
+    // with the over-full ramp: graded from 0, counted only from the ramp on
+    let (g, c) = disc_over(p, a, at(0.75), b, none, 0.1 * MM).expect("ramped");
+    assert!(!c && g > 0.0 && g < f1);
+}
+
+/// via-room-split PAIR (via-site-truth r11, KiCad `hole_to_hole`): 0.4 / 0.3 mm vias, clearance 0.1 mm, hole to hole
+/// 0.25 mm: the discs need 0.5 mm centre to centre, the drills 0.15 + 0.15 + 0.25 = 0.55 mm. At
+/// 0.52 mm only the drills bind: one counted violation plus 0.03 / 0.5 (pitch 0.4 + 0.1); at
+/// 0.56 mm both fit. The qmtech ADV_DDCSCL / ADV_DDCSDA case (0.56 / 0.3 mm vias 0.49 mm apart:
+/// KiCad hole_to_hole 0.19 < 0.25) is one where the copper binds first; the hole term is the bound
+/// with rings below `(hole_to_hole - clearance) / 2`.
+#[test]
+fn disc_over_keeps_hole_to_hole() {
+    let p = Vec2 { x: 0.0, y: 0.0 };
+    let at = |d: f64| Vec2 { x: d * MM, y: 0.0 };
+    let a = Item { net: 1, w: 0.4 * MM, s: 0.1 * MM };
+    let b = Item { net: 2, ..a };
+    let hh = 0.55 * MM;
+    assert_eq!(disc_over(p, a, at(0.52), b, f64::NEG_INFINITY, 0.0), None, "the copper alone fits at 0.52 mm");
+    assert_eq!(disc_over(p, a, at(0.56), b, hh, 0.0), None);
+    let (f, c) = disc_over(p, a, at(0.52), b, hh, 0.0).expect("0.03 mm short of hole_to_hole");
+    assert!(c && (f - (1.0 + 0.03 / 0.5)).abs() < 1e-6, "{f}");
 }
 
 /// Approved pattern cross_via_squeezed (reports/cross-vs-length-png/cross_via_squeezed.png, user
@@ -178,6 +223,8 @@ fn hole_to_hole_binds_the_plans_via_room() {
     let pk = Packer::for_model(&m, &o, &b.proj);
     // reach 0.2 (copper binds the via itself: 0.2 + 0.2 = 0.15 + 0.25); hole term 0.5 + 0.15 - 0.2
     assert!((pk.via_d(1) - 0.4 * MM).abs() < 1.0 && (pk.via_hole_k(1) - 0.45 * MM).abs() < 1.0, "{} {}", pk.via_d(1), pk.via_hole_k(1));
+    // PAIR: two first-size vias' drills keep 0.15 + 0.15 + 0.5 mm centre to centre, any net
+    assert!((pk.pair_hole_need(1, 2) - 0.8 * MM).abs() < 1.0 && (pk.pair_hole_need(1, 1) - 0.8 * MM).abs() < 1.0, "{}", pk.pair_hole_need(1, 2));
     let q = Vec2 { x: 16.0 * MM, y: -10.0 * MM };
     let eps = pk.eps();
     for net in [1, 2] {
