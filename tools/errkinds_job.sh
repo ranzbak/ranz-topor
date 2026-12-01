@@ -9,6 +9,7 @@ ESP=scratch/boards/esp-rust-board/4907cec7fec3/esp-rust-board.kicad_pcb
 unit() { local n=$1 p=$2 th=$3; python -m harness.score_runs "$OUT/tip/$n" "$p" --only 0 --no-png --threads $th $DET > "$OUT/tip-$n.log" 2>&1 9>&-; echo "tip-$n rc $?" >> "$OUT/rc.txt"; }
 export -f unit; export OUT DET
 git rev-parse HEAD > $OUT/rev.txt 2>/dev/null || cat REV > $OUT/rev.txt 2>/dev/null
-for u in "bh26 $BH 4" "qm $QM 4" "esp $ESP 2"; do set -- $u; hzq run --threads $3 --name $TAG-$1 --pin -- bash -c "unit $1 $2 $3" 9>&- & sleep 3; done
+ONLY=${1:-}  # one unit name (bh26 | qm | esp) or all
+for u in "bh26 $BH 4" "qm $QM 4" "esp $ESP 2"; do set -- $u; [ -n "$ONLY" ] && [ "$1" != "$ONLY" ] && continue; hzq run --threads $3 --name $TAG-$1 --pin -- bash -c "unit $1 $2 $3" 9>&- & sleep 3; done
 wait
 echo "all done" >> $OUT/rc.txt

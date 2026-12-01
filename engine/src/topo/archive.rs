@@ -951,6 +951,8 @@ mod tests {
         assert_eq!(decider_kind(&clear, &clear), None);
         // The archive keeps what the pick prefers: the hole variant does not cover the clearance one at weight 2.
         assert!(hole.covers(&clear) && !h2.covers(&c2) && !c2.covers(&h2));
+        let same = Criteria { vias: 10, ..c2 };
+        assert!(same.dominates(&h2) && !h2.dominates(&same), "the same but for the kinds: the lower ranked count dominates");
         let mut a: Archive<usize> = Archive::new(8);
         a.offer(Variant { label: "h".into(), crit: h2, payload: 0 }, &obj);
         a.offer(Variant { label: "c".into(), crit: c2, payload: 1 }, &obj);
