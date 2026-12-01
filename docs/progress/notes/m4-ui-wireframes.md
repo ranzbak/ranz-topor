@@ -593,13 +593,25 @@ title/label/button/checkbox/choice/heading/text).
 | progress | score_head_open | label | Open |
 | progress | score_head_vias | label | Vias |
 | progress | score_head_length | label | Length |
+| progress | score_head_short | label | Short |
+| progress | score_head_hole | label | Hole |
+| progress | score_head_clearance | label | Clear. |
+| progress | score_head_edge | label | Edge |
+| progress | score_head_width | label | Width |
+| progress | score_head_shorts | label | Shorts |
+| progress | score_head_necking | label | Necking |
+| progress | score_head_area | label | Area |
+| progress | score_head_score | label | Score |
+| progress | score_head_shrinkages | label | Shrink. |
+| progress | score_head_violations | label | Viol. |
+| progress | score_head_penalty | label | Penalty |
 | progress | score_last | label | Last round |
 | progress | score_run | label | Last run |
 | progress | score_best | label | Best so far |
 | progress | score_length | text | {length} m |
 | progress | score_pending | text | – |
 | progress | score_waiting | text | Waiting for round 1… |
-| progress | score_hint | text | Scores compare in the pick order: fewest errors (open connections and connections with rule violations), then fewest connections with a short, then fewest open, fewest vias, the shortest length ([optimize] pick). The best so far is the board Accept keeps. Last round = the round that finished last, whatever its score; Last run = the newest best of the run whose own best changed last. Predicted = a plan of the TopoR loop (nothing drawn yet), drawn = copper. |
+| progress | score_hint | text | Scores compare in the pick order, left to right: fewest ranked errors (each connection once, under its worst kind, at its kind's weight), then fewest connections with a short, then by [optimize] pick: open, vias, length, or the Score (length + vias + necking). The best so far is the board Accept keeps. Last round = the round that finished last, whatever its score; Last run = the newest best of the run whose own best changed last. Predicted = a plan of the TopoR loop (nothing drawn yet), drawn = copper. |
 | progress | vs_first | text | The first result is the best so far. |
 | progress | vs_new_best | text | Last round is the new best: {delta}. |
 | progress | vs_worse | text | Last round is worse than the best: {delta}. |

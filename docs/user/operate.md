@@ -313,8 +313,13 @@ shrinkages; `[optimize] pick_shorts`). Necking is how much of the drawn copper i
 class via (both defaults are guesses; 0 switches the term off). The Round line and the dialog name it as `necking` when it
 turns a comparison. A short (copper over another net's copper) is one of the
 errors and, at the same error count, worse than an open connection: KiCad's DRC fails the board on it and Cleanup
-removes the track. `[optimize] short_weight` (k, default 1) grades this: the ranked count is errors + (k - 1) x
-shorts, the shorts a tie-break after it. The round lines in log.txt name the connections with a short. The same order decides when the
+removes the track. Errors come in kinds, worst first: short, hole (hole clearance), clearance, edge (board edge
+clearance), width (connection width); each connection counts once, under its worst kind. `[optimize] error_weights`
+(a weight per kind, default 1 each; `short_weight` is the short's) grades this: the ranked count is the sum of weight x
+count over the kinds plus the open connections, the shorts a tie-break after it. The progress dialog's score table
+shows every key the pick compares (ranked errors, a column per kind, shorts, open, vias, length, necking, area, the
+score, shrinkages, plus violations and penalty), scrolling sideways; a plan cannot predict hole, edge and width
+("–"). When the ranked errors decide, the verdict line names the kind ("errors +1 (short)"). The round lines in log.txt name the connections with a short. The same order decides when the
 best result improved (the stable meter: reheats and the stable stop), so `pick_shorts` changes which rounds a run makes,
 not only the final pick among equal error counts.
 *Last round* is the round any run finished last; *Best so far* is the best result over all runs, exactly the board Accept

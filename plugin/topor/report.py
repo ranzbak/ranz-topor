@@ -367,12 +367,20 @@ class RunReport:
     def _variants(self) -> list:
         """The topological core's Pareto archive ([optimize] objective): one row per kept variant, the pick
         marked; the routed result is the picked variant. O(variants)."""
-        rows = ["| variant | errors | vias | length mm | shrinkages | necking | warnings | area mm² | mm/via | best on | picked |",
-                "|---|---|---|---|---|---|---|---|---|---|---|"]
+        # error-kinds: the progress table's columns (every key the pick compares, the errors per kind); n/a = an
+        # older engine's result
+        kinds = ("short", "hole", "clearance", "edge", "width")
+        rows = ["| variant | errors | ranked | " + " | ".join(kinds) + " | shorts | open | vias | length mm | necking | "
+                "area mm² | score | shrinkages | violations | penalty mm | warnings | mm/via | best on | picked |",
+                "|" + "---|" * 23]
         for v in self.facts["variants"]:
             mpv = v.get("mm_per_via")
-            rows.append(f"| {v.get('label')} | {v.get('errors')} | {v.get('vias')} | {v.get('length_mm')} | "
-                        f"{v.get('shrinkages')} | {_na(v.get('necking'), '{:.1f}')} | {v.get('warnings')} | {v.get('area_mm2')} | "
+            kn = v.get("kinds") or [None] * 5
+            rows.append(f"| {v.get('label')} | {v.get('errors')} | {_na(v.get('ranked'), '{:g}')} | "
+                        + " | ".join(_na(k) for k in kn) + f" | {_na(v.get('shorts'))} | {_na(v.get('open'))} | "
+                        f"{v.get('vias')} | {v.get('length_mm')} | {_na(v.get('necking'), '{:.1f}')} | {v.get('area_mm2')} | "
+                        f"{_na(v.get('score'), '{:.1f}')} | {v.get('shrinkages')} | {_na(v.get('violations'))} | "
+                        f"{_na(v.get('penalty_mm'), '{:.0f}')} | {v.get('warnings')} | "
                         f"{'-' if mpv is None else mpv} | {', '.join(v.get('champion') or [])} | "
                         f"{'yes' if v.get('picked') else ''} |")
         moves = self.facts.get("moves") or {}

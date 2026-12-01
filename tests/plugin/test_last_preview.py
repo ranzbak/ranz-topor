@@ -212,8 +212,8 @@ def _loop(**kw):
 
 def test_score_rows_in_the_topor_loop_say_predicted_and_the_loop_round():
     rows, verdict = ui_wx.score_rows(_loop())
-    assert rows["last"] == {"run": "3", "round": "37", "errors": "4", "open": "1", "vias": "50", "length": "1.234 m",
-                            "source": "predicted"}
+    assert {k: rows["last"][k] for k in ("run", "round", "errors", "open", "vias", "length", "source")} == \
+        {"run": "3", "round": "37", "errors": "4", "open": "1", "vias": "50", "length": "1.234 m", "source": "predicted"}
     assert rows["run"]["run"] == "2" and rows["run"]["round"] == "30" and rows["run"]["source"] == "predicted"
     # the best's round is the loop round its pick came from (run 1: round 12), not the whole-route round 1
     assert rows["best"]["run"] == "1" and rows["best"]["round"] == "12" and rows["best"]["source"] == "predicted"

@@ -214,12 +214,24 @@ class Progress:
     paused: bool = False
     paused_s: float = 0.0
     pausable: bool = False
+    # error-kinds (user 2026-11-29: "if there are hidden variables they need to be included in the UI table"): the
+    # engine's score rows (control::ScoreRow: errors = the ranked count, kinds [short, hole, clearance, edge, width],
+    # shorts, open, vias, length_mm, necking, area_mm2, score, shrinkages, violations, penalty) of the best, the last
+    # judged round, the last loop round and the last run's pick ({} = an older engine); the kind that decided when
+    # the ranked errors did; the kind weights in force
+    best_score: dict = field(default_factory=dict)
+    last_score: dict = field(default_factory=dict)
+    loop_score: dict = field(default_factory=dict)
+    runbest_score: dict = field(default_factory=dict)
+    last_decider_kind: str = ""
+    error_weights: list = field(default_factory=list)
 
     _INT = ("best_errors", "best_open", "best_shrinkages", "best_round", "last_run", "last_round", "last_errors",
             "last_open", "last_violations", "last_vias", "last_shrinkages", "last_routed", "rounds_ended",
             "loop_run", "loop_cycle", "loop_restarts", "loop_errors", "loop_open", "loop_violations", "loop_vias",
             "loop_shrinkages", "cycles_total", "runbest_run", "runbest_cycle", "runbest_errors", "runbest_open",
             "runbest_violations", "runbest_vias", "runbest_shrinkages", "sketch_seq", "cycles_logged")
+    _SCORE = ("best_score", "last_score", "loop_score", "runbest_score")
     _FLOAT = ("loop_at_s", "loop_length_mm", "last_at_s", "runbest_at_s", "runbest_length_mm", "paused_s")
 
     @staticmethod
@@ -249,6 +261,9 @@ class Progress:
                         runbest_kind=str(d.get("runbest_kind", "") or ""), best_kind=str(d.get("best_kind", "") or ""),
                         pick_cycles=[int(x) for x in (d.get("pick_cycles") or [])],
                         paused=bool(d.get("paused", False)),
+                        last_decider_kind=str(d.get("last_decider_kind", "") or ""),
+                        error_weights=[float(x) for x in (d.get("error_weights") or [])],
+                        **{k: dict(d.get(k) or {}) for k in Progress._SCORE},
                         **{k: float(d.get(k, 0.0) or 0.0) for k in Progress._FLOAT},
                         **{k: int(d.get(k, 0) or 0) for k in Progress._INT})
 
