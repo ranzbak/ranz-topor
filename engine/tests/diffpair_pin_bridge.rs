@@ -17,6 +17,10 @@ const MM: f64 = 1e6;
 /// Some(2) B.Cu only, None = no middle pad). The middle pads are single-pad nets (nothing to route).
 /// Pair 0.16 / 0.2 mm (pitch 0.36), clearance 0.127 mm.
 fn board(len: f64, pin: Option<u32>) -> BoardModel {
+    board_x(len, pin, None)
+}
+
+fn board_x(len: f64, pin: Option<u32>, extra: Option<(f64, f64)>) -> BoardModel {
     let p = |v: f64| (v * MM).round() as i64;
     let (w, h) = (20.0, len + 6.0);
     let c = [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)];
@@ -32,11 +36,14 @@ fn board(len: f64, pin: Option<u32>) -> BoardModel {
     if pin.is_some() {
         pads.extend([("J1", "2", 3, 10.0, 3.0, 2.6), ("U1", "34", 4, 10.0, y2, 1.475)]);
     }
+    if let Some((x, y)) = extra {
+        pads.push(("X1", "1", 5, x, y, 0.3));
+    }
     let pj: Vec<String> = pads
         .iter()
         .enumerate()
         .map(|(i, &(r, num, net, x, y, long))| {
-            let l = if net >= 3 { pin.unwrap_or(0) } else { 0 };
+            let l = if net >= 3 && net < 5 { pin.unwrap_or(0) } else { 0 };
             format!(
                 r#"{{"uuid":"p{i}","ref":"{r}","number":"{num}","net":{net},"attr":"smd","center":[{},{}],
                     "rotation_deg":0.0,"layers":[{l}],"shapes":{{"{l}":{{"kind":"rect","w":{},"h":{}}}}},"drill":null}}"#,
@@ -51,7 +58,7 @@ fn board(len: f64, pin: Option<u32>) -> BoardModel {
     let s = format!(
         r#"{{"units":"nm","board":"pinbridge",
             "layers":[{{"id":0,"name":"F.Cu","kind":"signal"}},{{"id":2,"name":"B.Cu","kind":"signal"}}],
-            "nets":[{{"code":1,"name":"TX+"}},{{"code":2,"name":"TX-"}},{{"code":3,"name":"GND"}},{{"code":4,"name":"SH"}}],
+            "nets":[{{"code":1,"name":"TX+"}},{{"code":2,"name":"TX-"}},{{"code":3,"name":"GND"}},{{"code":4,"name":"SH"}},{{"code":5,"name":"OB"}}],
             "pads":[{}],"outline":[{}],
             "rules":{{"min_clearance":100000,"min_track_width":100000,"min_via_diameter":250000,"min_via_drill":150000,
                      "min_annular":50000,"hole_clearance":100000,"hole_to_hole":200000,"edge_clearance":200000,
@@ -184,4 +191,20 @@ fn p_gnd_n_routes_clean_from_each_own_pad_centre() {
             }
         }
     }
+}
+
+/// Mutant M9 (the centred/uncentred comparison in `realise_pairs`): a foreign pad X1 beside the
+/// pair end (x 10.7, 1.5 mm up the row) leaves a violation in both realisations, but the centred
+/// one prices lower (1.19 against 1.84, graded by size): the pair must keep the centred one.
+#[test]
+fn the_cheaper_realisation_is_kept_centred_or_not() {
+    let m = board_x(12.0, Some(0), Some((10.7, 4.5)));
+    let opts = Options::from_json(r#"{"runs": 1, "wall_clock_s": 60.0}"#).expect("options");
+    let r = route(&m, &opts);
+    let checker = Checker::new(&m, &Options::default());
+    let ctx = diffpair::Ctx { model: &m, opts: &Options::default(), checker: &checker, octi: true };
+    let idx = topor_engine::check::ItemIndex::new(checker.cell());
+    let of = |net: i32| r.items.iter().filter(|it| matches!(it, Item::Track(t) if t.net == net)).cloned().collect::<Vec<_>>();
+    let price = diffpair::viol_price(&ctx, &idx, &of(1), None) + diffpair::viol_price(&ctx, &idx, &of(2), None);
+    assert!(price > 0.0 && price < 1.5, "kept realisation price {price} (centred 1.19, uncentred 1.84)");
 }
