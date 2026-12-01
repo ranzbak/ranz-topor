@@ -89,11 +89,16 @@ pub struct Pairs {
     pub width: BTreeMap<i32, i64>,
     /// Nets of the coupled pairs' P halves (the lead nets).
     pub lead_nets: BTreeSet<i32>,
-    /// Connection pairs `(P conn, N conn, rule index)` routed as two single tracks because P and N swap
-    /// sides between their ends.
-    pub single: Vec<(usize, usize, usize)>,
+    /// Connection pairs `(P conn, N conn, rule index, why)` routed as two single tracks: P and N swap
+    /// sides between their ends ([`SWAP`]), or a pin between the partners leaves too little to couple
+    /// ([`PIN_BETWEEN`], [`singles_cheaper`]).
+    pub single: Vec<(usize, usize, usize, &'static str)>,
     pub notes: Vec<String>,
 }
+
+/// Why a connection pair is routed as two singles ([`Pairs::single`]).
+pub const SWAP: &str = "P and N swap sides between the ends";
+pub const PIN_BETWEEN: &str = "another net's pin between the + and - pads leaves less coupled length than the fan-out costs";
 
 impl Pairs {
     pub fn of_lead(&self, ci: usize) -> Option<&Coupled> {
@@ -171,8 +176,13 @@ pub fn plan(model: &BoardModel, dec: &mut Decomposition) -> Pairs {
                     // two tracks must cross, which needs vias KiCad never places for a pair. Such a
                     // connection pair is routed as two single tracks (its N pads stay N in the plan).
                     let at = |q: usize| model.pads[q].center.to_vec2();
-                    if swaps(at(a), at(b), at(na), at(nb)) {
-                        crossed.push((ip, jn));
+                    let why = if swaps(at(a), at(b), at(na), at(nb)) {
+                        Some(SWAP)
+                    } else {
+                        singles_cheaper(model, r, [(a, na), (b, nb)]).then_some(PIN_BETWEEN)
+                    };
+                    if let Some(why) = why {
+                        crossed.push((ip, jn, why));
                         keep.insert(na);
                         keep.insert(nb);
                     } else {
@@ -180,10 +190,10 @@ pub fn plan(model: &BoardModel, dec: &mut Decomposition) -> Pairs {
                     }
                 }
                 let ri = model.rules.diff_pairs.iter().position(|x| x == r).unwrap_or(0);
-                out.single.extend(crossed.iter().map(|&(ip, jn)| (ip, jn, ri)));
-                for &(ip, jn) in &crossed {
+                out.single.extend(crossed.iter().map(|&(ip, jn, why)| (ip, jn, ri, why)));
+                for &(ip, jn, why) in &crossed {
                     let lbl = |i: usize| format!("{} -> {}", dec.connections[i].from.label, dec.connections[i].to.label);
-                    out.notes.push(format!("diff pair {} / {}: {} and {} swap sides between their ends (P and N must cross): routed as two single tracks at the pair width", r.p_name, r.n_name, lbl(ip), lbl(jn)));
+                    out.notes.push(format!("diff pair {} / {}: {} and {}: {why}: routed as two single tracks at the pair width", r.p_name, r.n_name, lbl(ip), lbl(jn)));
                 }
                 if conns.is_empty() {
                     continue;
@@ -240,6 +250,10 @@ pub fn alias(model: &BoardModel, pairs: &Pairs, opts: &Options) -> BoardModel {
         // it; a USB pair on MCU pads 1.27 mm apart). Closer pads need none.
         let other = (model.rules.min_track_width + 2 * model.rules.default.clearance.max(model.rules.min_clearance)) as f64;
         for (&a, &b) in cp.partner.iter().filter(|(a, b)| model.pads[**a].net == p && !cp.keep.contains(*b)) {
+            // Never across another net's pin (P-GND-N): the bridge would be a terminal over a foreign pad.
+            if pin_between(model, a, b) {
+                continue;
+            }
             let (pa, pb) = (&model.pads[a], &model.pads[b]);
             for &l in pa.layers.iter().filter(|l| pb.layers.contains(l) && model.layers.iter().any(|x| x.id == **l)) {
                 let gap = crate::geom::skeleton_gap(&model.skeleton(pa, l), &model.skeleton(pb, l));
@@ -392,6 +406,55 @@ fn swaps(pa: Vec2, pb: Vec2, na: Vec2, nb: Vec2) -> bool {
     let t = (na - pa).cross(d2) / den;
     let v = (na - pa).cross(d1) / den;
     (0.0..=1.0).contains(&t) && (0.0..=1.0).contains(&v)
+}
+
+/// Whether a pad of another net (neither `a`'s nor `b`'s) meets the straight line between the centres
+/// of the partner pads `a` and `b` on a copper layer all three use: a pair end with a pin between the
+/// + and - pads (P-GND-N: HDMI connectors, flow-through ESD chips). O(pads).
+pub fn pin_between(model: &BoardModel, a: usize, b: usize) -> bool {
+    use crate::geom::{skeleton_gap, Seg, Skeleton};
+    let (pa, pb) = (&model.pads[a], &model.pads[b]);
+    let (ca, cb) = (pa.center.to_vec2(), pb.center.to_vec2());
+    let seg = Skeleton::Seg { s: Seg { a: ca, b: cb }, r: 0.0 };
+    let (mid, half) = ((ca + cb) * 0.5, 0.5 * (cb - ca).len());
+    model.pads.iter().enumerate().any(|(i, q)| {
+        i != a
+            && i != b
+            && q.net != pa.net
+            && q.net != pb.net
+            && (q.center.to_vec2() - mid).len() <= half + pad_long(q)
+            && q.layers.iter().any(|l| pa.layers.contains(l) && pb.layers.contains(l) && model.layers.iter().any(|x| x.id == *l) && skeleton_gap(&seg, &model.skeleton(q, *l)) <= 0.0)
+    })
+}
+
+/// A connection pair with a pin between the partners at an end ([`pin_between`]) is cheaper as two
+/// singles: the `dp_uncoupled` price of its whole length `L` (the distance of the two pad-pair
+/// midpoints) is at most the coupled price, the uncoupled fan-out `F` (capped at `L`) plus the extra
+/// length `X` of the convergence legs. `F` per end: the 45-degree convergence from the pad spacing `d`
+/// to the pitch `p`, `(d - p) / 2`, plus at a pin-between end KiCad's straight fan distance out of the
+/// pads, 1.5 x their long side (`DP_GATEWAYS::BuildFromPrimitivePair`, pns_diff_pair.cpp:489-579,
+/// docs/dev/kicad-diff-pairs.md 3.2); `X` per pin-between end: both legs, `(d - p)(sqrt 2 - 1)`.
+/// Graded both ways, the cheaper wins; no pin between: false. O(pads).
+/// shortcut: factor weights at their defaults (dp_uncoupled and length 1 per mm), upgrade if a board
+/// sets them.
+pub fn singles_cheaper(model: &BoardModel, r: &DiffPairRule, ends: [(usize, usize); 2]) -> bool {
+    use super::factors::{Event, Factor, Uncoupled};
+    let p = (r.width + r.gap) as f64;
+    let at = |q: usize| model.pads[q].center.to_vec2();
+    let mid = |(a, n): (usize, usize)| (at(a) + at(n)) * 0.5;
+    let l = (mid(ends[0]) - mid(ends[1])).len();
+    let (mut f, mut x, mut split) = (0.0, 0.0, false);
+    for (a, n) in ends {
+        let conv = 0.5 * ((at(a) - at(n)).len() - p).max(0.0);
+        f += conv;
+        if pin_between(model, a, n) {
+            split = true;
+            f += 1.5 * pad_long(&model.pads[a]).max(pad_long(&model.pads[n]));
+            x += 2.0 * conv * (std::f64::consts::SQRT_2 - 1.0);
+        }
+    }
+    let u = |nm: f64| Uncoupled.amount(&Event::DpUncoupled { mm: nm / MM, max_mm: r.max_uncoupled as f64 / MM });
+    split && u(l) <= u(f.min(l)) + x / MM
 }
 
 // ------------------------------------------------------------------ geometry
@@ -724,21 +787,28 @@ pub struct Realised {
     pub stats: ConnStats,
 }
 
-/// Violations of `items` against the board and `idx`, and (when `other` is given) of `items`
-/// against the copper `other` only (P against N at the pair gap).
-pub fn viol_count(ctx: &Ctx, idx: &ItemIndex, items: &[Item], other: Option<&ItemIndex>) -> (usize, f64) {
+/// The graded price of the violations of `items` against the board and `idx`, and (when `other` is
+/// given) of `items` against the copper `other` only (P against N at the pair gap): the `violation`
+/// factor's amounts (1 + depth x length per 0.01 mm² each), a short's (copper overlap: its whole depth)
+/// times `[optimize] short_weight` (k, at least 1). One graded value, no count first: a deep short
+/// costs more than a few shallow nicks, a deeper or longer violation more than a smaller one. 0 = clean.
+/// shortcut: unprobed lengths ([`super::draw::viols_measured`] `probe = false`: a track violation is
+/// one track width long, graded by depth), upgrade if two candidates differ only in nick length.
+pub fn viol_price(ctx: &Ctx, idx: &ItemIndex, items: &[Item], other: Option<&ItemIndex>) -> f64 {
+    use super::draw::viols_measured;
     let rep = ctx.checker.check_against(idx, items, &[]);
-    let mut n = rep.violations.len();
-    let mut depth: f64 = rep.violations.iter().map(|v| (v.required - v.gap).max(1) as f64).sum();
+    let mut vs = viols_measured(ctx.model, ctx.opts, ctx.checker, idx, items, &rep, false);
     if let Some(ix) = other {
-        let r2 = ctx.checker.check_against(ix, items, &[]);
-        for v in r2.violations.iter().filter(|v| v.against.starts_with("item:")) {
-            n += 1;
-            depth += (v.required - v.gap).max(1) as f64;
-        }
+        let mut r2 = ctx.checker.check_against(ix, items, &[]);
+        r2.violations.retain(|v| v.against.starts_with("item:"));
+        vs.extend(viols_measured(ctx.model, ctx.opts, ctx.checker, ix, items, &r2, false));
     }
-    (n, depth)
+    let (short, all) = super::draw::viol_key(&vs);
+    all + (ctx.opts.short_weight.max(1.0) - 1.0) * short
 }
+
+/// Prices of [`viol_price`] closer than this count as equal (rounding of the depth sums).
+pub const PRICE_TOL: f64 = 1e-6;
 
 /// An index of just `items` (the partner track of a pair).
 pub fn index_of(ctx: &Ctx, items: &[Item]) -> ItemIndex {
@@ -967,7 +1037,7 @@ fn join(stub: &[Vec2], body: &[Vec2], end: &[Vec2]) -> Vec<Vec2> {
 /// from this end) where it leaves its stub from `anchor`, and the stub. The nearest `t` whose stub
 /// and first coupled segments keep every clearance (board, `idx`, the partner track `partner`)
 /// wins; in the octilinear style first among stubs that turn at most 45 degrees into the line. None
-/// clean within `cap`: the least violating (never drop). O(candidates x stubs x checker query).
+/// clean within `cap`: the cheapest by [`viol_price`] (never drop). O(candidates x stubs x checker query).
 #[allow(clippy::too_many_arguments)]
 fn pick_zip(ctx: &Ctx, idx: &ItemIndex, anchor: Vec2, pair: Ends, line: &[Vec2], net: i32, layer: u32, w: f64, p: f64, cap: f64, partner: &[Item]) -> (f64, Vec<Vec2>) {
     // KiCad's pad gateways (pns_diff_pair.cpp:556-579): a stub leaves square to the line through the
@@ -999,7 +1069,7 @@ fn pick_zip(ctx: &Ctx, idx: &ItemIndex, anchor: Vec2, pair: Ends, line: &[Vec2],
         ts.push(0.0);
     }
     let pix = (!partner.is_empty()).then(|| index_of(ctx, partner));
-    let mut best: Option<((usize, f64), f64, Vec<Vec2>)> = None;
+    let mut best: Option<(f64, f64, Vec<Vec2>)> = None;
     for gentle in [true, false] {
         if gentle && !ctx.octi {
             continue;
@@ -1027,12 +1097,12 @@ fn pick_zip(ctx: &Ctx, idx: &ItemIndex, anchor: Vec2, pair: Ends, line: &[Vec2],
                 }
                 let mut its = tracks(net, layer, w, &stub);
                 its.extend(tracks(net, layer, w, &body[..body.len().min(3)]));
-                let (n, d) = viol_count(ctx, idx, &its, pix.as_ref());
-                if n == 0 {
+                let k = viol_price(ctx, idx, &its, pix.as_ref());
+                if k == 0.0 {
                     return (t, stub);
                 }
-                if best.as_ref().is_none_or(|b| n < b.0 .0 || (n == b.0 .0 && d < b.0 .1 - 1.0)) {
-                    best = Some(((n, d), t, stub));
+                if best.as_ref().is_none_or(|b| k < b.0 - PRICE_TOL) {
+                    best = Some((k, t, stub));
                 }
             }
         }
