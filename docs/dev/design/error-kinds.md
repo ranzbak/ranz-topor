@@ -1,6 +1,13 @@
 # error-kinds: count each kind of error, rank by kind, show every pick variable
 
-Status: design, user picked approach B on 2026-11-29. Not built.
+Status: design APPROVED by the user 2026-12-01 with changes (kind order, open not a kind, weighted sum). Not built.
+
+## User decisions 2026-12-01
+
+- Kinds, worst first: short > hole > clearance > edge > width. Open is not a kind: it stays its own pick key as today (lead's reading of the user's list; user may correct).
+- Compare by a weighted sum (approach B), weights descending in that order; defaults chosen by measurement, the starting point 1 each (= today's copper).
+- The plan uses the same order and weights (point 4): the loop and the final pick must judge by one rule, else the loop keeps variants the final pick rejects. Kinds the plan cannot predict count 0 there.
+- Points 5 (table columns), 6 (verdict names the deciding key), 7 (report variant table) approved.
 
 ## Why
 
@@ -71,7 +78,7 @@ Asked for:
    | width | `connection_width` | (none; shrinkage stays its own criterion) |
 
    Why one list: one weight table, the plan prices an error by what it becomes when drawn.
-2. Per connection, its worst kind counts (order short, open, hole, edge, clearance, width), so
+2. Per connection, its worst kind counts (order short, hole, clearance, edge, width; user 2026-12-01), so
    the sum over kinds equals today's `errors` and an error is never counted twice (Polubasov:
    violations counted per connection).
 3. Ranked count = sum over kinds of weight[kind] x count[kind]. Options `[optimize]
