@@ -216,7 +216,7 @@ WORDING: dict[str, dict[str, str]] = {
         "score_head_clearance": "Clear.",
         "score_head_edge": "Edge",
         "score_head_width": "Width",
-        "score_head_shorts": "Shorts",
+        "score_head_shorts": "Shorted",
         "score_head_necking": "Necking",
         "score_head_area": "Area",
         "score_head_score": "Score",
@@ -1528,10 +1528,12 @@ class ProgressDialog(_Base):
                 grid.Add(cell, 0, wx.ALIGN_RIGHT)
         sw.SetSizer(grid)
         sw.SetScrollRate(self.FromDIP(10), 0)
+        sw.ShowScrollbars(wx.SHOW_SB_ALWAYS, wx.SHOW_SB_NEVER)  # visible, so the hidden columns are found
         full = grid.CalcMin()
         sw.SetVirtualSize(full)
         bar = wx.SystemSettings.GetMetric(wx.SYS_HSCROLL_Y, sw)
-        sw.SetMinSize(wx.Size(min(full.width, self.FromDIP(self.TEXT_WIDTH)), full.height + max(bar, 0)))
+        # GTK's overlay bar has no metric but covers the last row: keep room for it
+        sw.SetMinSize(wx.Size(min(full.width, self.FromDIP(self.TEXT_WIDTH)), full.height + max(bar, self.FromDIP(12))))
         self.score_grid = sw
         self.score_waiting = self.text(self, "progress", "score_waiting")
         self.score_waiting.SetForegroundColour(wx.SystemSettings.GetColour(wx.SYS_COLOUR_GRAYTEXT))
@@ -1539,7 +1541,7 @@ class ProgressDialog(_Base):
         self.score_box.Add(sw, 0, wx.EXPAND)
         self.score_box.Add(self.score_waiting, 0, wx.TOP, self.row)
         self.score_box.SetMinSize(sw.GetMinSize())  # the slot keeps the table's size either way
-        self._left.Add(self.score_box, 0, wx.BOTTOM, self.row)
+        self._left.Add(self.score_box, 0, wx.BOTTOM | wx.EXPAND, self.row)  # as wide as the column: fewer hidden
         self._show_scores(False)
         # the verdict: a fixed box of two lines (a wrapped verdict never resizes the dialog)
         self.score_verdict = wx.StaticText(self, label=" ", name="score_verdict", style=wx.ST_NO_AUTORESIZE)

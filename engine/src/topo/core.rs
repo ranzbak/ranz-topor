@@ -2795,6 +2795,13 @@ fn near_weight(d: f64, r: f64) -> f64 {
 /// traversals, [`Predicted::kinds`]).
 type Score = (f64, usize, usize, f64, usize, usize);
 
+/// error-kinds: what the P4 score's predicted kinds add to its ranked count at the kind weights
+/// minus 1 `kx` ([`super::archive::kind_extra`]): the shorts (`s.4`) and the clearance places
+/// (`s.5`); the plan predicts no other kind. O(1).
+fn p4_kind_more(kx: &[f64; 5], s: &Score) -> f64 {
+    kx[0] * s.4 as f64 + kx[2] * s.5 as f64
+}
+
 /// The projection edges of the passes nearest to cut items `(wire, traversal)` (where a wire
 /// crosses or wraps the cut), ascending.
 fn item_edges(st: &State, items: &[(WireId, usize)]) -> Vec<usize> {
@@ -4501,7 +4508,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
     // [`Criteria::ranked`]), then the predicted shorts among them as a tie-break (as in the
     // archive pick), then the objective. All weights 1 add nothing to either.
     let kx = super::archive::kind_extra(opts);
-    let kind_more = |s: &Score| kx[0] * s.4 as f64 + kx[2] * s.5 as f64;
+    let kind_more = |s: &Score| p4_kind_more(&kx, s);
     let p4_ranked = |s: &Score| s.1 as f64 + kind_more(s);
     let p4_better = |a: &Score, b: &Score| {
         if priced {
@@ -12464,6 +12471,14 @@ mod tests {
         m.rules.diff_pairs.push(crate::model::DiffPairRule { p: 1, n: 2, ..Default::default() });
         m.rules.diff_pairs.push(crate::model::DiffPairRule { p: 3, n: 4, ..Default::default() });
         assert_eq!(diff_pair_nets(&m).into_iter().collect::<Vec<_>>(), vec![1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn p4_score_ranks_the_predicted_kinds_at_their_weights() {
+        // (own, count, vias, graded, shorts, clearance places)
+        let s: Score = (100.0, 5, 3, 0.0, 2, 3);
+        assert_eq!(p4_kind_more(&[0.0; 5], &s), 0.0, "weights 1: nothing added");
+        assert_eq!(p4_kind_more(&[2.0, 5.0, 0.5, 7.0, 9.0], &s), 2.0 * 2.0 + 0.5 * 3.0, "short and clearance only");
     }
 
     /// The score display: every ended round publishes its criteria (`last_*`) against the best,
