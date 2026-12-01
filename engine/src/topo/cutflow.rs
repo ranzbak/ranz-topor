@@ -259,19 +259,41 @@ pub fn via_point(pr: &Projection, packer: &Packer, t: usize, net: i32, r: f64, s
 
 /// The free radius (nm) of a via centre `q` of `net` at clearance `s` against the static board,
 /// as [`via_point`] measures it: every other net's obstacle at the larger of `s` and its own
-/// clearance, every keepout that forbids vias touching (negative infinity inside either).
-/// O(obstacles).
+/// clearance (r11: a custom clearance region's where one matches the net's via or the obstacle,
+/// [`Projection::via_clear`]), every keepout that forbids vias touching (negative infinity inside
+/// either), every drill of the board at the hole-to-hole distance ([`hole_free`], r10), the board
+/// edge at its clearance (r11, [`Projection::edge_dist`]). O(obstacles + holes + outline).
 pub fn point_free(pr: &Projection, packer: &Packer, q: Vec2, net: i32, s: f64) -> f64 {
-    let mut f = f64::INFINITY;
-    for o in pr.obstacles.iter().filter(|o| pr.via_foreign(o, net)) {
-        let d = if point_in_poly(q, &o.poly) { f64::NEG_INFINITY } else { poly_dist(q, &o.poly) - o.clear.max(s) - packer.eps() };
-        f = f.min(d);
+    let rv = 0.5 * packer.via_d(net);
+    let mut f = pr.edge_dist(q) - pr.edge_clear - packer.eps();
+    for (oi, o) in pr.obstacles.iter().enumerate().filter(|(_, o)| pr.via_foreign(o, net)) {
+        f = f.min(signed_free(q, &o.poly) - pr.via_clear(q, rv, oi, s) - packer.eps());
     }
     for k in &pr.no_via {
-        let d = if point_in_poly(q, k) { f64::NEG_INFINITY } else { poly_dist(q, k) - packer.eps() };
-        f = f.min(d);
+        f = f.min(signed_free(q, k) - packer.eps());
     }
-    f
+    f.min(hole_free(pr, q, packer.via_hole_k(net)) - packer.eps())
+}
+
+/// via-site-truth r10 (user 2026-11-30: "hole to hole clearance is also a factor"): the free
+/// radius at `q` against the board's drills ([`Projection::holes`], any net, the own net's too):
+/// `min |q - c| - r - k` with `k` = the via drill's hole-to-hole reach beyond its copper reach
+/// (`hole_to_hole + drill / 2 - reach`, [`super::pack::Packer::via_hole_k`]), so it compares with
+/// the via reach like the copper room; `k = -inf` (no drill) = no bound. O(holes).
+pub fn hole_free(pr: &Projection, q: Vec2, k: f64) -> f64 {
+    pr.holes.iter().map(|&(c, r)| (q - c).len() - r - k).fold(f64::INFINITY, f64::min)
+}
+
+/// The signed distance of `q` from polygon `poly`: outside its distance, inside minus its depth
+/// (the distance to the nearest edge). via-site-truth r3 D: a via centre deeper in a pad or
+/// keepout has less room, so the graded site price leads out of it (was -inf everywhere inside,
+/// one flat price). O(corners).
+pub(crate) fn signed_free(q: Vec2, poly: &[Vec2]) -> f64 {
+    if !point_in_poly(q, poly) {
+        return poly_dist(q, poly);
+    }
+    let n = poly.len();
+    -(0..n).map(|i| super::draw::seg_dist(q, poly[i], poly[(i + 1) % n])).fold(f64::INFINITY, f64::min)
 }
 
 /// What [`stretches`] returns: the stretches, the planned vias (wire, disc, has a site), the
@@ -1032,6 +1054,17 @@ impl Recorder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// via-site-truth r3 D: inside a pad the free distance is minus the depth, so it grows towards
+    /// the edge (the graded site price has a way out); outside it is the distance.
+    #[test]
+    fn signed_free_grades_inside_obstacles() {
+        let v = |x: f64, y: f64| Vec2 { x: x * 1e6, y: y * 1e6 };
+        let sq = [v(0.0, 0.0), v(4.0, 0.0), v(4.0, 2.0), v(0.0, 2.0)];
+        assert!((signed_free(v(2.0, 1.0), &sq) + 1e6).abs() < 1.0);
+        assert!((signed_free(v(3.5, 1.0), &sq) + 0.5e6).abs() < 1.0);
+        assert!((signed_free(v(5.0, 1.0), &sq) - 1e6).abs() < 1.0);
+    }
 
     /// Shopping list 3.1: the nearest-point index answers as the scan with a strict `<` does
     /// (the lowest index among equal distances), on random points, on lattice points with many

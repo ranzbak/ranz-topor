@@ -1763,13 +1763,18 @@ impl<'a> Frame<'a> {
                     if !ui.alive || du <= 0.0 || ui.net == wi.net {
                         continue;
                     }
+                    let hh = self.packer.pair_hole_need(wi.net, ui.net);
                     let b = super::demand::Item { net: ui.net, w: du, s: ui.s };
                     for (j, &vq) in m.vpts(u).iter().enumerate() {
                         let Some((tu, q)) = vq else { continue };
                         if (u, j) <= (w, i) || g.tris.binary_search(&tu).is_err() {
                             continue;
                         }
-                        if let Some((f, counted)) = viacut::pair_over(g, via, q, b, norm, ramp, &on1, &item) {
+                        // via-room-split PAIR: a pair with nothing between them keeps the discs'
+                        // clearance and hole_to_hole (KiCad's rule); a diff pair's two vias are no
+                        // pair here: they stay side by side, coupled
+                        let disc = || if !self.packer.dp_pair.contains(&(via.net, b.net)) { viacut::disc_over(g.at, via, q, b, hh, ramp) } else { None };
+                        if let Some((f, counted)) = viacut::pair_over(g, via, q, b, norm, ramp, &on1, &item).or_else(disc) {
                             o.count += counted as usize;
                             o.graded += f;
                         }

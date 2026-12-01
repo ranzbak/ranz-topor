@@ -856,3 +856,59 @@ fn free_wire_cross_is_graded_by_the_crossed_wires_events() {
     st.mark_free_wires(&ev);
     assert!(st.cross_k.is_empty() && st.free_now.is_empty());
 }
+
+/// via-room-split (via-site-truth r10, user 2026-11-30, KiCad `hole_to_hole`): the relocated site
+/// of W's layer change (net 1, layer 0 then 1, between the crossers X (net 2) and Y (net 3), free
+/// room round its track) with the board drills `holes` (`Projection::holes`), and whether it
+/// stayed tight; the relocation as core.rs hands it the plan (ranges and traversals of the
+/// capacity model), at the default site test.
+fn drill_relocated_site(holes: Vec<(topor_engine::geom::Vec2, f64)>) -> (BoardModel, topor_engine::geom::Vec2, bool) {
+    use topor_engine::topo::pack::Packer;
+    use topor_engine::topo::refine::CapModel;
+    use topor_engine::topo::viaopt::{relocate_vias, ViaCtx};
+    let pads = [("W1", 1, 1.0, 10.0, 1.0, 1.0, 99), ("W2", 1, 29.0, 10.0, 1.0, 1.0, 99), ("X1", 2, 12.0, 1.0, 1.0, 1.4, 99), ("X2", 2, 12.0, 19.0, 1.0, 1.4, 99), ("Y1", 3, 16.0, 1.0, 1.0, 1.4, 99), ("Y2", 3, 16.0, 19.0, 1.0, 1.4, 99)];
+    let mut m = board_layers(30.0, 20.0, 3, &pads, 2);
+    m.rules.default.via_d = 600_000;
+    m.rules.default.via_drill = 300_000;
+    let mut b = board::build(&m, &BuildOpts { existing_vias: true, keepouts: true, copper_shapes: true, ..BuildOpts::default() }).unwrap();
+    b.proj.holes = holes;
+    let wt = InitWeights::default();
+    let mut st = State::new(&b.proj);
+    for (net, ra, rb) in [(2, "X1", "X2"), (3, "Y1", "Y2"), (1, "W1", "W2")] {
+        st.route_conn(&conn(&m, &b, net, ra, rb), &wt, 1.0).expect("routed");
+    }
+    let smd = |o: usize| b.smd_layer(o);
+    let base = layers::assign(&st, &smd, &LayerParams { via_between: true, via_site_r: 0.5e6, ..LayerParams::default() });
+    let w = (0..st.wires.len()).find(|&w| st.wires[w].alive && st.wires[w].net == 1).expect("W");
+    let ev = &base.events[w];
+    let mut evl = base.events.clone();
+    evl[w] = vec![(ev[0].0, ev[0].1, 0), (ev[1].0, ev[1].1, 1)];
+    let packer = Packer::for_model(&m, &Options::default(), &b.proj);
+    let dirs = packer.taut_dirs(&st);
+    let cm = CapModel::new(&st, &packer, &dirs, &evl, 1, 1.0);
+    let mut pl = topor_engine::topo::draw::plan(&evl[w], 2);
+    (pl.vias, pl.at) = (cm.via_iv[w].clone(), cm.via_k[w].clone());
+    let rule = m.rules.net_rule(1);
+    let (rv, c) = (0.5 * rule.via_d as f64, rule.clearance.max(m.rules.min_clearance) as f64);
+    let (via_r, clear, via_via, alt_r, via_via_k) = (|_: i32| rv, |_: i32| c, |_: i32, _: i32| 2.0 * rv + c, |_: i32| Vec::new(), |_: i32, _: usize, _: i32| 2.0 * rv + c);
+    let vh = 0.5 * rule.via_drill as f64 + m.rules.hole_to_hole as f64;
+    let outline = board::outline_segments(&m);
+    let cx = ViaCtx { st: &st, outline: &outline, edge_clear: b.proj.edge_clear, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: false, grid: None, site_slack: 0.0, window_taut: false, graded: true, alt_r: &alt_r, via_via_k: &via_via_k, pair_net: &|_| false, via_hole: &|_, _| vh };
+    let mut plans = std::collections::BTreeMap::from([(w, pl)]);
+    let (sites, rep) = relocate_vias(&cx, &mut plans, &evl);
+    (m, sites[&(w, 0)].1, rep.tight.contains(&(w, 0)))
+}
+
+/// via-room-split (KiCad `hole_to_hole`): a board drill moves a relocated via. A net-0 drill
+/// (0.15 mm radius) at the site the relocation takes for W's via without it: the relocation reads
+/// the drills near the via's window (`Near::holes`, `ViaCtx::via_hole`: drill / 2 +
+/// hole_to_hole), so the via leaves the drill by the rule (0.15 + 0.15 + 0.25 mm), legal.
+/// Without the drill in the window's room (mutant) it stays on it.
+#[test]
+fn the_relocation_keeps_hole_to_hole_from_a_board_drill() {
+    let (_, p0, tight0) = drill_relocated_site(Vec::new());
+    assert!(!tight0, "a legal site without the drill");
+    let (m, p1, tight) = drill_relocated_site(vec![(p0, 0.15e6)]);
+    let need = 0.15e6 + 0.5 * m.rules.default.via_drill as f64 + m.rules.hole_to_hole as f64;
+    assert!(!tight && (p1 - p0).len() >= need - 1.0, "the via keeps hole_to_hole from the drill: {:.4} mm (need {:.4}), tight {tight}", (p1 - p0).len() / 1e6, need / 1e6);
+}

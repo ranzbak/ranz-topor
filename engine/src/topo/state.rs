@@ -125,6 +125,34 @@ pub enum VertKind {
     Node,
 }
 
+/// via-site-truth r11: a KiCad custom clearance region as the via room reads it (every entry of
+/// `Rules::clearance_regions`, layer-bound ones included): its polygon (nm), clearance (nm),
+/// `enclosed` (only copper wholly inside matches), copper layers, and the obstacles that match it
+/// (ascending; [`Projection::set_via_regions`]).
+#[derive(Clone, Debug)]
+pub struct ViaRegion {
+    pub poly: Vec<Vec2>,
+    pub clear: f64,
+    pub enclosed: bool,
+    pub layers: LayerMask,
+    pub obs: Vec<ObsId>,
+}
+
+impl ViaRegion {
+    /// Whether a via disc of reach `rv` at `q` matches: touches the polygon (or, `enclosed`, lies
+    /// wholly inside). O(corners).
+    fn has_via(&self, q: Vec2, rv: f64) -> bool {
+        let n = self.poly.len();
+        let edge = (0..n).map(|i| super::draw::seg_dist(q, self.poly[i], self.poly[(i + 1) % n])).fold(f64::INFINITY, f64::min);
+        let inside = point_in_poly(q, &self.poly);
+        if self.enclosed {
+            inside && edge >= rv
+        } else {
+            inside || edge <= rv
+        }
+    }
+}
+
 /// The projection: one CDT over all obstacles of all layers, with per-triangle regions and
 /// per-edge room.
 #[derive(Clone, Debug)]
@@ -171,6 +199,18 @@ pub struct Projection {
     /// obstacle, its own net's too, is foreign to that disc ([`Projection::via_foreign`]). Set by
     /// `board::build`.
     pub pair_nets: std::collections::BTreeSet<i32>,
+    /// via-site-truth r10 (user 2026-11-30, KiCad `hole_to_hole`): every drill of the static
+    /// board, `(centre, radius)` nm, any net (pad holes plated or not, the existing vias): a via's
+    /// drill keeps the hole-to-hole distance to each, its own net's included
+    /// ([`super::cutflow::hole_free`]). Set by `board::build`.
+    pub holes: Vec<(Vec2, f64)>,
+    /// via-site-truth r11: the board outline segments (nm, `board::outline_segments`): the via
+    /// room keeps `edge_clear` from it ([`Projection::edge_dist`]). Set by `board::build`.
+    pub outline: Vec<(Vec2, Vec2)>,
+    /// via-site-truth r11: every custom clearance region, layer-bound ones too, for the via room
+    /// ([`Projection::via_clear`]; `regions` keeps the layer-free ones the cuts read). Set by
+    /// `board::build` ([`Projection::set_via_regions`]).
+    pub via_regions: Vec<ViaRegion>,
     /// How the triangulation was built ([`Cdt::build_reported`]): the path, and the input
     /// constraints left out (the board builder names them).
     pub cdt: CdtReport,
@@ -335,6 +375,9 @@ impl Projection {
             edge_constraint,
             no_via: Vec::new(),
             pair_nets: std::collections::BTreeSet::new(),
+            holes: Vec::new(),
+            outline: Vec::new(),
+            via_regions: Vec::new(),
             cdt: cdt_report,
         })
     }
@@ -424,6 +467,51 @@ impl Projection {
     /// covers it.
     pub fn regime_at(&self, p: Vec2) -> Option<f64> {
         self.regions.iter().rev().find(|(poly, _)| point_in_poly(p, poly)).map(|r| r.1)
+    }
+
+    /// via-site-truth r11: distance (nm) from `q` to the board outline; infinity without one.
+    /// The plan's via room keeps `edge_clear` from it, as the relocation (`viaopt::gap_at`) and
+    /// the drawing's checker do. O(outline).
+    pub fn edge_dist(&self, q: Vec2) -> f64 {
+        self.outline.iter().map(|&(a, b)| super::draw::seg_dist(q, a, b)).fold(f64::INFINITY, f64::min)
+    }
+
+    /// via-site-truth r11 (KiCad custom rules, `toporlib.custom_rules`; the checker's `regime`):
+    /// the clearance (nm) a via of reach `rv` at `q` keeps from obstacle `o` where the net's is
+    /// `s`. Per layer of `o`, the last region on that layer that the via disc or `o` matches
+    /// replaces both clearances (KiCad: the matching custom rule wins, also when it is smaller);
+    /// without one `max(s, o's own)`. A through via spans every layer, so the largest over `o`'s
+    /// layers binds. A bare hole keeps its hole clearance. The one measure of the plan's via room
+    /// (`pack::site_room_of`, `cutflow::point_free`) and the relocation (`viaopt::gap_at`,
+    /// `static_gap`, `deficit_cost_k`). O(1) without regions, else O(regions x corners).
+    pub fn via_clear(&self, q: Vec2, rv: f64, o: ObsId, s: f64) -> f64 {
+        let ob = &self.obstacles[o];
+        let base = if ob.bare { ob.clear } else { s.max(ob.clear) };
+        if ob.bare || self.via_regions.is_empty() {
+            return base;
+        }
+        let hit: Vec<&ViaRegion> = self.via_regions.iter().filter(|r| r.obs.binary_search(&o).is_ok() || r.has_via(q, rv)).collect();
+        if hit.is_empty() {
+            return base;
+        }
+        (0..self.n_layers).filter(|&l| ob.layers.has(l)).map(|l| hit.iter().rev().find(|r| r.layers.has(l)).map_or(base, |r| r.clear)).fold(None, |m: Option<f64>, c| Some(m.map_or(c, |m| m.max(c)))).unwrap_or(base)
+    }
+
+    /// via-site-truth r11: set [`Projection::via_regions`] from `(polygon, clearance, enclosed,
+    /// layers)`, with the obstacles each one matches (their outline touches the polygon, or
+    /// `enclosed`: every corner inside and no corner of the polygon inside the obstacle).
+    /// O(regions x obstacles x corners^2).
+    pub fn set_via_regions(&mut self, regions: Vec<(Vec<Vec2>, f64, bool, LayerMask)>) {
+        let obs = &self.obstacles;
+        self.via_regions = regions
+            .into_iter()
+            .filter(|r| r.0.len() >= 3)
+            .map(|(poly, clear, enclosed, layers)| {
+                let m = |o: &Obstacle| if enclosed { o.poly.iter().all(|&p| point_in_poly(p, &poly)) && !poly.iter().any(|&p| point_in_poly(p, &o.poly)) } else { super::board::poly_poly_dist(&o.poly, &poly) <= 0.0 };
+                let hits = (0..obs.len()).filter(|&o| m(&obs[o])).collect();
+                ViaRegion { poly, clear, enclosed, layers, obs: hits }
+            })
+            .collect();
     }
 
     /// Set the courtyard clearance rules and precompute the regime of every edge. O(edges ·

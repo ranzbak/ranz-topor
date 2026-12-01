@@ -134,6 +134,17 @@ pub fn via_via_need(rules: &Rules, na: i32, a: ViaSize, nb: i32, b: ViaSize, mar
     need + margin
 }
 
+/// via-site-truth r10: the centre distance (nm) a via `sz` needs beyond the radius of another
+/// drill (a board hole, any net): `drill / 2 + hole_to_hole + margin`; `-inf` without a drill (no
+/// bound). O(1).
+pub fn via_hole_need(rules: &Rules, sz: ViaSize, margin: f64) -> f64 {
+    if sz.drill > 0 {
+        0.5 * sz.drill as f64 + rules.hole_to_hole as f64 + margin
+    } else {
+        f64::NEG_INFINITY
+    }
+}
+
 /// The width (nm) of the trace a via of `net` carries: the pair's `diff_pair_width` for a net of
 /// a differential pair (when set), else the net's track width. O(pairs).
 pub fn carried_width(rules: &Rules, net: i32) -> i64 {
@@ -288,6 +299,9 @@ mod tests {
         assert_eq!(via_via_need(&r, 1, small, 2, small, 0.0), 620_000.0);
         // The same net: only hole to hole (the discs may touch).
         assert_eq!(via_via_need(&r, 1, small, 1, small, 0.0), 550_000.0);
+        // r10, a board drill: the via's drill half plus hole to hole (+ margin); no drill, no bound.
+        assert_eq!(via_hole_need(&r, small, 10_000.0), 410_000.0);
+        assert_eq!(via_hole_need(&r, ViaSize { d: 400_000, drill: 0 }, 0.0), f64::NEG_INFINITY);
         // Class vias: copper 1.0 binds, as the old disc sum.
         assert_eq!(via_via_need(&r, 1, class, 2, class, 0.0), 1_000_000.0);
         // The reach form never asks less than the rule: reach + clearance >= the need.

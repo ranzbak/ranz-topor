@@ -1253,9 +1253,17 @@ pub fn build_full_checked(m: &BoardModel, o: &BuildOpts, nodes: &[Vec2], extra: 
     // via site may touch one (the P3 site test, the drawing's checker).
     proj.pair_nets = m.rules.per_net.iter().filter(|(_, r)| r.pair_disc).map(|(&n, _)| n).collect();
     proj.no_via = m.keepouts.iter().filter(|k| k.no_vias && k.poly.len() >= 3).map(|k| k.poly.iter().map(|p| p.to_vec2()).collect()).collect();
+    // via-site-truth r10: the drills a via's drill keeps hole_to_hole from (the checker's holes:
+    // `model.holes` as circles of diameter `d`, slots too, and the existing vias' drills).
+    proj.holes = m.holes.iter().map(|h| (h.at.to_vec2(), 0.5 * h.d as f64)).chain(m.vias.iter().filter(|v| o.existing_vias && v.drill > 0).map(|v| (v.at.to_vec2(), 0.5 * v.drill as f64))).collect();
     // The projection is one CDT over every layer: a region bound to some layers only is left to
     // the drawing and its checker (which see layers).
     proj.set_regions(m.rules.clearance_regions.iter().filter(|r| r.layers.is_empty()).map(|r| (r.poly.iter().map(|p| p.to_vec2()).collect(), r.clearance as f64)).collect());
+    // via-site-truth r11: the via room reads the outline and every region, layer-bound ones too
+    // (a through via spans every layer; `Projection::via_clear` takes the obstacle's layers).
+    proj.outline = outline_segments(m);
+    let mask = |ids: &[u32]| if ids.is_empty() { LayerMask::all(n) } else { LayerMask(signal_layers.iter().enumerate().filter(|(_, id)| ids.contains(id)).fold(0u64, |a, (i, _)| a | 1 << i)) };
+    proj.set_via_regions(m.rules.clearance_regions.iter().map(|r| (r.poly.iter().map(|p| p.to_vec2()).collect(), r.clearance as f64, r.enclosed, mask(&r.layers))).collect());
     let centre = centre_vertices(&proj);
     // tw4 T3: the lead's start points as built (a point the CDT merged into another terminal is
     // dropped), the lead's end (the main centre) last.
