@@ -123,6 +123,9 @@ pub struct OctiCfg {
     /// first-draw-45 r7 (`[drawing] short_leg_mm`): weight (nm) of the staircase price
     /// ([`bend_price_seq`], [`shortness`]).
     pub short_leg_nm: f64,
+    /// octi-tighten (`[drawing] via_turn_share`): price of a via leg's turn in the straightening,
+    /// as a share of `bend_nm` per 45 degrees.
+    pub via_turn: f64,
     /// `any_angle` factor weight (nm per stretch; plus 2/15 of it per mm).
     pub any_nm: f64,
     pub any_forbidden: bool,
@@ -318,6 +321,7 @@ impl OctiCfg {
             bend_nm: o.bend_mm.max(0.0) * MM,
             spacing_nm: o.bend_spacing_mm.max(0.0) * MM,
             short_leg_nm: o.short_leg_mm.max(0.0) * MM,
+            via_turn: o.via_turn_share.max(0.0),
             any_nm: reg.weight("any_angle").unwrap_or(15.0) * MM,
             any_forbidden: o.any_angle == "forbidden",
             acute_nm: reg.weight("acute_bend").unwrap_or(50.0) * MM,
@@ -337,7 +341,7 @@ impl OctiCfg {
 
 impl Default for OctiCfg {
     fn default() -> Self {
-        OctiCfg { on: false, bend_nm: 0.25 * MM, spacing_nm: 0.5 * MM, short_leg_nm: 0.0, any_nm: 15.0 * MM, any_forbidden: false, acute_nm: 50.0 * MM, acute_forbidden: false, pull: 0.3, pull_range: f64::INFINITY, room: 5.0, viol_nm: 1000.0 * MM, short_nm: 1000.0 * MM * SHORT_FIRST, grid: None, grid_mode: super::gridsnap::Mode::Off, grid_nm: 0.0, pad_off_nm: 0.0 }
+        OctiCfg { on: false, bend_nm: 0.25 * MM, spacing_nm: 0.5 * MM, short_leg_nm: 0.0, via_turn: 0.5, any_nm: 15.0 * MM, any_forbidden: false, acute_nm: 50.0 * MM, acute_forbidden: false, pull: 0.3, pull_range: f64::INFINITY, room: 5.0, viol_nm: 1000.0 * MM, short_nm: 1000.0 * MM * SHORT_FIRST, grid: None, grid_mode: super::gridsnap::Mode::Off, grid_nm: 0.0, pad_off_nm: 0.0 }
     }
 }
 
@@ -3433,14 +3437,15 @@ impl Drawer<'_> {
             // octi-tighten (user 2026-12-02, qfn_ep_via_stub_multi: S3's via leg twist): a via is
             // round, so a run end on one of the wire's own vias (no own pad there) has no exit
             // direction to keep. Turning its end leg away from the leg drawn before this pass costs
-            // half a bend per 45 degrees (graded): below a bend, so a bend saved next to the via
-            // pays for the turn (at a full bend's price a one-bend swap is a tie and the extra
-            // bend stays: S2 there), above the tie floor, so the drawn leg wins where a turn would
-            // only tidy a leg the jog penalty prices lightly. A short leg pays `style_price`'s jog
-            // penalty. Only pad exits keep the hard end-leg rule below.
+            // `[drawing] via_turn_share` (default half) of a bend per 45 degrees (graded): below a
+            // bend, so a bend saved next to the via pays for the turn (at a full bend's price a
+            // one-bend swap is a tie and the extra bend stays: S2 there), above the tie floor, so
+            // the drawn leg wins where a turn would only tidy a leg the jog penalty prices lightly.
+            // A short leg pays `style_price`'s jog penalty. Only pad exits keep the hard end-leg
+            // rule below.
             let via_end = [0usize, 1].map(|e| pads[e].is_none() && wo.vias.iter().any(|&(c, _)| (c - ends[e]).len() < 1_000.0));
             let legs0 = [cur[1] - cur[0], cur[cur.len() - 1] - cur[cur.len() - 2]];
-            let turn_nm = 0.5 * cfg.bend_nm.max(tie_floor()) / 45.0;
+            let turn_nm = cfg.via_turn * cfg.bend_nm.max(tie_floor()) / 45.0;
             let via_turn = |p: &[Vec2], first: bool, last: bool| -> f64 {
                 let n = p.len();
                 let t0 = if first && via_end[0] { turn_deg(legs0[0], p[1] - p[0]) } else { 0.0 };

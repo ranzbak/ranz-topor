@@ -151,3 +151,18 @@ def test_png_title_says_approved_for_the_approved_grid_pattern():
     assert "APPROVED" in ROUND["grid_snap_bends"]
     assert status_line("grid_snap_bends").startswith("APPROVED")
     assert status_line("no_such_pattern") == STATUS
+
+
+def test_png_judge_wants_each_via_at_its_sketch_site():
+    """octi-tighten (lead 2026-12-03): with expect["via_at"], "matches expected" needs one via per net within via_tol_mm
+    (0.75) of its sketch site; the sketch's own copper matches, a via moved 0.8 mm off its site does not."""
+    from harness.drc_patterns_png import judge
+    pat = dp.qfn_ep_via_stub_multi()
+    segs = [(t.layer, t.net, t.width, [a, b]) for t in pat.ref_tracks for a, b in zip(t.pts, t.pts[1:])]
+    vias = [(v.pos[0], v.pos[1], 0.6, v.net) for v in pat.ref_vias]
+    m = {"routed": 5, "connections": 5, "unconnected": 0, "valid": True}
+    r = judge(pat, segs, vias, m, [])
+    assert (r["vias_off_site"], r["verdict"]) == ([], "matches expected")
+    moved = [(x + 0.8, y, d, n) if n == "S3" else (x, y, d, n) for x, y, d, n in vias]
+    r = judge(pat, segs, moved, m, [])
+    assert (r["vias_off_site"], r["verdict"]) == (["S3"], "clean, differs from expected")

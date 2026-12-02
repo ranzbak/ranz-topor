@@ -8151,7 +8151,7 @@ mod tests {
     /// via). Part 3, the price is graded: a run between two vias with a short jog; of its two
     /// equally long elbows the one that keeps the drawn via legs is taken although only the other
     /// avoids a short leg's jog penalty. Part 4: a 45 degree turn of a via leg that saves one 45
-    /// degree bend is taken.
+    /// degree bend is taken at the default `via_turn_share` 0.5, not at 1.
     #[test]
     fn straightening_turns_a_via_leg_at_a_graded_price() {
         let m = fx_model(&[(1, 7.9, 25.0), (1, 30.0, 5.0)]);
@@ -8162,7 +8162,9 @@ mod tests {
         let obs = |x: f64, y: f64| (0..b.proj.obstacles.len()).find(|&i| (b.proj.obstacles[i].center - fp(x, y)).len() < 1e3).unwrap();
         let w = fx_wire(&mut st, &b, obs(7.9, 25.0), obs(30.0, 5.0));
         let via = ViaSize { d: 600_000, drill: 300_000 };
-        let run_of = |vias: &[Vec2], pts: &[Vec2]| -> (Vec<Vec2>, usize) {
+        let run_share = |vias: &[Vec2], pts: &[Vec2], share: f64| -> (Vec<Vec2>, usize) {
+            let mut o = o.clone();
+            o.via_turn_share = share;
             let mut dr = Drawer::new(&m, &o, &b, &st, &ck);
             dr.octi = super::super::octi::OctiCfg { on: true, ..dr.octi };
             let mut wo = fx_drawn(&mut dr, w, pts.to_vec());
@@ -8170,6 +8172,7 @@ mod tests {
             let k = dr.octi_straighten(&mut wo, &[], &mut |_, _| true);
             (super::super::octi::drop_collinear(&wo.runs[0].1), k)
         };
+        let run_of = |vias: &[Vec2], pts: &[Vec2]| run_share(vias, pts, Options::default().via_turn_share);
         let dir = |a: Vec2, b: Vec2| super::super::octi::octi_dir(b - a);
         let (n, ne, w_) = (Some(2), Some(1), Some(4));
         let v = fp(8.0, 20.0);
@@ -8199,6 +8202,9 @@ mod tests {
         let (got, k) = run_of(&[u], &[u, fp(7.741, 2.671), fp(7.741, 5.133), e]);
         assert!(k >= 1 && got.len() == 3, "part 4: the extra bend at the via stays: {k} {got:?}");
         assert_eq!(dir(got[0], got[1]), Some(6), "part 4: south out of U: {got:?}");
+        // `[drawing] via_turn_share` = 1 (a full bend): the swap is a tie, the drawn leg stays
+        let (got, _) = run_share(&[u], &[u, fp(7.741, 2.671), fp(7.741, 5.133), e], 1.0);
+        assert_eq!((got.len(), dir(got[0], got[1])), (4, Some(5)), "part 4, share 1: {got:?}");
     }
 
 

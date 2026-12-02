@@ -1635,6 +1635,11 @@ pub struct Options {
     /// leg, 0.64 at half of it, at most 64), on top of the jog penalty. A single short leg between
     /// two long ones pays nothing extra. 0 = off.
     pub short_leg_mm: f64,
+    /// octi-tighten (`[drawing] via_turn_share`): price of turning a via's leg in the
+    /// straightening, as a share of `bend_mm` per 45 degrees of turn against the leg the drawing
+    /// made (a via is round: no exit direction to keep). Below 1, a bend saved beside the via pays
+    /// for the turn; 0 = the via leg turns for free (ties then go by form order).
+    pub via_turn_share: f64,
     /// M-45 (`[drawing] octilinear_room`): with the octilinear style, the planner (P3 / P4) and
     /// the drawing's packing count the room an octilinear wire takes in a passage (the octagon
     /// around a wrapped corner, the 0/45 degree legs of a slanted stretch; `demand::octi_stretch`)
@@ -2209,6 +2214,7 @@ impl Default for Options {
             bend_mm: 0.25,
             bend_spacing_mm: 0.5,
             short_leg_mm: 2.0,
+            via_turn_share: 0.5,
             octi_room: true,
             draw_pull_taut: true,
             via_shift_mm: 0.0,
