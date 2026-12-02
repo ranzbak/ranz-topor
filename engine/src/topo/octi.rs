@@ -3365,7 +3365,9 @@ impl Drawer<'_> {
     /// the jog leg. The points in `keep` stay vertices. Returns the stretches replaced.
     /// Deterministic (vertex order; forms by price, then in order). O(vertices^2 x forms x checker
     /// query) per run.
-    pub fn octi_straighten(&mut self, wo: &mut super::draw::WireOut, keep: &[Vec2], joined: &mut dyn FnMut(&super::draw::WireOut, &super::draw::WireOut) -> bool) -> usize {
+    /// `stop` (draw-bound: an optional pass of the drawing) is read at every corner; once true the
+    /// stretches replaced so far stay and the rest is left as drawn.
+    pub fn octi_straighten(&mut self, wo: &mut super::draw::WireOut, keep: &[Vec2], joined: &mut dyn FnMut(&super::draw::WireOut, &super::draw::WireOut) -> bool, stop: &dyn Fn() -> bool) -> usize {
         let cfg = self.octi;
         let w = wo.wire;
         let wi = &self.st.wires[w];
@@ -3433,7 +3435,10 @@ impl Drawer<'_> {
             let pad_leave_lost = |end: usize, old: Vec2, new: Vec2| -> bool { padc && pads[end].as_ref().is_some_and(|(poly, c, ext)| stub_price(poly, *c, *ext, ww, new, 1.0, merr) > 0.0 && stub_price(poly, *c, *ext, ww, old, 1.0, merr) <= 0.0) };
             let mut i = 0;
             while i + 2 < cur.len() {
-                crate::control::pause_point(); // pause-button: refit trials per corner, no stop test
+                crate::control::pause_point(); // pause-button: refit trials per corner
+                if stop() {
+                    return n;
+                }
                 let mut done = false;
                 let full_old = full(&cur);
                 for j in (i + 2..cur.len()).rev() {

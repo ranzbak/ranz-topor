@@ -5411,21 +5411,27 @@ impl<'a> Drawer<'a> {
         let Some(counts) = self.refit_counts(wo, r) else { return false };
         let off: usize = counts[..r].iter().sum();
         let (lo, hi) = (off, off + counts[r]);
+        // draw-bound (bornhack 2026-12-02, 19+ GB): the run's own tracks are skipped in the check,
+        // not taken out and committed again: a refused trial (most of the straightening's) left
+        // dead objects behind, `ents` and `handles` grew without bound. The same query as
+        // [`Drawer::refit_legal`]; a refused trial now changes nothing.
+        let mut skip: Vec<usize> = wo.handles[lo..hi].iter().map(|&h| self.handles[h].0).collect();
+        skip.sort_unstable();
+        let layer = wo.runs[r].0;
+        let new_items = self.run_items(w, layer, &pts);
+        let ok = !new_items.is_empty() && self.checker.check_against(&self.idx, &new_items, &skip).violations.is_empty() && self.track_own_pad_ok(w, &new_items);
+        if !ok {
+            return false;
+        }
         for &h in &wo.handles[lo..hi] {
             self.uncommit(h);
         }
-        let layer = wo.runs[r].0;
-        let new_items = self.run_items(w, layer, &pts);
-        let ok = !new_items.is_empty() && self.checker.check_against(&self.idx, &new_items, &[]).violations.is_empty() && self.track_own_pad_ok(w, &new_items);
-        let keep: Vec<Item> = if ok { new_items } else { wo.items[lo..hi].to_vec() };
-        let hs: Vec<usize> = keep.iter().map(|it| self.commit(it)).collect();
+        let hs: Vec<usize> = new_items.iter().map(|it| self.commit(it)).collect();
         wo.handles.splice(lo..hi, hs);
-        if ok {
-            wo.items.splice(lo..hi, keep);
-            wo.runs[r].1 = pts;
-            wo.length_nm = wo.runs.iter().map(|(_, p)| p.windows(2).map(|x| (x[1] - x[0]).len()).sum::<f64>()).sum();
-        }
-        ok
+        wo.items.splice(lo..hi, new_items);
+        wo.runs[r].1 = pts;
+        wo.length_nm = wo.runs.iter().map(|(_, p)| p.windows(2).map(|x| (x[1] - x[0]).len()).sum::<f64>()).sum();
+        true
     }
 
     /// bundle-turn (3): draw the wire `old` (drawn with violations, never drop) again by force
@@ -8078,10 +8084,15 @@ mod tests {
         let bad = vec![fp(3.0, 20.0), fp(8.0, 15.0), fp(13.0, 20.0)];
         assert!(!dr.refit_run(&mut wo, 0, bad.clone()), "the run through the foreign track is refused");
         let n1 = dr.grid.len();
+        // draw-bound (bornhack 19+ GB): a refused refit changes nothing at all, no object, handle
+        // or index slot is added (it committed the old tracks again as new objects, 2 per trial)
+        let (e1, h1, i1, hs1) = (dr.ents.len(), dr.handles.len(), dr.idx.len(), wo.handles.clone());
         for _ in 0..200 {
             assert!(!dr.refit_run(&mut wo, 0, bad.clone()));
         }
         assert_eq!(dr.grid.len(), n1, "refused refits piled dead objects into the grid");
+        assert_eq!((dr.ents.len(), dr.handles.len(), dr.idx.len()), (e1, h1, i1), "refused refits grew the drawing's objects");
+        assert_eq!(wo.handles, hs1, "a refused refit gave the run new handles");
         let ids = dr.grid.query(bbox_of(&run).grow(5.0 * FMM));
         assert!(ids.iter().all(|&i| dr.ents[i].live), "a grid query returned a dead object");
         assert_eq!(wo.runs[0].1, run, "the run keeps its copper");
@@ -8108,7 +8119,7 @@ mod tests {
         dr.octi = super::super::octi::OctiCfg { on: true, ..dr.octi };
         let run = vec![fp(3.0, 20.0), fp(4.0, 20.0), fp(6.0, 18.0), fp(8.0, 18.0), fp(10.0, 16.0), fp(13.0, 16.0)];
         let mut wo = fx_drawn(&mut dr, w, run.clone());
-        let k = dr.octi_straighten(&mut wo, &[], &mut |_, _| true);
+        let k = dr.octi_straighten(&mut wo, &[], &mut |_, _| true, &|| false);
         let got = super::super::octi::drop_collinear(&wo.runs[0].1);
         assert!(k >= 1 && got.len() < run.len(), "straightened: {k} {got:?}");
         let east = |a: Vec2, b: Vec2| super::super::octi::octi_dir(b - a) == Some(0);
@@ -8133,7 +8144,7 @@ mod tests {
         assert!(leff > 0.3 * FMM, "the fixture needs the jog leg above the exit leg: {leff}");
         let run = vec![fp(3.0, 20.0), fp(3.3, 20.0), fp(5.3, 18.0), fp(5.35, 18.0), fp(7.35, 16.0), fp(7.4, 16.0)];
         let mut wo = fx_drawn(&mut dr, w, run.clone());
-        let k = dr.octi_straighten(&mut wo, &[], &mut |_, _| true);
+        let k = dr.octi_straighten(&mut wo, &[], &mut |_, _| true, &|| false);
         let got = super::super::octi::drop_collinear(&wo.runs[0].1);
         assert!(k >= 1 && got.len() < run.len(), "part 2 straightened: {k} {got:?}");
         assert!(east(got[0], got[1]) && (got[1] - got[0]).len() + 1e3 >= 0.3 * FMM, "part 2: A's exit leg turned or cut: {got:?}");
@@ -8164,7 +8175,7 @@ mod tests {
                 wo.necks.push((fp(5.0, 19.0), 0.5 * FMM, 0.1 * FMM));
             }
             let before = wo.runs[0].1.clone();
-            let k = dr.octi_straighten(&mut wo, &[], &mut |_, _| true);
+            let k = dr.octi_straighten(&mut wo, &[], &mut |_, _| true, &|| false);
             if necked {
                 assert_eq!((k, dr.stats.straighten_trials), (0, 0), "a run the re-fit refuses is skipped");
                 assert_eq!(wo.runs[0].1, before, "unchanged");

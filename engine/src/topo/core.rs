@@ -878,8 +878,9 @@ fn limit_report(ctl: &RunControl, opts: &Options, r: &mut RouteResult) -> Option
     let grace_hit = mode == "soft" && ctl.limit.grace_hit();
     let cycle_dropped = reached && ctl.limit.cycle_dropped();
     let draw_grace_s = ctl.limit.draw_grace_s().map(|g| (g * 1e3).round() / 1e3);
-    let draw_grace_hit = reached && ctl.limit.draw_grace_hit();
-    let draw_grace_erbs = if reached { ctl.limit.draw_grace_erbs() } else { 0 };
+    // draw-bound: the final drawing off the clock has its bound whether or not the limit was reached
+    let draw_grace_hit = (reached || ctl.limit.in_drawing()) && ctl.limit.draw_grace_hit();
+    let draw_grace_erbs = if reached || ctl.limit.in_drawing() { ctl.limit.draw_grace_erbs() } else { 0 };
     let wait_raw = if !reached { 0.0 } else if ctl.limit.step_end_noted() || ctl.limit.wait_s() > 0.0 { ctl.limit.wait_s() } else { (runtime_s - limit_s).max(0.0) };
     let wait_s = (wait_raw * 1e3).round() / 1e3;
     if wait_line_due(reached, wait_raw, cycle_dropped) {
@@ -2671,6 +2672,19 @@ impl RoundOut {
 /// price (bends, jogs, `any_angle`; octi-bundle r2) (price gain minus length gain; a price: it
 /// grows without bound for a branch that leaves its trunk tangentially, so it is never added to a
 /// length). O(fuses).
+/// draw-bound: the warning when the bound of the final drawing (off the clock) stopped its optional
+/// passes: run start + `timeout_s` (`limit_s`) + `drawing_grace_s` (`grace_s`), at `wall_s` on the run's clock. O(1).
+pub fn draw_bound_line(limit_s: f64, grace_s: f64, wall_s: f64, draw_s: f64) -> String {
+    format!(
+        "{DRAW_BOUND_LINE} [run] timeout_s = {} s + [run] drawing_grace_s = {} s passed during the final drawing ({wall_s:.0} s into the run, {draw_s:.0} s into the drawing): its optional passes (via reduction, straightening, ERBS, fuse, octilinear polish) were skipped from then on; every wire is drawn. Raise drawing_grace_s (negative = no bound) to let them finish",
+        secs_text(limit_s),
+        secs_text(grace_s)
+    )
+}
+
+/// The start of [`draw_bound_line`].
+pub const DRAW_BOUND_LINE: &str = "drawing bound:";
+
 pub fn fuse_line(fused: &[(f64, f64)]) -> String {
     let n_fused = fused.len();
     let len_gain_mm: f64 = fused.iter().map(|f| f.1).sum();
@@ -9642,6 +9656,11 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
             passes += 1;
             phase += 1;
             for &w in &order {
+                // draw-bound: the straightening is an optional pass too (the drawing bound)
+                if refit_stop() {
+                    refit_stopped = true;
+                    break;
+                }
                 let mut wo = drawn.remove(&w).expect("drawn wire");
                 let (len0, net) = (wo.length_nm, st.wires[w].net);
                 let mut joined = |pre: &WireOut, now: &WireOut| -> bool {
@@ -9661,7 +9680,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
                     let others: Vec<super::netconn::Piece> = net_wires.get(&net).map_or(&[][..], |v| v.as_slice()).iter().filter(|&&x| x != w).filter_map(|&x| drawn.get(&x).map(|o| piece(o, st.wires[x].w / 2.0))).collect();
                     super::netconn::feet_on(&piece(&wo, st.wires[w].w / 2.0), &others)
                 };
-                let k = dr.octi_straighten(&mut wo, &keep, &mut joined);
+                let k = dr.octi_straighten(&mut wo, &keep, &mut joined, &refit_stop);
                 if k > 0 {
                     pass_changed = true;
                     moved.insert(w);
@@ -9729,7 +9748,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
     }
     free_snap("straighten", &drawn, &st);
     ctl.stage(rnd, rnds, "via reduction and fuse");
-    dline(format!("via reduction and fuse ({} copper objects)", dr.ents.len()));
+    dline(format!("via reduction and fuse ({} copper objects; straightening trials {})", dr.ents.len(), dr.stats.straighten_trials));
     let t_red = Instant::now();
     // The result as drawn is a variant of its own (more vias, maybe shorter).
     let mut pre_snap: Option<Snapshot> = None;
@@ -9995,6 +10014,9 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
         }
         let mut version = 0usize;
         loop {
+            if ctl.limit.draw_grace_over(t_draw_c) {
+                break; // draw-bound: an optional pass, past the drawing bound the fuses so far stay
+            }
             let k = match draw::lazy_next(&pool, version) {
                 draw::LazyStep::Done => break,
                 draw::LazyStep::Reeval(k) => {
@@ -10085,6 +10107,9 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
         // feet); the other copper's feet found on the geometry (r6, `netconn::feet_on`) stay.
         let drop_anchors = ctl.test_point("polish drops anchors");
         for w in ids {
+            if ctl.limit.draw_grace_over(t_draw_c) {
+                break; // draw-bound: an optional pass, past the drawing bound the wires polished so far stay
+            }
             let mut wo = drawn.remove(&w).expect("drawn wire");
             let len0 = wo.length_nm;
             let ci = conn_of[wire_conn[w]];
@@ -10367,6 +10392,10 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
         for e in over_edges {
             hist_out[e] += 1.0;
         }
+    }
+    if ctl.limit.in_drawing() && ctl.limit.draw_grace_hit() {
+        // draw-bound (user 2026-12-02): loud, the final drawing off the clock had its optional passes cut
+        warnings.push(draw_bound_line(ctl.limit.seconds().unwrap_or(0.0), ctl.limit.draw_grace_s().unwrap_or(0.0), ctl.limit.wall_s(), t_draw.elapsed().as_secs_f64()));
     }
     tlog("via reduction", t_red);
     if let Ok(path) = std::env::var("TOPO_DUMP") {
