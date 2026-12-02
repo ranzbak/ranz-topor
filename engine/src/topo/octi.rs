@@ -3419,7 +3419,6 @@ impl Drawer<'_> {
             // so the pass ends. The span price alone is not enough: the style price is not a sum
             // over the spans (a jog's price reads both legs beside it), two overlapping spans can
             // each look cheaper than the other (seen on K5: an endless swap).
-            let full = |p: &[Vec2]| plen(p) + style_price(&cfg, pitch, p) - cfg.pull * follow(p);
             // fd45 r10 (pad-snap): at an end of the wire on its own pad (pad-snap's one predicate,
             // [`Drawer::own_pad_end`]), the end leg keeps leaving the pad: a shorter end leg whose
             // far joint `new` leaves a stub wholly inside the pad ([`stub_price`] at base 1, any
@@ -3431,6 +3430,24 @@ impl Drawer<'_> {
             let pads: [Option<(Vec<Vec2>, Vec2, f64)>; 2] = [0usize, 1].map(|end| self.own_pad_end(w, end, if end == 0 { r == 0 } else { r + 1 == n_runs }, false, ends[end]).map(|(poly, c, ext)| (poly.to_vec(), c, ext)));
             let padc = !fd45_off("padc");
             let pad_leave_lost = |end: usize, old: Vec2, new: Vec2| -> bool { padc && pads[end].as_ref().is_some_and(|(poly, c, ext)| stub_price(poly, *c, *ext, ww, new, 1.0, merr) > 0.0 && stub_price(poly, *c, *ext, ww, old, 1.0, merr) <= 0.0) };
+            // octi-tighten (user 2026-12-02, qfn_ep_via_stub_multi: S3's via leg twist): a via is
+            // round, so a run end on one of the wire's own vias (no own pad there) has no exit
+            // direction to keep. Turning its end leg away from the leg drawn before this pass costs
+            // half a bend per 45 degrees (graded): below a bend, so a bend saved next to the via
+            // pays for the turn (at a full bend's price a one-bend swap is a tie and the extra
+            // bend stays: S2 there), above the tie floor, so the drawn leg wins where a turn would
+            // only tidy a leg the jog penalty prices lightly. A short leg pays `style_price`'s jog
+            // penalty. Only pad exits keep the hard end-leg rule below.
+            let via_end = [0usize, 1].map(|e| pads[e].is_none() && wo.vias.iter().any(|&(c, _)| (c - ends[e]).len() < 1_000.0));
+            let legs0 = [cur[1] - cur[0], cur[cur.len() - 1] - cur[cur.len() - 2]];
+            let turn_nm = 0.5 * cfg.bend_nm.max(tie_floor()) / 45.0;
+            let via_turn = |p: &[Vec2], first: bool, last: bool| -> f64 {
+                let n = p.len();
+                let t0 = if first && via_end[0] { turn_deg(legs0[0], p[1] - p[0]) } else { 0.0 };
+                let t1 = if last && via_end[1] { turn_deg(legs0[1], p[n - 1] - p[n - 2]) } else { 0.0 };
+                (t0 + t1) * turn_nm
+            };
+            let full = |p: &[Vec2]| plen(p) + style_price(&cfg, pitch, p) - cfg.pull * follow(p) + via_turn(p, true, true);
             let mut i = 0;
             while i + 2 < cur.len() {
                 crate::control::pause_point(); // pause-button: refit trials per corner, no stop test
@@ -3447,7 +3464,7 @@ impl Drawer<'_> {
                         if j < last {
                             ext.push(cur[j + 1]);
                         }
-                        plen(mid) + style_price(&cfg, pitch, &ext) - cfg.pull * follow(mid)
+                        plen(mid) + style_price(&cfg, pitch, &ext) - cfg.pull * follow(mid) + via_turn(mid, i == 0, j == last)
                     };
                     let old = price(&cur[i..=j]);
                     let (a, b) = (cur[i], cur[j]);
@@ -3486,14 +3503,14 @@ impl Drawer<'_> {
                         .filter_map(|(fi, sh)| {
                             let mut mid = vec![a];
                             mid.extend(sh);
-                            // The run's end legs keep their direction and length (pad exit, via leg).
-                            if i == 0 {
+                            // A pad exit keeps its end leg's direction and length (via ends: `via_turn`).
+                            if i == 0 && !via_end[0] {
                                 let (o, q) = (cur[1] - cur[0], mid[1] - mid[0]);
                                 if octi_dir(q) != octi_dir(o) || q.len() + 1_000.0 < o.len().min(leff) || pad_leave_lost(0, cur[1], mid[1]) {
                                     return None;
                                 }
                             }
-                            if j == last {
+                            if j == last && !via_end[1] {
                                 let m = mid.len();
                                 let (o, q) = (cur[last] - cur[last - 1], mid[m - 1] - mid[m - 2]);
                                 if octi_dir(q) != octi_dir(o) || q.len() + 1_000.0 < o.len().min(leff) || pad_leave_lost(1, cur[last - 1], mid[m - 2]) {
