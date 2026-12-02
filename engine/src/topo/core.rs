@@ -8033,6 +8033,10 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
     let dline = |what: String| ctl.cycle_line(format!("drawing: {what}, {:.1} s into the drawing", t_draw.elapsed().as_secs_f64()));
     // pause-button: the drawing's start on the run's clock (the drawing bound, `drawing_grace_s`)
     let t_draw_c = ctl.limit.now();
+    // draw-bound (user 2026-12-02): the stop test of the optional passes that had none (straightening,
+    // fuse, octilinear polish): the drawing bound of the final drawing off the clock only, so a
+    // drawing the limit counts (timeout_scope = "all") runs them as before
+    let off_clock_stop = || ctl.limit.in_drawing() && ctl.limit.draw_grace_over(t_draw_c);
     // par-draw phase A: the drawing's order-free units run on `[drawing] draw_lanes` lanes (results
     // folded in unit order: the copper does not depend on the lanes), until this round returns.
     let _par = super::par::set_mode(Some(super::refine_par::lanes::mode_of(opts.draw_lanes)), opts.draw_test_reverse);
@@ -9656,9 +9660,9 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
             passes += 1;
             phase += 1;
             for &w in &order {
-                // draw-bound: the straightening is an optional pass too (the drawing bound)
-                if refit_stop() {
-                    refit_stopped = true;
+                // draw-bound: the straightening is an optional pass too (the drawing bound; its
+                // warning names it)
+                if off_clock_stop() {
                     break;
                 }
                 let mut wo = drawn.remove(&w).expect("drawn wire");
@@ -9680,7 +9684,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
                     let others: Vec<super::netconn::Piece> = net_wires.get(&net).map_or(&[][..], |v| v.as_slice()).iter().filter(|&&x| x != w).filter_map(|&x| drawn.get(&x).map(|o| piece(o, st.wires[x].w / 2.0))).collect();
                     super::netconn::feet_on(&piece(&wo, st.wires[w].w / 2.0), &others)
                 };
-                let k = dr.octi_straighten(&mut wo, &keep, &mut joined, &refit_stop);
+                let k = dr.octi_straighten(&mut wo, &keep, &mut joined, &off_clock_stop);
                 if k > 0 {
                     pass_changed = true;
                     moved.insert(w);
@@ -10014,7 +10018,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
         }
         let mut version = 0usize;
         loop {
-            if ctl.limit.draw_grace_over(t_draw_c) {
+            if off_clock_stop() {
                 break; // draw-bound: an optional pass, past the drawing bound the fuses so far stay
             }
             let k = match draw::lazy_next(&pool, version) {
@@ -10107,7 +10111,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
         // feet); the other copper's feet found on the geometry (r6, `netconn::feet_on`) stay.
         let drop_anchors = ctl.test_point("polish drops anchors");
         for w in ids {
-            if ctl.limit.draw_grace_over(t_draw_c) {
+            if off_clock_stop() {
                 break; // draw-bound: an optional pass, past the drawing bound the wires polished so far stay
             }
             let mut wo = drawn.remove(&w).expect("drawn wire");
