@@ -8486,6 +8486,12 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
     draw_order.sort_by(|&x, &y| {
         wire_pw(y).total_cmp(&wire_pw(x)).then(wire_len(x).total_cmp(&wire_len(y))).then(x.cmp(&y))
     });
+    if std::env::var_os("TOPO_HDDBG").is_some() {
+        let name = |o: usize| b.pad_of.get(o).filter(|&&pi| pi != usize::MAX).map_or_else(|| format!("obs{o}"), |&pi| format!("{}.{}", model.pads[pi].ref_, model.pads[pi].number));
+        for (i, &w) in draw_order.iter().enumerate() {
+            st.hd_dump(w, i, &name);
+        }
+    }
     // A trunk is drawn before the branches on it (D5 net trees: a branch ends on its drawn copper).
     let tree_js = if tree_free { tree::junctions(&st) } else { Vec::new() };
     if !tree_js.is_empty() {
