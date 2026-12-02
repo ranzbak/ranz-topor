@@ -676,7 +676,7 @@ pub fn route_topo(model: &BoardModel, opts: &Options, ctl: &RunControl, post: &m
     best.limit = limit_report(ctl, opts, &mut best);
     // time-limit-fix: the result's own figures, not the classic engine's placeholders (1 and 1):
     // the engine's thread pool (the compute slots the runs share) and the picked run's cycles.
-    best.threads_used = crate::route::route_threads().max(1);
+    best.threads_used = coord.gate.slots.st.lock().map_or(1, |g| g.n); // the gate's slots = route_threads() at its start
     best.iterations = u32::try_from(picked_cycles).unwrap_or(u32::MAX);
     best
 }

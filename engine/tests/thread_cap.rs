@@ -15,10 +15,12 @@ static ONE: Mutex<()> = Mutex::new(());
 
 const GLOBAL: usize = 5;
 
-fn setup() -> Option<BoardModel> {
+/// eprom-to-kernal (checks of 16+ items, lanes; its pour has no fill) or the dvn crop (pour fills:
+/// the pour-reach rasters of the stitching).
+fn setup(name: &str) -> Option<BoardModel> {
     let _ = rayon::ThreadPoolBuilder::new().num_threads(GLOBAL).build_global();
     assert_eq!(rayon::current_num_threads(), GLOBAL, "the global pool of this binary");
-    let path = format!("{}/tests/fixtures/eprom-to-kernal-ripped.json", env!("CARGO_MANIFEST_DIR"));
+    let path = format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
     let s = std::fs::read_to_string(path).ok()?;
     Some(BoardModel::from_json(&s).expect("fixture parses"))
 }
@@ -45,15 +47,17 @@ fn route(m: &BoardModel, o: &Options) -> RouteResult {
 #[test]
 fn capped_route_work_never_runs_on_another_pool() {
     let _one = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let Some(m) = setup() else { return };
-    POOLS_SEEN.store(0, Ordering::SeqCst);
-    POOL_PROBE.store(true, Ordering::SeqCst);
     let ambient = rayon::ThreadPoolBuilder::new().num_threads(7).build().expect("pool");
-    let r = ambient.install(|| route(&m, &opts(2, 3)));
-    POOL_PROBE.store(false, Ordering::SeqCst);
-    let seen = POOLS_SEEN.load(Ordering::SeqCst);
-    assert_eq!(r.threads_used, 2);
-    assert_eq!(seen, 1 << 2, "parallel units ran on pools of these sizes (bit n = n threads): {seen:#b}");
+    for name in ["eprom-to-kernal-ripped.json", "dvn/model-dvn_crop_q2.json"] {
+        let Some(m) = setup(name) else { continue };
+        POOLS_SEEN.store(0, Ordering::SeqCst);
+        POOL_PROBE.store(true, Ordering::SeqCst);
+        let r = ambient.install(|| route(&m, &opts(2, 3)));
+        POOL_PROBE.store(false, Ordering::SeqCst);
+        let seen = POOLS_SEEN.load(Ordering::SeqCst);
+        assert_eq!(r.threads_used, 2, "{name}");
+        assert_eq!(seen, 1 << 2, "{name}: parallel units ran on pools of these sizes (bit n = n threads): {seen:#b}");
+    }
 }
 
 /// One thread, three runs: the route ends (it hung on 95fca0ce). The deadline is generous; a
@@ -61,15 +65,17 @@ fn capped_route_work_never_runs_on_another_pool() {
 #[test]
 fn one_thread_several_runs_finishes() {
     let _one = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let Some(m) = setup() else { return };
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let r = route(&m, &opts(1, 3));
-        let _ = tx.send(r.threads_used);
-    });
-    let secs = if cfg!(debug_assertions) { 600 } else { 120 };
-    match rx.recv_timeout(std::time::Duration::from_secs(secs)) {
-        Ok(n) => assert_eq!(n, 1),
-        Err(e) => panic!("threads = 1, runs = 3: no result after {secs} s ({e}): a deadlock"),
+    for name in ["eprom-to-kernal-ripped.json", "dvn/model-dvn_crop_q2.json"] {
+        let Some(m) = setup(name) else { continue };
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let r = route(&m, &opts(1, 3));
+            let _ = tx.send(r.threads_used);
+        });
+        let secs = if cfg!(debug_assertions) { 600 } else { 120 };
+        match rx.recv_timeout(std::time::Duration::from_secs(secs)) {
+            Ok(n) => assert_eq!(n, 1),
+            Err(e) => panic!("{name}: threads = 1, runs = 3: no result after {secs} s ({e}): a deadlock"),
+        }
     }
 }
