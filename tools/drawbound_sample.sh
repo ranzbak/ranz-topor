@@ -6,7 +6,7 @@ R=$HZ_RUN_DIR; mkdir -p $R
 cat > $R/unit.sh <<EOF
 #!/usr/bin/env bash
 P=\$(pgrep -f "[r]oute_board.py bornhack2026 /root/runs/dbd1/bh" | head -1)
-U=\$(pgrep -f "[b]ash /root/runs/dbd1/unit.sh" | head -1)
+U=\$(pgrep -f "^bash /root/runs/dbd1/unit.sh" | head -1)
 [ -n "\$U" ] && kill -9 \$U   # the first sampler (stopped by hand) would kill the route at 900 s
 while [ -n "\$P" ] && kill -0 \$P 2>/dev/null; do
   a=\$(ps -o etimes= -p \$P | tr -d ' ')
