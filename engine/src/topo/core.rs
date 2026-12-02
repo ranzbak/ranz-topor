@@ -3739,10 +3739,16 @@ fn route_round(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &[(u
 fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &[(usize, usize, f64)], mem: &Memory, round: usize, stubs: &PlaneStubs, fx: &Fixed, fluct0: f64, gate: (usize, &DrawGate, &Objective, &dyn Fn(&LiveLoop)), draw_row: Option<&Assigned>) -> (RoundOut, Hints, Memory) {
     // TOPO_TIMES=1 (debug): phase times on stderr; never part of the result.
     let times = std::env::var_os("TOPO_TIMES").is_some();
+    // draw-bound (bornhack 2026-12-02: 29 min after the loop without a log line): from the drawing
+    // on, every phase mark is also a run log line.
+    let draw_log = std::cell::Cell::new(false);
     let tlog = |what: &str, t: Instant| {
         super::prof::mark(what);
         if times {
             eprintln!("[topo round {round}] {what}: {:.2} s", t.elapsed().as_secs_f64());
+        }
+        if draw_log.get() {
+            ctl.cycle_line(format!("drawing: {what} done in {:.1} s", t.elapsed().as_secs_f64()));
         }
     };
     let hist0: &[f64] = &mem.edge;
@@ -8009,6 +8015,8 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
     }
     let lr = lr;
     let t_draw = Instant::now();
+    draw_log.set(true);
+    let dline = |what: String| ctl.cycle_line(format!("drawing: {what}, {:.1} s into the drawing", t_draw.elapsed().as_secs_f64()));
     // pause-button: the drawing's start on the run's clock (the drawing bound, `drawing_grace_s`)
     let t_draw_c = ctl.limit.now();
     // par-draw phase A: the drawing's order-free units run on `[drawing] draw_lanes` lanes (results
@@ -8843,7 +8851,11 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
     // wire whose drawing failed in the main pass, still committed until never drop redraws it.
     let mut kept_vias: BTreeMap<WireId, (Vec<(usize, Vec2, crate::vias::ViaSize)>, Vec<usize>)> = BTreeMap::new();
     let mut kept_yielded = 0usize;
-    for &w in &live {
+    dline(format!("drawing {} wires", live.len()));
+    for (i, &w) in live.iter().enumerate() {
+        if i > 0 && i % 25 == 0 {
+            dline(format!("{i} of {} wires drawn ({} copper objects)", live.len(), dr.ents.len()));
+        }
         if expired() {
             timed_out = true;
             dr.release_bands(w);
@@ -9081,6 +9093,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
     if opts.allow_violations {
         dr.force = true;
         ctl.test_point("never drop");
+        dline(format!("never drop: {} wires without copper", live.iter().filter(|w| !drawn.contains_key(w)).count()));
         for &w in &live {
             if drawn.contains_key(&w) {
                 continue;
@@ -9716,6 +9729,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
     }
     free_snap("straighten", &drawn, &st);
     ctl.stage(rnd, rnds, "via reduction and fuse");
+    dline(format!("via reduction and fuse ({} copper objects)", dr.ents.len()));
     let t_red = Instant::now();
     // The result as drawn is a variant of its own (more vias, maybe shorter).
     let mut pre_snap: Option<Snapshot> = None;
