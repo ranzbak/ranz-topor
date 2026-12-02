@@ -792,6 +792,15 @@ pub fn route(model: &BoardModel, opts: &Options) -> RouteResult {
 
 /// [`route`] under a [`RunControl`] (cancellation and progress).
 pub fn route_with(model: &BoardModel, opts: &Options, ctl: &RunControl) -> RouteResult {
+    // `[run] threads` = n: one pool of n threads for the whole route, so every parallel part shares the cap
+    if opts.threads > 0 {
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(opts.threads).build().expect("rayon pool");
+        return pool.install(|| route_in_pool(model, opts, ctl));
+    }
+    route_in_pool(model, opts, ctl)
+}
+
+fn route_in_pool(model: &BoardModel, opts: &Options, ctl: &RunControl) -> RouteResult {
     let (filtered, ignored) = if opts.ignore_pads.is_empty() { (None, Vec::new()) } else { let (f, i) = drop_ignored_pads(model, opts); (Some(f), i) };
     // The finishing of the copper runs inside the call, before its run time and time-limit report
     // are taken (a wait of the drawing, its last step, counts to the copper handed back).

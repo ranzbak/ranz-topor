@@ -86,3 +86,16 @@ fn esp_corner_copper_is_the_same_for_every_lane_count() {
 fn qmtech_corner_copper_is_the_same_for_every_lane_count() {
     check("qmtech-usb-crop.json");
 }
+
+/// `[run] threads` = n reaches the engine: the route runs on a pool of exactly n threads (the pool
+/// it is called in is ignored), and the copper is the same bits as an n-thread ambient pool.
+#[test]
+fn run_threads_option_sets_the_pool_size() {
+    let Some(m) = fixture("eprom-to-kernal-ripped.json") else { return };
+    let ambient = run(&m, &opts(""), 3);
+    let o = opts(r#","threads": 3"#);
+    assert_eq!(o.threads, 3);
+    let own = run(&m, &o, 8); // called in an 8-thread pool: the option wins
+    assert_eq!(own.threads_used, 3, "the route's pool has the option's size");
+    assert_eq!(key(&own), key(&ambient), "same copper at the same effective thread count");
+}

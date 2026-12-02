@@ -1258,6 +1258,12 @@ pub struct Options {
     /// counted, so it needs no share kept for it). Below 1 the loop ends earlier, stop reason
     /// `loop_time_share`.
     pub loop_time_share: f64,
+    /// `[run] threads`: the cap on the engine's compute threads. A number builds the route's own
+    /// rayon pool of that size (runs, refine and draw lanes, checks all share it, never multiplied);
+    /// 0 / `"auto"` = no pool of its own: the calling pool (RAYON_NUM_THREADS / the global pool). The
+    /// plugin resolves its own `"auto"` (logical cores - 2) to a number before it gets here.
+    #[serde(with = "lanes_opt")]
+    pub threads: usize,
     /// `[optimize] refine_lanes` (par-refine, docs/design/47-parallel-refine.md): how many lanes
     /// evaluate the layer refinement's candidate moves at once. JSON `"auto"` (default; 0 in Rust)
     /// = one plus the engine's spare compute slots at that moment (TopoR loop; the whole-route
@@ -2135,6 +2141,7 @@ impl Default for Options {
             loop_via_start: 0.5,
             loop_via_end: 1.5,
             loop_time_share: 1.0,
+            threads: 0,
             refine_lanes: 0,
             refine_reference: false,
             measure_reuse: true,

@@ -107,7 +107,7 @@ def test_engine_options_units(tmp_path):
     assert o["detour_factor"] == 2.0
     # settings not available yet are not sent; removed ones (CL cleanup) are gone
     assert "dangling_ends" not in o
-    assert not {"expert", "threads", "partial_routes", "pathfinder_iter_cap", "patience", "min_gain_pct",
+    assert not {"expert", "partial_routes", "pathfinder_iter_cap", "patience", "min_gain_pct",
                 "via_cost_nm", "rip_pass", "continue_rounds", "exit_stubs"} & set(o)
     assert o["steiner"] is False  # 4.2: the Steiner grid is an option again, default off
     c0 = cfg.with_values({("run", "timeout_s"): 0})
@@ -288,14 +288,14 @@ def test_removed_keys_are_ignored_with_a_warning(tmp_path):
         "[iterations]\ncontinue_rounds = 0\n[expert]\nhist_fail = 2.0\ndrc_loop_cap = 3\n")
     cfg, findings = load_config(tmp_path)
     removed = sorted(f.items[0] for f in findings if f.code == "CFG_REMOVED_KEY")
-    assert removed == sorted(["run.threads", "run.partial_routes", "vias.reduction", "ripup.rip_pass", "ripup.growth",
+    assert removed == sorted(["run.partial_routes", "vias.reduction", "ripup.rip_pass", "ripup.growth",
                               "iterations.continue_rounds", "expert.hist_fail"])
     assert all("ignored: removed in" in f.message and f.severity == "warning"
                for f in findings if f.code == "CFG_REMOVED_KEY")
     assert [f.code for f in findings if f.code != "CFG_REMOVED_KEY"] == []
     assert cfg.get("run", "timeout_s") == 30.0 and cfg.get("expert", "drc_loop_cap") == 3
     text = render_toml(Config.defaults())
-    assert "[ripup]" not in text and "[iterations]" not in text and "threads =" not in text
+    assert "[ripup]" not in text and "[iterations]" not in text
 
 
 def test_refine_lanes_auto_or_count(tmp_path):
@@ -352,7 +352,7 @@ def test_m6_removed_keys_name_m6_and_leave_the_engine_alone(tmp_path):
     _, findings = load_config(tmp_path)
     assert [f.message for f in findings if f.code == "CFG_REMOVED_KEY"][0].startswith("'ripup.growth' in topor.toml (line 4) is ignored"), findings
     # a key of the CL cleanup still names the CL cleanup
-    (tmp_path / "topor.toml").write_text("version = 1\n[run]\nthreads = 4\n")
+    (tmp_path / "topor.toml").write_text("version = 1\n[run]\npartial_routes = true\n")
     _, findings = load_config(tmp_path)
     assert [f.message for f in findings if f.code == "CFG_REMOVED_KEY"][0].count(f"removed in {REMOVED_IN} (") == 1
 
@@ -467,3 +467,19 @@ def test_error_weights_table_keys_values_and_short_alias(tmp_path):
     for same in ("short_weight = 3.0\nerror_weights = { short = 3 }\n", "error_weights = { short = 3 }\n",
                  "short_weight = 3.0\nerror_weights = { hole = 2 }\n"):
         assert "CFG_WEIGHT_CONFLICT" not in load(same)[1], same
+
+
+def test_threads_reaches_engine(tmp_path, monkeypatch):
+    """[run] threads: a number reaches the engine as itself; "auto" = RAYON_NUM_THREADS, else cores - 2 (min 1)."""
+    (tmp_path / "topor.toml").write_text('version = 1\n[run]\nthreads = 6\n')
+    cfg, _ = load_config(tmp_path)
+    assert cfg.engine_options()["threads"] == 6
+    (tmp_path / "topor.toml").write_text('version = 1\n[run]\nthreads = "auto"\n')
+    cfg, f = load_config(tmp_path)
+    monkeypatch.setenv("RAYON_NUM_THREADS", "4")
+    assert cfg.engine_options()["threads"] == 4 and not [x for x in f if "threads" in str(x)]
+    monkeypatch.delenv("RAYON_NUM_THREADS")
+    monkeypatch.setattr("os.cpu_count", lambda: 8)
+    assert cfg.engine_options()["threads"] == 6
+    monkeypatch.setattr("os.cpu_count", lambda: 1)
+    assert cfg.engine_options()["threads"] == 1
