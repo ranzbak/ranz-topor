@@ -2477,8 +2477,14 @@ fn run_all(model: &BoardModel, opts: &Options, ctl: &RunControl, coord: &Coord, 
         worker();
     } else {
         std::thread::scope(|s| {
+            let rp = crate::route::route_pool();
             for _ in 0..workers {
-                s.spawn(worker);
+                let rp = rp.clone();
+                let worker = &worker;
+                s.spawn(move || {
+                    crate::route::set_route_pool(rp);
+                    worker()
+                });
             }
         });
     }

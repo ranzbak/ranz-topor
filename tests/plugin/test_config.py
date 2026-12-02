@@ -478,8 +478,10 @@ def test_threads_reaches_engine(tmp_path, monkeypatch):
     cfg, f = load_config(tmp_path)
     monkeypatch.setenv("RAYON_NUM_THREADS", "4")
     assert cfg.engine_options()["threads"] == 4 and not [x for x in f if "threads" in str(x)]
-    monkeypatch.delenv("RAYON_NUM_THREADS")
     monkeypatch.setattr("os.cpu_count", lambda: 8)
+    monkeypatch.setenv("RAYON_NUM_THREADS", "0")  # rayon reads 0 as "all cores": here = unset, cores - 2
+    assert cfg.engine_options()["threads"] == 6
+    monkeypatch.delenv("RAYON_NUM_THREADS")
     assert cfg.engine_options()["threads"] == 6
     monkeypatch.setattr("os.cpu_count", lambda: 1)
     assert cfg.engine_options()["threads"] == 1

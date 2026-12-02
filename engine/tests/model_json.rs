@@ -69,7 +69,7 @@ fn options_defaults() {
     assert!(o.scope.is_whole_board());
     // Options of the classic router removed in the CL cleanup are ignored, never an error.
     let old = Options::from_json(
-        r#"{ "threads": 4, "partial_routes": true, "rip_pass": true, "relax_iter_cap": 9,
+        r#"{ "partial_routes": true, "rip_pass": true, "relax_iter_cap": 9,
              "expert": { "hist_fail": 2.0 }, "via_cost_nm": 1 }"#,
     )
     .unwrap();

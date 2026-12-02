@@ -785,6 +785,30 @@ fn append_ignored(r: &mut RouteResult, model: &BoardModel, removed: &[usize]) {
     }
 }
 
+thread_local! {
+    /// The route's own pool (`[run] threads` = n), for the threads the core spawns itself.
+    static ROUTE_POOL: std::cell::RefCell<Option<std::sync::Arc<rayon::ThreadPool>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The route's pool handle of this thread (None: no `[run] threads` cap).
+pub fn route_pool() -> Option<std::sync::Arc<rayon::ThreadPool>> {
+    ROUTE_POOL.with(|c| c.borrow().clone())
+}
+
+/// Hand the route's pool to a thread spawned by the core ([`in_route_pool`] reads it).
+pub fn set_route_pool(p: Option<std::sync::Arc<rayon::ThreadPool>>) {
+    ROUTE_POOL.with(|c| *c.borrow_mut() = p);
+}
+
+/// Run `f` on the route's pool when this thread is a plain std thread of a capped route (its
+/// `par_iter`s would else land on rayon's global pool and exceed `[run] threads`); else in place.
+pub fn in_route_pool<R: Send>(f: impl FnOnce() -> R + Send) -> R {
+    match route_pool() {
+        Some(p) if rayon::current_thread_index().is_none() => p.install(f),
+        _ => f(),
+    }
+}
+
 /// Route `model` with the topological core ([`crate::topo::core`]).
 pub fn route(model: &BoardModel, opts: &Options) -> RouteResult {
     route_with(model, opts, &RunControl::default())
@@ -795,7 +819,14 @@ pub fn route_with(model: &BoardModel, opts: &Options, ctl: &RunControl) -> Route
     // `[run] threads` = n: one pool of n threads for the whole route, so every parallel part shares the cap
     if opts.threads > 0 {
         let pool = rayon::ThreadPoolBuilder::new().num_threads(opts.threads).build().expect("rayon pool");
-        return pool.install(|| route_in_pool(model, opts, ctl));
+        let pool = std::sync::Arc::new(pool);
+        let p2 = pool.clone();
+        return pool.install(|| {
+            ROUTE_POOL.with(|c| *c.borrow_mut() = Some(p2));
+            let r = route_in_pool(model, opts, ctl);
+            ROUTE_POOL.with(|c| *c.borrow_mut() = None);
+            r
+        });
     }
     route_in_pool(model, opts, ctl)
 }
@@ -1090,5 +1121,28 @@ mod tests {
         assert_eq!(exit_pins(&pads, 9), ["U1:3", "U1:6", "U1:9"]);
         // A part with one pad: none.
         assert!(exit_pins(&pads, 10).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod route_pool_tests {
+    use super::*;
+
+    /// A plain std thread of a capped route runs `in_route_pool` work on the route's pool (n threads,
+    /// all pool workers), never on rayon's global pool; without a handle it stays in place.
+    #[test]
+    fn std_thread_work_lands_in_the_route_pool() {
+        let pool = std::sync::Arc::new(rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap());
+        let p = pool.clone();
+        let (n, idx) = std::thread::spawn(move || {
+            set_route_pool(Some(p));
+            in_route_pool(|| (rayon::current_num_threads(), rayon::current_thread_index()))
+        })
+        .join()
+        .unwrap();
+        assert_eq!(n, 2);
+        assert!(idx.is_some_and(|i| i < 2));
+        let none = std::thread::spawn(|| in_route_pool(rayon::current_thread_index)).join().unwrap();
+        assert!(none.is_none());
     }
 }

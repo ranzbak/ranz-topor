@@ -58,11 +58,12 @@ _ENGINE_AUTO = {"via_relocate": _taut, "via_between": _taut, "drawing_feedback":
 # ---------------------------------------------------------------- value handling
 
 def auto_threads() -> int:
-    """[run] threads = "auto": RAYON_NUM_THREADS when set (harness), else logical cores - 2, at least 1."""
+    """[run] threads = "auto": RAYON_NUM_THREADS when set and > 0 (harness), else logical cores - 2, at least 1."""
     try:
-        return max(1, int(os.environ["RAYON_NUM_THREADS"]))
+        n = int(os.environ["RAYON_NUM_THREADS"])
     except (KeyError, ValueError):
-        return max(1, (os.cpu_count() or 3) - 2)
+        n = 0
+    return n if n > 0 else max(1, (os.cpu_count() or 3) - 2)  # 0 = unset (rayon reads 0 as all cores)
 
 
 def _is_num(v):

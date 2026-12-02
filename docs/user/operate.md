@@ -368,7 +368,7 @@ has recorded it and there is a pick to keep, while the loops still run (user 202
 run before the cap; *Routes stable* itself never stops anything, it only tells you that Accept is a good moment. The loops judge their
 variants on the topology and draw only the one picked, so until that drawing *Best so far* shows the loops' predicted
 pick (its connections, vias and length as planned); the drawn board then replaces it. With fewer engine threads
-than runs (a small CPU, or `RAYON_NUM_THREADS` set), a run whose loop is stable gives its thread to a run that has
+than runs (a small CPU, or `[run] threads` set low), a run whose loop is stable gives its thread to a run that has
 not begun yet and goes on when a thread is free again, so *Routes stable* still comes while the loops run (log.txt:
 *TopoR loop: stable after cycle …, it gave its compute slot to a run not yet begun*). Pressing Accept
 at *Routes stable* is not a cancel: the summary says *Stopped: stable*, and the rest of the run (drawing the picked
@@ -959,7 +959,7 @@ unsure about is kept. KiCad's DRC of the result stays the judge.
   move the result by a few connections.
 - Pour islands that the new copper cuts off are stitched afterwards (stitching vias, pad stubs, dog-bones for pour pads
   whose thermal spokes are all cut: `[planes] stitch_dogbone`), not prevented; a pad no dog-bone fits is warned by name.
-- The settings of the classic router (`[iterations]`, `[ripup]`, the via cost keys, `[run] threads`, …) were removed
+- The settings of the classic router (`[iterations]`, `[ripup]`, the via cost keys, …) were removed
   in the CL cleanup (2026-11-09; list in [configuration.md](configuration.md#removed-keys)): an old `topor.toml`
   that still sets one gets [`CFG_REMOVED_KEY`](troubleshoot.md#cfg_removed_key) and the key is ignored. The
   `[factors]` weights, the `[optimize]` stable test and work caps take their place.
