@@ -2330,7 +2330,7 @@ mod overrun_cap {
     }
 }
 
-/// `Options::refine_lanes` on the wire: `"auto"` (= 0) or a lane count (0 reads as auto).
+/// `Options::threads` / `refine_lanes` / `draw_lanes` on the wire: `"auto"` (= 0) or a count (0 reads as auto).
 mod lanes_opt {
     use serde::{Deserialize, Deserializer, Serializer};
 
@@ -2352,7 +2352,7 @@ mod lanes_opt {
         match Raw::deserialize(d)? {
             Raw::Count(n) => Ok(n.min(1024) as usize),
             Raw::Word(w) if w.trim().eq_ignore_ascii_case("auto") => Ok(0),
-            Raw::Word(w) => Err(serde::de::Error::custom(format!("refine_lanes: {w:?} is not a lane count or \"auto\""))),
+            Raw::Word(w) => Err(serde::de::Error::custom(format!("threads / refine_lanes / draw_lanes: {w:?} is not a count or \"auto\""))),
         }
     }
 }

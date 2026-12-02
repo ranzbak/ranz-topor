@@ -685,7 +685,16 @@ impl Checker {
             items.iter().enumerate().map(one).collect()
         } else {
             crate::topo::par::assert_no_crew("Checker::check_against");
-            crate::route::in_route_pool(|| items.par_iter().enumerate().map(one).collect())
+            crate::route::in_route_pool(|| {
+                items
+                    .par_iter()
+                    .enumerate()
+                    .map(|x| {
+                        crate::route::note_pool();
+                        one(x)
+                    })
+                    .collect()
+            })
         };
         let mut rep = CheckReport::default();
         for r in parts {

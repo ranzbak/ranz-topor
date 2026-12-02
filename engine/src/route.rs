@@ -795,17 +795,58 @@ pub fn route_pool() -> Option<std::sync::Arc<rayon::ThreadPool>> {
     ROUTE_POOL.with(|c| c.borrow().clone())
 }
 
-/// Hand the route's pool to a thread spawned by the core ([`in_route_pool`] reads it).
-pub fn set_route_pool(p: Option<std::sync::Arc<rayon::ThreadPool>>) {
-    ROUTE_POOL.with(|c| *c.borrow_mut() = p);
+/// Hand the route's pool to this thread (the route's own thread, a run thread the core spawns):
+/// [`in_route_pool`] and [`route_scope`] read it. The guard puts the handle before back, also when
+/// the route panics (F6: no pool kept alive by a stale handle). O(1).
+#[must_use = "the handle goes back when the guard drops"]
+pub fn set_route_pool(p: Option<std::sync::Arc<rayon::ThreadPool>>) -> PoolGuard {
+    PoolGuard(ROUTE_POOL.with(|c| c.replace(p)))
 }
 
-/// Run `f` on the route's pool when this thread is a plain std thread of a capped route (its
-/// `par_iter`s would else land on rayon's global pool and exceed `[run] threads`); else in place.
+/// Restores the handle [`set_route_pool`] replaced.
+pub struct PoolGuard(Option<std::sync::Arc<rayon::ThreadPool>>);
+
+impl Drop for PoolGuard {
+    fn drop(&mut self) {
+        let p = self.0.take();
+        ROUTE_POOL.with(|c| *c.borrow_mut() = p);
+    }
+}
+
+/// Run `f` on the route's pool when this thread holds its handle and is not one of its workers
+/// (its `par_iter`s would else land on rayon's global pool and exceed `[run] threads`); else in
+/// place (a worker of the route's pool, or no cap).
 pub fn in_route_pool<R: Send>(f: impl FnOnce() -> R + Send) -> R {
     match route_pool() {
-        Some(p) if rayon::current_thread_index().is_none() => p.install(f),
+        Some(p) if p.current_thread_index().is_none() => p.install(f),
         _ => f(),
+    }
+}
+
+/// `rayon::in_place_scope` whose spawns run on the route's pool when this thread holds its handle
+/// (the lanes of a run thread, F5), else on the current pool. The body runs on this thread.
+pub fn route_scope<'s, R>(f: impl FnOnce(&rayon::Scope<'s>) -> R) -> R {
+    match route_pool() {
+        Some(p) => p.in_place_scope(f),
+        None => rayon::in_place_scope(f),
+    }
+}
+
+/// The compute threads of this thread's route: the route pool's size, else the current pool's. O(1).
+pub fn route_threads() -> usize {
+    route_pool().map_or_else(rayon::current_num_threads, |p| p.current_num_threads())
+}
+
+/// Test probe: while `POOL_PROBE` is on, [`note_pool`] sets bit `min(n, 63)` of `POOLS_SEEN` for
+/// the size n of every rayon pool whose worker starts a route's parallel unit.
+pub static POOL_PROBE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub static POOLS_SEEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A parallel unit starts (a check or pour raster item, a lane): see [`POOL_PROBE`]. O(1).
+pub fn note_pool() {
+    use std::sync::atomic::Ordering::Relaxed;
+    if POOL_PROBE.load(Relaxed) && rayon::current_thread_index().is_some() {
+        POOLS_SEEN.fetch_or(1 << rayon::current_num_threads().min(63), Relaxed);
     }
 }
 
@@ -816,19 +857,25 @@ pub fn route(model: &BoardModel, opts: &Options) -> RouteResult {
 
 /// [`route`] under a [`RunControl`] (cancellation and progress).
 pub fn route_with(model: &BoardModel, opts: &Options, ctl: &RunControl) -> RouteResult {
-    // `[run] threads` = n: one pool of n threads for the whole route, so every parallel part shares the cap
-    if opts.threads > 0 {
+    // `[run] threads` = n: one pool of n threads for the whole route, so every parallel part shares
+    // the cap. The route stays on this thread with the handle: a worker of the pool never parks in
+    // a std wait (run_all's thread scope, the draw gate) that pool work of a run thread waits
+    // behind (F8: with one thread that was a deadlock).
+    let _g = (opts.threads > 0).then(|| {
         let pool = rayon::ThreadPoolBuilder::new().num_threads(opts.threads).build().expect("rayon pool");
-        let pool = std::sync::Arc::new(pool);
-        let p2 = pool.clone();
-        return pool.install(|| {
-            ROUTE_POOL.with(|c| *c.borrow_mut() = Some(p2));
-            let r = route_in_pool(model, opts, ctl);
-            ROUTE_POOL.with(|c| *c.borrow_mut() = None);
-            r
-        });
+        set_route_pool(Some(std::sync::Arc::new(pool)))
+    });
+    // TOPO_POOL_PROBE (debug): log the pool sizes the route's parallel units ran on ([`note_pool`])
+    let probe = std::env::var_os("TOPO_POOL_PROBE").is_some();
+    if probe {
+        POOL_PROBE.store(true, std::sync::atomic::Ordering::Relaxed);
     }
-    route_in_pool(model, opts, ctl)
+    let r = route_in_pool(model, opts, ctl);
+    if probe {
+        let seen = POOLS_SEEN.load(std::sync::atomic::Ordering::Relaxed);
+        eprintln!("pool-probe: [run] threads {}: parallel units ran on pools of sizes {:?}", opts.threads, (0..64).filter(|b| seen >> b & 1 == 1).collect::<Vec<_>>());
+    }
+    r
 }
 
 fn route_in_pool(model: &BoardModel, opts: &Options, ctl: &RunControl) -> RouteResult {
@@ -1135,7 +1182,7 @@ mod route_pool_tests {
         let pool = std::sync::Arc::new(rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap());
         let p = pool.clone();
         let (n, idx) = std::thread::spawn(move || {
-            set_route_pool(Some(p));
+            let _g = set_route_pool(Some(p));
             in_route_pool(|| (rayon::current_num_threads(), rayon::current_thread_index()))
         })
         .join()
@@ -1144,5 +1191,19 @@ mod route_pool_tests {
         assert!(idx.is_some_and(|i| i < 2));
         let none = std::thread::spawn(|| in_route_pool(rayon::current_thread_index)).join().unwrap();
         assert!(none.is_none());
+    }
+
+    /// F6: a route that panics gives its pool handle back (the guard), so no handle keeps the pool's
+    /// threads alive after it; the handle before (here none) is back.
+    #[test]
+    fn a_panic_gives_the_handle_back() {
+        let pool = std::sync::Arc::new(rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap());
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _g = set_route_pool(Some(pool.clone()));
+            panic!("route panics");
+        }));
+        assert!(r.is_err());
+        assert!(route_pool().is_none());
+        assert_eq!(std::sync::Arc::strong_count(&pool), 1, "no handle left");
     }
 }

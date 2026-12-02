@@ -481,6 +481,8 @@ def test_threads_reaches_engine(tmp_path, monkeypatch):
     monkeypatch.setattr("os.cpu_count", lambda: 8)
     monkeypatch.setenv("RAYON_NUM_THREADS", "0")  # rayon reads 0 as "all cores": here = unset, cores - 2
     assert cfg.engine_options()["threads"] == 6
+    monkeypatch.setenv("RAYON_NUM_THREADS", "-1")  # negative = unset too, never sent to the engine (it refuses it)
+    assert cfg.engine_options()["threads"] == 6
     monkeypatch.delenv("RAYON_NUM_THREADS")
     assert cfg.engine_options()["threads"] == 6
     monkeypatch.setattr("os.cpu_count", lambda: 1)

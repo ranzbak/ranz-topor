@@ -1145,6 +1145,7 @@ fn check_pour_reach_nets(
         let built: Vec<((usize, u32), Raster, u64, bool, Option<SpokeAux>)> = crate::route::in_route_pool(|| keys
             .par_iter()
             .map(|&(zi, layer)| {
+                crate::route::note_pool();
                 let z = &model.pours[zi];
                 let rings_owned: Vec<Vec<Vec2>> = z
                     .fills

@@ -162,9 +162,12 @@ pub fn map_leased<T: Sync, R: Send>(lease: lanes::Lease, items: &[T], f: impl Fn
             *c = Some(r);
         }
     };
-    rayon::in_place_scope(|s| {
+    crate::route::route_scope(|s| {
         for _ in 1..k {
-            s.spawn(|_| work());
+            s.spawn(|_| {
+                crate::route::note_pool();
+                work()
+            });
         }
         work();
     });
@@ -318,11 +321,14 @@ pub fn crew<J: Send + Sync, U: Send, R>(lease: lanes::Lease, unit: impl Fn(&J, u
     };
     let unit_ref: &(dyn Fn(&J, usize) -> U + Sync) = &unit;
     let gate = crate::control::gate(); // pause-button: the lanes wait at the caller's pause gate
-    let r = rayon::in_place_scope(|s| {
+    let r = crate::route::route_scope(|s| {
         for _ in 1..k {
             let sh = &sh;
             let g = gate.clone();
-            s.spawn(move |_| crate::control::with_gate(g, || crew_lane(sh, unit_ref)));
+            s.spawn(move |_| {
+                crate::route::note_pool();
+                crate::control::with_gate(g, || crew_lane(sh, unit_ref))
+            });
         }
         // the lanes leave when `body` ends, also when it panics
         struct Stop<'b, J, U>(&'b CrewShared<J, U>);

@@ -628,9 +628,12 @@ pub(crate) fn run(ctx: &Around, cm: &mut CapModel, evl: &mut [Vec<LEv>], st_out:
                 lane(fx, base, evr, ctx, &ep, &min_keep, &stopping, &mut first[0], true);
             } else {
                 let (ep, min_keep, stopping) = (&ep, &min_keep, &stopping);
-                rayon::in_place_scope(|s| {
+                crate::route::route_scope(|s| {
                     for ov in rest.iter_mut() {
-                        s.spawn(move |_| lane(fx, base, evr, ctx, ep, min_keep, stopping, ov, false));
+                        s.spawn(move |_| {
+                            crate::route::note_pool();
+                            lane(fx, base, evr, ctx, ep, min_keep, stopping, ov, false)
+                        });
                     }
                     lane(fx, base, evr, ctx, ep, min_keep, stopping, &mut first[0], true);
                 });
@@ -812,7 +815,7 @@ pub mod lanes {
         match ctx {
             Some((Mode::Fixed(n), _)) => Lease { n: n.max(1), taken: 0, pool: None },
             Some((Mode::Auto, Some(p))) => {
-                let cap = rayon::current_num_threads().max(1);
+                let cap = crate::route::route_threads().max(1);
                 let taken = p.try_take(cap - 1);
                 Lease { n: 1 + taken, taken, pool: Some(p) }
             }
