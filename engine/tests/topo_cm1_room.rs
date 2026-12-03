@@ -472,3 +472,169 @@ fn the_plan_report_counts_the_other_nets_planned_vias() {
         }
     }
 }
+
+/// graded-nosite-pick (docs/dev/design/graded-nosite-pick.md): a channel between two 11 mm RXD
+/// pads (X1 above, U21 at `y` below: channel = y - 5.0 mm), TXD from S (F.Cu) to T1 (B.Cu) along
+/// it, so its via has to sit in the channel, too narrow for a 0.8 mm via + 0.2 clearance. Its
+/// measure: `(no-site count, the via_report rows without a site, the shortfall part
+/// nosite_depth, via d + clearance)`.
+fn nosite_measure(y: f64) -> (usize, Vec<f64>, f64, f64) {
+    use topor_engine::topo::board::{self as tb, BuildOpts};
+    use topor_engine::topo::init::InitWeights;
+    use topor_engine::topo::layers::{self, LayerParams};
+    use topor_engine::topo::pack::Packer;
+    use topor_engine::topo::refine::CapModel;
+    use topor_engine::topo::state::State;
+    let m = gap_with(&[("X1", 3, 6.0, 4.0, 11.0, 1.0, 0), ("S", 1, 1.5, 5.0, 0.3, 0.3, 0), ("T1", 1, 10.5, 5.0, 0.3, 0.3, 2), ("U21", 3, 6.0, y, 11.0, 1.0, 0)]);
+    let o = Options::default();
+    let b = tb::build(&m, &BuildOpts::default()).unwrap();
+    let mut st = State::new(&b.proj);
+    for c in &b.connections(&m) {
+        st.route_conn(c, &InitWeights::default(), (c.w + c.s) / 400_000.0).expect("routes");
+    }
+    let packer = Packer::for_model(&m, &o, &b.proj);
+    let smd = |ob: usize| b.smd_layer(ob);
+    let lr = layers::assign_with(&st, &smd, &LayerParams::default(), Some(&packer));
+    let dirs = packer.taut_dirs(&st);
+    let cm = CapModel::new(&st, &packer, &dirs, &lr.events, 1, 1.0);
+    let rows: Vec<f64> = (0..st.wires.len()).flat_map(|w| cm.via_report(w, &lr.events[w])).filter(|r| r.nosite).map(|r| r.deficit).collect();
+    (cm.nosite(), rows, cm.nosite_depth(&lr.events), packer.via_d(1) + 200_000.0)
+}
+
+/// Two plans that differ only in the no-site via's shortfall (the same connections, the same via,
+/// a channel of 0.9 or 0.7 mm: deficit 0.05 or 0.18 mm): both count one via without a site, and the measure
+/// grades it `deficit / (d + s)`, so the TopoR loop's pick takes the plan with the smaller
+/// shortfall. With `[optimize] nosite_depth = 0` the two tie, as on main.
+#[test]
+fn the_pick_takes_the_plan_with_the_smaller_no_site_shortfall() {
+    use topor_engine::topo::archive::{Archive, Objective, Variant};
+    use topor_engine::topo::optimise::{criteria_of, Predicted};
+    let (shallow, deep) = (nosite_measure(5.9), nosite_measure(5.7));
+    assert_eq!((shallow.0, deep.0), (1, 1), "one via without a site each");
+    for (n, rows, depth, p) in [&shallow, &deep] {
+        assert_eq!(rows.len(), *n, "via_report's no-site rows are the count's");
+        assert!((depth - rows.iter().sum::<f64>() / p).abs() < 1e-9, "depth = Σ deficit / (d + s)");
+    }
+    assert!(shallow.2 > 0.0 && deep.2 > shallow.2 + 0.1, "a narrower gap, a deeper shortfall: {} vs {}", shallow.2, deep.2);
+    for k in [1.0, 0.0] {
+        let o = Options { nosite_depth: k, ..Options::default() };
+        let obj = Objective::from_options("length_vias", o.mm_per_via, "best");
+        let crit = |m: &(usize, Vec<f64>, f64, f64)| criteria_of(Predicted::of((m.0, m.0 as f64), 0, 0).with_nosite(k * m.2).ranked_by(&o), 1.0, 1, 10.0, 0, 0.0);
+        let mut a: Archive<&str> = Archive::new(4);
+        a.offer(Variant { label: "deep".into(), crit: crit(&deep), payload: "deep" }, &obj);
+        a.offer(Variant { label: "shallow".into(), crit: crit(&shallow), payload: "shallow" }, &obj);
+        let pick = a.items[a.pick(&obj).expect("non-empty")].payload;
+        if k > 0.0 {
+            assert_eq!(pick, "shallow", "k {k}");
+        } else {
+            assert_eq!(crit(&deep), crit(&shallow), "k 0: the count alone");
+            assert_eq!(pick, "deep", "k 0: a tie keeps the first offered");
+        }
+    }
+}
+
+/// graded-nosite-pick: on the qmtech USB corner (planned vias, some without a site) the loop's
+/// whole-board measure carries the no-site shortfall part at `[optimize] nosite_depth` 1, and
+/// the loop-local judge's change of it agrees with the whole board's (shadow check).
+#[test]
+fn the_loop_measure_carries_the_nosite_shortfall_and_the_local_judge_agrees() {
+    let path = format!("{}/tests/fixtures/qmtech-usb-crop.json", env!("CARGO_MANIFEST_DIR"));
+    let m = BoardModel::from_json(&std::fs::read_to_string(path).expect("fixture")).expect("fixture parses");
+    for k in [1.0, 0.0] {
+        let o = Options::from_json(&format!(r#"{{"wall_clock_s": 86400.0, "opt_loop": "topor", "initial": "once", "search_length": "taut", "topo_rounds": 2, "loop_shadow": 1, "nosite_depth": {k}}}"#)).expect("options parse");
+        let ctl = RunControl::new();
+        ctl.limit.init(o.wall_clock_s);
+        let r = route_with(&m, &o, &ctl);
+        let line = |p: &str| r.warnings.iter().find(|w| w.starts_with(p)).unwrap_or_else(|| panic!("{p}: {:?}", r.warnings)).clone();
+        // the picked row: "] errors (v, s) / vias / ... / mm per via / ranked [kinds] open / pick value"
+        let vl = line("TopoR loop variants");
+        let row = vl.split("[PICKED ").nth(1).expect("picked row");
+        let f: Vec<&str> = row.split(" / ").collect();
+        let errors: f64 = f[0].rsplit("] ").next().unwrap().split(' ').next().unwrap().parse().unwrap();
+        let ranked: f64 = f[8].split(' ').next().unwrap().parse().unwrap();
+        let jl = line("TopoR loop judge");
+        eprintln!("k {k}: errors {errors} ranked {ranked}\n  {jl}");
+        assert!(errors >= 1.0, "the corner has vias without a site: {vl}");
+        if k > 0.0 {
+            assert!(ranked > errors + 0.5, "k {k}: the shortfall is in the ranked errors: {vl}");
+        } else {
+            assert_eq!(ranked, errors, "k 0: the count alone: {vl}");
+        }
+        assert!(jl.contains("kept alike (100.0 %)") && jl.contains("graded violations 0.0000"), "k {k}: local and whole-board judges differ: {jl}");
+    }
+}
+
+/// graded-nosite-pick: only the vias WITHOUT a site carry their shortfall. TXD dives under a
+/// full-height RXD pad (F.Cu): its first via sits in a channel too narrow for it (no site), its
+/// second in the open but within hole_to_hole (3 mm here) of RST's planned via, so via_report
+/// gives that sited via a pair deficit too; the shortfall part counts the first alone.
+#[test]
+fn the_shortfall_counts_only_the_vias_without_a_site() {
+    use topor_engine::topo::board::{self as tb, BuildOpts};
+    use topor_engine::topo::init::InitWeights;
+    use topor_engine::topo::layers::{self, LayerParams};
+    use topor_engine::topo::pack::Packer;
+    use topor_engine::topo::refine::CapModel;
+    use topor_engine::topo::state::State;
+    let mut m = gap_with(&[("X1", 3, 3.25, 4.0, 5.5, 1.0, 0), ("U21", 3, 3.25, 5.9, 5.5, 1.0, 0), ("BL", 3, 7.0, 5.0, 0.6, 9.4, 0), ("S", 1, 1.5, 5.0, 0.3, 0.3, 0), ("E", 1, 10.5, 5.0, 0.3, 0.3, 0), ("R1", 2, 9.0, 6.1, 0.3, 0.3, 0), ("R2", 2, 9.0, 7.3, 0.3, 0.3, 2)]);
+    m.rules.hole_to_hole = 3_000_000;
+    let o = Options::default();
+    let b = tb::build(&m, &BuildOpts::default()).unwrap();
+    let mut st = State::new(&b.proj);
+    for c in &b.connections(&m) {
+        st.route_conn(c, &InitWeights::default(), (c.w + c.s) / 400_000.0).expect("routes");
+    }
+    let packer = Packer::for_model(&m, &o, &b.proj);
+    let smd = |ob: usize| b.smd_layer(ob);
+    let lr = layers::assign_with(&st, &smd, &LayerParams::default(), Some(&packer));
+    let dirs = packer.taut_dirs(&st);
+    let cm = CapModel::new(&st, &packer, &dirs, &lr.events, 1, 1.0);
+    let txd = (0..st.wires.len()).find(|&w| st.wires[w].net == 1).expect("TXD");
+    let rows = cm.via_report(txd, &lr.events[txd]);
+    assert_eq!(rows.iter().map(|r| r.nosite).collect::<Vec<_>>(), vec![true, false], "{rows:?}");
+    assert!(rows[0].deficit > 0.0 && rows[1].deficit > 0.0, "both short of room (the second by the pair): {rows:?}");
+    let p = packer.via_d(1) + st.wires[txd].s;
+    assert_eq!(cm.nosite(), 1);
+    assert!((cm.nosite_depth(&lr.events) - rows[0].deficit / p).abs() < 1e-12, "the sited via's pair deficit is not counted");
+}
+
+/// graded-nosite-pick r2 (vfy F1, tw5_escape's inner_layer_room): a no-tracks rule area on B.Cu
+/// over the whole board. The site test (the count, main's) takes every triangle under it as no
+/// site; the shortfall measures the room at the candidate points and a rule area that allows
+/// vias holds no copper, so TXD's via under it has depth 0. With `no_vias` the area is a hard
+/// limit and the via's shortfall is the full via (deficit = d).
+#[test]
+fn a_rule_area_that_allows_vias_takes_no_room_from_a_via() {
+    use topor_engine::model::Keepout;
+    use topor_engine::topo::board::{self as tb, BuildOpts};
+    use topor_engine::topo::init::InitWeights;
+    use topor_engine::topo::layers::{self, LayerParams};
+    use topor_engine::topo::pack::Packer;
+    use topor_engine::topo::refine::CapModel;
+    use topor_engine::topo::state::State;
+    let measure = |no_vias: bool| -> (usize, f64, f64) {
+        let mut m = gap_with(&[("S", 1, 3.0, 5.0, 0.3, 0.3, 0), ("T1", 1, 9.0, 5.0, 0.3, 0.3, 2)]);
+        // pushed after from_json (math frame, y negated): the area spans both y signs to cover the board.
+        let k: Keepout = serde_json::from_str(&format!(r#"{{"layers": [2], "no_tracks": true, "no_vias": {no_vias}, "poly": [[0, -10000000], [12000000, -10000000], [12000000, 10000000], [0, 10000000]]}}"#)).expect("keepout");
+        m.keepouts.push(k);
+        let o = Options::default();
+        let b = tb::build(&m, &BuildOpts { keepouts: true, ..BuildOpts::default() }).unwrap();
+        let mut st = State::new(&b.proj);
+        for c in &b.connections(&m) {
+            st.route_conn(c, &InitWeights::default(), (c.w + c.s) / 400_000.0).expect("routes");
+        }
+        let packer = Packer::for_model(&m, &o, &b.proj);
+        let smd = |ob: usize| b.smd_layer(ob);
+        let lr = layers::assign_with(&st, &smd, &LayerParams::default(), Some(&packer));
+        let dirs = packer.taut_dirs(&st);
+        let cm = CapModel::new(&st, &packer, &dirs, &lr.events, 1, 1.0);
+        let rows: Vec<f64> = (0..st.wires.len()).flat_map(|w| cm.via_report(w, &lr.events[w])).filter(|r| r.nosite).map(|r| r.deficit).collect();
+        (cm.nosite(), rows.iter().sum::<f64>(), packer.via_d(1))
+    };
+    let (n_ok, def_ok, _) = measure(false);
+    let (n_no, def_no, d) = measure(true);
+    eprintln!("vias allowed: {n_ok} no-site, deficit {def_ok}; no_vias: {n_no} no-site, deficit {def_no}");
+    assert!(n_ok >= 1 && n_no >= 1, "the count (main's site test) says no site under the area either way");
+    assert_eq!(def_ok, 0.0, "a no-tracks area that allows vias holds no copper: no shortfall");
+    assert!((def_no - n_no as f64 * d).abs() < 1.0, "a no_vias area: the full via short ({def_no} vs {n_no} x {d})");
+}

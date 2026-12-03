@@ -312,10 +312,24 @@ fn site_room_of(pr: &Projection, eps: f64, cache: &Mutex<FxHashMap<(usize, i32),
     if let Some(&f) = lock(cache).get(&key) {
         return f;
     }
+    let f = points_room(pr, eps, t, net, s, hk, rv, true);
+    lock(cache).insert(key, f);
+    f
+}
+
+/// The best room of [`site_room_of`]'s candidate points of triangle `t`, measured even where an
+/// obstacle lies in the triangle (a point inside another net's copper has a negative room, a
+/// point inside the own net's pad is measured against the others). `areas`: the rule areas
+/// ([`Projection::rule_area`], no copper) count as obstacles, as in the site test; without, a
+/// via may overlap them (KiCad: a no-tracks area allows vias; a no-vias one is
+/// [`Projection::no_via`], below). O(obstacles + holes + outline).
+#[allow(clippy::too_many_arguments)]
+fn points_room(pr: &Projection, eps: f64, t: super::state::TriId, net: i32, s: f64, hk: f64, rv: f64, areas: bool) -> f64 {
     let [a, b, c] = pr.tris[t].map(|v| pr.pos[v]);
     let pts = tri_site_points(a, b, c);
     let mut free = [f64::INFINITY; 9];
-    for (oi, o) in pr.obstacles.iter().enumerate().filter(|(_, o)| pr.via_foreign(o, net)) {
+    let area = |oi: usize| pr.rule_area.get(oi).copied().unwrap_or(false);
+    for (oi, o) in pr.obstacles.iter().enumerate().filter(|&(oi, o)| pr.via_foreign(o, net) && (areas || !area(oi))) {
         for (q, f) in pts.iter().zip(free.iter_mut()) {
             *f = f.min(super::cutflow::signed_free(*q, &o.poly) - pr.via_clear(*q, rv, oi, s) - eps);
         }
@@ -331,9 +345,7 @@ fn site_room_of(pr: &Projection, eps: f64, cache: &Mutex<FxHashMap<(usize, i32),
             *f = f.min(super::cutflow::signed_free(*q, k) - eps);
         }
     }
-    let f = free.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    lock(cache).insert(key, f);
-    f
+    free.iter().copied().fold(f64::NEG_INFINITY, f64::max)
 }
 
 /// TW6 part B search (`[factors] via_site_social`): the packer's site rooms ([`Packer::site_room`],
@@ -607,6 +619,18 @@ impl<'a> Packer<'a> {
     /// per new key.
     pub fn site_room(&self, t: super::state::TriId, net: i32, s: f64) -> f64 {
         site_room_of(self.pr, self.eps, &self.free_cache, t, net, s, self.via_hole_k(net), 0.5 * self.via_d(net))
+    }
+
+    /// graded-nosite-pick: [`Packer::site_room`] measured also in a triangle with an obstacle
+    /// inside (there `site_room` is `-inf`, "no site", whatever the shortfall), and with the
+    /// rule areas that allow vias left out (the site test counts them as copper). For the depth
+    /// of a via without a site ([`super::refine::CapModel::via_report`]), not the site test.
+    /// Not cached. O(obstacles + holes + outline).
+    pub fn measured_room(&self, t: super::state::TriId, net: i32, s: f64) -> f64 {
+        if self.pr.tri_out[t] {
+            return f64::NEG_INFINITY;
+        }
+        points_room(self.pr, self.eps, t, net, s, self.via_hole_k(net), 0.5 * self.via_d(net), false)
     }
 
     /// via-room-split: [`Packer::via_hk`] of `net`. O(1).

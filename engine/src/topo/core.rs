@@ -5009,10 +5009,14 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
         // par-refine item 3 (`[optimize] measure_reuse`): the per-edge model's violations come from
         // the layer refinement's final model when it was taken for this packer, bottom layer,
         // price, state and labels ([`super::refine::FinalCap`]); otherwise the model is built.
-        let reused = |st: &State, lr: &layers::LayerReport| -> Option<(usize, f64)> {
+        let reused = |st: &State, lr: &layers::LayerReport| -> Option<((usize, f64), f64)> {
             let f = lr.fin_cap.filter(|_| opts.measure_reuse && !cuts_on)?;
-            (f.packer == &packer as *const Packer as usize && f.bottom == bottom && f.price == overflow_mm.to_bits() && f.key == super::refine::cap_key(st, &lr.events)).then_some(f.viol)
+            (f.packer == &packer as *const Packer as usize && f.bottom == bottom && f.price == overflow_mm.to_bits() && f.key == super::refine::cap_key(st, &lr.events)).then_some((f.viol, f.depth))
         };
+        // graded-nosite-pick (`[optimize] nosite_depth`): the weight of the vias' shortfall
+        // ([`CapModel::nosite_depth`]); 0 = every via without a site counts 1 (main before it).
+        let nosite_k = opts.nosite_depth.max(0.0);
+        let depth_of = |cm: &CapModel, evl: &[Vec<(usize, f64, i32)>]| if nosite_k > 0.0 { nosite_k * cm.nosite_depth(evl) } else { 0.0 };
         // tw4 T1 (`[factors] neck_depth`): the neck-depth part of the measure, as a share of the
         // violation weight (graded only: price = viol_mm x graded).
         let neck_k = if viol_mm > 0.0 { reg.weight("neck_depth").unwrap_or(0.0).max(0.0) / viol_mm } else { 0.0 };
@@ -5044,15 +5048,15 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
             let neck = if neck_k > 0.0 { neck_k * st.neck_depth(None) } else { 0.0 };
             // tw4 fix round 2 (verifier F2, test hook): the neck-depth part of the last whole-board measure.
             super::optimise::neckcheck::LAST.store(neck.to_bits(), std::sync::atomic::Ordering::Relaxed);
-            let pred = |viol: (usize, f64)| Predicted::of(viol, lr.unlayerable.len(), forced.borrow().len()).with_foreign(foreign_copper(st, &layers_now(st, &lr.events, bottom))).with_neck(neck).with_pour(pour).ranked_by(opts);
-            if let Some(v) = reused(st, lr) {
-                return pred(v);
+            let pred = |viol: (usize, f64), depth: f64| Predicted::of(viol, lr.unlayerable.len(), forced.borrow().len()).with_foreign(foreign_copper(st, &layers_now(st, &lr.events, bottom))).with_neck(neck).with_pour(pour).with_nosite(depth).ranked_by(opts);
+            if let Some((v, d)) = reused(st, lr) {
+                return pred(v, nosite_k * d);
             }
             LoopCtr::add(&lctr.measure_global, 1);
             lctr.spend(super::escape::cost::measure(st.passes.len()));
             let dirs = dirs_of(st);
             let cm = if cuts_on { CapModel::new_cut(st, &packer, &dirs, &lr.events, bottom, overflow_mm) } else { CapModel::new(st, &packer, &dirs, &lr.events, bottom, overflow_mm) };
-            let p = pred(cm.violations());
+            let p = pred(cm.violations(), depth_of(&cm, &lr.events));
             if !cuts_on {
                 return p;
             }
@@ -5220,17 +5224,20 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
                 or(&mut vfocus, f);
             }
             let wm: Vec<bool> = (0..nw.max(nb)).map(|w| w_after.get(w).copied().unwrap_or(false) || w_before.get(w).copied().unwrap_or(false)).collect();
-            let cap_of = |st: &State, evl: &[Vec<(usize, f64, i32)>], only: &[bool]| -> (usize, f64) {
+            // graded-nosite-pick: with the model's no-site shortfall part (`nosite_k` x depth).
+            // shortcut: a pair partner outside the model wires is not seen (vpts of non-model wires are empty); the whole measure sees it at the next sync.
+            let cap_of = |st: &State, evl: &[Vec<(usize, f64, i32)>], only: &[bool]| -> ((usize, f64), f64) {
                 let only = &only[..st.wires.len().min(only.len())];
                 let dirs = packer.taut_dirs_only(st, only);
-                if opts.via_cuts {
+                let cm = if opts.via_cuts {
                     let fo: Vec<bool> = (0..st.wires.len()).map(|w| vfocus.get(w).copied().unwrap_or(false)).collect();
-                    CapModel::new_only_focus(st, &packer, &dirs, evl, bottom, overflow_mm, only, &fo).violations()
+                    CapModel::new_only_focus(st, &packer, &dirs, evl, bottom, overflow_mm, only, &fo)
                 } else {
-                    CapModel::new_only(st, &packer, &dirs, evl, bottom, overflow_mm, only).violations()
-                }
+                    CapModel::new_only(st, &packer, &dirs, evl, bottom, overflow_mm, only)
+                };
+                (cm.violations(), depth_of(&cm, evl))
             };
-            let cap_b = cap_of(st, &prev.events, &wm);
+            let (cap_b, ns_b) = cap_of(st, &prev.events, &wm);
             // tw4 fix round 2 (verifier F1, test hook): the same change judged with every model wire in focus.
             let focus_check = opts.via_cuts && super::refine::viacheck::FOCUS_ON.load(std::sync::atomic::Ordering::Relaxed);
             let cap_all = |st: &State, evl: &[Vec<(usize, f64, i32)>]| -> (usize, f64) {
@@ -5243,7 +5250,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
             let nd_b = if neck_k > 0.0 { st.neck_depth(Some(&wm)) } else { 0.0 };
             let fc_b = foreign_copper_only(st, &layers_now_only(st, &prev.events, bottom, Some(&free_b)), Some(&free_b));
             st.restore(after);
-            let cap_a = cap_of(st, &lr.events, &wm);
+            let (cap_a, ns_a) = cap_of(st, &lr.events, &wm);
             if focus_check {
                 // the focus cut is exact for the change (after - before), not for each side's total
                 let all_a = cap_all(st, &lr.events);
@@ -5269,6 +5276,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
                 forced: forced.borrow().len(),
                 foreign: (du(pp.foreign.0, fc_a.0, fc_b.0), (pp.foreign.1 + fc_a.1 - fc_b.1).max(0.0), du(pp.foreign.2, fc_a.2, fc_b.2)),
                 neck: if neck_k > 0.0 { (pp.neck + neck_k * (nd_a - nd_b)).max(0.0) } else { 0.0 },
+                nosite: if nosite_k > 0.0 { (pp.nosite + ns_a - ns_b).max(0.0) } else { 0.0 },
                 // tw4-r2 (3): the pour term of the state after the move, whole (a ring is no local
                 // thing: the cut-off component is decided by the whole board's copper).
                 pour: if pour_base.is_some() {
@@ -11596,6 +11604,7 @@ fn criteria(model: &BoardModel, model_real: &BoardModel, dec: &crate::decompose:
         necking: necking_mm_eq(neck_mm2, neck_vias, opts),
         warnings,
         area_mm2: area / (MM * MM),
+        nosite: 0.0,
     }
 }
 

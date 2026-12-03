@@ -1253,6 +1253,7 @@ pub fn build_full_checked(m: &BoardModel, o: &BuildOpts, nodes: &[Vec2], extra: 
     // via site may touch one (the P3 site test, the drawing's checker).
     proj.pair_nets = m.rules.per_net.iter().filter(|(_, r)| r.pair_disc).map(|(&n, _)| n).collect();
     proj.no_via = m.keepouts.iter().filter(|k| k.no_vias && k.poly.len() >= 3).map(|k| k.poly.iter().map(|p| p.to_vec2()).collect()).collect();
+    proj.rule_area = src.iter().map(|s| matches!(s, Src::Keepout(_))).collect();
     // via-site-truth r10: the drills a via's drill keeps hole_to_hole from (the checker's holes:
     // `model.holes` as circles of diameter `d`, slots too, and the existing vias' drills).
     proj.holes = m.holes.iter().map(|h| (h.at.to_vec2(), 0.5 * h.d as f64)).chain(m.vias.iter().filter(|v| o.existing_vias && v.drill > 0).map(|v| (v.at.to_vec2(), 0.5 * v.drill as f64))).collect();
