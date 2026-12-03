@@ -3342,6 +3342,7 @@ impl<'a> Drawer<'a> {
 
     /// nd-perf F2: [`Drawer::via_reach`] where its price is read ([`reach_priced`]: `[vias]
     /// reach_price` on), else its verdict and 0 (the price `reach_cost` would give then).
+    #[cfg(test)]
     pub fn via_reach_for_price(&self, w: WireId, k: usize, p: Vec2, la: usize, lb: usize, crossed: &ClassCrossings) -> (bool, f64) {
         if reach_priced(self.opts) {
             self.via_reach(w, k, p, la, lb, crossed)
