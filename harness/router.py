@@ -1,10 +1,8 @@
 """Router hook that calls the engine's topological router (`topor_engine.route`); the DRC-spots
-feedback of the bench loop lives in toporlib.drcloop (re-exported here)."""
+feedback of the bench loop lives in toporlib.drcloop."""
 from __future__ import annotations
 
 import json
-
-from toporlib.drcloop import _layer_of, drc_spots  # noqa: F401  (re-export)
 
 
 def route_router(model: dict, options: dict) -> dict:

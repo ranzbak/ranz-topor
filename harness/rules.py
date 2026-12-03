@@ -5,12 +5,7 @@ widths; the JLCPCB-derived fallback only for a field the board does not provide.
 from __future__ import annotations
 
 from harness.rip import NetWidths
-from toporlib.dru import (  # noqa: F401  (re-export)
-    _UNITS, DruRule, _match_term, _parse_sexp, _tokenize, _value_nm, match_condition, parse_dru,
-)
-from toporlib.rules import (  # noqa: F401  (re-export)
-    DEFAULT_FAB_PROFILE, JLCPCB_1OZ, RULE_FALLBACK, NetClassVals, _POWER_RE, _REFUSE, resolve_rules_from_project,
-)
+from toporlib.rules import DEFAULT_FAB_PROFILE, NetClassVals, resolve_rules_from_project
 
 
 def _swig_inputs(board) -> tuple[dict, dict, dict, dict]:

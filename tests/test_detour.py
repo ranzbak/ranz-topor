@@ -3,8 +3,9 @@ import subprocess
 
 import pytest
 
+import pcbnew  # noqa: F401  (KiCad's Python, needed by the harness modules below; absent = skipped, tests/conftest.py)
 from harness import progress
-from harness.metrics import detour_line, detour_stats
+from toporlib.detour import detour_line, detour_stats
 from harness.render import highlight_points
 
 

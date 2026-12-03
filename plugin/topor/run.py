@@ -217,9 +217,9 @@ def _zone_fills_fix(cfg) -> str:
     return fix
 
 
-def _routed_fills(cfg, out, state: dict, log) -> tuple:
+def _routed_fills(cfg, out, judged_items: list | None, log) -> tuple:
     """``run.commit_fills``: ``(fills, skip)``. `fills` = the zone fills of the kicad-cli refilled routed copy (the DRC
-    round that judged exactly the items being committed), keyed by zone uuid, for the Accept commit. `skip` = None when
+    round that judged exactly the items being committed, `judged_items`), keyed by zone uuid, for the Accept commit. `skip` = None when
     they are written or nothing was asked for; ``"off"`` when the user turned the setting off (the preview summary and the report
     already say to press B); a key of FILLS_SKIP_TEXT when the fills could not be had: then `fills` is empty and the caller
     reports it (finding + error dialog), never only the log. O(len(board text))."""
@@ -228,8 +228,7 @@ def _routed_fills(cfg, out, state: dict, log) -> tuple:
     if out.routed_pcb is None or not Path(out.routed_pcb).is_file():
         log.line(f"zone fills not committed: {FILLS_SKIP_TEXT['no_copy']}")
         return {}, "no_copy"
-    judged = state.get("judged_items")
-    if judged is not None and [{k: v for k, v in it.items() if k != "group"} for it in judged] != \
+    if judged_items is not None and [{k: v for k, v in it.items() if k != "group"} for it in judged_items] != \
             [{k: v for k, v in it.items() if k != "group"} for it in out.items]:
         log.line(f"zone fills not committed: {FILLS_SKIP_TEXT['other_items']}")
         return {}, "other_items"
@@ -366,7 +365,7 @@ def apply_use_defaults(decision: Decision, findings: list, cfg: Config, toml_pat
     comment the line out in topor.toml (``config.comment_out_key``) and run with the current default. Returns the
     Config and one CFG_DEFAULT_RESTORED note per line commented out. O(keys x lines)."""
     keys = {f.items[0] for f in findings if f.code in PINNED_LINE_CODES and f.items}
-    chosen = [k for k in getattr(decision, "use_defaults", ()) if k in keys]
+    chosen = [k for k in decision.use_defaults if k in keys]
     toml_path = Path(toml_path)
     notes, changes = [], {}
     for full in chosen:
@@ -616,7 +615,7 @@ def run(port: BoardPort, ui: UiPort, cfg: Config | None = None, engine=None, *, 
             log.line("run lock unavailable: " + w.message)
     try:
         ctx()
-        return _run(port, ui, cfg, engine, out, report, log, ctx, Path(tmp_root), project_dir, board_name, ts, t0)
+        return _run(port, ui, cfg, engine, out, report, log, ctx, Path(tmp_root), project_dir, board_name, t0)
     except RunDiscarded:  # Cancel in the progress dialog: nothing applied, no error window
         log.line("cancelled by the user (Cancel): no result taken, the board is unchanged")
         out.cancelled = True
@@ -771,340 +770,417 @@ class RunDiscarded(Exception):
     waits for it or reads its result, so a late result can never be written."""
 
 
-def _run(port, ui, cfg, engine, out, report, log, ctx, tmp_root, project_dir, board_name, ts, t0) -> RunOutcome:
-    findings = out.findings
-    report_dir = out.report_dir
-    state = {"no_project": None, "cancel": False, "last": Progress(), "judged_key": None, "judged": None, "last_result": None,
-             "rounds": 0, "router_s": 0.0, "router_cpu_s": 0.0,  # router time / CPU time of the engine jobs (progress dialog)
-             # time-limit-fix r2: optimizing time (wall, CPU: what run.timeout_s limits) and the final drawing (wall)
-             "opt_s": 0.0, "opt_cpu_s": 0.0, "draw_s": 0.0,
-             "limit_hit": None}  # "cpu": the CPU limit fired and the plugin cancelled the job
+@dataclass
+class RunState:
+    """The run flow's mutable state, shared by its phases, ``route_fn`` / ``drc_fn`` and the engine poll (PY-2: was a
+    dict whose keys were made ad hoc). O(1)."""
+    cancel: bool = False  # a stop was asked for (``ui.progress`` returned False: Accept or Cancel)
+    last: Progress = field(default_factory=Progress)  # the engine's progress polled last
+    judged_key: str | None = None  # drc_fn: key of the items judged last, their judgement and the items
+    judged: DrcJudgement | None = None
+    judged_items: list | None = None
+    last_result: dict | None = None  # route_fn's last result (a cancelled run returns it again)
+    rounds: int = 0  # DRC rounds
+    router_s: float = 0.0  # router time / CPU time of the engine jobs (progress dialog)
+    router_cpu_s: float = 0.0
+    # time-limit-fix r2: optimizing time (wall, CPU: what run.timeout_s limits) and the final drawing (wall)
+    opt_s: float = 0.0
+    opt_cpu_s: float = 0.0
+    draw_s: float = 0.0
+    limit_hit: str | None = None  # "cpu": the CPU limit fired and the plugin cancelled the job
+    limit: float | None = None  # the live time limit (0 = none); None = before the routing's limit exists
+    cap_hit: bool = False  # F3: the overrun cap fired
+    job_paused: bool = False  # pause-button: the engine job was paused by the dialog (the last state sent)
+    limit_noted: bool = False  # the engine's "time limit reached" line is logged
+    ok_stable: bool = False  # M-B0: OK at "Routes stable" (not a cancel)
+    cli_paused: bool = False  # pause-button: kicad-cli is stopped
+    no_project: Finding | None = None  # DRC_WITHOUT_PROJECT: the DRC copy lost the board's project
 
-    def discard_pressed() -> bool:
+
+def _run(port, ui, cfg, engine, out, report, log, ctx, tmp_root, project_dir, board_name, t0) -> RunOutcome:
+    return _RunFlow(port, ui, cfg, engine, out, report, log, ctx, tmp_root, project_dir, board_name, t0).run()
+
+
+class _RunFlow:
+    """One run (PY-2): the numbered phases 1-7 as methods over the run's inputs, what the phases hand on (attributes)
+    and the shared :class:`RunState` (``st``)."""
+
+    def __init__(self, port, ui, cfg, engine, out, report, log, ctx, tmp_root, project_dir, board_name, t0):
+        self.port, self.ui, self.cfg, self.engine = port, ui, cfg, engine
+        self.out, self.report, self.log, self.ctx = out, report, log, ctx
+        self.tmp_root, self.project_dir, self.board_name, self.t0 = tmp_root, project_dir, board_name, t0
+        self.findings = out.findings
+        self.report_dir = out.report_dir
+        self.st = RunState()
+
+    def run(self) -> RunOutcome:
+        self.emit("setup")  # a window / progress before the first slow call (save_as, IPC model export)
+        done = self.read_board() or self.preflight()
+        if done is not None:
+            return done
+        done = self.plan_rip()
+        if done is not None:
+            return done
+        self.setup_limits()
+        self.route()
+        done = self.fail_fast(self.judge())
+        if done is not None:
+            return done
+        done = self.show_preview()
+        if done is not None:
+            return done
+        return self.commit()
+
+    # -- shared helpers (were closures of _run)
+    def discard_pressed(self) -> bool:
         """The user pressed Cancel (``ui.stop_discards``, sticky; headless UIs have none): nothing is taken. Never
         true once the commit happened (the board was changed then; Cancel has nothing left to undo)."""
-        f = getattr(ui, "stop_discards", None)
-        return out.commit is None and callable(f) and bool(f())
+        f = getattr(self.ui, "stop_discards", None)
+        return self.out.commit is None and callable(f) and bool(f())
 
-    def check_discard() -> None:
-        if discard_pressed():
-            state["discard"] = True
+    def check_discard(self) -> None:
+        if self.discard_pressed():
             raise RunDiscarded()
 
-    def pause_wanted() -> bool:
+    def pause_wanted(self) -> bool:
         """pause-button: the user has the run paused (``ui.pause_wanted``; headless UIs have none). Never after a
         stop request: Accept and Cancel end a pause. O(1)."""
-        f = getattr(ui, "pause_wanted", None)
-        return callable(f) and not state["cancel"] and bool(f())
+        f = getattr(self.ui, "pause_wanted", None)
+        return callable(f) and not self.st.cancel and bool(f())
 
-    def emit(phase: str, pausable: bool = False) -> None:
+    def emit(self, phase: str, pausable: bool = False) -> None:
         # pause-button: a kicad-cli step can pause (its poll, `pausable`); the engine poll sets its own progress
-        q = replace(state["last"], phase=phase, elapsed_s=state["router_s"], cpu_s=state["router_cpu_s"],
-                    optimize_s=state["opt_s"], opt_cpu_s=state["opt_cpu_s"], draw_s=state["draw_s"],
-                    wall_s=time.monotonic() - t0, limit_s=state.get("limit"), pausable=pausable,
-                    paused=pausable and state.get("cli_paused", False))
-        if ui.progress(q) is False:
-            state["cancel"] = True
-        check_discard()  # raised inside a kicad-cli poll too: run_cli kills the process on any exception
-        if state["last_result"] is None:  # a change before the engine job starts applies to it
-            take_limit()
+        st = self.st
+        q = replace(st.last, phase=phase, elapsed_s=st.router_s, cpu_s=st.router_cpu_s,
+                    optimize_s=st.opt_s, opt_cpu_s=st.opt_cpu_s, draw_s=st.draw_s,
+                    wall_s=time.monotonic() - self.t0, limit_s=st.limit, pausable=pausable,
+                    paused=pausable and st.cli_paused)
+        if self.ui.progress(q) is False:
+            st.cancel = True
+        self.check_discard()  # raised inside a kicad-cli poll too: run_cli kills the process on any exception
+        if st.last_result is None:  # a change before the engine job starts applies to it
+            self.take_limit()
 
-    def take_limit() -> bool:
+    def take_limit(self) -> bool:
         """A time limit the user set in the progress dialog (``ui.time_limit_request``, interactive runs only:
-        headless UIs have no such method, so their limit stays fixed): applied to ``state["limit"]``, logged and
+        headless UIs have no such method, so their limit stays fixed): applied to ``st.limit``, logged and
         recorded in ``out.time_limit``. <= 0 = no limit; a limit below the optimizing time spent becomes the time
         spent (the run stops at its next check and keeps the best result). True when the limit changed. O(1)."""
-        req = getattr(ui, "time_limit_request", None)
-        if "limit" not in state or not callable(req):  # before the routing's limit exists: left for later
+        st, out = self.st, self.out
+        req = getattr(self.ui, "time_limit_request", None)
+        if st.limit is None or not callable(req):  # before the routing's limit exists: left for later
             return False
         new = req()
         if new is None:
             return False
         clock = out.time_limit["clock"]
-        spent = state["opt_cpu_s"] if clock == "cpu" else state["opt_s"]  # time-limit-fix r2: optimizing time
+        spent = st.opt_cpu_s if clock == "cpu" else st.opt_s  # time-limit-fix r2: optimizing time
         new = float(new)
         new = 0.0 if not math.isfinite(new) or new <= 0 else max(new, spent)
-        old = state["limit"]
+        old = st.limit
         if new == old:
             return False
-        state["limit"] = new
+        st.limit = new
         out.time_limit["changes"].append({"at_s": round(spent, 3), "limit_s": round(new, 3)})
         out.time_limit["final_s"] = new
         how = ("removed by the user (no limit)" if new <= 0 else "set by the user" if old <= 0
                else "extended by the user" if new > old else "lowered by the user")
-        log.line(f"time limit {how} at {spent:.1f} s optimizing time ({clock} clock): {limit_text(old)} -> "
-                 f"{limit_text(new)}" + (" = the time spent: the run stops at its next check" if 0 < new <= spent else ""))
+        self.log.line(f"time limit {how} at {spent:.1f} s optimizing time ({clock} clock): {limit_text(old)} -> "
+                      f"{limit_text(new)}" + (" = the time spent: the run stops at its next check" if 0 < new <= spent else ""))
         return True
 
-    def finish(status: str, *, error_code: str = "") -> RunOutcome:
+    def finish(self, status: str, *, error_code: str = "") -> RunOutcome:
+        out = self.out
         out.status = status
-        out.wall_s = time.monotonic() - t0
-        report.set_outcome(status, error_code)
+        out.wall_s = time.monotonic() - self.t0
+        self.report.set_outcome(status, error_code)
         return out
 
-    def cli_kw(phase: str, *, cancellable: bool) -> dict:
+    def cli_kw(self, phase: str, *, cancellable: bool) -> dict:
         """kicad-cli options (MINOR 10): the run.kicad_cli_timeout_s limit and a poll callback that pumps the UI
         every 0.25 s via ``emit(phase)``. `cancellable`: Cancel kills the process (pre-flight phase); after the
         routing the Cancel only stops further rounds, the best result is still judged and previewed."""
-        limit = float(cfg.get("run", "kicad_cli_timeout_s") or 0)
+        limit = float(self.cfg.get("run", "kicad_cli_timeout_s") or 0)
+        st = self.st
 
         def poll():
-            emit(phase, pausable=True)
-            if cancellable and state["cancel"]:
+            self.emit(phase, pausable=True)
+            if cancellable and st.cancel:
                 return False
             # pause-button: kicad-cli is stopped while the user has the run paused (its timeout stands still)
-            want = pause_wanted()
-            if want != state.get("cli_paused", False):
-                state["cli_paused"] = want
-                log.line(f"{'Pause' if want else 'Resume'} pressed during {phase}: kicad-cli "
-                         + ("stopped (no CPU; its timeout stands still)" if want else "goes on"))
+            want = self.pause_wanted()
+            if want != st.cli_paused:
+                st.cli_paused = want
+                self.log.line(f"{'Pause' if want else 'Resume'} pressed during {phase}: kicad-cli "
+                              + ("stopped (no CPU; its timeout stands still)" if want else "goes on"))
             return kicad_cli.PAUSE if want else True
 
         return {"timeout_s": limit or None, "on_poll": poll}
 
-    def fingerprint(when: str):
+    def fingerprint(self, when: str):
         """BoardPort.fingerprint, never fatal: a failing fingerprint (UNVERIFIED over IPC) only disables the check."""
         try:
-            fp = port.fingerprint()
-            log.line(f"board fingerprint {when}: {fp}")
+            fp = self.port.fingerprint()
+            self.log.line(f"board fingerprint {when}: {fp}")
             return fp
         except Exception as e:  # noqa: BLE001
-            log.exc()
-            log.line(f"board fingerprint {when} failed ({type(e).__name__}: {e}); the changed-board check is off")
+            self.log.exc()
+            self.log.line(f"board fingerprint {when} failed ({type(e).__name__}: {e}); the changed-board check is off")
             return None
 
-    def abort_preflight(reason: str) -> RunOutcome:
-        log.line("aborted at pre-flight: " + reason)
-        report.write(result=_facts_result("aborted_preflight", out, None))
-        report.set_outcome("aborted_preflight")
-        report.write(result=_facts_result("aborted_preflight", out, None))
-        return finish("aborted_preflight")
+    def abort_preflight(self, reason: str) -> RunOutcome:
+        self.log.line("aborted at pre-flight: " + reason)
+        self.report.set_outcome("aborted_preflight")
+        self.report.write(result=_facts_result("aborted_preflight", self.out, None))
+        return self.finish("aborted_preflight")
 
-    emit("setup")  # a window / progress before the first slow call (save_as, IPC model export)
-    tmp_root.mkdir(parents=True, exist_ok=True)
-    work = Path(tempfile.mkdtemp(prefix="topor-", dir=tmp_root))
-    out.work_dir = work
-    start_fp = fingerprint("at start")  # MINOR 11: compared again right before the commit
-    # 1. the live board, as KiCad holds it right now (unsaved edits included)
-    pcb_copy = port.save_copy(work / "current")
-    out.pcb_copy = pcb_copy
-    copy_text = pcb_copy.read_text()
-    proj_snap = project_snapshot(pcb_copy)  # read once; every DRC copy gets these bytes (drc-project-fix)
-    log.line(f"save_as copy: {pcb_copy} ({len(copy_text)} bytes)")
-    rules = resolve_rules(port, pcb_copy, copy_text, cfg)
-    report.facts["floors_applied"] = list(rules.get("floors_applied") or [])  # report.md Settings (F I-4)
-    report.facts["fab_profile"] = rules.get("profile")
-    report.facts["rule_fallbacks"] = [rules_mod.fallback_text(r) for r in rules.get("fallbacks") or []]
-    for line in report.facts["rule_fallbacks"]:
-        log.line(line)
-    pro_p = pcb_copy.with_suffix(".kicad_pro")
-    try:
-        pro = json.loads(pro_p.read_text()) if pro_p.is_file() else {}
-    except ValueError:
-        pro = {}
-    # VIA_NOT_SET_UP (ruling C27): the fallback via size goes into the rules the engine receives
-    via_fb = preflight_mod.via_setup_missing(pro, cfg)
-    if via_fb:
-        rules, out.via_fallback = apply_via_fallback(rules, cfg)
-    model = port.read_model(rules, pcb_copy, layer_roles=cfg.layer_roles)
-    if via_fb and model.get("rules"):
-        # the engine reads model["rules"]: patch them too (idempotent for the IPC model, which embeds `rules`;
-        # needed for a port whose model carries its own rules, e.g. FakeBoard with a harness model). The
-        # reported info is the one of the engine's input.
-        mr, out.via_fallback = apply_via_fallback(model["rules"], cfg)
-        model = {**model, "rules": mr}
-    # rule C (edge-clear): a copper-to-edge clearance of 0 -> [rules] edge_clearance_zero (default: the biggest pour
-    # clearance); a non-zero board / custom value wins. The record goes to the pre-flight finding and the report.
-    model, edge_rec = edge_zero_mod.apply(model, edge_zero_of(cfg))
-    if edge_rec is not None:
-        from topor.preflight import EDGE_ZERO_TEXT  # noqa: PLC0415
+    def fail(self, err: Finding, rr: dict | None, drc_src: Path | None = None, *, status: str = "error") -> RunOutcome:
+        """A run that ends with `err` in an error dialog (fail fast): the finding, the report and the outcome."""
+        out, report = self.out, self.report
+        out.error = err
+        self.findings.append(err)
+        report.facts["findings"] = self.findings
+        report.set_outcome(status, err.code)
+        out.wall_s = time.monotonic() - self.t0
+        report.write(result=_facts_result(status, out, rr), drc_src=drc_src)
+        self.ctx()
+        self.ui.error(err)
+        return self.finish(status, error_code=err.code)
 
-        rules = {**rules, "edge_zero": edge_rec}
-        report.facts["edge_zero"] = edge_zero_mod.text(edge_rec)
-        log.line("warning: " + EDGE_ZERO_TEXT + "; " + edge_zero_mod.text(edge_rec))
-    model, dp_notes = attach_diff_pairs(model, rules, pcb_copy, pro, cfg, port.netclasses()[1])
-    for line in dp_notes:
-        log.line(line)
-    report.facts["diff_pairs"] = dp_notes
-    out.model = model
-    log.line(f"model: {len(model.get('pads', []))} pads, {len(model.get('kept', []))} tracks, "
-             f"{len(model.get('vias', []))} vias, {len(model.get('nets', []))} nets")
-    if out.via_fallback:
-        log.line(via_fallback_text(out.via_fallback))
-    # fail fast (robust-cdt): a board the engine cannot read stops here, before the pre-flight DRC and the dialog
-    pr = probe_mod.probe_board(engine, model, build_options(cfg, engine, model=model), on_poll=lambda: emit("setup"))
-    if pr is not None:
-        report.facts["probe"] = {k: pr.get(k) for k in ("ok", "path", "seconds", "error", "places", "notes")}
-        log.line(f"engine probe: {'ok' if pr.get('ok') else 'FAILED'}, {float(pr.get('seconds') or 0):.1f} s"
-                 + (f", triangulation {pr['path']}" if pr.get("path") else ""))
-        for n in pr.get("notes") or []:
-            log.line(f"engine probe: {n}")
-        if not pr.get("ok"):
-            err = probe_mod.unreadable_finding(pr)
-            log.line(f"aborted: the engine could not read this board: {pr.get('error')}")
-            out.error = err
-            findings.append(err)
-            report.facts["findings"] = findings
-            report.set_outcome("error", err.code)
-            out.wall_s = time.monotonic() - t0
-            report.write(result=_facts_result("error", out, None))
-            ctx()
-            ui.error(err)
-            return finish("error", error_code=err.code)
-
-    # 2. pre-flight
-    sel = port.selection()
-    findings += [f for f in preflight_findings(cfg, (), copy_text, model=model, rules=rules, sel=sel, pro=pro)
-                 if f not in findings]
-    errors = [f for f in findings if f.severity == "error"]
-    orig_drc = None
-    if not errors:
-        emit("preflight_drc")
-        # ruling C29: this DRC refills the zones (--refill-zones) and saves the refilled board into its own file
-        # (the save_as copy stays as KiCad wrote it); the engine's pour fills / reach / dangling ends come from it,
-        # never from the live board's possibly stale fills. No extra kicad-cli run.
-        orig_pcb = _variant(pcb_copy, copy_text, work / "orig", proj_snap)
-        try:
-            orig_drc = run_drc(orig_pcb, work / "drc-orig.json", save_board=True,
-                               **cli_kw("preflight_drc", cancellable=True))
-        except KicadCliCancelled:
-            return abort_preflight("cancelled during the pre-flight DRC")
-        out.refilled_pcb = orig_pcb
-        out.orig_drc = orig_drc
-        log.line(f"DRC of the untouched copy: {len(orig_drc.violations)} violations, "
-                 f"{len(orig_drc.unconnected)} unconnected, {orig_drc.seconds:.1f}s")
-        pf = preflight_mod.preexisting_drc(orig_drc, cfg)
-        if pf is not None:
-            findings.append(pf)
-    conns, nets = connection_estimate(model)
-    before_stats = before_stats_from_model(model)
-    summary = RunSummary(connections=conns, nets=nets, layers=len(model.get("layers", [])),
-                         engine_version=report.facts["version"], board=board_name,
-                         has_selection=bool(sel.footprints or sel.pads), grid_line=grid_line_for(cfg, port, copy_text),
-                         connections_by_scope=connections_by_scope(sel, model, cfg))
-    classes_of = port.netclasses()[1]
-    priorities, prio_findings = net_priorities([n["name"] for n in model.get("nets", [])], classes_of, cfg)
-    pre_plan = scope_from_selection(sel, model, cfg)
-    findings += [f for f in prio_findings + pre_plan.findings if f not in findings]
-    report.facts.update(findings=findings, nets=nets, layers=summary.layers)
-    decision = ui.preflight(findings, summary, cfg)
-    errors = [f for f in findings if f.severity == "error"]
-    if errors or not decision.proceed or state["cancel"]:
-        return abort_preflight(", ".join(f.code for f in errors) or "declined")
-    toml = project_dir / CONFIG_NAME
-    cfg = apply_accepted_findings(decision, findings, cfg, toml)
-    cfg, restored = apply_use_defaults(decision, findings, cfg, toml)
-    for f in restored:
-        log.line(f"pre-flight: {f.message}")
-    findings += restored
-    over = {k: v for k, v in decision.overrides.items() if k in _ROUTE_OVERRIDES}
-    if over:
-        where = {k: _OVERRIDE_KEY.get(k, ("run", k)) for k in over}
-        cfg = cfg.with_values({where[k]: v for k, v in over.items()})
-        if decision.save_to_toml and toml.is_file():
-            update_config(toml, {f"{where[k][0]}.{where[k][1]}": v for k, v in over.items()})
-    # `scope_whole` (dialog: whole board although a selection exists) ignores the selection; never written to topor.toml.
-    plan = scope_from_selection(sel, model, cfg, whole=bool(decision.overrides.get("scope_whole")))
-    log.line(f"decision: overrides {decision.overrides}, accepted {decision.accepted_codes}, "
-             f"use defaults {tuple(getattr(decision, 'use_defaults', ()))}")
-
-    # 3. rip plan -> the unrouted baseline
-    rip = rip_plan(model, plan, cfg)
-    ripped = rip.remove_uuids
-    out.ripped = ripped
-    ripped_text = pcbfile.remove_items(copy_text, ripped)
-    ripped_pcb = _variant(pcb_copy, ripped_text, work / "ripped", proj_snap)
-    out.ripped_pcb = ripped_pcb
-    if ripped:
-        emit("preflight_drc")
-        try:  # saved = zones refilled
-            base_drc = run_drc(ripped_pcb, work / "drc-ripped.json", save_board=True,
-                               **cli_kw("preflight_drc", cancellable=True))
-        except KicadCliCancelled:
-            return abort_preflight("cancelled during the baseline DRC")
-    else:
-        base_drc = orig_drc
-    out.base_drc = base_drc
-    log.line(f"rip plan: {len(ripped)} items; baseline DRC {len(base_drc.violations)} violations, {len(base_drc.unconnected)} unconnected")
-    eng_model = filter_model(model, ripped)
-    if ripped:  # ruling C20: the ripped copy refilled by its own DRC
-        eng_model = refill_pours(eng_model, ripped_pcb.read_text())
-    elif out.refilled_pcb is not None:  # ruling C29: the untouched copy refilled by the original DRC
-        eng_model = refill_pours(eng_model, out.refilled_pcb.read_text())
-
-    # 4. route + DRC loop
-    opts = build_options(cfg, engine, plan=plan, rip=rip, model=model, priorities=priorities)
-    known = json.loads(engine.default_options())
-    # grid-snap: the user's KiCad grid (topor.toml [drawing] grid_mm, else KiCad's pcbnew.json, read only) and the
-    # board's grid origin, for the drawn copper's bends and vias (docs/dev/design/grid-snap.md)
-    gopts, glines = grid_run_options(cfg, known, port, copy_text)
-    if glines is not None:
-        opts.update(gopts)
-        for line in glines:
+    # -- 1. the live board, as KiCad holds it right now (unsaved edits included)
+    def read_board(self) -> RunOutcome | None:
+        port, cfg, out, report, log = self.port, self.cfg, self.out, self.report, self.log
+        self.tmp_root.mkdir(parents=True, exist_ok=True)
+        self.work = work = Path(tempfile.mkdtemp(prefix="topor-", dir=self.tmp_root))
+        out.work_dir = work
+        self.start_fp = self.fingerprint("at start")  # MINOR 11: compared again right before the commit
+        self.pcb_copy = pcb_copy = port.save_copy(work / "current")
+        out.pcb_copy = pcb_copy
+        self.copy_text = copy_text = pcb_copy.read_text()
+        self.proj_snap = project_snapshot(pcb_copy)  # read once; every DRC copy gets these bytes (drc-project-fix)
+        log.line(f"save_as copy: {pcb_copy} ({len(copy_text)} bytes)")
+        rules = resolve_rules(port, pcb_copy, copy_text, cfg)
+        report.facts["floors_applied"] = list(rules.get("floors_applied") or [])  # report.md Settings (F I-4)
+        report.facts["fab_profile"] = rules.get("profile")
+        report.facts["rule_fallbacks"] = [rules_mod.fallback_text(r) for r in rules.get("fallbacks") or []]
+        for line in report.facts["rule_fallbacks"]:
             log.line(line)
-        report.facts["grid"] = glines
-    if getattr(ui, "waits_for_ok", False) and "stop_when_stable" in known:
-        # M-B0: with the progress dialog the user ends the run (OK once the routes are stable); headless runs
-        # (harness, MCP) stop at "Routes stable" + [optimize] stable_patience by themselves. User 2026-11-17 ("the
-        # button should change from 'Cancel' to 'Ok' and the optimizer should keep running like it does for TopoR"):
-        # nothing else ends a dialog run at stable, so the engine's own finish at stable stays off (the topor.toml
-        # keys are deprecated, CFG_DEPRECATED_KEY).
-        opts["stop_when_stable"] = False
-        for k, v in (("finish_when_stable", False), ("finish_patience", 0)):
-            if k in known:
-                opts[k] = v
-    budget = float(opts.get("wall_clock_s", 60.0))
-    # run.timeout_clock = "cpu": timeout_s counts CPU seconds of the engine jobs (time.process_time deltas, all
-    # threads summed); the plugin cancels the job when it is reached and the engine's own wall limit is off.
-    # The limit is live (state["limit"], 0 = none): the progress dialog may change it while the router runs
-    # (take_limit); on the wall clock the engine job gets the change (RouteJob.set_time_limit), on the CPU clock the
-    # poll loop below compares against it.
-    cpu_clock = cfg.get("run", "timeout_clock") == "cpu"
-    soft_limit = str(opts.get("timeout_mode", "soft")) != "hard"  # M2.TL
-    no_budget = budget <= 0 or cpu_clock
-    state["limit"] = max(0.0, budget)
-    # F3 run.timeout_overrun_s (user 2026-11-13): seconds past the soft limit, on the limit's clock, before the run
-    # acts as with the hard limit. auto = timeout_s headless (harness, MCP, scripts), no cap in the KiCad dialog
-    # (Cancel works there); 0 = no cap. The wall clock's cap is the engine's (timeout_overrun_s), the CPU clock's
-    # the poll loop's (RouteJob.harden). Never changes the limit itself.
-    raw_cap = cfg.get("run", "timeout_overrun_s")
-    gui = bool(getattr(ui, "waits_for_ok", False))
-    cap = (0.0 if gui else state["limit"]) if raw_cap == "auto" else max(0.0, float(raw_cap or 0.0))
-    if not soft_limit or state["limit"] <= 0:
-        cap = 0.0
-    opts["timeout_overrun_s"] = 0.0 if cpu_clock else cap
-    state["cap_hit"] = False
-    out.time_limit = {"clock": "cpu" if cpu_clock else "wall", "start_s": state["limit"], "final_s": state["limit"],
-                      "changes": [], "cap_s": cap or None, "cap_hit": False, "cut": "none", "cut_steps": [],
-                      # time-limit-fix r2: what the limit counts (run.timeout_scope): optimizing (default) | all
-                      "scope": str(opts.get("timeout_scope", "optimizing"))}
-    geometry = cfg.get("output", "geometry")
-    max_err = int(rules.get("max_error") or 5000)
-    layer_names = {int(l["id"]): l["name"] for l in model.get("layers", [])}
-    net_names = {int(n["code"]): n["name"] for n in model.get("nets", [])}
-    routed_dir = work / "routed"
+        pro_p = pcb_copy.with_suffix(".kicad_pro")
+        try:
+            pro = json.loads(pro_p.read_text()) if pro_p.is_file() else {}
+        except ValueError:
+            pro = {}
+        self.pro = pro
+        # VIA_NOT_SET_UP (ruling C27): the fallback via size goes into the rules the engine receives
+        via_fb = preflight_mod.via_setup_missing(pro, cfg)
+        if via_fb:
+            rules, out.via_fallback = apply_via_fallback(rules, cfg)
+        model = port.read_model(rules, pcb_copy, layer_roles=cfg.layer_roles)
+        if via_fb and model.get("rules"):
+            # the engine reads model["rules"]: patch them too (idempotent for the IPC model, which embeds `rules`;
+            # needed for a port whose model carries its own rules, e.g. FakeBoard with a harness model). The
+            # reported info is the one of the engine's input.
+            mr, out.via_fallback = apply_via_fallback(model["rules"], cfg)
+            model = {**model, "rules": mr}
+        # rule C (edge-clear): a copper-to-edge clearance of 0 -> [rules] edge_clearance_zero (default: the biggest pour
+        # clearance); a non-zero board / custom value wins. The record goes to the pre-flight finding and the report.
+        model, edge_rec = edge_zero_mod.apply(model, edge_zero_of(cfg))
+        if edge_rec is not None:
+            from topor.preflight import EDGE_ZERO_TEXT  # noqa: PLC0415
 
-    def engine_limit(router_before: float) -> float:
+            rules = {**rules, "edge_zero": edge_rec}
+            report.facts["edge_zero"] = edge_zero_mod.text(edge_rec)
+            log.line("warning: " + EDGE_ZERO_TEXT + "; " + edge_zero_mod.text(edge_rec))
+        model, dp_notes = attach_diff_pairs(model, rules, pcb_copy, pro, cfg, port.netclasses()[1])
+        for line in dp_notes:
+            log.line(line)
+        report.facts["diff_pairs"] = dp_notes
+        out.model = model
+        self.rules, self.model = rules, model
+        log.line(f"model: {len(model.get('pads', []))} pads, {len(model.get('kept', []))} tracks, "
+                 f"{len(model.get('vias', []))} vias, {len(model.get('nets', []))} nets")
+        if out.via_fallback:
+            log.line(via_fallback_text(out.via_fallback))
+        # fail fast (robust-cdt): a board the engine cannot read stops here, before the pre-flight DRC and the dialog
+        pr = probe_mod.probe_board(self.engine, model, build_options(cfg, self.engine, model=model),
+                                   on_poll=lambda: self.emit("setup"))
+        if pr is not None:
+            report.facts["probe"] = {k: pr.get(k) for k in ("ok", "path", "seconds", "error", "places", "notes")}
+            log.line(f"engine probe: {'ok' if pr.get('ok') else 'FAILED'}, {float(pr.get('seconds') or 0):.1f} s"
+                     + (f", triangulation {pr['path']}" if pr.get("path") else ""))
+            for n in pr.get("notes") or []:
+                log.line(f"engine probe: {n}")
+            if not pr.get("ok"):
+                err = probe_mod.unreadable_finding(pr)
+                log.line(f"aborted: the engine could not read this board: {pr.get('error')}")
+                return self.fail(err, None)
+        return None
+
+    # -- 2. pre-flight
+    def preflight(self) -> RunOutcome | None:
+        port, cfg, model, rules, findings, log = self.port, self.cfg, self.model, self.rules, self.findings, self.log
+        self.sel = sel = port.selection()
+        findings += [f for f in preflight_findings(cfg, (), self.copy_text, model=model, rules=rules, sel=sel,
+                                                   pro=self.pro) if f not in findings]
+        errors = [f for f in findings if f.severity == "error"]
+        self.orig_drc = None
+        if not errors:
+            self.emit("preflight_drc")
+            # ruling C29: this DRC refills the zones (--refill-zones) and saves the refilled board into its own file
+            # (the save_as copy stays as KiCad wrote it); the engine's pour fills / reach / dangling ends come from it,
+            # never from the live board's possibly stale fills. No extra kicad-cli run.
+            orig_pcb = _variant(self.pcb_copy, self.copy_text, self.work / "orig", self.proj_snap)
+            try:
+                orig_drc = run_drc(orig_pcb, self.work / "drc-orig.json", save_board=True,
+                                   **self.cli_kw("preflight_drc", cancellable=True))
+            except KicadCliCancelled:
+                return self.abort_preflight("cancelled during the pre-flight DRC")
+            self.orig_drc = orig_drc
+            self.out.refilled_pcb = orig_pcb
+            self.out.orig_drc = orig_drc
+            log.line(f"DRC of the untouched copy: {len(orig_drc.violations)} violations, "
+                     f"{len(orig_drc.unconnected)} unconnected, {orig_drc.seconds:.1f}s")
+            pf = preflight_mod.preexisting_drc(orig_drc, cfg)
+            if pf is not None:
+                findings.append(pf)
+        conns, nets = connection_estimate(model)
+        self.before_stats = before_stats_from_model(model)
+        summary = RunSummary(connections=conns, nets=nets, layers=len(model.get("layers", [])),
+                             engine_version=self.report.facts["version"], board=self.board_name,
+                             has_selection=bool(sel.footprints or sel.pads),
+                             grid_line=grid_line_for(cfg, port, self.copy_text),
+                             connections_by_scope=connections_by_scope(sel, model, cfg))
+        classes_of = port.netclasses()[1]
+        self.priorities, prio_findings = net_priorities([n["name"] for n in model.get("nets", [])], classes_of, cfg)
+        pre_plan = scope_from_selection(sel, model, cfg)
+        findings += [f for f in prio_findings + pre_plan.findings if f not in findings]
+        self.report.facts.update(findings=findings, nets=nets, layers=summary.layers)
+        self.decision = decision = self.ui.preflight(findings, summary, cfg)
+        errors = [f for f in findings if f.severity == "error"]
+        if errors or not decision.proceed or self.st.cancel:
+            return self.abort_preflight(", ".join(f.code for f in errors) or "declined")
+        toml = self.project_dir / CONFIG_NAME
+        cfg = apply_accepted_findings(decision, findings, cfg, toml)
+        cfg, restored = apply_use_defaults(decision, findings, cfg, toml)
+        for f in restored:
+            log.line(f"pre-flight: {f.message}")
+        findings += restored
+        over = {k: v for k, v in decision.overrides.items() if k in _ROUTE_OVERRIDES}
+        if over:
+            where = {k: _OVERRIDE_KEY.get(k, ("run", k)) for k in over}
+            cfg = cfg.with_values({where[k]: v for k, v in over.items()})
+            if decision.save_to_toml and toml.is_file():
+                update_config(toml, {f"{where[k][0]}.{where[k][1]}": v for k, v in over.items()})
+        self.cfg = cfg
+        # `scope_whole` (dialog: whole board although a selection exists) ignores the selection; never written to topor.toml.
+        self.plan = scope_from_selection(sel, model, cfg, whole=bool(decision.overrides.get("scope_whole")))
+        log.line(f"decision: overrides {decision.overrides}, accepted {decision.accepted_codes}, "
+                 f"use defaults {tuple(decision.use_defaults)}")
+        return None
+
+    # -- 3. rip plan -> the unrouted baseline
+    def plan_rip(self) -> RunOutcome | None:
+        out, work = self.out, self.work
+        self.rip = rip_plan(self.model, self.plan, self.cfg)
+        self.ripped = ripped = self.rip.remove_uuids
+        out.ripped = ripped
+        self.ripped_text = pcbfile.remove_items(self.copy_text, ripped)
+        ripped_pcb = _variant(self.pcb_copy, self.ripped_text, work / "ripped", self.proj_snap)
+        out.ripped_pcb = ripped_pcb
+        if ripped:
+            self.emit("preflight_drc")
+            try:  # saved = zones refilled
+                base_drc = run_drc(ripped_pcb, work / "drc-ripped.json", save_board=True,
+                                   **self.cli_kw("preflight_drc", cancellable=True))
+            except KicadCliCancelled:
+                return self.abort_preflight("cancelled during the baseline DRC")
+        else:
+            base_drc = self.orig_drc
+        self.base_drc = out.base_drc = base_drc
+        self.log.line(f"rip plan: {len(ripped)} items; baseline DRC {len(base_drc.violations)} violations, "
+                      f"{len(base_drc.unconnected)} unconnected")
+        eng_model = filter_model(self.model, ripped)
+        if ripped:  # ruling C20: the ripped copy refilled by its own DRC
+            eng_model = refill_pours(eng_model, ripped_pcb.read_text())
+        elif out.refilled_pcb is not None:  # ruling C29: the untouched copy refilled by the original DRC
+            eng_model = refill_pours(eng_model, out.refilled_pcb.read_text())
+        self.eng_model = eng_model
+        return None
+
+    # -- 4. route + DRC loop
+    def setup_limits(self) -> None:
+        """The engine options and the time limit of the routing (clock, mode, overrun cap, out.time_limit)."""
+        cfg, engine, ui, st, log = self.cfg, self.engine, self.ui, self.st, self.log
+        self.opts = opts = build_options(cfg, engine, plan=self.plan, rip=self.rip, model=self.model,
+                                         priorities=self.priorities)
+        known = json.loads(engine.default_options())
+        # grid-snap: the user's KiCad grid (topor.toml [drawing] grid_mm, else KiCad's pcbnew.json, read only) and the
+        # board's grid origin, for the drawn copper's bends and vias (docs/dev/design/grid-snap.md)
+        gopts, glines = grid_run_options(cfg, known, self.port, self.copy_text)
+        if glines is not None:
+            opts.update(gopts)
+            for line in glines:
+                log.line(line)
+            self.report.facts["grid"] = glines
+        if getattr(ui, "waits_for_ok", False):
+            # M-B0: with the progress dialog the user ends the run (OK once the routes are stable); headless runs
+            # (harness, MCP) stop at "Routes stable" + [optimize] stable_patience by themselves. User 2026-11-17 ("the
+            # button should change from 'Cancel' to 'Ok' and the optimizer should keep running like it does for TopoR"):
+            # nothing else ends a dialog run at stable, so the engine's own finish at stable stays off (the topor.toml
+            # keys are deprecated, CFG_DEPRECATED_KEY).
+            opts.update(stop_when_stable=False, finish_when_stable=False, finish_patience=0)
+        self.budget = budget = float(opts.get("wall_clock_s", 60.0))
+        # run.timeout_clock = "cpu": timeout_s counts CPU seconds of the engine jobs (time.process_time deltas, all
+        # threads summed); the plugin cancels the job when it is reached and the engine's own wall limit is off.
+        # The limit is live (st.limit, 0 = none): the progress dialog may change it while the router runs
+        # (take_limit); on the wall clock the engine job gets the change (RouteJob.set_time_limit), on the CPU clock the
+        # poll loop compares against it.
+        self.cpu_clock = cpu_clock = cfg.get("run", "timeout_clock") == "cpu"
+        self.soft_limit = soft_limit = str(opts.get("timeout_mode", "soft")) != "hard"  # M2.TL
+        self.no_budget = budget <= 0 or cpu_clock
+        st.limit = max(0.0, budget)
+        # F3 run.timeout_overrun_s (user 2026-11-13): seconds past the soft limit, on the limit's clock, before the run
+        # acts as with the hard limit. auto = timeout_s headless (harness, MCP, scripts), no cap in the KiCad dialog
+        # (Cancel works there); 0 = no cap. The wall clock's cap is the engine's (timeout_overrun_s), the CPU clock's
+        # the poll loop's (RouteJob.harden). Never changes the limit itself.
+        raw_cap = cfg.get("run", "timeout_overrun_s")
+        gui = bool(getattr(ui, "waits_for_ok", False))
+        cap = (0.0 if gui else st.limit) if raw_cap == "auto" else max(0.0, float(raw_cap or 0.0))
+        if not soft_limit or st.limit <= 0:
+            cap = 0.0
+        self.cap = cap
+        opts["timeout_overrun_s"] = 0.0 if cpu_clock else cap
+        st.cap_hit = False
+        self.out.time_limit = {"clock": "cpu" if cpu_clock else "wall", "start_s": st.limit, "final_s": st.limit,
+                               "changes": [], "cap_s": cap or None, "cap_hit": False, "cut": "none", "cut_steps": [],
+                               # time-limit-fix r2: what the limit counts (run.timeout_scope): optimizing (default) | all
+                               "scope": str(opts.get("timeout_scope", "optimizing"))}
+        self.geometry = cfg.get("output", "geometry")
+        self.max_err = int(self.rules.get("max_error") or 5000)
+        self.layer_names = {int(l["id"]): l["name"] for l in self.model.get("layers", [])}
+        self.net_names = {int(n["code"]): n["name"] for n in self.model.get("nets", [])}
+        self.routed_dir = self.work / "routed"
+
+    def engine_limit(self, router_before: float) -> float:
         """The engine job's wall limit: seconds since the job started (its clock starts with the job), 0 = none
         (also on the CPU clock, which the plugin enforces). A limit already spent gives the job a moment: it stops
         at its first check. O(1)."""
-        lim = state["limit"]
-        return 0.0 if cpu_clock or lim <= 0 else max(1e-3, lim - router_before)
+        lim = self.st.limit
+        return 0.0 if self.cpu_clock or lim <= 0 else max(1e-3, lim - router_before)
 
-    def note_limit(res: dict) -> None:
+    def note_limit(self, res: dict) -> None:
         """M2.TL: what the time limit did (out.time_limit: mode, reached, the step that ran then, overrun_s past it on
         the run's clock), with a log line. O(1)."""
-        lim, eng = state["limit"], res.get("limit") or {}
+        st, out, cpu_clock, log = self.st, self.out, self.cpu_clock, self.log
+        lim, eng = st.limit, res.get("limit") or {}
         # the engine's measurements outside the limit (M1 compass cut test) are not time past it
-        last = state.get("last")
-        measured = float(getattr(last, "measure_s", 0.0) or 0.0) if last is not None else 0.0
-        spent = (state["opt_cpu_s"] if cpu_clock else state["opt_s"]) - measured  # time-limit-fix r2: optimizing time
-        reached = bool(lim > 0 and (state["limit_hit"] or spent >= lim or eng.get("reached")))
-        state["cap_hit"] = bool(state["cap_hit"] or eng.get("cap_hit"))
-        out.time_limit.update({"mode": "soft" if soft_limit else "hard", "reached": reached,
+        spent = (st.opt_cpu_s if cpu_clock else st.opt_s) - st.last.measure_s  # time-limit-fix r2: optimizing time
+        reached = bool(lim > 0 and (st.limit_hit or spent >= lim or eng.get("reached")))
+        st.cap_hit = bool(st.cap_hit or eng.get("cap_hit"))
+        out.time_limit.update({"mode": "soft" if self.soft_limit else "hard", "reached": reached,
                                "step": str(eng.get("step") or ""),
                                "overrun_s": round(max(0.0, spent - lim), 3) if reached else 0.0,
-                               "cap_hit": state["cap_hit"], "cut": str(eng.get("cut") or "none"),
+                               "cap_hit": st.cap_hit, "cut": str(eng.get("cut") or "none"),
                                "cut_steps": [str(x) for x in eng.get("cut_steps") or []],
                                "wait_s": _num(eng.get("wait_s")),  # the wait of the step the limit fell in past the limit
                                "cycle_dropped": bool(eng.get("cycle_dropped")),  # limit_grace_s: a TopoR loop cycle was dropped
@@ -1125,14 +1201,15 @@ def _run(port, ui, cfg, engine, out, report, log, ctx, tmp_root, project_dir, bo
                         if out.time_limit.get("scope", "optimizing") != "all" else
                         f"the result was ready {out.time_limit['overrun_s']:.1f} s past the limit "
                         f"({'CPU' if cpu_clock else 'wall'} clock)")
-                     + (f"; WARNING: the overrun cap (run.timeout_overrun_s = {cap:g} s) was reached, the run then "
+                     + (f"; WARNING: the overrun cap (run.timeout_overrun_s = {self.cap:g} s) was reached, the run then "
                         f"acted as with the hard limit ({messages.CUT_TEXT.get(out.time_limit['cut'], messages.CUT_TEXT['none'])})"
-                        if state["cap_hit"] else ""))
+                        if st.cap_hit else ""))
 
-    def route_fn(m, o):
-        if (state["cancel"] or state["limit_hit"]) and state["last_result"] is not None:
-            return state["last_result"]  # cancelled: no further rounds, the best result stays
-        o = {**o, "wall_clock_s": engine_limit(state["router_s"])}
+    def route_fn(self, m, o):
+        st, log = self.st, self.log
+        if (st.cancel or st.limit_hit) and st.last_result is not None:
+            return st.last_result  # cancelled: no further rounds, the best result stays
+        o = {**o, "wall_clock_s": self.engine_limit(st.router_s)}
         mj, oj = json.dumps(m), json.dumps(o)
         dump = os.environ.get("TOPOR_DUMP_ENGINE_INPUT")  # debugging (docs/dev/debug.md): the engine's exact input
         if dump:
@@ -1142,524 +1219,544 @@ def _run(port, ui, cfg, engine, out, report, log, ctx, tmp_root, project_dir, bo
             (d / f"model-{n}.json").write_text(mj)
             (d / f"options-{n}.json").write_text(oj)
             log.line(f"engine input written to {d}/model-{n}.json, options-{n}.json (TOPOR_DUMP_ENGINE_INPUT)")
-        job = engine.route_async(mj, oj)
-        # last-preview: the progress dialog's board image ([run] progress_preview); a UI without it (headless) or an
-        # engine without sketches never asks, so the engine builds none
+        poll = EngineJobPoll(self, self.engine.route_async(mj, oj), m)
+        res = poll.run()
+        if res.get("profile"):  # TW0: only with TOPO_PROF set in the engine's environment
+            res["profile"]["python"] = {"before_s": round(poll.job_t0 - self.t0, 3),
+                                        "job_s": round(time.monotonic() - poll.job_t0, 3)}
+        self.note_limit(res)
+        items = res.get("items") or []
+        if self.geometry == "segments":
+            items = preview_mod.arcs_to_segments(items, self.max_err)
+            res["items"] = items
+        # exist-term r2: hand tracks the engine's tidy merged into a new collinear segment (KiCad's Cleanup "merge
+        # co-linear tracks"); drc_fn and the commit remove them with the new copper
+        st.last_result = {"items": items, "remove_uuids": list(res.get("remove_uuids") or []), "report": res}
+        return st.last_result
+
+    def drc_fn(self, items, remove_uuids=()):
+        st, log, base_drc = self.st, self.log, self.base_drc
+        key = json.dumps([items, sorted(remove_uuids)], sort_keys=True, default=str)
+        if key == st.judged_key:  # a cancelled run returns the same result again: judged already
+            return st.judged
+        if (not items and not remove_uuids and base_drc is not None
+                and (st.last_result or {}).get("report", {}).get("stop_reason") == "nothing_to_route"):
+            # pour-pad-join: nothing to route = no copper added or removed, so the DRC copy is the unrouted copy, whose DRC
+            # is base_drc: reused instead of a second kicad-cli DRC (fail fast: the run ends in seconds)
+            st.rounds += 1
+            log.line(f"DRC round {st.rounds}: nothing added or removed, the DRC of the unrouted copy holds "
+                     f"({len(base_drc.violations)} violations, {len(base_drc.unconnected)} unconnected)")
+            j = DrcJudgement(base_drc, {})
+            st.judged_key, st.judged, st.judged_items = key, j, []
+            return j
+        self.emit("drc")
+        st.rounds += 1
+        # every call starts from the UNROUTED copy text (drcloop contract)
+        text = pcbfile.remove_items(self.ripped_text, list(remove_uuids))
+        with_ids = [{**it, "uuid": str(_uuid.uuid4())} for it in items]
+        text = pcbfile.append_items(text, with_ids, layer_names=self.layer_names, net_names=self.net_names)
+        if project_missing(self.pcb_copy, self.proj_snap):  # the copy's own files vanished or changed: ours are in memory
+            log.line("warning: the save_as copy's project files changed or vanished during the run; the DRC copy "
+                     "gets the ones read right after the copy")
+        pcb = _variant(self.pcb_copy, text, self.routed_dir, self.proj_snap)
+        self.out.routed_pcb = pcb
+        rep = run_drc(pcb, self.routed_dir / "drc-routed.json", save_board=True,  # refilled zones for the preview
+                      **self.cli_kw("drc", cancellable=False))
+        lost = project_missing(pcb, self.proj_snap)  # AFTER kicad-cli (not after the write): a deletion before it loaded the project
+        if lost and st.no_project is None:
+            st.no_project = postrun.drc_without_project(lost)
+        log.line(f"DRC round {st.rounds}: {len(rep.violations)} violations, {len(rep.unconnected)} unconnected, "
+                 f"{rep.seconds:.1f}s")
+        j = DrcJudgement(rep, {w["uuid"]: orig for w, orig in zip(with_ids, items)})
+        st.judged_key, st.judged, st.judged_items = key, j, list(items)
+        return j
+
+    def route(self) -> None:
+        """The route + DRC loop and what the engine's stop means for the run (stop reason, cancelled, times)."""
+        st, out, rules = self.st, self.out, self.rules
+        clearance = float(max(rules.get("min_clearance", 0), (rules.get("default") or {}).get("clearance", 0)))
+        self.loop = loop = drcloop.route_with_drc_loop(
+            self.eng_model, self.opts, route_fn=self.route_fn, drc_fn=self.drc_fn, base_drc=self.base_drc,
+            orig_drc=self.orig_drc,
+            # The topological core takes no DRC feedback (no pins, no DRC spots): a re-route would repeat the same
+            # result, and since M-B1 (never drop) the violations it reports are written on purpose. One DRC round.
+            budget_s=NO_BUDGET_S if self.no_budget else self.budget, loop_cap=0,
+            reach_nm=_zone_reach(self.model), clearance_nm=clearance)
+        rr = loop.router_report or {}
+        out.profile = rr.get("profile")
+        out.items = [{**it, "group": it.get("group") or "topor"} for it in loop.items]
+        out.replaced = list(loop.remove_uuids)
+        out.routed, out.total = int(rr.get("routed", 0)), int(rr.get("connections_total", 0))
+        out.stop_reason = rr.get("stop_reason")
+        out.router_cpu_s = st.router_cpu_s
+        out.optimize_s, out.optimize_cpu_s, out.draw_s = st.opt_s, st.opt_cpu_s, st.draw_s
+        if st.limit_hit == "cpu" and out.stop_reason in ("timeout", "cancel"):
+            # the CPU clock's limit cut the run: the engine says "timeout" (reach_limit / harden) or "cancel"; "stable" /
+            # "round cap" = the run had ended (or was stable) before the limit cut anything
+            out.stop_reason = "timeout_cpu"
+            changed = (f"; changed during the run, run.timeout_s = {limit_text(out.time_limit['start_s'])}"
+                       if out.time_limit["changes"] else "")
+            cap_line = "WARNING: time limit overrun cap reached"
+            # the engine's own cap line and time-budget line carry no CPU clock: the plugin's line below names the CPU limit
+            warns = [w for w in rr.get("warnings") or [] if not str(w).startswith((cap_line, "time budget hit"))]
+            # verify-sl4 N1: ... except its reason when it is the OK / stable one (OK at Routes stable, then the limit cut
+            # the drawing of the stable plan): no clock in it, and the CPU line alone would hide why an OK ended in a
+            # timeout
+            eng_hit = next((str(w) for w in rr.get("warnings") or [] if str(w).startswith("time budget hit")), "")
+            why = eng_hit.split(" (", 1)[1] if " (" in eng_hit else ""
+            why = why[:-1] if why.endswith(")") else why  # the line's own closing parenthesis only
+            stable_why = f" ({why})" if "cut the drawing of the stable plan" in why else ""
+            if st.cap_hit:
+                # what the cap did is the engine's (it cut a planning step, the drawing, or nothing): its own line names it
+                eng_cap = next((str(w) for w in rr.get("warnings") or [] if str(w).startswith(cap_line)), "")
+                what = (eng_cap.split("): ", 1)[1] if "): " in eng_cap else
+                        f"past it the soft limit acted as the hard one: {messages.CUT_TEXT['plan']}; raise run.timeout_overrun_s or "
+                        "timeout_s, or use Cancel instead")
+                warns.append(f"{cap_line} (run.timeout_overrun_s = {self.cap:g} s past the {st.limit:.0f} s limit, CPU clock): {what}")
+            rr = {**rr, "stop_reason": "timeout_cpu", "timed_out": True, "warnings": warns + [
+                f"time budget hit: CPU-time limit of {st.limit:.0f} s reached ({out.optimize_cpu_s:.0f} CPU s of "
+                f"optimizing, {st.opt_s:.0f} s on the clock, run.timeout_clock = cpu{changed}): result may differ between "
+                f"runs{stable_why}"]}
+        elif out.stop_reason == "timeout":
+            out.stop_reason = "timeout_wall"
+            rr = {**rr, "stop_reason": "timeout_wall"}
+        # M-B0: OK after "Routes stable" is not a cancel (stop_reason "stable"): the user took the stable result.
+        out.cancelled = bool((st.cancel and not st.ok_stable) or out.stop_reason == "cancel")
+        # time-limit-fix: one clock for the router time: the wall seconds of the engine jobs as the poll loop measured
+        # them (job start to result), what the wall limit counts (engine_limit), the progress dialog shows (Router time)
+        # and the summary prints; the DRC loop's own figure also held the JSON and arc work around the job
+        out.rounds, out.router_s = loop.rounds, (st.router_s if st.router_s > 0 else loop.router_s)
+        self.rr = rr
+
+    def judge(self) -> Finding | None:
+        """KiCad's view of the result: post-run findings, the DRC classification, the compass, report.md. Returns the
+        RULES_MISMATCH finding when KiCad required other clearances than the engine was given, else None."""
+        st, out, cfg, rr, loop, base_drc, log = self.st, self.out, self.cfg, self.rr, self.loop, self.base_drc, self.log
+        findings, report = self.findings, self.report
+        # K1: the engine's report lines that need the user's attention become findings (postrun.py); a post-run
+        # finding replaces a pre-flight one of the same code (e.g. DIFF_PAIRS_SKIPPED: "will not" -> "were not").
+        post = postrun.route_findings(rr)
+        mismatch = None
+        if loop.routed_drc is not None:  # KiCad's own view of the pours after the refill (K1)
+            post += postrun.drc_pour_findings(loop.routed_drc.unconnected)
+            # KiCad's new violations: a warning with counts and places (never blocks Accept), and the self-check that
+            # the clearances KiCad required are the ones the engine was given (RULES_MISMATCH, a loud error below)
+            new_v = new_routing(loop.routed_drc, base_drc, loop.created)
+            if new_v:
+                try:
+                    tracks = pcbfile.track_lines(Path(out.routed_pcb).read_text()) if out.routed_pcb else None
+                except OSError:
+                    tracks = None
+                post += postrun.drc_new_findings(new_v, tracks)
+                # skipped only when the board HAD a project and the DRC copy provably lacked it (DRC_WITHOUT_PROJECT
+                # below); a board without a .kicad_pro keeps the check: KiCad's DRC and topor's fallbacks both use
+                # KiCad's defaults (lead 2026-11-19, drc-project-fix r2)
+                if not st.no_project:
+                    mismatch = postrun.rules_mismatch(new_v, self.eng_model)
+        post_codes = {f.code for f in post}
+        findings[:] = [f for f in findings if f.code not in post_codes] + post
+        for f in post:
+            log.line(f"after routing: {f.code} ({f.severity}): {f.message}")
+        classified = classify(loop.routed_drc, base_drc, loop.created, unconnected_baseline=self.orig_drc)
+        out.drc = classified
+        try:  # M1 compass: a measurement, never a failed run
+            out.compass = compass_mod.build(
+                rr, new_routing(loop.routed_drc, base_drc, loop.created) if loop.routed_drc is not None else None,
+                classified["incomplete"].get("unconnected_new") if loop.routed_drc is not None else None,
+                drc_radius_mm=float(cfg.get("output", "compass_join_mm")), join_nets=bool(cfg.get("output", "compass_join_nets")))
+        except Exception as e:  # noqa: BLE001
+            out.compass = {"available": False, "error": f"{type(e).__name__}: {e}"}
+        inc = classified["incomplete"]
+        self.partial = int(rr.get("partial", 0))
+        sel = self.sel
+        scope_info = {"mode": cfg.get("run", "scope_mode") if (sel.footprints or sel.pads) else "whole board",
+                      "ignored_pads": list(cfg.get("nets", "ignore_pads")),
+                      "accepted_codes": list(self.decision.accepted_codes),
+                      "fallbacks": [via_fallback_text(out.via_fallback)] if out.via_fallback else []}
+        build_report({**rr, "items": out.items}, classified, cfg, findings, scope_info, self.before_stats,
+                     {"router_s": out.router_s, "router_cpu_s": out.router_cpu_s, "drc_rounds": loop.rounds,
+                      "optimize_s": out.optimize_s, "optimize_cpu_s": out.optimize_cpu_s, "draw_s": out.draw_s,
+                      # not router time, shown apart in the summary: the engine's measurements outside the limit and
+                      # the whole run so far (pre-flight, KiCad's DRC and the rest on top of the router time)
+                      "measure_s": st.last.measure_s,
+                      "run_s": time.monotonic() - self.t0}, report=report,
+                     facts={"layers": report.facts.get("layers"), "versions": report.facts.get("versions"),
+                            "time_limit": out.time_limit, "compass": out.compass,
+                            "notes": [f"geometry: {self.geometry}", f"DRC rounds: {loop.rounds}"] + _ripup_notes(rr) + _via_relax_notes(rr) + (
+                                ["time budget exhausted"] if loop.budget_exhausted else [])})
+        log.line(f"routed {out.routed}/{out.total}, stop {out.stop_reason}, router {out.router_s:.1f} s (optimizing "
+                 f"{out.optimize_s:.1f} s, CPU {out.optimize_cpu_s:.1f} s; drawing {out.draw_s:.1f} s), CPU {out.router_cpu_s:.1f} s, "
+                 f"{rr.get('threads_used', '?')} threads, {rr.get('iterations', '?')} cycles (picked run), rounds {loop.rounds}, "
+                 f"routing_new {classified['routing_new']}, unconnected_new {inc['unconnected_new']}, {time_limit_text(out.time_limit)}")
+        self.drc_src = self.routed_dir / "drc-routed.json"
+        return mismatch
+
+    def fail_fast(self, mismatch: Finding | None) -> RunOutcome | None:
+        """The run's loud ends before the preview (rules mismatch, engine error, nothing routed / to route) and the
+        quiet one (nothing to show). None = there is a result to preview."""
+        st, out, rr, drc_src, log, findings, report = (self.st, self.out, self.rr, self.drc_src, self.log,
+                                                       self.findings, self.report)
+        if st.no_project is not None:
+            mismatch = st.no_project  # the DRC did not see the board's project: its numbers are void
+        if mismatch is not None and out.items:
+            # fail fast: the result was routed to rules KiCad does not agree with; nothing is applied, the error dialog
+            # names the nets and both clearances (the report keeps the result and KiCad's DRC)
+            log.line(f"error: {mismatch.message}")
+            return self.fail(mismatch, rr, drc_src)
+        engine_err = probe_mod.engine_failure(rr)  # robust-cdt: an engine error is loud, never a quiet empty run
+        nothing = next((str(w) for w in rr.get("warnings") or [] if str(w).startswith("ERROR: nothing to draw yet")), None)
+        if nothing is not None and not out.items:
+            # M2.TL (fail fast): Cancel before any plan was kept is a loud error, never a quiet cancelled run
+            engine_err = Finding("NOTHING_TO_DRAW", messages.MESSAGES["NOTHING_TO_DRAW"].severity, nothing.removeprefix("ERROR: "),
+                                 messages.MESSAGES["NOTHING_TO_DRAW"].fix)
+            out.cancelled = False
+        if engine_err is not None and not out.items and not out.cancelled:
+            log.line(f"error: {engine_err.message}")
+            return self.fail(engine_err, rr, drc_src)
+        if engine_err is not None:  # most connections failed on it, some copper exists: listed as an error finding
+            findings.append(engine_err)
+        if not out.items and out.routed == 0 and out.total > 0 and not out.cancelled:
+            # fail fast: connections to route and the router produced no copper = a whole-run failure, a loud error dialog
+            # (never a quiet notice). Zero connections is covered by the pre-flight SCOPE_EMPTY warning.
+            msg = messages.MESSAGES["NOTHING_ROUTED"]
+            nr = Finding("NOTHING_ROUTED", msg.severity, msg.cause, msg.fix)
+            log.line(f"error: {nr.message}")
+            return self.fail(nr, rr, drc_src)
+        if not out.items and rr.get("stop_reason") == "nothing_to_route" and not out.cancelled:
+            # pour-pad-join (fail fast, lead 2026-11-23): a fully connected board is a valid input, not an error: said
+            # clearly (an info dialog, no red error), never quiet empty TopoR loop cycles until the time limit
+            msg = messages.MESSAGES["NOTHING_TO_ROUTE"]
+            ntr = Finding("NOTHING_TO_ROUTE", msg.severity, messages.nothing_to_route_cause(self.plan.mode), msg.fix)
+            log.line(f"nothing to route: {ntr.message}")
+            findings.append(ntr)
+            report.facts["findings"] = findings
+            report.set_outcome("rejected", ntr.code)
+            report.write(result=_facts_result("rejected", out, rr), drc_src=drc_src)
+            self.ctx()
+            self.ui.error(ntr)
+            return self.finish("rejected", error_code=ntr.code)
+        if not out.items:  # nothing to show or apply (cancelled early): silent, no window
+            status = "cancelled" if out.cancelled else "rejected"
+            report.set_outcome(status)
+            report.write(result=_facts_result(status, out, rr), drc_src=drc_src)
+            self.ctx()
+            return self.finish(status)
+        return None
+
+    # -- 5. preview (report.md + preview.png exist before the dialog opens)
+    def show_preview(self) -> RunOutcome | None:
+        out, report, rr, loop, log, findings = self.out, self.report, self.rr, self.loop, self.log, self.findings
+        self.emit("preview")
+        png = self.report_dir / "preview.png"
+        caption = [report.summary_lines()[i] for i in (0, 1, 5)]
+        try:
+            _, notes = preview_mod.render_ex(
+                self.pcb_copy, out.routed_pcb, png, caption, new_items=out.items, outline=self.model.get("outline"),
+                layer_names=[l["name"] for l in self.model.get("layers", []) if l.get("routable", True)] or None,
+                unconnected_before=(self.orig_drc.unconnected if self.orig_drc is not None else None),
+                unconnected_after=(loop.routed_drc.unconnected if loop.routed_drc is not None else None),
+                errors=rr.get("violations") or None,
+                **self.cli_kw("preview", cancellable=False))
+            report.facts["notes"] = report.facts["notes"] + notes
+        except KicadCliTimeout as e:  # the numbers still allow a decision; the timeout is named in the findings
+            log.exc()
+            log.line(f"preview timed out: {e}")
+            findings.append(Finding("KICAD_CLI_TIMEOUT", "warning", f"The preview could not be rendered: {e}",
+                                    messages.fix_for("KICAD_CLI_TIMEOUT")))
+        except Exception as e:  # noqa: BLE001 - the numbers still allow a decision
+            log.exc()
+            log.line(f"preview failed: {e}")
+            findings.append(Finding("PREVIEW_FAILED", "warning", f"The preview could not be rendered: {e}",
+                                    f"See {self.report_dir / 'log.txt'}; the DRC numbers in the summary are still valid."))
+        report.facts["zone_hint"] = not self.cfg.get("run", "commit_fills") and not self.cfg.get("run", "refill_after_accept")
+        report.write(result=_facts_result("pending", out, rr), drc_src=self.drc_src)
+        self.ctx()
+        accepted = bool(self.ui.preview(png, report))
+        if not accepted:
+            report.set_outcome("rejected")
+            report.write(result=_facts_result("rejected", out, rr), drc_src=self.drc_src)
+            self.ctx()  # no "finished" window (user 2026-11-19): the preview and the progress log already said it all
+            return self.finish("rejected")
+        return None
+
+    def commit(self) -> RunOutcome:
+        port, cfg, out, report, rr, log, findings = (self.port, self.cfg, self.out, self.report, self.rr, self.log,
+                                                     self.findings)
+        self.check_discard()  # last gate: a Cancel pressed while the preview was shown (or any time before) commits nothing
+        # 6. MINOR 11: the board must be exactly what it was when the run started (KiCad stays editable meanwhile)
+        if self.start_fp is not None:
+            now_fp = self.fingerprint("before the commit")
+            if now_fp is not None and now_fp != self.start_fp:
+                log.line(f"board changed during the run: {self.start_fp} -> {now_fp}; nothing committed")
+                raise BoardChanged("The board was edited while Topor ran (items were added, deleted or moved), "
+                                   "so nothing was committed.")
+
+        # 7. Accept: one commit = one undo step. Everything after it is a separate step (ruling C28: refill only with
+        # run.refill_after_accept; cleanup / teardrops opt-in) and a failure there keeps "accepted" (ruling C30).
+        ripped = self.ripped
+        n_partial = sum(1 for it in out.items if it.get("group") == "topor-partial")
+        fills, fills_skip = _routed_fills(cfg, out, self.st.judged_items, log)
+        req = CommitRequest(remove_uuids=list(ripped) + [u for u in out.replaced if u not in set(ripped)], items=out.items,
+                            message=f"Topor: routed {out.routed}/{out.total}", group=True, zone_fills=fills)
+        out.commit = port.commit(req)
+        status = "accepted"
+        out.status = status
+        log.line(f"committed: {out.commit.removed} removed, {out.commit.created} created")
+        post_failed: list = []
+
+        def after_commit(step: str, fn) -> bool:
+            try:
+                fn()
+                return True
+            except Exception as e:  # noqa: BLE001 - the routes are on the board: report, never "not changed"
+                log.exc()
+                log.line(f"after the commit, {step} failed: {type(e).__name__}: {e}")
+                w = post_commit_finding(step, e)
+                findings.append(w)
+                post_failed.append(w)
+                report.facts["post_commit_failed"] = list(post_failed)
+                return False
+
+        report.facts["zones_refilled"] = False
+        not_applied = list(out.commit.fills_not_applied)
+        report.facts["zone_fills_committed"] = max(0, len(req.zone_fills) - len(not_applied))
+        report.facts["zone_fills_skipped"] = fills_skip or ("not_applied" if not_applied else "")
+        if cfg.get("run", "refill_after_accept"):
+            report.facts["zones_refilled"] = after_commit("zone refill", port.refill_zones)
+        # fail fast: fills that were asked for but not written are shown in an error dialog and the report, not only the
+        # log; moot when the live refill above redid every zone
+        if (fills_skip not in (None, "off") or not_applied) and not report.facts["zones_refilled"]:
+            why = (FILLS_SKIP_TEXT[fills_skip] if fills_skip else
+                   f"{len(not_applied)} of {len(req.zone_fills)} zone fill(s) could not be written to the board")
+            log.line(f"zone fills not written: {why}")
+            w = Finding("ZONE_FILLS_SKIPPED", "warning",
+                        f"The routes were committed, but the zone fills were not written ({why}), so the pours are the ones "
+                        "from before the run.", _zone_fills_fix(cfg), (fills_skip or "not_applied",))
+            findings.append(w)
+            post_failed.append(w)
+            report.facts["post_commit_failed"] = list(post_failed)
+        skipped = []
+        for key, action in (("kicad_cleanup", ACTION_CLEANUP), ("kicad_teardrops", ACTION_TEARDROPS)):
+            if not cfg.get("run", key):
+                continue
+            if n_partial or self.partial:
+                skipped.append(key)
+            else:
+                after_commit(f"the KiCad action {action}", lambda a=action: port.run_action(a))
+        if skipped:
+            findings.append(Finding("CLEANUP_SKIPPED_PARTIAL", "info",
+                                    "KiCad cleanup / teardrops were skipped because the result has partial routes.",
+                                    "Finish the partial connections by hand, then run KiCad → Tools → Cleanup Tracks & Vias "
+                                    "yourself.", tuple(skipped)))
+        report.facts["notes"] = report.facts["notes"] + list(out.commit.notes)
+        report.facts["findings"] = list(findings)  # incl. CLEANUP_SKIPPED_PARTIAL / POST_COMMIT_STEP_FAILED
+        report.set_outcome(status)
+        out.wall_s = time.monotonic() - self.t0
+        after_commit("writing the report", lambda: report.write(result=_facts_result(status, out, rr), drc_src=self.drc_src))
+        self.ctx()
+        # no "finished" window after Accept (user 2026-11-19): the report folder is in the preview. A step that failed after
+        # the commit stays loud: one error dialog each (the routes are on the board).
+        for w in post_failed:
+            try:
+                self.ui.error(w)
+            except Exception:  # noqa: BLE001
+                log.exc()
+        return self.finish(status)
+
+
+class EngineJobPoll:
+    """route_fn's poll loop over one engine job (PY-2): every ``POLL_S`` the progress (times, CPU limit, UI), pause /
+    resume, Cancel (discard), the board image, a live limit change, the CPU clock's limit and overrun cap and Accept
+    (OK latch). Ends when the job is done (also after an engine panic: B-1). After Cancel / OK / the CPU limit the
+    engine finishes the stage it is in and returns its best result so far; that can take a while on a big board, so
+    the flow waits for it (the progress dialog says so) instead of giving up and losing the result."""
+
+    def __init__(self, flow: _RunFlow, job, m: dict):
+        st, ui = flow.st, flow.ui
+        self.f, self.st, self.ui, self.job, self.log = flow, st, ui, job, flow.log
+        # last-preview: the progress dialog's board image ([run] progress_preview); a UI without it (headless) never
+        # asks, so the engine builds none
         wanted = getattr(ui, "preview_wanted", None)
-        sketching = (callable(wanted) and wanted() is not None and callable(getattr(job, "enable_sketches", None))
-                     and callable(getattr(ui, "sketch", None)))
-        if sketching:
+        self.sketching = callable(wanted) and wanted() is not None and callable(getattr(ui, "sketch", None))
+        if self.sketching:
             job.enable_sketches()
             if callable(getattr(ui, "set_board", None)):
                 ui.set_board(m)
-            interval = max(POLL_S, float(getattr(ui, "preview_interval_s", lambda: 2.0)()))
-        sk = {"asked": -1e9, "seq": -1, "kind": None, "sent": None}  # last request, progress seq / kind fetched, sent
-        job_t0, router_before = time.monotonic(), state["router_s"]
-        cpu_t0, cpu_before = time.process_time(), state["router_cpu_s"]
+            self.interval = max(POLL_S, float(getattr(ui, "preview_interval_s", lambda: 2.0)()))
+        self.sk = {"asked": -1e9, "seq": -1, "kind": None, "sent": None}  # last request, progress seq / kind fetched, sent
+        self.job_t0, self.router_before = time.monotonic(), st.router_s
+        self.cpu_t0, self.cpu_before = time.process_time(), st.router_cpu_s
         # time-limit-fix r2: an earlier engine job counts in full as optimizing (its drawing was a round inside the
         # run); only this job's final drawing, after its draw gate, is off the clock
-        state["opt_s"], state["opt_cpu_s"], state["draw_s"] = router_before, cpu_before, 0.0
-        # cancelled_at: Cancel / OK was sent (job.cancel(); also the CPU clock's limit for an engine without
-        # reach_limit / harden); limit_at: the CPU clock's limit was sent (job.reach_limit(), and job.harden() when hard). Kept apart so a Cancel after the soft limit still reaches the job (verify-m2 F1).
-        last_poll, cancelled_at, limit_at = -1e9, None, None
-        state["job_paused"] = False  # pause-button: this job was paused by the dialog (the last state sent)
-        rounds_seen = 0  # round lines of this job written to log.txt (round_log_lines)
-        cycles_seen = 0  # loop cycle lines of this job written to log.txt (cycle_log_lines)
-        # Ends when the job is done (also after an engine panic: B-1). After Cancel / OK / the CPU limit the engine
-        # finishes the stage it is in and returns its best result so far; that can take a while on a big board, so
-        # the flow waits for it (the progress dialog says so) instead of giving up and losing the result.
+        st.opt_s, st.opt_cpu_s, st.draw_s = self.router_before, self.cpu_before, 0.0
+        # cancelled_at: Cancel / OK was sent (job.cancel()); limit_at: the CPU clock's limit was sent (job.reach_limit(),
+        # and job.harden() when hard). Kept apart so a Cancel after the soft limit still reaches the job (verify-m2 F1).
+        self.cancelled_at: float | None = None
+        self.limit_at: float | None = None
+        st.job_paused = False  # pause-button: this job was paused by the dialog (the last state sent)
+        self.rounds_seen = 0  # round lines of this job written to log.txt (round_log_lines)
+        self.cycles_seen = 0  # loop cycle lines of this job written to log.txt (cycle_log_lines)
+
+    def run(self) -> dict:
+        """Poll until the job is done, then its result (``job.wait()``, parsed). O(run time / POLL_S)."""
+        job, log = self.job, self.log
+        last_poll = -1e9
         while True:
             done = job.done()
             now = time.monotonic()
             if done or now - last_poll >= POLL_S:
                 last_poll = now
-                p = Progress.from_json(json.loads(job.progress()))
-                # honest times (K1): router time over all jobs (what run.timeout_s limits) and the wall time of
-                # the whole run; the engine's own elapsed_s restarts with every whole-route round.
-                # pause-button: the job's paused seconds (its clock left them out) are not router time either, so
-                # the live limit handed to the job (engine_limit) stays on the job's clock
-                job_s = max(0.0, now - job_t0 - p.paused_s)
-                p.elapsed_s = router_before + job_s
-                p.wall_s = now - t0
-                state["router_s"] = p.elapsed_s
-                p.cpu_s = state["router_cpu_s"] = cpu_before + (time.process_time() - cpu_t0)
-                # time-limit-fix r2: optimizing time, the clock run.timeout_s counts: the engine's own (it stands
-                # still in the final drawing, `drawing`); the CPU seconds stop with the first poll that sees the
-                # drawing (0.25 s resolution); the drawing's wall seconds apart
-                eng_opt = p.optimize_s if p.optimize_s >= 0 else job_s  # -1: an engine without the figure
-                p.optimize_s = state["opt_s"] = router_before + min(eng_opt, job_s)
-                if not p.drawing:
-                    state["opt_cpu_s"] = p.cpu_s
-                p.opt_cpu_s, state["draw_s"] = state["opt_cpu_s"], p.draw_s
-                state["last"] = p
-                for line in round_log_lines(p, rounds_seen):
-                    log.line(line)
-                rounds_seen = max(rounds_seen, p.rounds_ended)
-                for line in cycle_log_lines(p, cycles_seen):
-                    log.line(line)
-                cycles_seen = max(cycles_seen, p.cycles_logged)
-                # the engine's measurements outside the limit (M1 compass cut test, one thread) do not count
-                if (cpu_clock and 0 < state["limit"] <= p.opt_cpu_s - p.measure_s and not state["limit_hit"] and not done
-                        and not p.drawing):
-                    state["limit_hit"] = "cpu"
-                    log.line(f"CPU-time limit reached: {p.opt_cpu_s:.1f} s of {state['limit']:.0f} s optimizing "
-                             f"(wall {p.optimize_s:.1f} s)")
-                p.limit_s = state["limit"]
-                pause_job, resume_job = getattr(job, "pause", None), getattr(job, "resume", None)
-                p.pausable = callable(pause_job) and callable(resume_job) and not done and not state["cancel"]
-                if ui.progress(p) is False:
-                    state["cancel"] = True
-                # pause-button (user 2026-11-26): the dialog's Pause / Resume reach the engine job here; a stop request
-                # (Accept, Cancel) ends a pause in the engine by itself (RunControl::request_stop)
-                want = p.pausable and not state["cancel"] and pause_wanted()
-                if want != state["job_paused"]:
-                    if want:
-                        pause_job()
-                        log.line(f"Pause pressed at {p.optimize_s:.1f} s optimizing time ({p.stage or p.phase}): the "
-                                 "engine waits at its next stop test (no CPU), its clock stands still")
-                    elif not state["cancel"] and callable(resume_job):
-                        resume_job()
-                        log.line(f"Resume pressed: the run goes on ({p.paused_s:.1f} s paused so far, not counted)")
-                    else:
-                        log.line(f"Accept / Cancel while paused: the pause ends ({p.paused_s:.1f} s paused, not counted)")
-                    state["job_paused"] = want
-                if discard_pressed():
-                    # Cancel: no waiting for the stage in progress. The engine is told to stop (it frees its threads
-                    # by itself) and the job is abandoned: job.wait() is never called, so a result that is ready
-                    # later is never read, judged or written.
-                    log.line("Cancel: the run is dropped, nothing is taken; the engine job is stopped and not waited for")
-                    discard = getattr(job, "discard", None)
-                    if callable(discard):
-                        # limit-p3p4 (lead 2026-11-23): the engine stops every step at its next check and draws
-                        # nothing, so its threads are free within seconds (cancel() would draw the plan so far)
-                        discard()
-                    else:
-                        try:
-                            job.cancel(ok=False)
-                        except TypeError:  # an engine older than the plugin (no ok)
-                            job.cancel()
-                    check_discard()
-                if sketching:
-                    try:
-                        sketch_poll(job, ui, p, sk, now, interval, done, log)
-                    except Exception as e:  # noqa: BLE001 - the board image never stops a run: off, logged
-                        sketching = False
-                        log.line(f"progress board image switched off after an error: {type(e).__name__}: {e}")
-                if take_limit() and not done and not cpu_clock:
-                    setter = getattr(job, "set_time_limit", None)  # the engine reads its limit live
-                    if callable(setter):
-                        setter(engine_limit(router_before))
-                    else:
-                        log.line("this engine cannot change its time limit during a run; the change is ignored")
-                if state["limit_hit"] and cancelled_at is None and limit_at is None:
-                    reach = getattr(job, "reach_limit", None)
-                    harden = getattr(job, "harden", None)
-                    if soft_limit and callable(reach):
-                        # M2.TL: the CPU clock's limit is the engine's soft limit: the step that runs finishes and the
-                        # best kept variant is drawn (Cancel still stops now: cancelled_at stays unset)
-                        limit_at = now
-                        reach()
-                    elif callable(reach) and callable(harden):
-                        # verify-m2c 1: the CPU clock's hard limit takes the wall clock's hard path in the engine: the
-                        # limit is reached now and acts as hard, the step that runs is cut and the kept plan is drawn
-                        # in full (a drawing that runs then is cut); not a Cancel, which would keep no plan in the
-                        # initial routing (NOTHING_TO_DRAW)
-                        limit_at = now
-                        reach()
-                        harden()
-                    else:  # an engine older than the plugin (no reach_limit / harden): fail loud, still stop
-                        cancelled_at = now
-                        job.cancel()
-                        log.line("WARNING: this engine cannot reach its time limit from the CPU clock (no "
-                                 "RouteJob.reach_limit / harden): Cancel instead; waiting for the engine to finish "
-                                 "its current stage")
-                # F3: the CPU clock's overrun cap: past the soft limit by run.timeout_overrun_s CPU seconds, the run
-                # acts as with the hard limit (the engine's own cap counts the wall clock, timeout_overrun_s)
-                if (cpu_clock and limit_at is not None and cancelled_at is None and cap > 0 and not state["cap_hit"]
-                        and not done and not p.drawing and p.opt_cpu_s - p.measure_s >= state["limit"] + cap):
-                    state["cap_hit"] = True
-                    log.line(f"WARNING: time limit overrun cap reached: {p.opt_cpu_s - p.measure_s:.0f} CPU s of optimizing, "
-                             f"limit {state['limit']:.0f} s + run.timeout_overrun_s {cap:g} s; the step that runs is cut "
-                             "and the kept plan is drawn in full (as with the hard limit; a drawing that runs is cut)")
-                    harden = getattr(job, "harden", None)
-                    if callable(harden):
-                        harden()
-                    else:  # an engine older than the plugin (fail loud, still stop)
-                        log.line("WARNING: this engine cannot act as the hard limit (no RouteJob.harden): Cancel instead")
-                        cancelled_at = now
-                        job.cancel()
-                if p.limit_reached and not state.get("limit_noted"):
-                    state["limit_noted"] = True
-                    log.line(p.notice or ("time limit reached, waiting for the current step to finish" if soft_limit
-                                          else "time limit reached (hard): the current step stops now"))
-                if state["cancel"] and cancelled_at is None:
-                    cancelled_at = now
-                    # user 2026-11-17: the button read OK ("Routes stable": keep the result, labelled stable, the pour
-                    # stitching in full) or Cancel; the engine latches what it was at this request, so its stop_reason
-                    # and this run's `cancelled` agree whatever the runs do after it
-                    # verify-sl3 F2: what the button read AT the press (the UI latches it), not the label after this
-                    # progress, which may have turned it into OK; a UI without the latch: the progress it stopped on
-                    read = getattr(ui, "ok_at_press", None)
-                    pressed = read() if callable(read) else None
-                    ok = bool(p.stable) if pressed is None else bool(pressed)
-                    try:
-                        job.cancel(ok=ok)
-                    except TypeError:  # an engine older than the plugin (no ok): it judges by its own progress
-                        job.cancel()
-                    log.line("Cancel / OK: waiting for the engine to finish its current stage")
-                    if ok:  # M-B0: OK after "Routes stable": the best so far is the board the user gets
-                        state["ok_stable"] = True
-                        # "Routes stable" waits for a pick (user 2026-11-17): with the TopoR loop Best so far is the
-                        # loops' predicted pick until the one picked is drawn
-                        log.line(f"OK at Routes stable: best so far {p.best_routed}/{p.best_total} routed, "
-                                 f"{p.best_length_mm / 1000:.3f} m, {p.best_vias} vias (run {p.best_run} of {p.runs})")
+                self.poll(now, done)
             if done:
                 break
             time.sleep(0.02)
-        if cancelled_at is not None:
-            log.line(f"engine stopped {time.monotonic() - cancelled_at:.1f} s after the stop request")
-        elif limit_at is not None:
-            after_limit_s = time.monotonic() - limit_at
+        if self.cancelled_at is not None:
+            log.line(f"engine stopped {time.monotonic() - self.cancelled_at:.1f} s after the stop request")
+        elif self.limit_at is not None:
+            after_limit_s = time.monotonic() - self.limit_at
         res = json.loads(job.wait())  # a panicked job raises RuntimeError("routing thread panicked: ...")
-        if cancelled_at is None and limit_at is not None:
+        if self.cancelled_at is None and self.limit_at is not None:
             # L6: the final drawing is off the clock (timeout_scope = optimizing): say how much of the wait it was
             draw_s = ((res.get("limit") or {}).get("draw_s") or 0.0)
             log.line(f"engine finished {after_limit_s:.1f} s (wall clock) after the "
-                     f"{'soft' if soft_limit else 'hard'} time limit"
+                     f"{'soft' if self.f.soft_limit else 'hard'} time limit"
                      + (f", {min(draw_s, after_limit_s):.1f} s of it the final drawing (off the clock)" if draw_s > 0 else ""))
-        if res.get("profile"):  # TW0: only with TOPO_PROF set in the engine's environment
-            res["profile"]["python"] = {"before_s": round(job_t0 - t0, 3), "job_s": round(time.monotonic() - job_t0, 3)}
-        note_limit(res)
-        items = res.get("items") or []
-        if geometry == "segments":
-            items = preview_mod.arcs_to_segments(items, max_err)
-            res["items"] = items
-        # exist-term r2: hand tracks the engine's tidy merged into a new collinear segment (KiCad's Cleanup "merge
-        # co-linear tracks"); drc_fn and the commit remove them with the new copper
-        state["last_result"] = {"items": items, "remove_uuids": list(res.get("remove_uuids") or []), "report": res}
-        return state["last_result"]
+        return res
 
-    def drc_fn(items, remove_uuids=()):
-        key = json.dumps([items, sorted(remove_uuids)], sort_keys=True, default=str)
-        if key == state["judged_key"]:  # a cancelled run returns the same result again: judged already
-            return state["judged"]
-        if (not items and not remove_uuids and base_drc is not None
-                and (state.get("last_result") or {}).get("report", {}).get("stop_reason") == "nothing_to_route"):
-            # pour-pad-join: nothing to route = no copper added or removed, so the DRC copy is the unrouted copy, whose DRC
-            # is base_drc: reused instead of a second kicad-cli DRC (fail fast: the run ends in seconds)
-            state["rounds"] += 1
-            log.line(f"DRC round {state['rounds']}: nothing added or removed, the DRC of the unrouted copy holds "
-                     f"({len(base_drc.violations)} violations, {len(base_drc.unconnected)} unconnected)")
-            j = DrcJudgement(base_drc, {})
-            state["judged_key"], state["judged"], state["judged_items"] = key, j, []
-            return j
-        emit("drc")
-        state["rounds"] += 1
-        # every call starts from the UNROUTED copy text (drcloop contract)
-        text = pcbfile.remove_items(ripped_text, list(remove_uuids))
-        with_ids = [{**it, "uuid": str(_uuid.uuid4())} for it in items]
-        text = pcbfile.append_items(text, with_ids, layer_names=layer_names, net_names=net_names)
-        if project_missing(pcb_copy, proj_snap):  # the copy's own files vanished or changed: ours are in memory
-            log.line("warning: the save_as copy's project files changed or vanished during the run; the DRC copy "
-                     "gets the ones read right after the copy")
-        pcb = _variant(pcb_copy, text, routed_dir, proj_snap)
-        out.routed_pcb = pcb
-        rep = run_drc(pcb, routed_dir / "drc-routed.json", save_board=True,  # refilled zones for the preview
-                      **cli_kw("drc", cancellable=False))
-        lost = project_missing(pcb, proj_snap)  # AFTER kicad-cli (not after the write): a deletion before it loaded the project
-        if lost and state.get("no_project") is None:
-            state["no_project"] = postrun.drc_without_project(lost)
-        log.line(f"DRC round {state['rounds']}: {len(rep.violations)} violations, {len(rep.unconnected)} unconnected, "
-                 f"{rep.seconds:.1f}s")
-        j = DrcJudgement(rep, {w["uuid"]: orig for w, orig in zip(with_ids, items)})
-        state["judged_key"], state["judged"], state["judged_items"] = key, j, list(items)
-        return j
-
-    clearance = float(max(rules.get("min_clearance", 0), (rules.get("default") or {}).get("clearance", 0)))
-    loop = drcloop.route_with_drc_loop(
-        eng_model, opts, route_fn=route_fn, drc_fn=drc_fn, base_drc=base_drc, orig_drc=orig_drc,
-        # The topological core takes no DRC feedback (no pins, no DRC spots): a re-route would repeat the same
-        # result, and since M-B1 (never drop) the violations it reports are written on purpose. One DRC round.
-        budget_s=NO_BUDGET_S if no_budget else budget, loop_cap=0,
-        reach_nm=_zone_reach(model), clearance_nm=clearance)
-    rr = loop.router_report or {}
-    out.profile = rr.get("profile")
-    out.items = [{**it, "group": it.get("group") or "topor"} for it in loop.items]
-    out.replaced = list(loop.remove_uuids)
-    out.routed, out.total = int(rr.get("routed", 0)), int(rr.get("connections_total", 0))
-    out.stop_reason = rr.get("stop_reason")
-    out.router_cpu_s = state["router_cpu_s"]
-    out.optimize_s, out.optimize_cpu_s, out.draw_s = state["opt_s"], state["opt_cpu_s"], state["draw_s"]
-    if state["limit_hit"] == "cpu" and out.stop_reason in ("timeout", "cancel"):
-        # the CPU clock's limit cut the run: the engine says "timeout" (reach_limit / harden) or "cancel" (an engine
-        # without them); "stable" / "round cap" = the run had ended (or was stable) before the limit cut anything
-        out.stop_reason = "timeout_cpu"
-        changed = (f"; changed during the run, run.timeout_s = {limit_text(out.time_limit['start_s'])}"
-                   if out.time_limit["changes"] else "")
-        cap_line = "WARNING: time limit overrun cap reached"
-        # the engine's own cap line and time-budget line carry no CPU clock: the plugin's line below names the CPU limit
-        warns = [w for w in rr.get("warnings") or [] if not str(w).startswith((cap_line, "time budget hit"))]
-        # verify-sl4 N1: ... except its reason when it is the OK / stable one (OK at Routes stable, then the limit cut
-        # the drawing of the stable plan): no clock in it, and the CPU line alone would hide why an OK ended in a
-        # timeout
-        eng_hit = next((str(w) for w in rr.get("warnings") or [] if str(w).startswith("time budget hit")), "")
-        why = eng_hit.split(" (", 1)[1] if " (" in eng_hit else ""
-        why = why[:-1] if why.endswith(")") else why  # the line's own closing parenthesis only
-        stable_why = f" ({why})" if "cut the drawing of the stable plan" in why else ""
-        if state["cap_hit"]:
-            # what the cap did is the engine's (it cut a planning step, the drawing, or nothing): its own line names it
-            eng_cap = next((str(w) for w in rr.get("warnings") or [] if str(w).startswith(cap_line)), "")
-            what = (eng_cap.split("): ", 1)[1] if "): " in eng_cap else
-                    f"past it the soft limit acted as the hard one: {messages.CUT_TEXT['plan']}; raise run.timeout_overrun_s or "
-                    "timeout_s, or use Cancel instead")
-            warns.append(f"{cap_line} (run.timeout_overrun_s = {cap:g} s past the {state['limit']:.0f} s limit, CPU clock): {what}")
-        rr = {**rr, "stop_reason": "timeout_cpu", "timed_out": True, "warnings": warns + [
-            f"time budget hit: CPU-time limit of {state['limit']:.0f} s reached ({out.optimize_cpu_s:.0f} CPU s of "
-            f"optimizing, {state['opt_s']:.0f} s on the clock, run.timeout_clock = cpu{changed}): result may differ between "
-            f"runs{stable_why}"]}
-    elif out.stop_reason == "timeout":
-        out.stop_reason = "timeout_wall"
-        rr = {**rr, "stop_reason": "timeout_wall"}
-    # M-B0: OK after "Routes stable" is not a cancel (stop_reason "stable"): the user took the stable result.
-    out.cancelled = bool((state["cancel"] and not state.get("ok_stable")) or out.stop_reason == "cancel")
-    # time-limit-fix: one clock for the router time: the wall seconds of the engine jobs as the poll loop measured
-    # them (job start to result), what the wall limit counts (engine_limit), the progress dialog shows (Router time)
-    # and the summary prints; the DRC loop's own figure also held the JSON and arc work around the job
-    out.rounds, out.router_s = loop.rounds, (state["router_s"] if state["router_s"] > 0 else loop.router_s)
-    # K1: the engine's report lines that need the user's attention become findings (postrun.py); a post-run
-    # finding replaces a pre-flight one of the same code (e.g. DIFF_PAIRS_SKIPPED: "will not" -> "were not").
-    post = postrun.route_findings(rr)
-    mismatch = None
-    if loop.routed_drc is not None:  # KiCad's own view of the pours after the refill (K1)
-        post += postrun.drc_pour_findings(loop.routed_drc.unconnected)
-        # KiCad's new violations: a warning with counts and places (never blocks Accept), and the self-check that
-        # the clearances KiCad required are the ones the engine was given (RULES_MISMATCH, a loud error below)
-        new_v = new_routing(loop.routed_drc, base_drc, loop.created)
-        if new_v:
+    def poll(self, now: float, done: bool) -> None:
+        st, job = self.st, self.job
+        p = self.account_time(now)
+        self.check_cpu_limit(p, done)
+        p.limit_s = st.limit
+        p.pausable = not done and not st.cancel
+        if self.ui.progress(p) is False:
+            st.cancel = True
+        self.handle_pause(p)
+        self.handle_discard()
+        if self.sketching:
             try:
-                tracks = pcbfile.track_lines(Path(out.routed_pcb).read_text()) if out.routed_pcb else None
-            except OSError:
-                tracks = None
-            post += postrun.drc_new_findings(new_v, tracks)
-            # skipped only when the board HAD a project and the DRC copy provably lacked it (DRC_WITHOUT_PROJECT
-            # below); a board without a .kicad_pro keeps the check: KiCad's DRC and topor's fallbacks both use
-            # KiCad's defaults (lead 2026-11-19, drc-project-fix r2)
-            if not state.get("no_project"):
-                mismatch = postrun.rules_mismatch(new_v, eng_model)
-    post_codes = {f.code for f in post}
-    findings[:] = [f for f in findings if f.code not in post_codes] + post
-    for f in post:
-        log.line(f"after routing: {f.code} ({f.severity}): {f.message}")
-    classified = classify(loop.routed_drc, base_drc, loop.created, unconnected_baseline=orig_drc)
-    out.drc = classified
-    try:  # M1 compass: a measurement, never a failed run
-        out.compass = compass_mod.build(
-            rr, new_routing(loop.routed_drc, base_drc, loop.created) if loop.routed_drc is not None else None,
-            classified["incomplete"].get("unconnected_new") if loop.routed_drc is not None else None,
-            drc_radius_mm=float(cfg.get("output", "compass_join_mm")), join_nets=bool(cfg.get("output", "compass_join_nets")))
-    except Exception as e:  # noqa: BLE001
-        out.compass = {"available": False, "error": f"{type(e).__name__}: {e}"}
-    inc = classified["incomplete"]
-    partial = int(rr.get("partial", 0))
-    scope_info = {"mode": cfg.get("run", "scope_mode") if (sel.footprints or sel.pads) else "whole board",
-                  "ignored_pads": list(cfg.get("nets", "ignore_pads")),
-                  "accepted_codes": list(decision.accepted_codes),
-                  "fallbacks": [via_fallback_text(out.via_fallback)] if out.via_fallback else []}
-    build_report({**rr, "items": out.items}, classified, cfg, findings, scope_info, before_stats,
-                 {"router_s": out.router_s, "router_cpu_s": out.router_cpu_s, "drc_rounds": loop.rounds,
-                  "optimize_s": out.optimize_s, "optimize_cpu_s": out.optimize_cpu_s, "draw_s": out.draw_s,
-                  # not router time, shown apart in the summary: the engine's measurements outside the limit and
-                  # the whole run so far (pre-flight, KiCad's DRC and the rest on top of the router time)
-                  "measure_s": float(getattr(state.get("last"), "measure_s", 0.0) or 0.0),
-                  "run_s": time.monotonic() - t0}, report=report,
-                 facts={"layers": report.facts.get("layers"), "versions": report.facts.get("versions"),
-                        "time_limit": out.time_limit, "compass": out.compass,
-                        "notes": [f"geometry: {geometry}", f"DRC rounds: {loop.rounds}"] + _ripup_notes(rr) + _via_relax_notes(rr) + (
-                            ["time budget exhausted"] if loop.budget_exhausted else [])})
-    log.line(f"routed {out.routed}/{out.total}, stop {out.stop_reason}, router {out.router_s:.1f} s (optimizing "
-             f"{out.optimize_s:.1f} s, CPU {out.optimize_cpu_s:.1f} s; drawing {out.draw_s:.1f} s), CPU {out.router_cpu_s:.1f} s, "
-             f"{rr.get('threads_used', '?')} threads, {rr.get('iterations', '?')} cycles (picked run), rounds {loop.rounds}, "
-             f"routing_new {classified['routing_new']}, unconnected_new {inc['unconnected_new']}, {time_limit_text(out.time_limit)}")
-    drc_src = routed_dir / "drc-routed.json"
-    if state.get("no_project") is not None:
-        mismatch = state["no_project"]  # the DRC did not see the board's project: its numbers are void
-    if mismatch is not None and out.items:
-        # fail fast: the result was routed to rules KiCad does not agree with; nothing is applied, the error dialog
-        # names the nets and both clearances (the report keeps the result and KiCad's DRC)
-        log.line(f"error: {mismatch.message}")
-        out.error = mismatch
-        findings.append(mismatch)
-        report.facts["findings"] = findings
-        report.set_outcome("error", mismatch.code)
-        out.wall_s = time.monotonic() - t0
-        report.write(result=_facts_result("error", out, rr), drc_src=drc_src)
-        ctx()
-        ui.error(mismatch)
-        return finish("error", error_code=mismatch.code)
-    engine_err = probe_mod.engine_failure(rr)  # robust-cdt: an engine error is loud, never a quiet empty run
-    nothing = next((str(w) for w in rr.get("warnings") or [] if str(w).startswith("ERROR: nothing to draw yet")), None)
-    if nothing is not None and not out.items:
-        # M2.TL (fail fast): Cancel before any plan was kept is a loud error, never a quiet cancelled run
-        engine_err = Finding("NOTHING_TO_DRAW", messages.MESSAGES["NOTHING_TO_DRAW"].severity, nothing.removeprefix("ERROR: "),
-                             messages.MESSAGES["NOTHING_TO_DRAW"].fix)
-        out.cancelled = False
-    if engine_err is not None and not out.items and not out.cancelled:
-        log.line(f"error: {engine_err.message}")
-        out.error = engine_err
-        findings.append(engine_err)
-        report.facts["findings"] = findings
-        report.set_outcome("error", engine_err.code)
-        report.write(result=_facts_result("error", out, rr), drc_src=drc_src)
-        ctx()
-        ui.error(engine_err)
-        return finish("error", error_code=engine_err.code)
-    if engine_err is not None:  # most connections failed on it, some copper exists: listed as an error finding
-        findings.append(engine_err)
-    if not out.items and out.routed == 0 and out.total > 0 and not out.cancelled:
-        # fail fast: connections to route and the router produced no copper = a whole-run failure, a loud error dialog
-        # (never a quiet notice). Zero connections is covered by the pre-flight SCOPE_EMPTY warning.
-        msg = messages.MESSAGES["NOTHING_ROUTED"]
-        nr = Finding("NOTHING_ROUTED", msg.severity, msg.cause, msg.fix)
-        log.line(f"error: {nr.message}")
-        out.error = nr
-        findings.append(nr)
-        report.facts["findings"] = findings
-        report.set_outcome("error", nr.code)
-        report.write(result=_facts_result("error", out, rr), drc_src=drc_src)
-        ctx()
-        ui.error(nr)
-        return finish("error", error_code=nr.code)
-    if not out.items and rr.get("stop_reason") == "nothing_to_route" and not out.cancelled:
-        # pour-pad-join (fail fast, lead 2026-11-23): a fully connected board is a valid input, not an error: said
-        # clearly (an info dialog, no red error), never quiet empty TopoR loop cycles until the time limit
-        msg = messages.MESSAGES["NOTHING_TO_ROUTE"]
-        ntr = Finding("NOTHING_TO_ROUTE", msg.severity, messages.nothing_to_route_cause(plan.mode), msg.fix)
-        log.line(f"nothing to route: {ntr.message}")
-        findings.append(ntr)
-        report.facts["findings"] = findings
-        report.write(result=_facts_result("rejected", out, rr), drc_src=drc_src)
-        report.set_outcome("rejected", ntr.code)
-        report.write(result=_facts_result("rejected", out, rr), drc_src=drc_src)
-        ctx()
-        ui.error(ntr)
-        return finish("rejected", error_code=ntr.code)
-    if not out.items:  # nothing to show or apply (cancelled early): silent, no window
-        status = "cancelled" if out.cancelled else "rejected"
-        report.write(result=_facts_result(status, out, rr), drc_src=drc_src)
-        report.set_outcome(status)
-        report.write(result=_facts_result(status, out, rr), drc_src=drc_src)
-        ctx()
-        return finish(status)
+                sketch_poll(job, self.ui, p, self.sk, now, self.interval, done, self.log)
+            except Exception as e:  # noqa: BLE001 - the board image never stops a run: off, logged
+                self.sketching = False
+                self.log.line(f"progress board image switched off after an error: {type(e).__name__}: {e}")
+        if self.f.take_limit() and not done and not self.f.cpu_clock:
+            job.set_time_limit(self.f.engine_limit(self.router_before))  # the engine reads its limit live
+        self.reach_cpu_limit(now)
+        self.check_cap(p, now, done)
+        if p.limit_reached and not st.limit_noted:
+            st.limit_noted = True
+            self.log.line(p.notice or ("time limit reached, waiting for the current step to finish" if self.f.soft_limit
+                                       else "time limit reached (hard): the current step stops now"))
+        self.handle_stop(p, now)
 
-    # 5. preview (report.md + preview.png exist before the dialog opens)
-    emit("preview")
-    png = report_dir / "preview.png"
-    caption = [report.summary_lines()[i] for i in (0, 1, 5)]
-    try:
-        _, notes = preview_mod.render_ex(
-            pcb_copy, out.routed_pcb, png, caption, new_items=out.items, outline=model.get("outline"),
-            layer_names=[l["name"] for l in model.get("layers", []) if l.get("routable", True)] or None,
-            unconnected_before=(orig_drc.unconnected if orig_drc is not None else None),
-            unconnected_after=(loop.routed_drc.unconnected if loop.routed_drc is not None else None),
-            errors=rr.get("violations") or None,
-            **cli_kw("preview", cancellable=False))
-        report.facts["notes"] = report.facts["notes"] + notes
-    except KicadCliTimeout as e:  # the numbers still allow a decision; the timeout is named in the findings
-        log.exc()
-        log.line(f"preview timed out: {e}")
-        findings.append(Finding("KICAD_CLI_TIMEOUT", "warning", f"The preview could not be rendered: {e}",
-                                messages.fix_for("KICAD_CLI_TIMEOUT")))
-    except Exception as e:  # noqa: BLE001 - the numbers still allow a decision
-        log.exc()
-        log.line(f"preview failed: {e}")
-        findings.append(Finding("PREVIEW_FAILED", "warning", f"The preview could not be rendered: {e}",
-                                f"See {report_dir / 'log.txt'}; the DRC numbers in the summary are still valid."))
-    report.facts["zone_hint"] = not cfg.get("run", "commit_fills") and not cfg.get("run", "refill_after_accept")
-    report.write(result=_facts_result("pending", out, rr), drc_src=drc_src)
-    ctx()
-    accepted = bool(ui.preview(png, report))
-    if not accepted:
-        report.set_outcome("rejected")
-        report.write(result=_facts_result("rejected", out, rr), drc_src=drc_src)
-        ctx()  # no "finished" window (user 2026-11-19): the preview and the progress log already said it all
-        return finish("rejected")
+    def account_time(self, now: float) -> Progress:
+        """The job's progress with the run's clocks filled in, logged round / cycle lines; ``st.last``. O(1)."""
+        st, log = self.st, self.log
+        p = Progress.from_json(json.loads(self.job.progress()))
+        # honest times (K1): router time over all jobs (what run.timeout_s limits) and the wall time of
+        # the whole run; the engine's own elapsed_s restarts with every whole-route round.
+        # pause-button: the job's paused seconds (its clock left them out) are not router time either, so
+        # the live limit handed to the job (engine_limit) stays on the job's clock
+        job_s = max(0.0, now - self.job_t0 - p.paused_s)
+        p.elapsed_s = self.router_before + job_s
+        p.wall_s = now - self.f.t0
+        st.router_s = p.elapsed_s
+        p.cpu_s = st.router_cpu_s = self.cpu_before + (time.process_time() - self.cpu_t0)
+        # time-limit-fix r2: optimizing time, the clock run.timeout_s counts: the engine's own (it stands
+        # still in the final drawing, `drawing`); the CPU seconds stop with the first poll that sees the
+        # drawing (0.25 s resolution); the drawing's wall seconds apart
+        p.optimize_s = st.opt_s = self.router_before + min(p.optimize_s, job_s)
+        if not p.drawing:
+            st.opt_cpu_s = p.cpu_s
+        p.opt_cpu_s, st.draw_s = st.opt_cpu_s, p.draw_s
+        st.last = p
+        for line in round_log_lines(p, self.rounds_seen):
+            log.line(line)
+        self.rounds_seen = max(self.rounds_seen, p.rounds_ended)
+        for line in cycle_log_lines(p, self.cycles_seen):
+            log.line(line)
+        self.cycles_seen = max(self.cycles_seen, p.cycles_logged)
+        return p
 
-    check_discard()  # last gate: a Cancel pressed while the preview was shown (or any time before) commits nothing
-    # 6. MINOR 11: the board must be exactly what it was when the run started (KiCad stays editable meanwhile)
-    if start_fp is not None:
-        now_fp = fingerprint("before the commit")
-        if now_fp is not None and now_fp != start_fp:
-            log.line(f"board changed during the run: {start_fp} -> {now_fp}; nothing committed")
-            raise BoardChanged("The board was edited while Topor ran (items were added, deleted or moved), "
-                               "so nothing was committed.")
+    def check_cpu_limit(self, p: Progress, done: bool) -> None:
+        # the engine's measurements outside the limit (M1 compass cut test, one thread) do not count
+        st = self.st
+        if (self.f.cpu_clock and 0 < st.limit <= p.opt_cpu_s - p.measure_s and not st.limit_hit and not done
+                and not p.drawing):
+            st.limit_hit = "cpu"
+            self.log.line(f"CPU-time limit reached: {p.opt_cpu_s:.1f} s of {st.limit:.0f} s optimizing "
+                          f"(wall {p.optimize_s:.1f} s)")
 
-    # 7. Accept: one commit = one undo step. Everything after it is a separate step (ruling C28: refill only with
-    # run.refill_after_accept; cleanup / teardrops opt-in) and a failure there keeps "accepted" (ruling C30).
-    n_partial = sum(1 for it in out.items if it.get("group") == "topor-partial")
-    fills, fills_skip = _routed_fills(cfg, out, state, log)
-    req = CommitRequest(remove_uuids=list(ripped) + [u for u in out.replaced if u not in set(ripped)], items=out.items,
-                        message=f"Topor: routed {out.routed}/{out.total}", group=True, zone_fills=fills)
-    out.commit = port.commit(req)
-    status = "accepted"
-    out.status = status
-    log.line(f"committed: {out.commit.removed} removed, {out.commit.created} created")
-    post_failed: list = []
+    def handle_pause(self, p: Progress) -> None:
+        # pause-button (user 2026-11-26): the dialog's Pause / Resume reach the engine job here; a stop request
+        # (Accept, Cancel) ends a pause in the engine by itself (RunControl::request_stop)
+        st, log = self.st, self.log
+        want = p.pausable and not st.cancel and self.f.pause_wanted()
+        if want != st.job_paused:
+            if want:
+                self.job.pause()
+                log.line(f"Pause pressed at {p.optimize_s:.1f} s optimizing time ({p.stage or p.phase}): the "
+                         "engine waits at its next stop test (no CPU), its clock stands still")
+            elif not st.cancel:
+                self.job.resume()
+                log.line(f"Resume pressed: the run goes on ({p.paused_s:.1f} s paused so far, not counted)")
+            else:
+                log.line(f"Accept / Cancel while paused: the pause ends ({p.paused_s:.1f} s paused, not counted)")
+            st.job_paused = want
 
-    def after_commit(step: str, fn) -> bool:
-        try:
-            fn()
-            return True
-        except Exception as e:  # noqa: BLE001 - the routes are on the board: report, never "not changed"
-            log.exc()
-            log.line(f"after the commit, {step} failed: {type(e).__name__}: {e}")
-            w = post_commit_finding(step, e)
-            findings.append(w)
-            post_failed.append(w)
-            report.facts["post_commit_failed"] = list(post_failed)
-            return False
+    def handle_discard(self) -> None:
+        if self.f.discard_pressed():
+            # Cancel: no waiting for the stage in progress. The engine is told to stop (it frees its threads
+            # by itself) and the job is abandoned: job.wait() is never called, so a result that is ready
+            # later is never read, judged or written.
+            self.log.line("Cancel: the run is dropped, nothing is taken; the engine job is stopped and not waited for")
+            # limit-p3p4 (lead 2026-11-23): the engine stops every step at its next check and draws nothing, so its
+            # threads are free within seconds (cancel() would draw the plan so far)
+            self.job.discard()
+            self.f.check_discard()
 
-    report.facts["zones_refilled"] = False
-    report.facts["zone_fills_committed"] = max(0, len(req.zone_fills) - len(getattr(out.commit, "fills_not_applied", None) or []))
-    report.facts["zone_fills_skipped"] = fills_skip or ("not_applied" if getattr(out.commit, "fills_not_applied", None) else "")
-    if cfg.get("run", "refill_after_accept"):
-        report.facts["zones_refilled"] = after_commit("zone refill", port.refill_zones)
-    # fail fast: fills that were asked for but not written are shown in an error dialog and the report, not only the
-    # log; moot when the live refill above redid every zone
-    not_applied = list(getattr(out.commit, "fills_not_applied", None) or [])
-    if (fills_skip not in (None, "off") or not_applied) and not report.facts["zones_refilled"]:
-        why = (FILLS_SKIP_TEXT[fills_skip] if fills_skip else
-               f"{len(not_applied)} of {len(req.zone_fills)} zone fill(s) could not be written to the board")
-        log.line(f"zone fills not written: {why}")
-        w = Finding("ZONE_FILLS_SKIPPED", "warning",
-                    f"The routes were committed, but the zone fills were not written ({why}), so the pours are the ones "
-                    "from before the run.", _zone_fills_fix(cfg), (fills_skip or "not_applied",))
-        findings.append(w)
-        post_failed.append(w)
-        report.facts["post_commit_failed"] = list(post_failed)
-    skipped = []
-    for key, action in (("kicad_cleanup", ACTION_CLEANUP), ("kicad_teardrops", ACTION_TEARDROPS)):
-        if not cfg.get("run", key):
-            continue
-        if n_partial or partial:
-            skipped.append(key)
-        else:
-            after_commit(f"the KiCad action {action}", lambda a=action: port.run_action(a))
-    if skipped:
-        findings.append(Finding("CLEANUP_SKIPPED_PARTIAL", "info",
-                                "KiCad cleanup / teardrops were skipped because the result has partial routes.",
-                                "Finish the partial connections by hand, then run KiCad → Tools → Cleanup Tracks & Vias "
-                                "yourself.", tuple(skipped)))
-    report.facts["notes"] = report.facts["notes"] + list(out.commit.notes)
-    report.facts["findings"] = list(findings)  # incl. CLEANUP_SKIPPED_PARTIAL / POST_COMMIT_STEP_FAILED
-    report.set_outcome(status)
-    out.wall_s = time.monotonic() - t0
-    after_commit("writing the report", lambda: report.write(result=_facts_result(status, out, rr), drc_src=drc_src))
-    ctx()
-    # no "finished" window after Accept (user 2026-11-19): the report folder is in the preview. A step that failed after
-    # the commit stays loud: one error dialog each (the routes are on the board).
-    for w in post_failed:
-        try:
-            ui.error(w)
-        except Exception:  # noqa: BLE001
-            log.exc()
-    return finish(status)
+    def reach_cpu_limit(self, now: float) -> None:
+        st, job = self.st, self.job
+        if st.limit_hit and self.cancelled_at is None and self.limit_at is None:
+            # M2.TL: the CPU clock's limit is the engine's soft limit: the step that runs finishes and the best kept
+            # variant is drawn (Cancel still stops now: cancelled_at stays unset). verify-m2c 1: the hard limit takes
+            # the wall clock's hard path in the engine (harden): the step that runs is cut and the kept plan is drawn
+            # in full (a drawing that runs then is cut); not a Cancel, which would keep no plan in the initial
+            # routing (NOTHING_TO_DRAW)
+            self.limit_at = now
+            job.reach_limit()
+            if not self.f.soft_limit:
+                job.harden()
+
+    def check_cap(self, p: Progress, now: float, done: bool) -> None:
+        # F3: the CPU clock's overrun cap: past the soft limit by run.timeout_overrun_s CPU seconds, the run
+        # acts as with the hard limit (the engine's own cap counts the wall clock, timeout_overrun_s)
+        st, cap = self.st, self.f.cap
+        if (self.f.cpu_clock and self.limit_at is not None and self.cancelled_at is None and cap > 0 and not st.cap_hit
+                and not done and not p.drawing and p.opt_cpu_s - p.measure_s >= st.limit + cap):
+            st.cap_hit = True
+            self.log.line(f"WARNING: time limit overrun cap reached: {p.opt_cpu_s - p.measure_s:.0f} CPU s of optimizing, "
+                          f"limit {st.limit:.0f} s + run.timeout_overrun_s {cap:g} s; the step that runs is cut "
+                          "and the kept plan is drawn in full (as with the hard limit; a drawing that runs is cut)")
+            self.job.harden()
+
+    def handle_stop(self, p: Progress, now: float) -> None:
+        st, log = self.st, self.log
+        if st.cancel and self.cancelled_at is None:
+            self.cancelled_at = now
+            # user 2026-11-17: the button read OK ("Routes stable": keep the result, labelled stable, the pour
+            # stitching in full) or Cancel; the engine latches what it was at this request, so its stop_reason
+            # and this run's `cancelled` agree whatever the runs do after it
+            # verify-sl3 F2: what the button read AT the press (the UI latches it), not the label after this
+            # progress, which may have turned it into OK; a UI without the latch: the progress it stopped on
+            read = getattr(self.ui, "ok_at_press", None)
+            pressed = read() if callable(read) else None
+            ok = bool(p.stable) if pressed is None else bool(pressed)
+            self.job.cancel(ok=ok)
+            log.line("Cancel / OK: waiting for the engine to finish its current stage")
+            if ok:  # M-B0: OK after "Routes stable": the best so far is the board the user gets
+                st.ok_stable = True
+                # "Routes stable" waits for a pick (user 2026-11-17): with the TopoR loop Best so far is the
+                # loops' predicted pick until the one picked is drawn
+                log.line(f"OK at Routes stable: best so far {p.best_routed}/{p.best_total} routed, "
+                         f"{p.best_length_mm / 1000:.3f} m, {p.best_vias} vias (run {p.best_run} of {p.runs})")

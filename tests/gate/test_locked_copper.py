@@ -9,7 +9,7 @@ import pytest
 
 from harness.bench import run_bench
 from harness.copy import copy_project
-from harness.drc import ROUTING_TYPES
+from toporlib.drc import ROUTING_TYPES
 from harness.model import export_model, load_board
 from harness.paths import BENCH_BOARDS
 from harness.rip import record_widths, rip_tracks

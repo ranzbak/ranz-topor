@@ -15,7 +15,7 @@ from .config import Config
 from .findings import Finding  # re-exported: the one Finding type of the plugin
 
 __all__ = ["Finding", "Pt", "PadRef", "Selection", "NetClassValues", "CommitRequest", "CommitResult",
-           "RunSummary", "Decision", "Progress", "Report", "BoardPort", "UiPort"]
+           "RunSummary", "Decision", "Progress", "DialogState", "Report", "BoardPort", "UiPort"]
 
 Pt = tuple  # (x_nm, y_nm)
 
@@ -217,7 +217,7 @@ class Progress:
     # error-kinds (user 2026-11-29: "if there are hidden variables they need to be included in the UI table"): the
     # engine's score rows (control::ScoreRow: errors = the ranked count, kinds [short, hole, clearance, edge, width],
     # shorts, open, vias, length_mm, necking, area_mm2, score, shrinkages, violations, penalty) of the best, the last
-    # judged round, the last loop round and the last run's pick ({} = an older engine); the kind that decided when
+    # judged round, the last loop round and the last run's pick ({} = none yet); the kind that decided when
     # the ranked errors did; the kind weights in force
     best_score: dict = field(default_factory=dict)
     last_score: dict = field(default_factory=dict)
@@ -242,8 +242,7 @@ class Progress:
                         str(d.get("stage", "") or ""), int(d.get("round", 0) or 0), int(d.get("rounds", 0) or 0),
                         stable=bool(d.get("stable", False)), gain_pct=None if g is None else float(g),
                         measure_s=float(d.get("measure_s", 0.0) or 0.0),
-                        # -1 = the engine gave none (an older engine): the run flow takes the job's wall time
-                        optimize_s=float(d["optimize_s"]) if d.get("optimize_s") is not None else -1.0,
+                        optimize_s=float(d.get("optimize_s", 0.0) or 0.0),
                         draw_s=float(d.get("draw_s", 0.0) or 0.0), drawing=bool(d.get("drawing", False)),
                         runs=int(d.get("runs", 0) or 0), runs_stable=int(d.get("runs_stable", 0) or 0),
                         best_routed=int(d.get("best_routed", 0) or 0), best_total=int(d.get("best_total", 0) or 0),
@@ -266,6 +265,81 @@ class Progress:
                         **{k: dict(d.get(k) or {}) for k in Progress._SCORE},
                         **{k: float(d.get(k, 0.0) or 0.0) for k in Progress._FLOAT},
                         **{k: int(d.get(k, 0) or 0) for k in Progress._INT})
+
+
+@dataclass
+class DialogState:
+    """The progress dialog's stop / pause / stable / limit state (PY-9: was eight attributes of the dialog plus a
+    latch in WxUi), wx-free so its rules are tested without a display. The rules, one method each: Accept and Cancel
+    are the two stop requests; the first press stops the run (``stopped_at``) and ends a pause; Cancel after Accept
+    still drops the run (``discarded``); ``ok_at_press`` is what the press read (stable at Accept; False for Cancel;
+    None = no press); Pause acts only while a step that can pause runs and before a stop; stable never goes back.
+    O(1) per call."""
+    limit_editable: bool = True  # the routing run's dialog: the user may change the time limit
+    stopped_at: float | None = None  # monotonic time of the first press (Accept or Cancel); None = running
+    accepted: bool = False  # Accept: stop and take the best so far
+    discarded: bool = False  # Cancel: stop at once, take nothing (also after an Accept, which it overrides)
+    ok_at_press: bool | None = None  # verify-sl3 F2: the routes were stable at the press (latched)
+    stable: bool = False  # M-B0: "Routes stable" was seen
+    pausable: bool = False  # pause-button: a step that can pause runs (an engine job, a kicad-cli step)
+    paused_at: float | None = None  # monotonic time Pause was pressed; None = not paused
+    limit_request: float | None = None  # a limit change the run flow has not taken yet
+
+    @property
+    def stopped(self) -> bool:
+        return self.stopped_at is not None
+
+    @property
+    def paused(self) -> bool:
+        return self.paused_at is not None
+
+    def _stop(self, now: float) -> None:
+        self.paused_at = None
+        self.stopped_at = now
+
+    def accept(self, now: float) -> bool:
+        """Accept: True when it stopped the run (not after an earlier press)."""
+        if self.stopped:
+            return False
+        self.ok_at_press = self.stable  # full pour stitching in the engine for a stable end
+        self.accepted = True
+        self._stop(now)
+        return True
+
+    def cancel(self, now: float) -> bool:
+        """Cancel: True when it changed anything (not after an earlier Cancel); after an Accept it keeps the Accept's
+        press time and latch."""
+        if self.discarded:
+            return False
+        if not self.stopped:
+            self.ok_at_press = False
+            self._stop(now)
+        self.discarded = True
+        return True
+
+    def set_stable(self, stable: bool) -> bool:
+        """True when the routes turned stable now (stable never goes back within a run)."""
+        if stable and not self.stable:
+            self.stable = True
+            return True
+        return False
+
+    def set_pausable(self, pausable: bool) -> bool:
+        """A step that can pause runs (or not); when none runs any more the pause is over. True when that ended a
+        pause."""
+        self.pausable = pausable and not self.stopped
+        if not self.pausable and self.paused:
+            self.paused_at = None
+            return True
+        return False
+
+    def toggle_pause(self, now: float) -> bool:
+        """Pause <-> Resume; nothing after Accept / Cancel or while no step that can pause runs. True when it
+        toggled."""
+        if self.stopped or not self.pausable:
+            return False
+        self.paused_at = None if self.paused else now
+        return True
 
 
 @runtime_checkable

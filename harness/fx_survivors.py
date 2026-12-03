@@ -307,7 +307,7 @@ def generate(name: str, out: Path, *, drc: bool = False) -> dict:
     if bad:
         doc["expected_clearance_gaps"] = bad
     if drc:
-        from harness.drc import run_drc
+        from harness.kicad_env import run_drc
 
         rep = run_drc(paths["reference"], d / "reference" / "drc.json")
         doc["reference_drc"] = {"violations": len(rep.violations), "unconnected": len(rep.unconnected),

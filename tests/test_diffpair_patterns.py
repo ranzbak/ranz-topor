@@ -7,7 +7,7 @@ import pcbnew
 import pytest
 
 from harness import diffpair_patterns as dp
-from harness.paths import kicad_cli
+from toporlib.kicad_cli import kicad_cli
 
 
 @pytest.fixture(scope="module")

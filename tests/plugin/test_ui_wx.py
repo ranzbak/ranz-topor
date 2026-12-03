@@ -224,7 +224,7 @@ def test_progress_returns_false_after_cancel(app):
     assert dlg.phase.GetLabel() == "Cancel pressed: stopping, nothing is taken… 0 s"
     assert not dlg.cancel_button.IsEnabled() and not dlg.accept_button.IsEnabled()
     assert ui.stop_discards() is True and ui.ok_at_press() is False
-    dlg.cancelled_at -= 12.4
+    dlg.state.stopped_at -= 12.4
     assert ui.progress(Progress("route", 4, 13, 27, 4, 13.0, "drawing the traces")) is False
     assert dlg.phase.GetLabel() == "Cancel pressed: stopping, nothing is taken… 12 s"
     assert ui.progress(Progress("route", 4, 13, 27, 4, 13.0)) is False
@@ -243,7 +243,7 @@ def test_progress_accept_keeps_the_best_and_names_the_stage_cancel_after_it_drop
     _press(dlg.accept_button)
     assert dlg.phase.GetLabel() == "Accept pressed: finishing the current stage… 0 s"
     assert not dlg.accept_button.IsEnabled() and dlg.cancel_button.IsEnabled()  # Cancel stays possible
-    dlg.cancelled_at -= 12.4
+    dlg.state.stopped_at -= 12.4
     assert ui.progress(Progress("route", 4, 13, 27, 4, 13.0, "drawing the traces")) is False
     assert dlg.phase.GetLabel() == "Accept pressed: finishing the current stage (drawing the traces)… 12 s"
     assert ui.stop_discards() is False and ui.ok_at_press() is False  # not stable at the press
@@ -274,15 +274,15 @@ def test_progress_keys_esc_cancels_enter_never_stops_the_run(app):
         btn.SetFocus()
         e = _Key(wx.WXK_RETURN)
         dlg._on_key(e)
-        assert not dlg.cancelled and not e.skipped, "Enter on " + btn.GetName() + " does nothing"
+        assert not dlg.state.stopped and not e.skipped, "Enter on " + btn.GetName() + " does nothing"
     dlg.limit_set.Enable()
     dlg.limit_set.SetFocus()
     e = _Key(wx.WXK_RETURN)
     dlg._on_key(e)
-    assert e.skipped and not dlg.cancelled, "Enter on a limit button is the native press"
+    assert e.skipped and not dlg.state.stopped, "Enter on a limit button is the native press"
     e = _Key(wx.WXK_ESCAPE)
     dlg._on_key(e)
-    assert dlg.discarded and dlg.cancelled and ui.stop_discards()
+    assert dlg.state.discarded and dlg.state.stopped and ui.stop_discards()
     ui._close_progress()
 
 
@@ -367,7 +367,7 @@ def test_progress_time_limit_cpu_clock_and_not_before_preflight(app):
         d.update(p)
         d.limit.SetValue(1000)
         d.apply_field()
-        assert d.limit_request == 2000.0  # clamped to the CPU time spent, the run's clock
+        assert d.state.limit_request == 2000.0  # clamped to the CPU time spent, the run's clock
     finally:
         d.Destroy()
 
@@ -542,7 +542,7 @@ def test_progress_says_the_soft_time_limit_is_waiting_for_the_step(app):
         dlg.update(p)
         assert dlg.phase.GetLabel() == ("Time limit reached, waiting for the current step to finish (layer assignment, "
                                         "rip-up and reroute); press Accept to stop now and keep the best") 
-        dlg.cancelled = True
+        dlg.state.stopped_at = 0.0
         dlg.update(p)
         assert not dlg.phase.GetLabel().startswith("Time limit reached"), dlg.phase.GetLabel()
     finally:
@@ -1104,7 +1104,7 @@ def test_progress_pause_toggles_to_resume_and_says_paused(app):
     assert ui.pause_wanted() is True
     assert dlg.pause_button.GetLabel().replace("&", "") == W["resume"]
     assert dlg.phase.GetLabel() == W["phase_paused"].format(t="0:00")
-    dlg.paused_at -= 75.2
+    dlg.state.paused_at -= 75.2
     assert ui.progress(_running(paused=True, paused_s=75.0)) is True, "a pause is no stop"
     assert dlg.phase.GetLabel() == W["phase_paused"].format(t="1:15")
     _press(dlg.pause_button)  # Resume
@@ -1123,7 +1123,7 @@ def test_progress_accept_or_cancel_while_paused_end_the_pause(app):
         assert ui.pause_wanted() is True
         _press(getattr(dlg, f"{button}_button"))
         assert ui.pause_wanted() is False and not dlg.pause_button.IsEnabled(), button
-        assert not dlg.paused_wanted, f"{button}: the dialog's pause ended"
+        assert not dlg.state.paused, f"{button}: the dialog's pause ended"
         assert dlg.pause_button.GetLabel().replace("&", "") == ui_wx.WORDING["progress"]["pause"], button
         assert ui.progress(_running()) is False, button
         assert not dlg.pause_button.IsEnabled(), f"{button}: Pause stays off after a stop"

@@ -8,8 +8,8 @@ import pytest
 from shapely.geometry import LineString, Point, box
 
 from harness import fit_patterns as fp
-from harness.drc import run_drc
-from harness.paths import kicad_cli
+from harness.kicad_env import run_drc
+from toporlib.kicad_cli import kicad_cli
 
 NAMES = list(fp.PATTERNS)
 MM = 1e6
