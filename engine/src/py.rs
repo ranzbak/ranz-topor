@@ -280,17 +280,6 @@ fn _route_async_panicking(message: String) -> RouteJob {
     }
 }
 
-/// `WireStats` JSON of the hand copper of `model_json` (length gate reference).
-#[pyfunction]
-fn wire_stats(py: Python<'_>, model_json: String) -> PyResult<String> {
-    py.allow_threads(|| {
-        let model = BoardModel::from_json(&model_json)?;
-        let res = crate::route::wire_stats(&model);
-        serde_json::to_string(&res).map_err(|e| e.to_string())
-    })
-    .map_err(PyValueError::new_err)
-}
-
 /// Centre of the circle through three integer points, rounded to nm; `None` if collinear.
 #[pyfunction]
 fn arc_center_nm(
@@ -375,7 +364,6 @@ fn topor_engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(default_options, m)?)?;
     m.add_function(wrap_pyfunction!(via_sizes, m)?)?;
     m.add_class::<RouteJob>()?;
-    m.add_function(wrap_pyfunction!(wire_stats, m)?)?;
     m.add_function(wrap_pyfunction!(arc_center_nm, m)?)?;
     m.add_function(wrap_pyfunction!(grid_probe, m)?)?;
     Ok(())

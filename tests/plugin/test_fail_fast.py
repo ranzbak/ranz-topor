@@ -77,10 +77,6 @@ def test_probe_on_a_readable_board(eprom):
     assert pr["seconds"] < 10
 
 
-def test_probe_skipped_for_an_engine_without_it(eprom):
-    assert probe_mod.probe_board(ExplodingEngine(), eprom.model, {}) is None
-
-
 def test_probe_exception_is_a_failed_probe():
     class Broken:
         def probe_board(self, m, o):

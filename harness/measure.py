@@ -8,8 +8,6 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import re
-import subprocess
 import tempfile
 from collections import Counter
 from pathlib import Path
@@ -50,23 +48,6 @@ def copper_facts(board) -> dict:
             "nets_with_copper": sorted(nets)}
 
 
-def wire_count(model_json: Path) -> str:
-    """Run the extract_wires example on a model JSON and return `N (skipped S, hand H mm)`."""
-    r = subprocess.run(
-        ["cargo", "run", "--release", "-q", "--manifest-path", str(ROOT / "engine/Cargo.toml"),
-         "--example", "extract_wires", "--", str(model_json)],
-        capture_output=True, text=True, cwd=ROOT)
-    if r.returncode != 0:
-        tail = (r.stderr.strip().splitlines() or ["?"])[-1]
-        return f"unavailable (cargo exit {r.returncode}: {tail})"
-    w = re.search(r"wires: (\d+)", r.stdout)
-    h = re.search(r"hand_len_mm: ([0-9.]+)", r.stdout)
-    sk = re.search(r"skipped: (\d+)", r.stdout)
-    if w and h and sk:
-        return f"{w.group(1)} (skipped {sk.group(1)}, hand {h.group(1)} mm)"
-    return r.stdout[:80]
-
-
 def measure(board: str, work: Path) -> list[str]:
     src = BENCH_BOARDS[board]
     cp = copy_project(src, work / "work")
@@ -99,7 +80,6 @@ def measure(board: str, work: Path) -> list[str]:
                                 or "none"),
         f"  orig DRC: total {len(drc.violations)} routing {routing} unconnected {len(drc.unconnected)} "
         f"by type {dict(sorted(drc.by_type.items()))}",
-        f"  engine wires: {wire_count(mj)}",
     ]
     assert_unchanged(src.parent, cp.src_hashes)
     lines.append("  source tree unchanged (sha256 verified)")

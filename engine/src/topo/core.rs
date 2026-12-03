@@ -43,8 +43,8 @@ use super::planes;
 use super::state::{ObsId, State, VertId, VertKind, WireId, NO_OBS};
 use super::tree;
 use crate::check::Checker;
-use crate::control::{cancelled, CutStep, RunControl};
-use crate::decompose::{decompose_with, Connection, TermKind, TermRef};
+use crate::control::{CutStep, RunControl};
+use crate::decompose::{decompose_with, TermKind, TermRef};
 use crate::geom::Vec2;
 use crate::model::{BoardModel, Item, Options};
 use crate::route::{kicad, term_out, unrouted, ConnReport, NetRouteReport, RipReport, RouteResult};
@@ -525,7 +525,7 @@ pub fn route_topo(model: &BoardModel, opts: &Options, ctl: &RunControl, post: &m
         let window = if opts.stable_gain_pct <= 0.0 { usize::MAX } else { opts.loop_stable_window.max(1) };
         coord = coord.with_table(super::table::SharedTable::new(n, opts.variants, obj, window).with_lag(opts.table_lag));
     }
-    let (mut outs, skipped) = run_all(model, opts, ctl, &coord, &stubs, &fx, t0, n);
+    let (mut outs, skipped) = run_all(model, opts, ctl, &coord, &stubs, &fx, n);
     if ctl.is_discarded() {
         return discarded(model, opts, t0);
     }
@@ -1404,20 +1404,15 @@ struct GateState {
     quota: usize,
     /// Runs that may still offer.
     open: BTreeSet<usize>,
-    offered: BTreeMap<usize, Criteria>,
-    /// The runs that draw, once decided.
-    decided: Option<Vec<usize>>,
-    /// TW3: the offering runs' pre-loop keys, the rows each run draws (once decided) and the rows
-    /// of the four bests no run could draw (no run with the row's pre-loop key; said in the report).
+    /// TW3: the offering runs' pre-loop keys and the rows each run draws (once given out).
     compat: BTreeMap<usize, u64>,
     rows: Option<BTreeMap<usize, Vec<Assigned>>>,
-    undrawable: usize,
 }
 
 impl DrawGate {
     fn new(n: usize, quota: usize, slots: usize) -> DrawGate {
         DrawGate {
-            st: std::sync::Mutex::new(GateState { quota: quota.max(1), open: (0..n).collect(), offered: BTreeMap::new(), decided: None, compat: BTreeMap::new(), rows: None, undrawable: 0 }),
+            st: std::sync::Mutex::new(GateState { quota: quota.max(1), open: (0..n).collect(), compat: BTreeMap::new(), rows: None }),
             cv: std::sync::Condvar::new(),
             slots: std::sync::Arc::new(Slots::new(slots)),
             table: None,
@@ -1431,7 +1426,7 @@ impl DrawGate {
     /// best only): each row to its own run when that run offered, else to the offering run with
     /// the same pre-loop key that has the fewest rows (ties: the lower run). Returns the rows run
     /// `k` draws, in role order (empty: none). O(runs x rows) + the wait.
-    fn assign(&self, k: usize, compat: u64, crit: Criteria, obj: &Objective, cancel: bool) -> Vec<Assigned> {
+    fn assign(&self, k: usize, compat: u64, cancel: bool) -> Vec<Assigned> {
         self.slots.release();
         struct Retake<'s>(&'s Slots);
         impl Drop for Retake<'_> {
@@ -1443,7 +1438,6 @@ impl DrawGate {
         const POISONED: &str = "TW3 draw gate: its lock is poisoned (a run panicked while the four bests were given out)";
         let mut g = self.st.lock().expect(POISONED);
         g.open.remove(&k);
-        g.offered.insert(k, crit);
         g.compat.insert(k, compat);
         self.cv.notify_all();
         while g.rows.is_none() && !g.open.is_empty() {
@@ -1455,17 +1449,14 @@ impl DrawGate {
             let keys: Vec<(usize, u64)> = bests.iter().map(|b| (b.3.run, b.3.compat)).collect();
             let who = assign_runs(&keys, &g.compat, if cancel { 1 } else { g.quota });
             let mut out: BTreeMap<usize, Vec<Assigned>> = BTreeMap::new();
-            let mut undrawable = 0;
             for ((roles, label, c, row), w) in bests.into_iter().zip(who) {
-                match w {
-                    Some(r) => out.entry(r).or_default().push(Assigned { roles, label, crit: c, row }),
-                    None => undrawable += 1,
+                // `None`: no run has the row's pre-loop key, the row is not drawn
+                if let Some(r) = w {
+                    out.entry(r).or_default().push(Assigned { roles, label, crit: c, row });
                 }
             }
             // a run with its own row draws it first; the rows of one run keep the role order
             g.rows = Some(out);
-            g.undrawable = undrawable;
-            let _ = obj;
         }
         g.rows.as_ref().and_then(|m| m.get(&k).cloned()).unwrap_or_default()
     }
@@ -1494,63 +1485,6 @@ impl DrawGate {
             t.end(k);
         }
         self.cv.notify_all();
-    }
-
-    /// Run `k` offers its pick with predicted criteria `crit`; `cancel`: Cancel / OK came (one
-    /// drawing only). Waits until no run can offer any more, then decides once. `None` = run `k`
-    /// draws; else why not. O(runs log runs) + the wait for the other runs' loops.
-    fn offer(&self, k: usize, crit: Criteria, obj: &Objective, cancel: bool) -> Option<String> {
-        // the wait gives this run's compute slot back, so a run without one can finish its loop
-        self.slots.release();
-        // ... and takes it again after the wait; when `decide` panics (a poisoned gate) without
-        // a wait, since this run's SlotGuard gives it back once more on the unwind.
-        struct Retake<'s>(&'s Slots);
-        impl Drop for Retake<'_> {
-            fn drop(&mut self) {
-                if std::thread::panicking() { self.0.take_now() } else { self.0.acquire() }
-            }
-        }
-        let _retake = Retake(&self.slots);
-        self.decide(k, crit, obj, cancel)
-    }
-
-    /// [`DrawGate::offer`] without the slot: waits until no run can offer, decides once. O(runs log runs) + the wait.
-    fn decide(&self, k: usize, crit: Criteria, obj: &Objective, cancel: bool) -> Option<String> {
-        // A poisoned lock = a run panicked while it decided: loud (the call's thread scope passes the
-        // panic on to the caller), never a quiet "draw every pick" (verify-m2 F7c).
-        const POISONED: &str = "M2 draw gate: its lock is poisoned (a run panicked while the runs' picks were decided)";
-        let mut g = self.st.lock().expect(POISONED);
-        g.open.remove(&k);
-        g.offered.insert(k, crit);
-        self.cv.notify_all();
-        while g.decided.is_none() && !g.open.is_empty() {
-            g = self.cv.wait_timeout(g, std::time::Duration::from_millis(200)).expect(POISONED).0;
-        }
-        if g.decided.is_none() {
-            let mut ks: Vec<usize> = g.offered.keys().copied().collect();
-            ks.sort_by(|&a, &b| {
-                let (ca, cb) = (&g.offered[&a], &g.offered[&b]);
-                if obj.better(ca, cb) {
-                    std::cmp::Ordering::Less
-                } else if obj.better(cb, ca) {
-                    std::cmp::Ordering::Greater
-                } else {
-                    a.cmp(&b)
-                }
-            });
-            ks.truncate(if cancel { 1 } else { g.quota });
-            g.decided = Some(ks);
-        }
-        let d = g.decided.as_ref().expect("decided");
-        if d.contains(&k) {
-            return None;
-        }
-        let runs = d.iter().map(|j| (j + 1).to_string()).collect::<Vec<_>>().join(", ");
-        Some(if cancel {
-            format!("after Cancel / OK only one pick is drawn: run {runs}'s, predicted better")
-        } else {
-            format!("[drawing] candidates = {}: the pick of run {runs} is predicted better", g.quota)
-        })
     }
 }
 
@@ -1992,7 +1926,7 @@ impl Run {
     /// One whole-route cycle; sets `done` when the run ends (stable for a run that stops by
     /// itself, the safety cap, Cancel / OK, the time budget).
     #[allow(clippy::too_many_arguments)]
-    fn step(&mut self, model: &BoardModel, opts: &Options, ctl: &RunControl, coord: &Coord, stubs: &PlaneStubs, fx: &Fixed, _t_call: Instant) {
+    fn step(&mut self, model: &BoardModel, opts: &Options, ctl: &RunControl, coord: &Coord, stubs: &PlaneStubs, fx: &Fixed) {
         let t = Instant::now();
         let obj = coord.obj;
         let cycle = self.cycles + 1;
@@ -2006,19 +1940,19 @@ impl Run {
         let plan_only = cycle > 1 && opts.stop_after == "plan";
         // TW3: a row of the four bests still to draw (draw-only round); Cancel / OK or the limit
         // end the run instead (the rows drawn so far stay).
-        let draw_row = if topor && cycle > 1 && !self.queue.is_empty() && !(ctl.is_cancelled() || cancelled() || over_budget) { Some(self.queue.remove(0)) } else { None };
+        let draw_row = if topor && cycle > 1 && !self.queue.is_empty() && !(ctl.is_cancelled() || over_budget) { Some(self.queue.remove(0)) } else { None };
         if topor && cycle > 1 && draw_row.is_none() {
             // TW3: the rows not drawn (Cancel / OK, the limit) stay undrawn; the run's flags stay.
             self.queue.clear();
             self.done = true;
             return;
         }
-        if draw_row.is_none() && (plan_only || cycle > opts.topo_rounds.max(1) || (cycle > 1 && (ctl.is_cancelled() || cancelled() || over_budget))) {
+        if draw_row.is_none() && (plan_only || cycle > opts.topo_rounds.max(1) || (cycle > 1 && (ctl.is_cancelled() || over_budget))) {
             self.time_hit = !plan_only && cycle <= opts.topo_rounds.max(1) && self.stable_at.is_none();
             self.done = true;
             return;
         }
-        if cycle == 1 && !coord.claim_first(self.k, ctl.is_cancelled() || cancelled() || over_budget) {
+        if cycle == 1 && !coord.claim_first(self.k, ctl.is_cancelled() || over_budget) {
             // Cancel / the time limit before this run began, while another run routes: no result of its own.
             self.notes.push("not begun".into());
             self.time_hit = true;
@@ -2035,7 +1969,6 @@ impl Run {
         }
         o2.seed = self.seed;
         o2.fluctuation = width;
-        o2.wall_clock_s = ctl.limit.remaining_s().map_or(0.0, |r| r.max(1.0));
         // 5.1 `[optimize] loop = "topor"`: one cycle per run: the initial routing once, the TopoR
         // loop on the topology, the picked variant drawn once. M2 (6.1): nothing of the drawing
         // feeds back into the plan on this path: no room hints from a drawing reach a plan (the
@@ -2201,7 +2134,7 @@ impl Run {
                 if opts.stitch_islands {
                     ctl.stage(cycle as u32, opts.topo_rounds.max(1) as u32, "pour stitching");
                     let cut_before = stitch_cut.replace(false);
-                    c.errors += stitch_pours(model, opts, &mut r, None, &|| (ctl.is_cancelled() && !ok_at_stable()) || cut());
+                    c.errors += stitch_pours(model, opts, &mut r, &|| (ctl.is_cancelled() && !ok_at_stable()) || cut());
                     let this_cut = stitch_cut.get();
                     stitch_cut.set(cut_before || this_cut);
                     // Only a stitching the limit did not cut ran to its end (verify-sl3 F1).
@@ -2442,7 +2375,7 @@ impl Run {
 /// for the runs (`min(runs, rayon threads)`; one per run with the TopoR loop), the checks inside a
 /// cycle use the rayon pool.
 #[allow(clippy::too_many_arguments)]
-fn run_all(model: &BoardModel, opts: &Options, ctl: &RunControl, coord: &Coord, stubs: &PlaneStubs, fx: &Fixed, t_call: Instant, n: usize) -> (Vec<RunOut>, Vec<(usize, String)>) {
+fn run_all(model: &BoardModel, opts: &Options, ctl: &RunControl, coord: &Coord, stubs: &PlaneStubs, fx: &Fixed, n: usize) -> (Vec<RunOut>, Vec<(usize, String)>) {
     use std::sync::Mutex;
     let topor = opts.opt_loop == "topor";
     let runs: Vec<Mutex<Run>> = (0..n).map(|k| Mutex::new(Run::new(opts, k))).collect();
@@ -2463,7 +2396,7 @@ fn run_all(model: &BoardModel, opts: &Options, ctl: &RunControl, coord: &Coord, 
         // loop; whole-route cycles: none) or the fixed `[optimize] refine_lanes`.
         let pool: Option<std::sync::Arc<dyn super::refine_par::lanes::Pool>> = topor.then(|| coord.gate.slots.clone() as std::sync::Arc<dyn super::refine_par::lanes::Pool>);
         let mode = super::refine_par::lanes::mode_of(opts.refine_lanes);
-        crate::control::with_control_mode(&c, opts.timeout_mode == "hard", || super::refine_par::lanes::with(mode, pool, || super::refine_par::lanes::with_window(opts.refine_test_window, || r.step(model, opts, &c, coord, stubs, fx, t_call))));
+        crate::control::with_control_mode(&c, opts.timeout_mode == "hard", || super::refine_par::lanes::with(mode, pool, || super::refine_par::lanes::with_window(opts.refine_test_window, || r.step(model, opts, &c, coord, stubs, fx))));
         c.idle(); // between its cycles or done: the soft limit's notice no longer names its step (F6)
         let st = (r.cycles, r.done);
         drop(r);
@@ -2508,7 +2441,7 @@ fn run_all(model: &BoardModel, opts: &Options, ctl: &RunControl, coord: &Coord, 
 /// (`item_conn` = `usize::MAX`: they belong to no connection) and a summary line plus one line
 /// per cut-off piece go to the warnings. Returns the pieces still cut off afterwards. `stop`
 /// (Cancel) ends the stitching after the pass in progress ([`super::stitch::stitch_until`]).
-fn stitch_pours(model: &BoardModel, opts: &Options, best: &mut RouteResult, deadline: Option<Instant>, stop: &dyn Fn() -> bool) -> usize {
+fn stitch_pours(model: &BoardModel, opts: &Options, best: &mut RouteResult, stop: &dyn Fn() -> bool) -> usize {
     let pour_nets: BTreeSet<i32> = model.pours.iter().map(|z| z.net).collect();
     if pour_nets.is_empty() {
         return 0;
@@ -2516,7 +2449,7 @@ fn stitch_pours(model: &BoardModel, opts: &Options, best: &mut RouteResult, dead
     let routed_pads = super::stitch::routed_pour_pads(model, &best.connections);
     let (reg, _) = Registry::from_config(standard_factors(), &opts.factors);
     let t = Instant::now();
-    let s = super::stitch::stitch_until(model, opts, &reg, &best.items, &routed_pads, deadline, stop);
+    let s = super::stitch::stitch_until(model, opts, &reg, &best.items, &routed_pads, None, stop);
     if s.before == 0 {
         return 0;
     }
@@ -3205,8 +3138,7 @@ fn exist_requests(m: &BoardModel, opts: &Options, dec: &crate::decompose::Decomp
                 continue;
             }
             let mut pts: Vec<Vec2> = vec![at];
-            for (kj, kk) in m.kept.iter().enumerate().filter(|(kj, kk)| dec.kept_cluster.get(kj) == Some(&cl) && layers.contains(&kk.layer)) {
-                let _ = kj;
+            for (_, kk) in m.kept.iter().enumerate().filter(|(kj, kk)| dec.kept_cluster.get(kj) == Some(&cl) && layers.contains(&kk.layer)) {
                 let (a, b) = (kk.prim.start().to_f64(), kk.prim.end().to_f64());
                 let wk = kk.width as f64;
                 let step = 2.0 * (wk + s);
@@ -3373,7 +3305,7 @@ fn place_plane_stubs(model: &BoardModel, opts: &Options, ctl: &RunControl) -> Pl
     // follows sees the same stop. The time limit ends it only with `[run] timeout_mode = "hard"`:
     // the soft limit (M2.TL, default) cuts no step, and the initial routing that follows needs every
     // stub to give a complete plan (verify-m2 F2); past the overrun cap (F3) it acts as hard.
-    let stop = || cancelled() || ctl.is_cancelled() || ctl.limit.cuts_in(CutStep::PlaneStubs);
+    let stop = || ctl.is_cancelled() || ctl.limit.cuts_in(CutStep::PlaneStubs);
     let signal: Vec<u32> = model.layers.iter().filter(|l| l.routable).map(|l| l.id).collect();
     if signal.len() < 2 {
         return PlaneStubs::default();
@@ -3799,7 +3731,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
     // verify-m2c 4: the step the stop tests below belong to (a planning step until the drawing
     // begins), so the report names what the limit cut.
     let cut_step = std::cell::Cell::new(CutStep::Plan);
-    let stop_now = || cancelled() || ctl.is_cancelled();
+    let stop_now = || ctl.is_cancelled();
     let limit_cut = || !draw_exempt.get() && !soft() && ctl.deadline().is_some_and(|d| ctl.limit.now() >= d.max(floor)) && ctl.limit.note_cut_in(cut_step.get());
     // limit-p3p4 (F10): the layer assignment, rip-up and moves of the initial plan (P3/P4, from the
     // first layering until the TopoR loop) are bounded like the TopoR loop step: with the soft
@@ -4391,8 +4323,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
         n_signal: b.n_signal,
         plane_mm: reg.price(&Event::PlaneLength { wire: 0, layer: b.n_signal, mm: 1.0 }, &WireCtx::default()),
         plane_cut: reg.price(&Event::PlaneCut { wire: 0, layer: b.n_signal }, &WireCtx::default()),
-        // TOPO_NOCAP=1 (debug): assign layers for vias only, to compare with the capacity refinement.
-        cap_mm: if std::env::var("TOPO_NOCAP").is_ok() { 0.0 } else { reg.price(&Event::Overflow { wire: 0, edge: 0 }, &WireCtx::default()) },
+        cap_mm: reg.price(&Event::Overflow { wire: 0, edge: 0 }, &WireCtx::default()),
         cap_vias: std::env::var("TOPO_CAPVIA").is_ok(),
         via_between: opts.via_between,
         cap_reference: opts.refine_reference,
@@ -4415,11 +4346,9 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
     // fix-up after P3 (D5).
     // `ties` != 0: a random choice among the equal layerings (the TopoR loop, 5.2); 0 = as before.
     // loop-local Step A (profile F9): the untouched wires' stretches and via sites are taken from
-    // the last layering instead of searched again (exact, [`layers::StretchCache`]);
-    // TOPO_NOSCACHE=1 (debug) switches it off for an A/B check.
+    // the last layering instead of searched again (exact, [`layers::StretchCache`]).
     let scache = layers::StretchCache::default();
-    let scache_on = std::env::var_os("TOPO_NOSCACHE").is_none();
-    let scache_ref = scache_on.then_some(&scache);
+    let scache_ref = Some(&scache);
     // loop-local: the deterministic work counters of the TopoR loop (whole-board layerings and
     // measures, local layerings and their sizes, the shadow check), read per cycle.
     let lctr = LoopCtr::default();
@@ -7705,8 +7634,8 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
             sp.restore(&d.row.var);
             drew_row = Some(d.clone());
             None
-        } else if gate.1.table.is_some() {
-            let mut rows = gate.1.assign(gate.0, compat, arch.items[pick].crit, gate.2, stop_now());
+        } else {
+            let mut rows = gate.1.assign(gate.0, compat, stop_now());
             if !rows.is_empty() && std::env::var_os("TOPO_TW3_DRAWONLY").is_some() {
                 // test hook (tests/topo_tw3_table.rs): every row in a draw-only round, so the
                 // draw-only path is compared with the in-round drawing of the same row
@@ -7723,10 +7652,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
                 extra_rows = rows;
                 None
             }
-        } else {
-            let why = gate.1.offer(gate.0, arch.items[pick].crit, gate.2, stop_now());
-            sp.restore(&arch.items[pick].payload.var);
-            why
         };
         // time-limit-fix r2 (user 2026-11-22: the limit is optimizing time, the drawing afterwards is
         // not counted): the gate opened, every run has ended its loop and offered its pick; the final
@@ -7761,27 +7686,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
             }
             for (e, l) in cm.overfull_list() {
                 eprintln!("LOOPDBG[{}] pick over-full edge {e} layer {l}", opts.seed);
-            }
-        }
-        if std::env::var_os("TOPO_P5DBG").is_some() {
-            // Debug: the different-net crossings of the pick whose two stretches share one layer
-            // there (by the layering's events, and by the pass layers with the planned vias).
-            let dirs = dirs_of(&st);
-            let cm = CapModel::new(&st, &packer, &dirs, &lr.events, bottom, overflow_mm);
-            let pl = |w: WireId, k: usize| -> Vec<i32> {
-                let ps = &st.wires[w].passes;
-                [k.checked_sub(1), Some(k)].into_iter().flatten().filter_map(|i| ps.get(i)).map(|&p| cm.pass_layer[p]).collect()
-            };
-            for w in (0..st.wires.len()).filter(|&w| st.wires[w].alive) {
-                for x in st.crossings(w).into_iter().filter(|x| x.other > w && st.wires[x.other].net != st.wires[w].net) {
-                    let (a, b) = (st.layers_now[w].get(x.k).copied().unwrap_or(0), st.layers_now[x.other].get(x.other_k).copied().unwrap_or(0));
-                    let (pa, pb) = (pl(w, x.k), pl(x.other, x.other_k));
-                    let same_mask = a == b && a.count_ones() == 1;
-                    let same_pass = pa.iter().any(|l| pb.contains(l));
-                    if same_mask || same_pass {
-                        eprintln!("P5DBG same-layer? wires {w} (net {}) k {} mask {a:b} passes {pa:?} / {} (net {}) k {} mask {b:b} passes {pb:?} at ({:.3},{:.3}) ev {:?} / {:?}", st.wires[w].net, x.k, x.other, st.wires[x.other].net, x.other_k, proj.tris[x.tri].iter().map(|&v| proj.pos[v].x).sum::<f64>() / 3.0 / MM, -proj.tris[x.tri].iter().map(|&v| proj.pos[v].y).sum::<f64>() / 3.0 / MM, lr.events.get(w), lr.events.get(x.other));
-                    }
-                }
             }
         }
         st.cross_vias = cross_vias0;
@@ -8182,7 +8086,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
         return (RoundOut::not_drawn(model, opts, None, Some(DISCARDED.to_string()), None), Vec::new(), Memory::default());
     }
     ctl.stage(rnd, rnds, "drawing the traces");
-    let _ = &t_draw;
     // ---- Drawing ----
     // An ignored copper-to-edge check is not hard: the checker keeps only "no overlap" there and
     // the violation is priced and reported afterwards (ignored_rule factor).
@@ -8275,17 +8178,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
                 let (sn, sa, _) = c.shrinkage();
                 m["shrink_cuts"] = serde_json::json!(sn);
                 m["cut_shrink_pitches"] = serde_json::json!((sa * 1e3).round() / 1e3);
-                if let Ok(path) = std::env::var("TOPO_CUTS") {
-                    let nm = |x: f64| (x / MM * 1e4).round() / 1e4;
-                    let js: Vec<serde_json::Value> = rows
-                        .iter()
-                        .map(|r| {
-                            let nets: Vec<i32> = r.wires.iter().map(|&w| st.wires[w].net).collect();
-                            serde_json::json!({"layer": r.layer, "p": [nm(r.p.x), nm(-r.p.y)], "q": [nm(r.q.x), nm(-r.q.y)], "cap": nm(r.cap), "need": nm(r.need), "need_floor": nm(r.need_floor), "slack": nm(r.slack), "shrink": nm(r.shrink), "nets": nets})
-                        })
-                        .collect();
-                    let _ = std::fs::write(format!("{path}.r{round}.json"), serde_json::to_string(&js).unwrap_or_default());
-                }
             }
             if let Some(ctx) = packer.cuts.as_ref() {
                 let (b, h) = *super::cutmodel::lockp(&ctx.builds);
@@ -8531,12 +8423,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
     draw_order.sort_by(|&x, &y| {
         wire_pw(y).total_cmp(&wire_pw(x)).then(wire_len(x).total_cmp(&wire_len(y))).then(x.cmp(&y))
     });
-    if std::env::var_os("TOPO_HDDBG").is_some() {
-        let name = |o: usize| b.pad_of.get(o).filter(|&&pi| pi != usize::MAX).map_or_else(|| format!("obs{o}"), |&pi| format!("{}.{}", model.pads[pi].ref_, model.pads[pi].number));
-        for (i, &w) in draw_order.iter().enumerate() {
-            st.hd_dump(w, i, &name);
-        }
-    }
     // A trunk is drawn before the branches on it (D5 net trees: a branch ends on its drawn copper).
     let tree_js = if tree_free { tree::junctions(&st) } else { Vec::new() };
     if !tree_js.is_empty() {
@@ -8819,18 +8705,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
             dr.reserve_bands(&live, &plans, &placed, &skip, &key, mode);
             // draw-via-neck C r5: the reserved end runs' tip anchors, before any run is drawn.
             dr.tip_anchor_reserved(&plans);
-            // fd45 r10 (mechanism C), debug arm `TOPO_FD45_ON=loserfirst`, off by default: the
-            // wires the joint check rejected (no reserved copper) draw first, against the kept
-            // bands only. It fixes tw2 swap_vias under the sweep order (X2: drawn after its kept
-            // neighbours, whose octilinear redraws left their bands and took its room), but on
-            // esp it added 15 DRC items (IO10_SDA/USB_D-/ENABLE, IO8_SCL/+3V3): the lead's rule
-            // (keep it only if no board gets worse) reverted it. Shopping list TW2-SWEEP.
-            if super::octi::fd45_on("loserfirst") {
-                let losers: BTreeSet<WireId> = dr.joint.class.keys().map(|&(o, _)| o).collect();
-                let (mut a, b): (Vec<WireId>, Vec<WireId>) = live.iter().partition(|w| losers.contains(w));
-                a.extend(b);
-                live = a;
-            }
         }
     }
     let over_n = dr.over.iter().filter(|&&o| o).count();
@@ -8962,14 +8836,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
     dr.joint.left_reserved = dr.joint.reserved.len();
     for w in left {
         dr.release_bands(w);
-    }
-    // Debug (D0): TOPO_D0AUDIT=<file> writes the neighbour audit of the drawing (packer
-    // positions against the drawn crossings and copper gaps, `dwitness::audit`) as JSON.
-    if let Ok(path) = std::env::var("TOPO_D0AUDIT") {
-        let a = super::dwitness::audit(&dr, &drawn);
-        if let Ok(j) = serde_json::to_string(&a) {
-            let _ = std::fs::write(format!("{path}.r{round}"), j);
-        }
     }
     // ---- Feedback (plan S2c item 4): a wire the drawing could not fit is drawn before the
     // wires that block its sleeve, which are then redrawn around it; at most one round per wire.
@@ -10701,13 +10567,13 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
     if !pairs.coupled.is_empty() || !pairs.single.is_empty() {
         let t_dp = Instant::now();
         let real_checker = Checker::new(model_real, opts);
-        warnings.extend(realise_pairs(model_real, opts, pairs, &mut out, &mut necking, octi_on, &real_checker, dec, &reg));
+        warnings.extend(realise_pairs(model_real, opts, pairs, &mut out, &mut necking, octi_on, &real_checker, dec));
         tlog("diff pairs", t_dp);
         if let Some((o, nk)) = pre_snap.as_mut() {
-            let _ = realise_pairs(model_real, opts, pairs, o, nk, octi_on, &real_checker, dec, &reg);
+            let _ = realise_pairs(model_real, opts, pairs, o, nk, octi_on, &real_checker, dec);
         }
     }
-    let isl = planes::islands(model, b, &out_vias(&out, &plane_reqs, &dec.connections), &plane_reqs);
+    let isl = planes::islands(model, b, &out_vias(&out, &plane_reqs), &plane_reqs);
     warnings.extend(isl);
     // ---- Assemble the result ----
     let first_layer = signal[0];
@@ -10784,65 +10650,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
         .filter(|&w| st.wires[w].alive || dropped.contains(&w))
         .map(|w| wlen[w] / (proj.pos[st.wires[w].b] - proj.pos[st.wires[w].a]).len().max(1.0))
         .collect();
-    if std::env::var("TOPO_P2DEBUG").is_ok() {
-        let mut v: Vec<(f64, WireId)> = (0..st.wires.len())
-            .filter(|&w| st.wires[w].alive || dropped.contains(&w))
-            .map(|w| (wlen[w] / (proj.pos[st.wires[w].b] - proj.pos[st.wires[w].a]).len().max(1.0), w))
-            .collect();
-        v.sort_by(|a, b| b.0.total_cmp(&a.0));
-        for &(r, w) in v.iter().take(12) {
-            let wi = &st.wires[w];
-            let (pa, pb) = (proj.pos[wi.a], proj.pos[wi.b]);
-            // Other-net obstacles the straight segment crosses, per layer set.
-            let mut single = [0usize; 2];
-            let mut both = 0usize;
-            for ob in proj.obstacles.iter().filter(|o| o.net != Some(wi.net)) {
-                let n = ob.poly.len();
-                let hit = (0..n).any(|i| {
-                    let (a, b) = (ob.poly[i], ob.poly[(i + 1) % n]);
-                    let (d1, d2) = (pb - pa, b - a);
-                    let den = d1.cross(d2);
-                    den.abs() > 1e-9 && {
-                        let t = (a - pa).cross(d2) / den;
-                        let u = (a - pa).cross(d1) / den;
-                        (0.0..=1.0).contains(&t) && (0.0..=1.0).contains(&u)
-                    }
-                });
-                if hit {
-                    if ob.drilled || ob.layers.count() == 2 {
-                        both += 1;
-                    } else if let Some(l) = ob.layers.single() {
-                        single[l] += 1;
-                    }
-                }
-            }
-            {
-                let est = State::new(proj);
-                let c = Conn { net: wi.net, pa: wi.pa, pb: wi.pb, a: wi.a, b: wi.b, w: wi.w, s: wi.s };
-                let wt = weights(&reg, &c, 3, 2_000_000);
-                let alone = est.search(&c, &wt, (c.w + c.s) / ws0);
-                if let Some((path, tris)) = alone {
-                    let mut e2 = State::new(proj);
-                    let wire = super::state::Wire { net: c.net, w: c.w, s: c.s, a: c.a, b: c.b, pa: c.pa, pb: c.pb, turns: Vec::new(), passes: Vec::new(), tris: Vec::new(), alive: true };
-                    let id = e2.insert(wire, &path, tris);
-                    let l: f64 = e2.polyline(id).windows(2).map(|x| (x[1] - x[0]).len()).sum();
-                    eprintln!("  alone on an empty state: {:.2} mm, {} passes", l / MM, path.len());
-                }
-            }
-            eprintln!(
-                "P2 outlier {r:.1}: {} -> {} net {} straight {:.2} mm path {:.2} mm crossings {} straight crosses obstacles on both layers {both}, only F {}, only B {}, passes {}",
-                { let p = &model.pads[b.pad_of[wi.pa]]; format!("{}.{} {:?}", p.ref_, p.number, p.center) },
-                { let p = &model.pads[b.pad_of[wi.pb]]; format!("{}.{} {:?}", p.ref_, p.number, p.center) },
-                wi.net,
-                (pb - pa).len() / MM,
-                wlen[w] / MM,
-                st.crossings(w).len(),
-                single[0],
-                single[1],
-                wi.passes.len()
-            );
-        }
-    }
     p2r.sort_by(f64::total_cmp);
     let q = |f: f64| p2r.get(((p2r.len() as f64 - 1.0) * f).round() as usize).copied().unwrap_or(1.0);
     warnings.push(format!(
@@ -10975,7 +10782,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
             }
         }
     }
-    let stop = if cancelled() || ctl.is_cancelled() {
+    let stop = if ctl.is_cancelled() {
         "cancel"
     } else if timed_out {
         "timeout"
@@ -11069,7 +10876,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
 /// necking events (the envelope narrowed at its pads: the fan-out zone) are dropped. Returns the
 /// report lines. O(pair connections x zip candidates x checker queries).
 #[allow(clippy::too_many_arguments)]
-fn realise_pairs(model: &BoardModel, opts: &Options, pairs: &Pairs, out: &mut [Outcome], necking: &mut Vec<(usize, Event)>, octi: bool, checker: &Checker, dec: &crate::decompose::Decomposition, reg: &Registry) -> Vec<String> {
+fn realise_pairs(model: &BoardModel, opts: &Options, pairs: &Pairs, out: &mut [Outcome], necking: &mut Vec<(usize, Event)>, octi: bool, checker: &Checker, dec: &crate::decompose::Decomposition) -> Vec<String> {
     let mut lines = Vec::new();
     let mut idx = crate::check::ItemIndex::new(checker.cell());
     for (ci, o) in out.iter().enumerate() {
@@ -11178,8 +10985,6 @@ fn realise_pairs(model: &BoardModel, opts: &Options, pairs: &Pairs, out: &mut [O
         }
         out[cp_ci].dp_events = evs;
         out[cp_ci].dp = Some(diffpair::ConnStats { conn_n: cn, ..st.clone() });
-        let c = &dec.connections[cp_ci];
-        let _ = (c, reg);
         lines.push(format!(
             "diff pair {} / {} {} -> {}: length P {:.3} mm, N {:.3} mm, skew {:+.3} mm (bend estimate {:+.3}), coupled {:.1} % ({:.3} mm) at gap {:.3} mm{}, uncoupled at {} P {:.3} / N {:.3} mm, at {} P {:.3} / N {:.3} mm{}, vias {} / {}{}",
             r.p_name,
@@ -11609,7 +11414,7 @@ fn criteria(model: &BoardModel, model_real: &BoardModel, dec: &crate::decompose:
 }
 
 /// `(connection id, via centre)` of every routed plane connection (for the island check).
-fn out_vias(out: &[Outcome], reqs: &[planes::Req], _conns: &[Connection]) -> Vec<(usize, Vec2)> {
+fn out_vias(out: &[Outcome], reqs: &[planes::Req]) -> Vec<(usize, Vec2)> {
     reqs.iter().filter(|r| out[r.conn].routed).filter_map(|r| out[r.conn].vias.first().map(|v| (r.conn, v.0))).collect()
 }
 
@@ -12630,33 +12435,51 @@ mod tests {
         assert!(p.round_lines.last().expect("line").ends_with(": the best now: the same score as run 2, round 3, and ties go to the lower run"), "{:?}", p.round_lines.last());
     }
 
-    /// M2: the gate decides once, when no run can offer any more: the best `candidates` picks by
-    /// the objective draw (ties: the lower run), after Cancel only the best one; a withdrawn run
-    /// (not begun, nothing kept) is not waited for.
+    fn test_loopvar() -> LoopVar {
+        LoopVar { topo: Default::default(), wire_conn: Vec::new(), lr: Default::default(), forced: Default::default(), reroutes: Vec::new(), pred: Default::default(), pred_local: false, pre: Default::default() }
+    }
+
+    /// TW3: the gate gives the rows of the table's four bests out once, when no run can offer any
+    /// more: `quota` rows at most (after Cancel / OK the overall best only), each to its origin run
+    /// (same pre-loop key); a withdrawn run (not begun, nothing kept) is not waited for.
     #[test]
-    fn the_draw_gate_draws_the_best_picks_over_all_runs() {
+    fn the_draw_gate_gives_the_four_bests_rows_to_their_runs() {
         let obj = Objective::from_options("length_vias", 25.0, "errors_vias_length");
-        let crit = |errors: usize, vias: usize| Criteria { errors, vias, length_mm: 100.0, ..Criteria::default() };
-        for (quota, cancel, want) in [(1usize, false, vec![2usize]), (2, false, vec![0, 2]), (2, true, vec![2]), (9, false, vec![0, 2, 3])] {
-            let g = DrawGate::new(4, quota, 2);
-            let offers = [(0usize, crit(0, 5)), (2, crit(0, 3)), (3, crit(1, 0))];
-            let drawn: Vec<usize> = std::thread::scope(|s| {
-                let hs: Vec<_> = offers.iter().map(|&(k, c)| { let g = &g; let obj = &obj; s.spawn(move || (k, g.offer(k, c, obj, cancel))) }).collect();
+        let crit = |errors: usize, vias: usize, length_mm: f64| Criteria { errors, vias, length_mm, ..Criteria::default() };
+        // run 3: fewest vias (the overall best), run 0: the shortest, run 2 is nobody's best: no row
+        for (quota, cancel, want) in [(1usize, false, vec![3usize]), (2, false, vec![0, 3]), (2, true, vec![3]), (9, false, vec![0, 3])] {
+            let mut g = DrawGate::new(4, quota, 2);
+            let table = super::super::table::SharedTable::<LoopVar>::new(4, 8, obj, usize::MAX);
+            g.table = Some(std::sync::Arc::new(table));
+            let offers = [(0usize, crit(0, 5, 80.0)), (2, crit(0, 3, 100.0)), (3, crit(0, 0, 200.0))];
+            let drawn: Vec<(usize, usize)> = std::thread::scope(|s| {
+                let hs: Vec<_> = offers
+                    .iter()
+                    .map(|&(k, c)| {
+                        let g = &g;
+                        s.spawn(move || {
+                            let t = g.table.as_ref().expect("table");
+                            let row = super::super::table::Row { var: std::sync::Arc::new(test_loopvar()), run: k, cycle: 1, gen: 0, fp: k as u64, compat: 7 };
+                            t.offer(k, 1, format!("run {k}"), c, row, 0);
+                            t.end(k);
+                            (k, g.assign(k, 7, cancel).len())
+                        })
+                    })
+                    .collect();
                 std::thread::sleep(std::time::Duration::from_millis(20));
                 g.withdraw(1); // run 2 never begun: the decision does not wait for it
-                let mut d: Vec<usize> = hs.into_iter().map(|h| h.join().expect("offer")).filter(|(_, w)| w.is_none()).map(|(k, _)| k).collect();
+                let mut d: Vec<(usize, usize)> = hs.into_iter().map(|h| h.join().expect("assign")).filter(|&(_, n)| n > 0).collect();
                 d.sort_unstable();
                 d
             });
-            assert_eq!(drawn, want, "quota {quota}, cancel {cancel}");
+            assert_eq!(drawn.iter().map(|d| d.0).collect::<Vec<_>>(), want, "quota {quota}, cancel {cancel}");
         }
     }
 
     #[test]
     fn a_poisoned_draw_gate_is_loud_never_draw_every_pick() {
-        // verify-m2 F7c: a run that panicked while deciding poisons the gate; the others panic
-        // (the call's thread scope passes it on) instead of each drawing its pick quietly
-        let obj = Objective::from_options("length_vias", 25.0, "errors_vias_length");
+        // verify-m2 F7c: a run that panicked while the rows were given out poisons the gate; the
+        // others panic (the call's thread scope passes it on) instead of each drawing quietly
         let g = DrawGate::new(2, 1, 2);
         let _ = std::thread::scope(|s| s.spawn(|| {
             let _held = g.st.lock().expect("fresh lock");
@@ -12664,7 +12487,7 @@ mod tests {
         }).join());
         assert!(g.st.is_poisoned());
         g.withdraw(1); // from a Drop while unwinding: never panics
-        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| g.decide(0, Criteria::default(), &obj, false)));
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| g.assign(0, 7, false).len()));
         let msg = r.expect_err("a poisoned gate panics").downcast::<String>().map(|m| *m).unwrap_or_default();
         assert!(msg.contains("draw gate"), "{msg}");
     }

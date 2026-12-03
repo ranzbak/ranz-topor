@@ -137,8 +137,6 @@ def test_route_surface_round_trip(engine):
     assert out["vias"] == 0 and out["sites"] >= 0
     assert sum(out["length_by_layer_nm"].values()) == out["total_length_nm"] > 0
     assert out["routed"] == 1 and len(out["items"]) == 1
-    stats = json.loads(engine.wire_stats(json.dumps(_model_with_track())))
-    assert stats["wires"] == 1 and stats["skipped"] == 0
     with pytest.raises(ValueError):
         engine.route("{", "{}")
 

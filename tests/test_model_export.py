@@ -275,7 +275,7 @@ def test_teardrops_and_copper_shapes_carry_engine_code(fixture_board):
     b = load_board(fixture_board)
     eng, pcb = _non_sig_codes(b)
     from harness.writer import save
-    from tests.test_smoother import _td_zone
+    from tests.test_bench_fixtures import _td_zone
     path = save(b, fixture_board.pcb.parent / "td_nc.kicad_pcb")
     path.write_text(path.read_text().rstrip()[:-1] + _td_zone("GND", "F.Cu", 1, 1, 3, 2) + ")\n")
     b = load_board(type("P", (), {"pcb": path, "pro": None})())

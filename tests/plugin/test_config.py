@@ -96,8 +96,6 @@ def test_engine_options_units(tmp_path):
     o = cfg.engine_options()
     assert o["wall_clock_s"] == 600.0
     assert o["margin_nm"] == 0
-    assert o["existing_copper"] == "fixed"
-    assert o["drc_loop_cap"] == 5
     assert o["plane_vias"] is True
     # every engine length field (…_nm) gets an int: the engine's serde refuses a float for an i64
     for s in schema.SETTINGS:
@@ -289,11 +287,11 @@ def test_removed_keys_are_ignored_with_a_warning(tmp_path):
     cfg, findings = load_config(tmp_path)
     removed = sorted(f.items[0] for f in findings if f.code == "CFG_REMOVED_KEY")
     assert removed == sorted(["run.partial_routes", "vias.reduction", "ripup.rip_pass", "ripup.growth",
-                              "iterations.continue_rounds", "expert.hist_fail"])
+                              "iterations.continue_rounds", "expert.hist_fail", "expert.drc_loop_cap"])
     assert all("ignored: removed in" in f.message and f.severity == "warning"
                for f in findings if f.code == "CFG_REMOVED_KEY")
     assert [f.code for f in findings if f.code != "CFG_REMOVED_KEY"] == []
-    assert cfg.get("run", "timeout_s") == 30.0 and cfg.get("expert", "drc_loop_cap") == 3
+    assert cfg.get("run", "timeout_s") == 30.0
     text = render_toml(Config.defaults())
     assert "[ripup]" not in text and "[iterations]" not in text
 

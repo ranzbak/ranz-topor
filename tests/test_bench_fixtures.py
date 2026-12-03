@@ -1,14 +1,9 @@
-import json
 import subprocess
-import sys
-import types
 
 import pcbnew
-import pytest
 
-from harness import bench, progress, writer
+from harness import bench, writer
 from harness.model import engine_net_codes
-from harness.smoother import smooth_router
 
 MM = 1_000_000
 
@@ -82,54 +77,6 @@ def test_caption_multiline_grows_band_and_fits_width(tmp_path):
     long_text = "x" * 200 + "\n" + "y" * 200 + " 100% of 50%"
     out = caption(base, long_text, tmp_path / "long.png")
     assert Image.open(out).size == (300, 400 + 96)  # wide lines shrink the font, width is kept
-
-
-def test_smooth_router_forces_smooth_option(monkeypatch):
-    seen = {}
-
-    def fake_smooth(model_json, options_json):
-        seen["model"] = json.loads(model_json)
-        seen["options"] = json.loads(options_json)
-        return json.dumps({"items": [{"x": 1}], "replaced": ["u1"], "nets": []})
-
-    mod = types.ModuleType("topor_engine")
-    monkeypatch.setitem(sys.modules, "topor_engine", mod)
-    monkeypatch.setattr(mod, "smooth", fake_smooth, raising=False)
-    out = smooth_router({"m": 1}, {"existing_copper": "keep", "threads": 4})
-    assert seen["options"]["existing_copper"] == "smooth" and seen["options"]["threads"] == 4
-    assert seen["model"] == {"m": 1}
-    assert set(out) == {"items", "remove_uuids", "report"}
-    assert out["items"] == [{"x": 1}] and out["remove_uuids"] == ["u1"]
-    assert out["report"]["nets"] == []
-
-
-def test_progress_png_caption_and_path(fixture_board, tmp_path, monkeypatch):
-    from PIL import Image  # noqa: F401  (skip below if unavailable)
-
-    monkeypatch.setitem(bench.BENCH_BOARDS, "fixture", fixture_board.pcb)
-    monkeypatch.setattr(progress, "smooth_router", _fake_router)
-    res = progress.render_progress("T1.4a", board="fixture", date="2026-10-30",
-                                   out_dir=tmp_path / "prog")
-    png = tmp_path / "prog" / "2026-10-30-m1-T1.4a.png"
-    assert png.is_file()
-    n = res["routed_all"]
-    d = res["routed_drc"]
-    line1 = (f"T1.4a: 1/2 nets, 2/3 wires, fallback 1 (zero slack 1), arcs {n['arcs']}, "
-             f"pcb {res['pcb_sha256'][:12]}")
-    pre = d["incomplete"]["unconnected_preexisting"]
-    line2 = (f"DRC routing {d['routing_new']} preexisting {d['routing_preexisting']}, "
-             f"unconnected {d['incomplete']['unconnected_items']}{f' (pre {pre})' if pre else ''}, "
-             f"{n['track_mm'] + n['arc_mm']:.1f} mm vs hand "
-             f"{res['orig_all']['track_mm'] + res['orig_all']['arc_mm']:.1f} mm, "
-             f"outside pads 3.0 vs 4.0 mm")
-    assert res["caption"] == f"{line1}\n{line2}"
-    # hand image is rendered from the same board at the same height: compare the sizes.
-    # The two-line topor caption band is 28 + 36 + 2*16 = 96 px; the one-line hand band is 60 px.
-    from harness.render import render_png, caption as cap
-    raw = render_png(fixture_board.pcb, tmp_path / "h.png")
-    w, h = Image.open(raw).size
-    assert Image.open(png).size == (2 * (w + 40), h + 96 + 40)
-    assert Image.open(cap(raw, "x", tmp_path / "hc.png")).size == (w, h + 60)
 
 
 def _td_zone(net, layer, x0, y0, x1, y1):
@@ -234,11 +181,3 @@ def test_run_bench_drc_loop_falls_back_flagged_wire(fixture_board, tmp_path, cap
     assert next(iter(r["drc_loop"]["pinned"].values())).startswith("drc track_width at (")
     assert r["replaced"] == 0 and r["routed_items"] == 0
     assert "drc loop: 2 rounds, 1 pinned" in capsys.readouterr().out
-
-
-def test_progress_pcb_override_without_registry(fixture_board, tmp_path, monkeypatch):
-    monkeypatch.setattr(progress, "smooth_router", _fake_router)
-    res = progress.render_progress("X", board="userboard", date="2026-10-30",
-                                   out_dir=tmp_path / "prog", pcb_override=fixture_board.pcb)
-    assert (tmp_path / "prog" / "2026-10-30-m1-X.png").is_file()
-    assert res["board"] == "userboard"

@@ -1557,6 +1557,7 @@ fn erbs_stretch(sh: &LayerSheet, fg: &Grid, fclear: f64, s: &Stretch, si: usize,
 /// The ERBS of every stretch of `mine` on this layer (module documentation). Each stretch is
 /// independent of the others (its obstacles come from the plan's tips, radii and the sheet, never
 /// from another ERBS), so the result does not depend on the order of `mine`.
+#[cfg(test)]
 pub fn erbs_layer(sh: &LayerSheet, sts: &[Stretch], mine: &[usize], o: &LayerOrder, opts: &ErbsOpts) -> Vec<Erbs> {
     erbs_layer_with(sh, sts, mine, o, opts).es
 }

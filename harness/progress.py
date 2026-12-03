@@ -12,7 +12,6 @@ from harness.paths import LONG_BOARDS
 from harness.render import board_bbox_nm, compose_compare, highlight_points
 from harness.render import caption as add_caption
 from harness.router import route_router
-from harness.smoother import smooth_router
 
 ROOT = Path(__file__).resolve().parents[1]
 DETOUR_THRESHOLD = 1.5
@@ -84,8 +83,7 @@ def m3_caption(task: str, result: dict, threads: int) -> str:
     line2 = (f"DRC routing {drc['routing_new']} preexisting {drc.get('routing_preexisting', 0)}, "
              f"unconnected {drc['incomplete']['unconnected_items']}"
              f"{_pre_unc(drc)}, "
-             f"outside pads {rt.get('outside_mm') or 0.0:.1f} vs hand "
-             f"{(rt.get('hand_outside_mm') or 0.0):.1f} mm, "
+             f"outside pads {rt.get('outside_mm') or 0.0:.1f} mm, "
              f"F.Cu {by.get('F.Cu', 0.0):.1f} / B.Cu {by.get('B.Cu', 0.0):.1f} mm, "
              f"router {result['router_s']:.2f} s on {rt.get('threads_used') or threads} threads")
     lines = [line1, line2]
@@ -117,52 +115,14 @@ def _highlight_detours(raw: Path, result: dict, pcb: Path) -> Path:
 
 def render_progress(task: str, *, board: str = "eprom-to-kernal", date: str | None = None,
                     out_dir: Path = ROOT / "docs/benchmarks/progress",
-                    pcb_override: Path | None = None, router: str = "smoother",
+                    pcb_override: Path | None = None,
                     threads: int = 4, milestone: str | None = None,
                     options: dict | None = None) -> dict:
-    """Render the hand-vs-topor PNG. `milestone` defaults to m4 for the topor router (m1 for the
-    smoother); `options` are merged over the board's default run options."""
-    if router == "topor":
-        return _render_progress_m3(task, board=board, date=date, out_dir=out_dir,
-                                   pcb_override=pcb_override, threads=threads,
-                                   milestone=milestone or "m4", options=options)
-    date = date or datetime.date.today().isoformat()
-    out_dir = Path(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="topor-progress-") as tmp:
-        tmp = Path(tmp)
-        result = bench.run_bench(board, tmp, router=smooth_router, rip="none",
-                                 pcb_override=pcb_override)
-        sm = result.get("smooth") or {}
-        rep = result.get("router_report") or {}
-        nets_total = rep.get("nets_total", sm.get("nets", 0))
-        nets_taut = rep.get("nets_taut", sm.get("nets_taut", 0))
-        wires_total = rep.get("wires_total", sm.get("wires", 0))
-        wires_taut = rep.get("wires_taut", sm.get("wires_taut", 0))
-        r = result["routed_all"]
-        length_mm = r["track_mm"] + r["arc_mm"]
-        hand_mm = result["orig_all"]["track_mm"] + result["orig_all"]["arc_mm"]  # board under test
-        drc = result["routed_drc"]
-        zs = rep.get("wires_zero_slack", sm.get("wires_zero_slack", 0))
-        line1 = (f"{task}: {nets_taut}/{nets_total} nets, {wires_taut}/{wires_total} wires, "
-                 f"fallback {wires_total - wires_taut} (zero slack {zs}), arcs {r['arcs']}"
-                 f"{_sha_suffix(result)}")
-        line2 = (f"DRC routing {drc['routing_new']} preexisting {drc.get('routing_preexisting', 0)}, "
-                 f"unconnected {drc['incomplete']['unconnected_items']}"
-                 f"{_pre_unc(drc)}, "
-                 f"{length_mm:.1f} mm vs hand {hand_mm:.1f} mm, "
-                 f"outside pads {sm.get('outside_mm') or 0.0:.1f} vs "
-                 f"{sm.get('hand_outside_mm') or 0.0:.1f} mm")
-        text = f"{line1}\n{line2}"
-        topor_png = add_caption(tmp / f"{board}-work" / f"{board}-topor-raw.png", text,
-                                tmp / "topor-progress.png")
-        png = out_dir / progress_png_name(date, milestone or "m1", task)
-        compose_compare(tmp / f"{board}-hand.png", topor_png, png)
-    result["caption"] = text
-    result["png"] = str(png)
-    print(png)
-    print(text)
-    return result
+    """Render the hand-vs-topor PNG. `milestone` defaults to m4; `options` are merged over the
+    board's default run options."""
+    return _render_progress_m3(task, board=board, date=date, out_dir=out_dir,
+                               pcb_override=pcb_override, threads=threads,
+                               milestone=milestone or "m4", options=options)
 
 
 def _render_progress_m3(task: str, *, board: str, date: str | None, out_dir: Path,
@@ -191,12 +151,11 @@ def _render_progress_m3(task: str, *, board: str, date: str | None, out_dir: Pat
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Render the M1 progress PNG for eprom-to-kernal.")
+    ap = argparse.ArgumentParser(description="Render the hand-vs-topor progress PNG.")
     ap.add_argument("--task", required=True)
     ap.add_argument("--board", default="eprom-to-kernal")
     ap.add_argument("--pcb", type=Path, default=None,
                     help="use this board instead of BENCH_BOARDS[board]")
-    ap.add_argument("--router", choices=["smoother", "topor"], default="smoother")
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--milestone", choices=["m3", "m4"], default="m4",
                     help="output name <date>-<milestone>-<task>[-<board>].png; m4 also selects "
@@ -206,7 +165,7 @@ def main(argv: list[str] | None = None) -> int:
                          "e.g. '{\"wall_clock_s\": 300}'")
     args = ap.parse_args(argv)
     extra = json.loads(args.options) if args.options else None
-    render_progress(args.task, board=args.board, pcb_override=args.pcb, router=args.router,
+    render_progress(args.task, board=args.board, pcb_override=args.pcb,
                     threads=args.threads, milestone=args.milestone, options=extra)
     return 0
 

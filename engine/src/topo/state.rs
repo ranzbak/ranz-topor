@@ -1288,73 +1288,11 @@ impl<'p> State<'p> {
         }
         ws.sort_unstable();
         ws.dedup();
-        let before = hd_dbg().map(|_| ws.iter().map(|&x| (x, self.necked_count(x))).collect::<Vec<_>>());
         for x in ws {
             if self.wires[x].alive {
                 self.refit_wire(x);
             }
         }
-        if let Some(b) = before {
-            self.hd_report("insert", w, &b);
-        }
-    }
-
-    /// Debug (`TOPO_HDDBG` = comma list of net codes, or `all`; read-only, copper-neutral): the
-    /// necked passes of wire `x`.
-    fn necked_count(&self, x: WireId) -> usize {
-        self.wires[x].passes.iter().filter(|&&p| self.necked(p)).count()
-    }
-
-    /// Debug: one `HDDBG` line per wire of a watched net whose necked passes changed when `w` was
-    /// inserted / removed: who caused it, the bottleneck edges (room, need at nominal widths) and
-    /// the wires on them (net code : nominal width : pass width, nm).
-    fn hd_report(&self, op: &str, w: WireId, before: &[(WireId, usize)]) {
-        let Some(nets) = hd_dbg() else { return };
-        let watch = |n: i32| nets.is_empty() || nets.contains(&n);
-        let cause = &self.wires[w];
-        for &(x, nb) in before {
-            let na = if self.wires[x].alive { self.necked_count(x) } else { 0 };
-            if (na == nb && x != w) || !watch(self.wires[x].net) || (x == w && na == 0) {
-                continue;
-            }
-            let wi = &self.wires[x];
-            let edges = self.hd_edges(x);
-            eprintln!("HDDBG {op} w{w} net {} w {} -> wire {x} net {} w {} necked {nb}->{na} of {} passes{}; bottlenecks: {}", cause.net, cause.w as i64, wi.net, wi.w as i64, wi.passes.len(), if x == w { " (own)" } else { "" }, edges);
-        }
-    }
-
-    /// Debug: the bottleneck edges of wire `x`'s necked passes (room of the tightest layer, need at
-    /// nominal widths) with the wires on them (net code : nominal width : pass width : wire), nm.
-    fn hd_edges(&self, x: WireId) -> String {
-        let wi = &self.wires[x];
-        let pr = self.proj;
-        let mut edges = Vec::new();
-        for (k, &p) in wi.passes.iter().enumerate() {
-            let e = self.passes[p].edge;
-            let need = self.edge_need_at(e, false, None);
-            let room: f64 = (0..pr.n_layers).map(|l| pr.room_for(e, l, wi.net)).filter(|r| r.is_finite()).fold(f64::INFINITY, f64::min);
-            if self.necked(p) && room.is_finite() && need > room + 1.0 {
-                let on: Vec<String> = self.edge_order[e].iter().map(|&q| { let o = &self.wires[self.passes[q].wire]; format!("{}:{}:{:.0}:w{}", o.net, o.w as i64, self.pass_w[q], self.passes[q].wire) }).collect();
-                let [a, b] = pr.edges[e];
-                edges.push(format!("k{k} e{e} ({:.2},{:.2})-({:.2},{:.2}) room {:.0} need {:.0} [{}]", pr.pos[a].x / 1e6, -pr.pos[a].y / 1e6, pr.pos[b].x / 1e6, -pr.pos[b].y / 1e6, room, need, on.join(" ")));
-            }
-        }
-        edges.join(" | ")
-    }
-
-    /// Debug (`TOPO_HDDBG`): the plan's neck state of alive wire `w` of a watched net before drawing
-    /// (`rank` = its place in the draw order, `name` = pad label of an obstacle).
-    pub fn hd_dump(&self, w: WireId, rank: usize, name: &dyn Fn(usize) -> String) {
-        let Some(nets) = hd_dbg() else { return };
-        let wi = &self.wires[w];
-        if !wi.alive || !(nets.is_empty() || nets.contains(&wi.net)) {
-            return;
-        }
-        let (na, nb, mid) = self.neck_runs(w);
-        let n = wi.passes.len();
-        let ex = [n > 0 && self.exit_tight(w, 0), n > 0 && self.exit_tight(w, 1)];
-        let nm = |o: usize| if o == NO_OBS { "-".to_string() } else { name(o) };
-        eprintln!("HDDUMP rank {rank} wire {w} net {} {}->{} w {} floor {} necked {}/{n} runs a {na} b {nb} mid {} exit_tight {:?}; bottlenecks: {}", wi.net, nm(wi.pa), nm(wi.pb), wi.w as i64, self.w_min(wi.net, wi.w) as i64, self.necked_count(w), mid.len(), ex, self.hd_edges(w));
     }
 
     /// Shopping list 2.4: the pass widths the cut model's necks ask for (`(wire, traversal,
@@ -1982,13 +1920,6 @@ impl<'p> State<'p> {
     }
 
     pub fn remove(&mut self, w: WireId) {
-        // Debug (`TOPO_HDDBG`): the neighbours before the removal (the edges are still known after it).
-        let before = hd_dbg().filter(|_| !self.floors.is_empty()).map(|_| {
-            let mut ws: Vec<WireId> = self.wires[w].passes.iter().flat_map(|&p| self.edge_order[self.passes[p].edge].iter().map(|&q| self.passes[q].wire)).filter(|&x| x != w).collect();
-            ws.sort_unstable();
-            ws.dedup();
-            ws.into_iter().map(|x| (x, self.necked_count(x))).collect::<Vec<_>>()
-        });
         self.remove_quiet(w);
         // The wires that shared an edge with it may widen again.
         if !self.floors.is_empty() {
@@ -2000,9 +1931,6 @@ impl<'p> State<'p> {
                     self.refit_wire(x);
                 }
             }
-        }
-        if let Some(b) = before {
-            self.hd_report("remove", w, &b);
         }
     }
 
@@ -2219,8 +2147,3 @@ fn interleave_seg(a: Vec2, b: Vec2, c: Vec2, d: Vec2) -> bool {
     (d1 > 0.0) != (d2 > 0.0) && (d3 > 0.0) != (d4 > 0.0) && d1 != 0.0 && d2 != 0.0 && d3 != 0.0 && d4 != 0.0
 }
 
-/// `TOPO_HDDBG` (debug, read once): the net codes whose neck changes are printed (empty = all).
-fn hd_dbg() -> Option<&'static std::collections::BTreeSet<i32>> {
-    static V: std::sync::OnceLock<Option<std::collections::BTreeSet<i32>>> = std::sync::OnceLock::new();
-    V.get_or_init(|| std::env::var("TOPO_HDDBG").ok().map(|v| v.split(',').filter_map(|x| x.trim().parse().ok()).collect())).as_ref()
-}

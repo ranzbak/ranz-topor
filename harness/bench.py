@@ -112,7 +112,6 @@ def _route_summary(report: dict | None, layers: list[dict] | None = None) -> dic
         "vias": sum(1 for it in items if it.get("kind") == "via"),
         "length_by_layer_mm": {n: round(v / 1e6, 3) for n, v in sorted(by_layer.items())},
         "threads_used": report.get("threads_used"),
-        "hand_outside_mm": None,
         "iterations": report.get("iterations"),
         "timed_out": report.get("timed_out"),
         "clinches": report.get("clinches"),
@@ -223,8 +222,7 @@ def _summary(board: str, result: dict, routed_drc, base_drc, out_dir: Path,
         u = len(u) if isinstance(u, list) else u
         head.append(f"  route: routed {rt['routed']}/{rt['connections']} connections, "
                     f"{rt['nets_routed']}/{rt['nets']} nets, partial {rt['partial']}, "
-                    f"failed {rt['failed']}, outside pads {rt['outside_mm']} "
-                    f"(hand {rt['hand_outside_mm']}), iters {rt['iterations']}, "
+                    f"failed {rt['failed']}, outside pads {rt['outside_mm']}, iters {rt['iterations']}, "
                     f"clinches regular {reg} u {u}, vias {rt['vias']}, "
                     + " / ".join(f"{n} {v}" for n, v in rt['length_by_layer_mm'].items()) + " mm")
         zs = result.get("zero_slack") or {}
@@ -306,12 +304,6 @@ def run_bench(
     dru_text = cp.dru.read_text() if cp.dru is not None else None
     rules = resolve_rules(b, dru_text=dru_text, widths_before=widths_before, fab_profile=fab_profile)
     pre_model = export_model(b, rules, name=board, dru_text=dru_text)  # the untouched hand board (hand stats)
-    hand_stats = None
-    try:
-        import topor_engine
-        hand_stats = json.loads(topor_engine.wire_stats(json.dumps(pre_model)))
-    except ImportError:
-        pass
 
     rep = asdict(rip_tracks(b, mode=rip, scope=options.get("scope"), rf_nets=set(rf_nets)))
     writer.save(b, cp.pcb)
@@ -381,8 +373,6 @@ def run_bench(
     compose_compare(hand_png, topor_png, out_dir / f"{board}-compare.png")
 
     route = _route_summary(router_report, model["layers"])
-    if route is not None and hand_stats is not None:
-        route["hand_outside_mm"] = round(hand_stats["hand_outside_pads_nm"] / 1e6, 3)
     final_drc = classify(routed_drc, base_drc, created, unconnected_baseline=orig_drc)
     result = {
         "board": board,
@@ -416,7 +406,6 @@ def run_bench(
         "detour_ghost": detour_stats((router_report or {}).get("connections"),
                                      field="ghost_len_nm"),
         "columns": bench_columns(router_report),
-        "hand_stats": hand_stats,
         "floors": [{"name": f["name"], "design_mm": f["design"] / 1e6, "floor_mm": f["floor"] / 1e6}
                    for f in rules.get("floors_applied", [])],
         "rule_fallbacks": [{"field": f["field"], "value_mm": f["value"] / 1e6} for f in rules.get("fallbacks", [])],
@@ -439,16 +428,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("board", help=f"one of {sorted(BENCH_BOARDS)}")
     ap.add_argument("out_dir", type=Path)
     ap.add_argument("--rip", choices=["all", "none", "scoped"], default="all")
-    ap.add_argument("--router", choices=["none", "smoother", "topor"], default="none")
+    ap.add_argument("--router", choices=["none", "topor"], default="none")
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--pcb", type=Path, default=None,
                     help="use this board instead of BENCH_BOARDS[board] (synthetic fixtures)")
     args = ap.parse_args(argv)
     router = None
-    if args.router == "smoother":
-        from harness.smoother import smooth_router
-        router = smooth_router
-    elif args.router == "topor":
+    if args.router == "topor":
         from harness.router import route_router
         router = route_router
     run_bench(args.board, args.out_dir, router=router, rip=args.rip, threads=args.threads,

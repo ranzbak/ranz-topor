@@ -10,7 +10,7 @@ board), the dialog and the router.
 Also: :func:`engine_failure` turns a route result whose connections all (or mostly) failed with the same
 engine-level reason into the ENGINE_FAILED error (never a quiet "rejected" run that routed nothing).
 
-An engine without ``probe_board`` (older wheel, test fakes) skips the probe. Complexity: one projection build
+Complexity: one projection build
 (seconds on the largest benchmark boards) plus O(connections) for :func:`engine_failure`.
 """
 
@@ -30,14 +30,12 @@ ENGINE_FAILED_SHARE = 0.5
 _ITEMS = 12
 
 
-def probe_board(engine, model: dict, opts: dict, on_poll=None, poll_s: float = 0.25) -> dict | None:
+def probe_board(engine, model: dict, opts: dict, on_poll=None, poll_s: float = 0.25) -> dict:
     """``engine.probe_board`` on a worker thread (the engine releases the GIL), calling `on_poll()` every
     `poll_s` so the progress window stays alive. The probe's dict (``ok``, ``error``, ``places``, ``notes``,
-    ``path``, ``seconds``), or None when the engine has no probe. An exception of the probe itself is returned
+    ``path``, ``seconds``). An exception of the probe itself is returned
     as a failed probe."""
-    fn = getattr(engine, "probe_board", None)
-    if not callable(fn):
-        return None
+    fn = engine.probe_board
     box: dict = {}
 
     def work():
@@ -52,7 +50,7 @@ def probe_board(engine, model: dict, opts: dict, on_poll=None, poll_s: float = 0
         t.join(poll_s)
         if on_poll is not None and t.is_alive():
             on_poll()
-    return box.get("r")
+    return box["r"]
 
 
 def unreadable_finding(probe: dict) -> Finding:

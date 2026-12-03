@@ -267,10 +267,9 @@ def refill_pours(model: dict, refilled_text: str) -> dict:
             "dangling_ends": dangling_ends(model["kept"], model["vias"], model["pads"], cu)}
 
 
-def build_options(cfg: Config, engine, *, plan=None, rip=None, model=None, priorities=None) -> dict:
+def build_options(cfg: Config, engine, *, plan=None, model=None, priorities=None) -> dict:
     """Engine options: ``cfg.engine_options()`` restricted to keys the engine knows, plus the plugin's own
-    additions: ``scope`` (``plan.engine_scope``, scope.py), ``existing_copper`` (``rip.engine_existing_copper``:
-    the plugin does the ripping, so only ``smooth`` is passed on), and, when the engine knows the key,
+    additions: ``scope`` (``plan.engine_scope``, scope.py; the plugin does the ripping itself) and, when the engine knows the key,
     ``net_priority`` (net name -> 1..3; the numbers are the engine tiers 1:1: 1 is routed first and pays the
     most per via, 3 is the normal tier, the plugin never produces 4), ``exclude_nets`` (``do_not_touch``
     expanded against `model`), ``ignore_pads`` (``REF.PAD`` strings exactly as stored in topor.toml, the
@@ -278,12 +277,8 @@ def build_options(cfg: Config, engine, *, plan=None, rip=None, model=None, prior
     O(#nets) for the expansion."""
     known = json.loads(engine.default_options())
     opts = {k: v for k, v in cfg.engine_options().items() if k in known}
-    opts["existing_copper"] = rip.engine_existing_copper if rip is not None else "fixed"
-    if isinstance(known.get("scope"), dict):
-        if plan is not None:
-            opts["scope"] = {**known["scope"], **plan.engine_scope}
-        elif cfg.get("run", "unrouted_only"):
-            opts["scope"] = {**known["scope"], "unrouted_only": True}
+    if isinstance(known.get("scope"), dict) and plan is not None:
+        opts["scope"] = {**known["scope"], **plan.engine_scope}
     excluded = sorted(do_not_touch_nets(model, cfg)) if model is not None else list(cfg.get("nets", "do_not_touch"))
     for key, val in (("exclude_nets", excluded), ("ignore_pads", list(cfg.get("nets", "ignore_pads"))),
                      ("net_priority", dict(priorities or {})),
@@ -1004,16 +999,15 @@ class _RunFlow:
         # fail fast (robust-cdt): a board the engine cannot read stops here, before the pre-flight DRC and the dialog
         pr = probe_mod.probe_board(self.engine, model, build_options(cfg, self.engine, model=model),
                                    on_poll=lambda: self.emit("setup"))
-        if pr is not None:
-            report.facts["probe"] = {k: pr.get(k) for k in ("ok", "path", "seconds", "error", "places", "notes")}
-            log.line(f"engine probe: {'ok' if pr.get('ok') else 'FAILED'}, {float(pr.get('seconds') or 0):.1f} s"
-                     + (f", triangulation {pr['path']}" if pr.get("path") else ""))
-            for n in pr.get("notes") or []:
-                log.line(f"engine probe: {n}")
-            if not pr.get("ok"):
-                err = probe_mod.unreadable_finding(pr)
-                log.line(f"aborted: the engine could not read this board: {pr.get('error')}")
-                return self.fail(err, None)
+        report.facts["probe"] = {k: pr.get(k) for k in ("ok", "path", "seconds", "error", "places", "notes")}
+        log.line(f"engine probe: {'ok' if pr.get('ok') else 'FAILED'}, {float(pr.get('seconds') or 0):.1f} s"
+                 + (f", triangulation {pr['path']}" if pr.get("path") else ""))
+        for n in pr.get("notes") or []:
+            log.line(f"engine probe: {n}")
+        if not pr.get("ok"):
+            err = probe_mod.unreadable_finding(pr)
+            log.line(f"aborted: the engine could not read this board: {pr.get('error')}")
+            return self.fail(err, None)
         return None
 
     # -- 2. pre-flight
@@ -1111,8 +1105,7 @@ class _RunFlow:
     def setup_limits(self) -> None:
         """The engine options and the time limit of the routing (clock, mode, overrun cap, out.time_limit)."""
         cfg, engine, ui, st, log = self.cfg, self.engine, self.ui, self.st, self.log
-        self.opts = opts = build_options(cfg, engine, plan=self.plan, rip=self.rip, model=self.model,
-                                         priorities=self.priorities)
+        self.opts = opts = build_options(cfg, engine, plan=self.plan, model=self.model, priorities=self.priorities)
         known = json.loads(engine.default_options())
         # grid-snap: the user's KiCad grid (topor.toml [drawing] grid_mm, else KiCad's pcbnew.json, read only) and the
         # board's grid origin, for the drawn copper's bends and vias (docs/dev/design/grid-snap.md)

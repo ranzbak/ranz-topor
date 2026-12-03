@@ -148,12 +148,10 @@ whole path, read-only on the state; use it for move evaluation in P4.
 * A factor test lives next to the factor (`ignored_rule.rs` shows the shape) or in
   `engine/tests/topo_g0.rs`: price a hand-made `Event`, or build a small board, `events()` a move and
   check the price.
-* The G0 gate must not regress: changing a default weight changes P2 and so G0's numbers; say so in the
-  commit message. `g0_gate` takes `--factor NAME=WEIGHT` to try a weight without editing code.
+* Changing a default weight changes P2 and so G0's numbers; say so in the commit message.
 
 ```bash
 cd engine && cargo test --release --no-fail-fast && cargo clippy --all-targets -- -D warnings
-cargo run --release --example g0_gate -- input.json hand.json --factor crossing=40
 ```
 
 ## Negotiated rip-up and reroute (P4)
@@ -196,8 +194,6 @@ Two loops use the `overflow` and `congestion` factors (code: `topo/core.rs`, `to
    first wire routed first (`Topo::try_joint`), kept when the pair's price drops by more than their `reroute`
    prices; the pass is kept when the board score gets better. Wires of a net tree with branch points keep
    their place.
-
-Set `TOPO_NOCAP=1` to switch the capacity refinement off (debug comparison only).
 
 ## P4 moves (`topo/moves.rs`, `topo/descent.rs`)
 

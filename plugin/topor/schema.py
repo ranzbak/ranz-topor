@@ -87,7 +87,7 @@ SETTINGS: list[Setting] = [
     _s("run", "stop_after", "str", "", "Measurement: plan = end every run of the topological core after the plan of its first cycle (projection, topology, layers, vias), before any copper is drawn. The run writes no copper; result.json gets the plan metrics (a warning line starting with \"plan metrics:\") and, with [capacity] cut_report, the cut report of that plan. For comparing planners on a board or a crop (harness/compare.py --plan-only). Empty = the full run (default).",
        choices=("", "plan"), engine="stop_after"),
     _s("run", "existing_copper", "str", "fixed", "Policy for existing tracks and vias: fixed = obstacle, smooth = keep topology but smooth, rip = re-route. (smooth is treated as fixed in 0.4.0.)",
-       choices=("fixed", "smooth", "rip"), engine="existing_copper"),
+       choices=("fixed", "smooth", "rip")),
     _s("run", "respect_locked", "bool", True, "Treat locked tracks and vias as fixed obstacles; false lets topor rip or smooth them.",
        kicad="KiCad → item Properties → Locked"),
     _s("run", "keep_unconnected_vias", "bool", True, "Never rip a via that no track of its own net touches (stitching vias without KiCad's free flag); false rips them like routing vias.",
@@ -568,7 +568,6 @@ SETTINGS: list[Setting] = [
        engine="factors.report"),
     _s("factors", "detour", "float", 0.0, "Topological core, TopoR loop only, opt-in (TW7 part D): a connection whose plan is longer than its straight distance gets its length counted dearer at its next re-lay: by 1 + detour x (r - 1)², r = planned length / straight distance at the start of the cycle (a connection 10 % long: 1 + 0.01 x detour; twice as long: 1 + detour; graded, no threshold; Polubasov 2010: per-trace coefficients from the quality of its path). It works against detours where a direct path costs a via or a crossing more. 0 = off.",
        range=(0.0, 100.0), engine="detour_k", since=V5),
-    _s("expert", "drc_loop_cap", "int", 5, "Maximum route / DRC / re-route rounds. Not used by the topological core: it takes no DRC feedback, so the result is judged by one DRC round (a re-route would repeat it).", range=(1, 50), engine="drc_loop_cap"),
 ]
 
 #: Settings removed in the CL cleanup (2026-11-09): the topological core never read them (most were settings of
@@ -613,6 +612,7 @@ REMOVED = {
         ("expert", "zero_slack_candidates"), ("expert", "relax_iter_cap"), ("expert", "own_net_capacity"),
         ("expert", "wall_aware_capacity"), ("expert", "transit_pinch"), ("expert", "steiner_min_angle_deg"),
         ("expert", "steiner_len_slack"), ("expert", "steiner_ghost_factor"))},
+    ("expert", "drc_loop_cap"): "the plugin runs one route and one DRC round (a re-route would repeat the result: the topological core takes no DRC feedback); the harness bench keeps its own loop cap",
     ("run", "partial_routes"): "the topological core always keeps every routed connection (never drop: [optimize] allow_violations)",
     ("search", "neck_in_drawing"): "the plan decides where a trace is narrowed (M-C necks, [search] neck_to_pad); the drawing realises the plan's necks only",
     ("drawing", "lane_walls"): "the lane slot outside a trace's span is always a graded price (the planned_room factor), as the default price was; the old hard walls are gone",
@@ -620,7 +620,7 @@ REMOVED = {
 }
 
 #: Per key, when it was removed (keys not listed: REMOVED_IN).
-REMOVED_WHEN = {("search", "neck_in_drawing"): REMOVED_IN_M6, ("drawing", "lane_walls"): REMOVED_IN_M6,
+REMOVED_WHEN = {("expert", "drc_loop_cap"): "the dead-code cleanup of 2026-12-03", ("search", "neck_in_drawing"): REMOVED_IN_M6, ("drawing", "lane_walls"): REMOVED_IN_M6,
                 ("drawing", "reserved_keep_neck"): "the draw-absorb A1b drop of 2026-11-27 (user)"}
 
 SETTINGS_BY_KEY = {(s.section, s.key): s for s in SETTINGS}

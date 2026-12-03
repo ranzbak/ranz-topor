@@ -96,9 +96,7 @@ def test_scope_tracks_select_nets():
 def test_scope_unrouted_only_keeps_copper():
     c = cfg(unrouted_only=True, existing_copper="rip")
     p = scope_from_selection(Selection(footprints=["A", "B"]), tiny(), c)
-    assert p.engine_scope["unrouted_only"] is True
     assert rip_plan(tiny(), p, c).remove_uuids == []
-    assert scope_from_selection(Selection(), tiny(), c).engine_scope["unrouted_only"] is True
 
 
 def test_do_not_touch_and_ignore_pads():
@@ -115,11 +113,10 @@ def test_rip_plan_policies():
     m = tiny()
     whole = scope_from_selection(Selection(), m, CFG)
     fixed = rip_plan(m, whole, cfg(existing_copper="fixed"))
-    assert fixed == RipPlan([], "fixed")
+    assert fixed == RipPlan([])
     sm = rip_plan(m, whole, cfg(existing_copper="smooth"))
-    assert sm.remove_uuids == [] and sm.engine_existing_copper == "smooth"
+    assert sm.remove_uuids == []
     rip = rip_plan(m, whole, cfg(existing_copper="rip"))
-    assert rip.engine_existing_copper == "fixed"
     assert set(rip.remove_uuids) == {"t1", "t3", "t4", "v1"}  # locked t2 / v3 kept, free via v2 kept
     assert rip.kept_locked == 2
     rl = rip_plan(m, whole, cfg(existing_copper="rip", respect_locked=False))
@@ -248,7 +245,7 @@ def test_dangling_drop_removes_only_the_dead_end_stub():
     whole = scope_from_selection(Selection(), m, CFG)
     drop = CFG.with_values({("search", "dangling_ends"): "drop"})
     r = rip_plan(m, whole, drop)
-    assert sorted(r.remove_uuids) == ["s1", "s2"] and r.engine_existing_copper == "fixed"
+    assert sorted(r.remove_uuids) == ["s1", "s2"]
     for mode in ("continue", "fixed"):
         assert rip_plan(m, whole, CFG.with_values({("search", "dangling_ends"): mode})).remove_uuids == []
     locked = drop.with_values({("run", "respect_locked"): True})

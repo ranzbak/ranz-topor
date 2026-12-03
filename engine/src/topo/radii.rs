@@ -394,10 +394,10 @@ pub fn merge_stack(rankings: &[Vec<(Node, f64)>]) -> (Vec<Node>, Vec<f64>, usize
 }
 
 /// The topological order of the items of stretches `mine` on the cuts of sheet `sh` (their bands
-/// computed), and the attachment stacks. `via_r` as [`flow_items_into`].
-pub fn order_layer(sh: &LayerSheet, sts: &[Stretch], mine: &[usize], via_r: f64) -> LayerOrder {
+/// computed), and the attachment stacks.
+pub fn order_layer(sh: &LayerSheet, sts: &[Stretch], mine: &[usize]) -> LayerOrder {
     let mut raw: Vec<(usize, FlowItem)> = Vec::new();
-    flow_items_into(sh, sts, mine, via_r, &mut SegScratch::default(), &mut raw);
+    flow_items_into(sh, sts, mine, 0.0, &mut SegScratch::default(), &mut raw);
     let mut rep = OrderReport::default();
     let mut cuts: Vec<CutItems> = Vec::new();
     let mut hits = Vec::new();
@@ -719,6 +719,7 @@ pub fn tip_point(c: &Cut, rho: f64) -> Vec2 {
 /// Step b on a layer ordered by [`order_layer`]: the spoke tips of every cut and the stack radii.
 /// `pairwise`: `[capacity] mixed_clearance`; `regime`: the courtyard clearance at a point. Exact
 /// (no placement margin): [`radii_layer_m`] with margin 0.
+#[cfg(test)]
 pub fn radii_layer(sh: &LayerSheet, sts: &[Stretch], mine: &[usize], o: &mut LayerOrder, pairwise: bool, regime: &dyn Fn(Vec2) -> Option<f64>) {
     radii_layer_m(sh, sts, mine, o, pairwise, 0.0, regime)
 }
@@ -844,7 +845,7 @@ pub fn from_measure(m: &Measure, regime: &dyn Fn(Vec2) -> Option<f64>) -> Vec<La
     m.layers
         .iter()
         .map(|lf| {
-            let mut o = order_layer(&lf.sheet, &m.stretches, &lf.stretches, 0.0);
+            let mut o = order_layer(&lf.sheet, &m.stretches, &lf.stretches);
             radii_layer_m(&lf.sheet, &m.stretches, &lf.stretches, &mut o, m.opts.pairwise, m.opts.margin, regime);
             let need: BTreeMap<usize, f64> = lf.flows.iter().map(|f| (f.cut, f.need)).collect();
             o.report.need_diff = o.cuts.iter().filter(|c| need.get(&c.cut).is_some_and(|&n| (c.need - c.halves - n).abs() > 1.0)).count();
@@ -999,7 +1000,7 @@ mod tests {
             for s in &sts {
                 assert!(s.wraps.iter().flatten().any(|w| w.0 == a), "{norm:?} band {:?}", s.band);
             }
-            let o = order_layer(&sh, &sts, &[0, 1, 2], 0.0);
+            let o = order_layer(&sh, &sts, &[0, 1, 2]);
             let st = stack(&o, a);
             assert_eq!(st.order, vec![2, 1, 0], "{norm:?} {st:?}");
             assert_eq!(st.cycles, 0);
@@ -1039,7 +1040,7 @@ mod tests {
         }
         let pr = proj(obs);
         let (sh, sts) = setup(&pr, &curves, Norm::Octagonal);
-        let o = order_layer(&sh, &sts, &[0, 1, 2], 0.0);
+        let o = order_layer(&sh, &sts, &[0, 1, 2]);
         let lane = |js: [usize; 3]| js.iter().map(|&j| ids[j]).collect::<Vec<_>>();
         // (6, 2) is left out: `pack::funnel` misses that corner (see `funnel_sharp_turn`).
         for (p, want) in [((2.0, 3.0), [0, 1, 2]), ((3.0, 3.0), [0, 1, 2]), ((5.0, 2.0), [2, 1, 0])] {
@@ -1085,7 +1086,7 @@ mod tests {
         let curves = vec![vec![v(2.6, 4.0), v(2.6, -2.0)], vec![v(3.4, 4.0), v(2.3, 2.5), v(2.3, -0.5), v(3.4, -2.0)]];
         let pr = proj(obs);
         let (sh, sts) = setup(&pr, &curves, Norm::Octagonal);
-        let o = order_layer(&sh, &sts, &[0, 1], 0.0);
+        let o = order_layer(&sh, &sts, &[0, 1]);
         assert!(o.report.disagree > 0, "{:?}", o.report);
         assert!(o.report.examples.iter().all(|d| (d.a, d.b) == (1, 0) || (d.a, d.b) == (0, 1)));
         // Every cut across the gap (a vertex of the left block's side x = 2 to one of the right
@@ -1142,8 +1143,8 @@ mod tests {
         let (obs, curves) = s_bundle();
         let pr = proj(obs);
         let (sh, sts) = setup(&pr, &curves, Norm::Octagonal);
-        let a = order_layer(&sh, &sts, &[0, 1, 2], 0.0);
-        let b = order_layer(&sh, &sts, &[2, 0, 1], 0.0);
+        let a = order_layer(&sh, &sts, &[0, 1, 2]);
+        let b = order_layer(&sh, &sts, &[2, 0, 1]);
         assert_eq!(format!("{:?}", a.cuts), format!("{:?}", b.cuts));
         assert_eq!(format!("{:?}", a.stacks), format!("{:?}", b.stacks));
         assert_eq!(format!("{:?}", a.report), format!("{:?}", b.report));
@@ -1182,7 +1183,7 @@ mod tests {
         let pr = proj(obs);
         for norm in [Norm::Octagonal, Norm::Euclid] {
             let (sh, sts) = setup_w(&pr, &curves, norm, &[(0.25, 0.2, 0.25); 3]);
-            let mut o = order_layer(&sh, &sts, &[0, 1, 2], 0.0);
+            let mut o = order_layer(&sh, &sts, &[0, 1, 2]);
             radii_layer(&sh, &sts, &[0, 1, 2], &mut o, true, &|_| None);
             let mut seen = 0;
             for ci in &o.cuts {
@@ -1334,9 +1335,9 @@ mod tests {
         }
         let pr = proj(obs);
         let (sh, sts) = setup(&pr, &curves, Norm::Octagonal);
-        let mut o0 = order_layer(&sh, &sts, &[0, 1, 2], 0.0);
+        let mut o0 = order_layer(&sh, &sts, &[0, 1, 2]);
         radii_layer(&sh, &sts, &[0, 1, 2], &mut o0, true, &|_| None);
-        let mut o = order_layer(&sh, &sts, &[0, 1, 2], 0.0);
+        let mut o = order_layer(&sh, &sts, &[0, 1, 2]);
         radii_layer_m(&sh, &sts, &[0, 1, 2], &mut o, true, 10.0, &|_| None);
         let (s0, s) = (stack(&o0, vert(&sh, v(2.0, 2.0))), stack(&o, vert(&sh, v(2.0, 2.0))));
         assert_eq!(s.order, s0.order);
@@ -1356,9 +1357,9 @@ mod tests {
         let curves = vec![vec![v(0.5, 2.0 + d), v(2.0 + 0.7 * d, 2.0 + 0.7 * d), v(2.0 + d, 0.5)]];
         let pr = proj(obs);
         let (sh, sts) = setup(&pr, &curves, Norm::Octagonal);
-        let mut o0 = order_layer(&sh, &sts, &[0], 0.0);
+        let mut o0 = order_layer(&sh, &sts, &[0]);
         radii_layer(&sh, &sts, &[0], &mut o0, true, &|_| None);
-        let mut o = order_layer(&sh, &sts, &[0], 0.0);
+        let mut o = order_layer(&sh, &sts, &[0]);
         radii_layer_m(&sh, &sts, &[0], &mut o, true, 10.0, &|_| None);
         assert!(o.report.radius_own >= 1, "{:?}", o.report);
         let (s0, s) = (stack(&o0, vert(&sh, v(2.0, 2.0))), stack(&o, vert(&sh, v(2.0, 2.0))));
@@ -1382,7 +1383,7 @@ mod tests {
         let (sh, sts) = setup(&pr, &curves, Norm::Octagonal);
         let corner = vert(&sh, v(2.0, 2.0));
         for g in [0.35e6, 0.5e6] {
-            let mut o = order_layer(&sh, &sts, &[0, 1, 2], 0.0);
+            let mut o = order_layer(&sh, &sts, &[0, 1, 2]);
             let reg = move |p: Vec2| if p.x < 2.0e6 && p.y < 2.5e6 && p.y > 2.0e6 { Some(g) } else { None };
             radii_layer_m(&sh, &sts, &[0, 1, 2], &mut o, true, 10.0, &reg);
             let st = stack(&o, corner);
@@ -1421,7 +1422,7 @@ mod tests {
         let pr = proj(obs);
         let (sh, sts) = setup_w(&pr, &curves, Norm::Octagonal, &[(0.25, 0.2, 0.25); 3]);
         let a = sh.vfeat[vert(&sh, v(7.6, 8.4))].expect("A");
-        let mut o = order_layer(&sh, &sts, &[0, 1, 2], 0.0);
+        let mut o = order_layer(&sh, &sts, &[0, 1, 2]);
         radii_layer(&sh, &sts, &[0, 1, 2], &mut o, true, &|_| None);
         let mut seen = 0;
         for ci in &o.cuts {
@@ -1451,7 +1452,7 @@ mod tests {
         }
         let pr = proj(obs);
         let (sh, sts) = setup(&pr, &curves, Norm::Octagonal);
-        let mut o = order_layer(&sh, &sts, &[0, 1, 2], 0.0);
+        let mut o = order_layer(&sh, &sts, &[0, 1, 2]);
         radii_layer(&sh, &sts, &[0, 1, 2], &mut o, true, &|_| None);
         let st = stack(&o, vert(&sh, v(2.0, 2.0)));
         assert_eq!(st.order, vec![2, 1, 0]);
@@ -1477,7 +1478,7 @@ mod tests {
         }
         let pr = proj_n(obs);
         let (sh, sts) = setup_w(&pr, &curves, Norm::Octagonal, &[(0.25, 0.2, 0.25); 3]);
-        let mut o = order_layer(&sh, &sts, &[0, 1, 2], 0.0);
+        let mut o = order_layer(&sh, &sts, &[0, 1, 2]);
         radii_layer(&sh, &sts, &[0, 1, 2], &mut o, true, &|_| None);
         let es = erbs_layer(&sh, &sts, &[0, 1, 2], &o, &ErbsOpts::default());
         assert_eq!(es.len(), 3);
@@ -1506,7 +1507,7 @@ mod tests {
         let pr = proj_n(obs);
         for (norm, half) in [(Norm::Octagonal, FRAC_PI_8_), (Norm::Euclid, 11.25f64.to_radians())] {
             let (sh, sts) = setup(&pr, &curves, norm);
-            let mut o = order_layer(&sh, &sts, &[0, 1, 2], 0.0);
+            let mut o = order_layer(&sh, &sts, &[0, 1, 2]);
             radii_layer(&sh, &sts, &[0, 1, 2], &mut o, true, &|_| None);
             let corner = vert(&sh, v(2.0, 2.0));
             let st = stack(&o, corner).clone();
@@ -1545,7 +1546,7 @@ mod tests {
         }
         let pr = proj_n(obs);
         let (sh, sts) = setup_w(&pr, &curves, Norm::Octagonal, &[(0.25, 0.2, 0.25); 3]);
-        let mut o = order_layer(&sh, &sts, &[0, 1, 2], 0.0);
+        let mut o = order_layer(&sh, &sts, &[0, 1, 2]);
         radii_layer(&sh, &sts, &[0, 1, 2], &mut o, true, &|_| None);
         assert!(o.report.overfull > 0 && o.report.squeeze > 0.0, "{:?}", o.report);
         let es = erbs_layer(&sh, &sts, &[0, 1, 2], &o, &ErbsOpts::default());
@@ -1574,7 +1575,7 @@ mod tests {
         let curves = vec![vec![v(0.0, 3.0), v(0.0, -3.0)]];
         let pr = proj_n(obs);
         let (sh, sts) = setup_w(&pr, &curves, Norm::Octagonal, &[(0.63, 0.2, 0.63)]);
-        let mut o = order_layer(&sh, &sts, &[0], 0.0);
+        let mut o = order_layer(&sh, &sts, &[0]);
         radii_layer(&sh, &sts, &[0], &mut o, true, &|_| None);
         assert!(o.report.overfull > 0 && o.report.squeeze > 0.0, "{:?}", o.report);
         let es = erbs_layer(&sh, &sts, &[0], &o, &ErbsOpts::default());
@@ -1605,7 +1606,7 @@ mod tests {
         let curves = vec![vec![v(0.0, 3.0), v(0.0, -3.0)]];
         let pr = proj_n(obs);
         let (sh, sts) = setup_w(&pr, &curves, Norm::Octagonal, &[(0.63, 0.2, 0.63)]);
-        let mut o = order_layer(&sh, &sts, &[0], 0.0);
+        let mut o = order_layer(&sh, &sts, &[0]);
         radii_layer(&sh, &sts, &[0], &mut o, true, &|_| None);
         let es = erbs_layer(&sh, &sts, &[0], &o, &ErbsOpts::default());
         assert_eq!(es.len(), 1);
@@ -1628,7 +1629,7 @@ mod tests {
         let curves = vec![vec![v(0.0, 0.0), v(0.0, 0.6)]];
         let pr = proj_n(obs);
         let (sh, sts) = setup_w(&pr, &curves, Norm::Octagonal, &[(0.5, 0.2, 0.5)]);
-        let mut o = order_layer(&sh, &sts, &[0], 0.0);
+        let mut o = order_layer(&sh, &sts, &[0]);
         radii_layer(&sh, &sts, &[0], &mut o, true, &|_| None);
         let es = erbs_layer(&sh, &sts, &[0], &o, &ErbsOpts::default());
         assert_eq!(es.len(), 1);
@@ -1639,7 +1640,7 @@ mod tests {
         let curves = vec![vec![v(0.0, 0.0), v(0.0, 6.0)]];
         let pr = proj_n(obs);
         let (sh, sts) = setup_w(&pr, &curves, Norm::Octagonal, &[(0.5, 0.2, 0.5)]);
-        let mut o = order_layer(&sh, &sts, &[0], 0.0);
+        let mut o = order_layer(&sh, &sts, &[0]);
         radii_layer(&sh, &sts, &[0], &mut o, true, &|_| None);
         let es = erbs_layer(&sh, &sts, &[0], &o, &ErbsOpts::default());
         let xmin = es[0].path.iter().map(|p| p.x).fold(f64::INFINITY, f64::min);
@@ -1684,7 +1685,7 @@ mod tests {
             }];
             let fv = (0..sh.feats.len()).find(|&f| matches!(sh.feats[f].kind, crate::topo::sheet::FeatKind::Via(0))).expect("via feature");
             let run = |on: bool| {
-                let mut o = order_layer(&sh, &sts, &[0], 0.0);
+                let mut o = order_layer(&sh, &sts, &[0]);
                 radii_layer(&sh, &sts, &[0], &mut o, true, &|_| None);
                 let es = erbs_layer(&sh, &sts, &[0], &o, &ErbsOpts { via_band_side: on, ..ErbsOpts::default() });
                 let vs = check_layer(&sh, &sts, &o, &es);
@@ -1761,7 +1762,7 @@ mod tests {
             band: bnd,
             wraps,
         }];
-        let mut o = order_layer(&sh, &sts, &[0], 0.0);
+        let mut o = order_layer(&sh, &sts, &[0]);
         radii_layer(&sh, &sts, &[0], &mut o, true, &|_| None);
         let es = erbs_layer(&sh, &sts, &[0], &o, &ErbsOpts { via_band_side: true, ..ErbsOpts::default() });
         let vs = check_layer(&sh, &sts, &o, &es);
@@ -1821,7 +1822,7 @@ mod tests {
                 band: vec![s, sh.pos[t], e],
                 wraps: vec![None, Some((t, label)), None],
             }];
-            let mut o = order_layer(&sh, &sts, &[0], 0.0);
+            let mut o = order_layer(&sh, &sts, &[0]);
             radii_layer(&sh, &sts, &[0], &mut o, true, &|_| None);
             let es = erbs_layer(&sh, &sts, &[0], &o, &ErbsOpts { via_band_side: true, ..ErbsOpts::default() });
             assert!(es[0].through.contains(&fv), "label {label}: the via is through: {:?}", es[0].through);
@@ -1840,7 +1841,7 @@ mod tests {
         let pr = proj_n(obs);
         let (sh, sts) = setup_w(&pr, &curves, Norm::Octagonal, &[(0.5, 0.2, 0.5)]);
         let xmin = |m: f64| {
-            let mut o = order_layer(&sh, &sts, &[0], 0.0);
+            let mut o = order_layer(&sh, &sts, &[0]);
             radii_layer_m(&sh, &sts, &[0], &mut o, true, m, &|_| None);
             let es = erbs_layer(&sh, &sts, &[0], &o, &ErbsOpts { margin: m, ..ErbsOpts::default() });
             es[0].path.iter().map(|p| p.x).fold(f64::INFINITY, f64::min)
@@ -1860,7 +1861,7 @@ mod tests {
         let pr = proj_n(obs);
         let (sh, sts) = setup_w(&pr, &curves, Norm::Octagonal, &[(0.25, 0.2, 0.25)]);
         let exits = |m: f64| {
-            let mut o = order_layer(&sh, &sts, &[0], 0.0);
+            let mut o = order_layer(&sh, &sts, &[0]);
             radii_layer_m(&sh, &sts, &[0], &mut o, true, m, &|_| None);
             erbs_layer(&sh, &sts, &[0], &o, &ErbsOpts { margin: m, ..ErbsOpts::default() })[0].exit.len()
         };
@@ -1880,7 +1881,7 @@ mod tests {
         let pr = proj_n(obs);
         let (sh, sts) = setup_w(&pr, &curves, Norm::Octagonal, &[(0.25, 0.2, 0.25)]);
         assert!(sts[0].wraps.iter().flatten().count() >= 1, "the band wraps the pad's corners: {:?}", sts[0].wraps);
-        let mut o = order_layer(&sh, &sts, &[0], 0.0);
+        let mut o = order_layer(&sh, &sts, &[0]);
         radii_layer(&sh, &sts, &[0], &mut o, true, &|_| None);
         let es = erbs_layer(&sh, &sts, &[0], &o, &ErbsOpts::default());
         assert_eq!(es.len(), 1);
@@ -1908,7 +1909,7 @@ mod tests {
         let curves = vec![vec![v(0.0, -0.75), v(0.0, 4.0)]];
         let pr = proj_n(obs);
         let (sh, sts) = setup_w(&pr, &curves, Norm::Octagonal, &[(0.63, 0.2, 0.63)]);
-        let mut o = order_layer(&sh, &sts, &[0], 0.0);
+        let mut o = order_layer(&sh, &sts, &[0]);
         radii_layer(&sh, &sts, &[0], &mut o, true, &|_| None);
         let es = erbs_layer(&sh, &sts, &[0], &o, &ErbsOpts::default());
         assert_eq!(es.len(), 1);
@@ -1938,7 +1939,7 @@ mod tests {
         let curves = vec![vec![v(0.0, -0.75), v(0.0, 4.0)]];
         let pr = proj_n(obs);
         let (sh, sts) = setup_w(&pr, &curves, Norm::Octagonal, &[(0.63, 0.2, 0.63)]);
-        let mut o = order_layer(&sh, &sts, &[0], 0.0);
+        let mut o = order_layer(&sh, &sts, &[0]);
         radii_layer(&sh, &sts, &[0], &mut o, true, &|_| None);
         let mut es = erbs_layer(&sh, &sts, &[0], &o, &ErbsOpts::default());
         assert_eq!(es.len(), 1);
@@ -1971,7 +1972,7 @@ mod tests {
         let curves = vec![vec![v(0.0, 4.0), v(-0.6, 1.0), v(0.0, -2.0)], vec![v(0.0, 1.0), v(3.0, 1.0)], vec![v(1.0, 1.6), v(3.0, 1.6)]];
         let pr = proj_n(obs);
         let (sh, sts) = setup_w(&pr, &curves, Norm::Octagonal, &[(0.25, 0.2, 0.25); 3]);
-        let mut o = order_layer(&sh, &sts, &[0, 1, 2], 0.0);
+        let mut o = order_layer(&sh, &sts, &[0, 1, 2]);
         radii_layer(&sh, &sts, &[0, 1, 2], &mut o, true, &|_| None);
         let mut es = erbs_layer(&sh, &sts, &[0, 1, 2], &o, &ErbsOpts::default());
         assert_eq!(es.len(), 3);
@@ -2004,7 +2005,7 @@ mod tests {
         let (obs, curves) = s_bundle();
         let pr = proj(obs);
         let (sh, sts) = setup(&pr, &curves, Norm::Octagonal);
-        let mut o = order_layer(&sh, &sts, &[0, 1, 2], 0.0);
+        let mut o = order_layer(&sh, &sts, &[0, 1, 2]);
         radii_layer(&sh, &sts, &[0, 1, 2], &mut o, true, &|_| None);
         let a = erbs_layer(&sh, &sts, &[0, 1, 2], &o, &ErbsOpts::default());
         let b = erbs_layer(&sh, &sts, &[2, 1, 0], &o, &ErbsOpts::default());
@@ -2028,7 +2029,7 @@ mod tests {
         }
         let pr = proj_n(obs);
         let (sh, sts) = setup_w(&pr, &curves, Norm::Octagonal, &[(0.25, 0.2, 0.25); 2]);
-        let mut o = order_layer(&sh, &sts, &[0, 1], 0.0);
+        let mut o = order_layer(&sh, &sts, &[0, 1]);
         radii_layer(&sh, &sts, &[0, 1], &mut o, true, &|_| None);
         let mut es = erbs_layer(&sh, &sts, &[0, 1], &o, &ErbsOpts::default());
         assert!(es.iter().all(|e| e.settled.is_empty()), "nothing settled in a channel that fits");
@@ -2084,7 +2085,7 @@ mod tests {
         }
         let pr = proj_n(obs);
         let (sh, sts) = setup_w(&pr, &curves, Norm::Octagonal, &[(0.25, 0.2, 0.25); 2]);
-        let mut o = order_layer(&sh, &sts, &[0, 1], 0.0);
+        let mut o = order_layer(&sh, &sts, &[0, 1]);
         radii_layer(&sh, &sts, &[0, 1], &mut o, true, &|_| None);
         let mut es = erbs_layer(&sh, &sts, &[0, 1], &o, &ErbsOpts::default());
         // Move the second ERBS 0.2 mm towards the first (a model gap, not the plan's).
@@ -2105,7 +2106,7 @@ mod tests {
         let (obs, curves) = s_bundle();
         let pr = proj(obs);
         let (sh, sts) = setup(&pr, &curves, Norm::Octagonal);
-        let mut o = order_layer(&sh, &sts, &[0, 1, 2], 0.0);
+        let mut o = order_layer(&sh, &sts, &[0, 1, 2]);
         radii_layer(&sh, &sts, &[0, 1, 2], &mut o, true, &|_| None);
         let now = std::time::Instant::now();
         let le = crate::topo::erbs::erbs_layer_with(&sh, &sts, &[0, 1, 2], &o, &ErbsOpts { deadline: Some(now), ..ErbsOpts::default() });
@@ -2123,7 +2124,7 @@ mod tests {
         let (obs, curves) = s_bundle();
         let pr = proj(obs);
         let (sh, sts) = setup(&pr, &curves, Norm::Octagonal);
-        let mut o = order_layer(&sh, &sts, &[0, 1, 2], 0.0);
+        let mut o = order_layer(&sh, &sts, &[0, 1, 2]);
         radii_layer(&sh, &sts, &[0, 1, 2], &mut o, true, &|_| None);
         let le = crate::topo::erbs::erbs_layer_with(&sh, &sts, &[0, 1, 2], &o, &ErbsOpts { fail_first: true, ..ErbsOpts::default() });
         assert_eq!((le.es.len(), le.failed.len()), (2, 1), "{:?}", le.failed);
@@ -2140,7 +2141,7 @@ mod tests {
         let curves = vec![vec![v(2.4, 4.0), v(2.4, -2.0), v(3.2, -2.0), v(3.2, 4.0)]];
         let pr = proj_n(obs);
         let (sh, sts) = setup(&pr, &curves, Norm::Octagonal);
-        let mut o = order_layer(&sh, &sts, &[0], 0.0);
+        let mut o = order_layer(&sh, &sts, &[0]);
         radii_layer(&sh, &sts, &[0], &mut o, true, &|_| None);
         let twice = o.cuts.iter().filter(|cu| cu.items.iter().filter(|x| x.stretch == 0).count() == 2).count();
         assert!(twice >= 1, "no cut crossed twice: {:?}", o.cuts.iter().map(|c| c.items.len()).collect::<Vec<_>>());
@@ -2169,7 +2170,7 @@ mod tests {
         let curves = vec![vec![v(2.05, 4.0), v(2.05, -2.0), v(3.55, -2.0), v(3.55, 4.0)]];
         let pr = proj_n(obs);
         let (sh, sts) = setup(&pr, &curves, Norm::Octagonal);
-        let mut o = order_layer(&sh, &sts, &[0], 0.0);
+        let mut o = order_layer(&sh, &sts, &[0]);
         radii_layer(&sh, &sts, &[0], &mut o, true, &|_| None);
         let le = crate::topo::erbs::erbs_layer_with(&sh, &sts, &[0], &o, &ErbsOpts::default());
         assert!(le.failed.is_empty(), "{:?}", le.failed);
@@ -2191,7 +2192,7 @@ mod tests {
         let curves = vec![vec![v(-1.0, 0.0), v(3.0, 0.0)]];
         let pr = proj_n(obs);
         let (sh, sts) = setup(&pr, &curves, Norm::Octagonal);
-        let mut o = order_layer(&sh, &sts, &[0], 0.0);
+        let mut o = order_layer(&sh, &sts, &[0]);
         radii_layer(&sh, &sts, &[0], &mut o, true, &|_| None);
         let le = crate::topo::erbs::erbs_layer_with(&sh, &sts, &[0], &o, &ErbsOpts::default());
         assert!(le.failed.is_empty(), "{:?}", le.failed);
@@ -2260,7 +2261,7 @@ mod tests {
         // A larger clearance on one side of the corner only (the regime covers the midpoints of
         // the cuts towards the upper-left pads): the inner member's tips differ per cut.
         for g in [0.35e6, 0.5e6] {
-            let mut o = order_layer(&sh, &sts, &[0, 1, 2], 0.0);
+            let mut o = order_layer(&sh, &sts, &[0, 1, 2]);
             let reg = move |p: Vec2| if p.x < 2.0e6 && p.y < 2.5e6 && p.y > 2.0e6 { Some(g) } else { None };
             radii_layer(&sh, &sts, &[0, 1, 2], &mut o, true, &reg);
             let st = stack(&o, corner);

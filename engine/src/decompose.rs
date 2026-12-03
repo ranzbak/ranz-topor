@@ -900,22 +900,3 @@ pub fn skeleton_gap(a: &Skeleton, b: &Skeleton) -> f64 {
         .fold(f64::INFINITY, f64::min);
     ab.min(ba)
 }
-
-/// Wire terminal of a connection end.
-pub fn terminal_of(t: &TermRef) -> crate::wires::Terminal {
-    use crate::wires::Terminal;
-    match &t.kind {
-        TermKind::Pad(i) => Terminal::Pad { pad: *i, at: t.at },
-        TermKind::Via(i) => Terminal::Via { via: *i, at: t.at },
-        TermKind::Copper(_) | TermKind::Junction => Terminal::Junction { at: t.at },
-        TermKind::Dangling(_, dir) => Terminal::Dangling {
-            at: t.at,
-            direction: dir.map(|d| Vec2 { x: d[0], y: d[1] }),
-        },
-        // The via lands in the pour: a router via site, assigned by the search (P6).
-        TermKind::Pour(_) => Terminal::Site {
-            site: usize::MAX,
-            at: t.at,
-        },
-    }
-}

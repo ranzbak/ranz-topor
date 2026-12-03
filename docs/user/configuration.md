@@ -339,14 +339,6 @@ Topological core: the per-layer cut test (inflated sketch; docs/dev/inflated-ske
 | `compass_cut_check` | bool | `false` |  | true\|false | Compass (report.md, M1): with model = "edges" also run the per-layer cut test on the plan handed to the drawing, read-only, after the drawing and outside the time limit (its time goes back to timeout_s), so the model gap (the per-edge packer says fits, the cut test says over-full; docs/dev/inflated-sketch.md §6.1) and its reverse (per-edge over-predicted) are measured. Off by default: the compass rows read "not measured (compass_cut_check off)". harness.score_runs turns it on. Never changes the routing. |
 | `cut_report` | str | `""` |  | any | Debug: a directory. When set, every routing cycle writes its per-layer cut test there (run<k>/cycle<c>.json: the cut counts after the layer assignment and after every rip-up round, and for the plan handed to the drawing every cut that traces cross, with its room, its need and its slack). Slower; never changes the routing. Empty = off (default). harness/cutclass.py classifies a run's violations with it. |
 
-## `[expert]`
-
-Settings of the harness's DRC loop; the plugin and the topological core do not read them.
-
-| Key | Type | Default | Unit | Range | Description |
-|---|---|---|---|---|---|
-| `drc_loop_cap` | int | `5` |  | 1 .. 50 | Maximum route / DRC / re-route rounds. Not used by the topological core: it takes no DRC feedback, so the result is judged by one DRC round (a re-route would repeat it). |
-
 ## `[factors]`
 
 Price of what a route does (social factors), in mm of copper per unit: weight, scope and report level per factor name (docs/dev/factors.md). Factor code is trusted code: only add factor files you trust.
@@ -452,6 +444,7 @@ Removed in the CL cleanup of 2026-11-09 (the topological core never read them) o
 | `expert.steiner_min_angle_deg` | the CL cleanup of 2026-11-09 | a setting of the classic router; the topological core prices vias, crossings and detours with the [factors] weights and stops at the [optimize] work caps |
 | `expert.steiner_len_slack` | the CL cleanup of 2026-11-09 | a setting of the classic router; the topological core prices vias, crossings and detours with the [factors] weights and stops at the [optimize] work caps |
 | `expert.steiner_ghost_factor` | the CL cleanup of 2026-11-09 | a setting of the classic router; the topological core prices vias, crossings and detours with the [factors] weights and stops at the [optimize] work caps |
+| `expert.drc_loop_cap` | the dead-code cleanup of 2026-12-03 | the plugin runs one route and one DRC round (a re-route would repeat the result: the topological core takes no DRC feedback); the harness bench keeps its own loop cap |
 | `run.partial_routes` | the CL cleanup of 2026-11-09 | the topological core always keeps every routed connection (never drop: [optimize] allow_violations) |
 | `search.neck_in_drawing` | M6 of 2026-11-18 | the plan decides where a trace is narrowed (M-C necks, [search] neck_to_pad); the drawing realises the plan's necks only |
 | `drawing.lane_walls` | M6 of 2026-11-18 | the lane slot outside a trace's span is always a graded price (the planned_room factor), as the default price was; the old hard walls are gone |

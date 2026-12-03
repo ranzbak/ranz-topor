@@ -405,9 +405,6 @@ pub struct Rules {
     /// board sets no via up (`predefined_vias` empty and the net's class at the factory size).
     /// The single place of truth for the fallback (`vias::via_sizes`); the plugin only fills it.
     pub via_fallback: [i64; 2],
-    /// Run-time copy of `Options.allowed_drills_nm` (set by `route`, never serialized).
-    #[serde(skip)]
-    pub allowed_drills: Vec<i64>,
     pub default: NetRule,
     pub per_net: HashMap<i32, NetRule>,
     pub warnings: Vec<String>,
@@ -522,7 +519,6 @@ impl Default for Rules {
             max_error: 5_000,
             predefined_vias: Vec::new(),
             via_fallback: [800_000, 400_000],
-            allowed_drills: Vec::new(),
             default: NetRule::default(),
             per_net: HashMap::new(),
             warnings: Vec::new(),
@@ -807,15 +803,6 @@ fn poly_skeleton(pts: &[Pt], c: Vec2) -> Skeleton {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ExistingCopper {
-    #[default]
-    Fixed,
-    Smooth,
-    Rip,
-}
-
 /// `"U1.3"` pad reference.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
@@ -854,11 +841,10 @@ pub struct Scope {
     pub footprints: Vec<String>,
     /// Polygon in the KiCad frame; `None` = no area limit.
     pub area: Option<Vec<Pt>>,
-    pub unrouted_only: bool,
 }
 
 impl Scope {
-    /// No selector is set (`unrouted_only` is a filter, not a selector).
+    /// No selector is set (no filter is part of the scope).
     pub fn is_whole_board(&self) -> bool {
         self.nets.is_empty()
             && self.netclasses.is_empty()
@@ -951,9 +937,7 @@ pub struct Options {
     /// Social factors (`topor.toml [factors]`): weight, scope and report level per factor name,
     /// used by the topological core (`topo::factors`).
     pub factors: crate::topo::factors::FactorConfig,
-    pub drc_loop_cap: u32,
     pub seed: u64,
-    pub existing_copper: ExistingCopper,
     pub scope: Scope,
     pub skip_self_check: bool,
     /// Router: per-net circular obstacles from the harness DRC loop.
@@ -2090,9 +2074,7 @@ impl Default for Options {
             drawing_grace_s: 300.0,
             detour_factor: 2.0,
             factors: Default::default(),
-            drc_loop_cap: 5,
             seed: 1,
-            existing_copper: ExistingCopper::Fixed,
             scope: Scope::default(),
             skip_self_check: false,
             drc_spots: Vec::new(),
