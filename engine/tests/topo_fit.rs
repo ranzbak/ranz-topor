@@ -699,7 +699,6 @@ fn incremental_edits_price_as_a_full_recompute() {
         let mut ws = base.clone();
         let mut cp = CutPrice::new(pr, sh.clone(), o, 1.0, ws.len());
         let mut prev = 0.0;
-        let mut prev_rows: Vec<CutKey> = Vec::new();
         for step in 0..60 {
             let w = rng.below(ws.len());
             let mut x = ws[w].clone();
@@ -761,16 +760,10 @@ fn incremental_edits_price_as_a_full_recompute() {
                 assert_eq!((a.0, a.1, a.2, a.3, a.4), (b.0, b.1, b.2, b.3, b.4));
                 assert!((a.6 - b.6).abs() < 1e-6 && (a.7 - b.7).abs() < 1e-6, "seed {seed} step {step}: cut need/slack {a:?} vs {b:?}");
             }
-            // The items themselves (wire, traversal) per cut, and the strict worse test of the
-            // move against the slacks before it.
+            // The items themselves (wire, traversal) per cut.
             assert!(all_items(&cp, &sh) == items_full, "seed {seed} step {step}: cut items differ");
             assert!(same_shrink(&shrink_of(&cp), &shrink_full), "seed {seed} step {step}: shrinkage {:?} vs full {:?}", shrink_of(&cp), shrink_full);
             shrinking += usize::from(shrink_full.0 .0 > 0);
-            if undo {
-                let before: std::collections::HashMap<(usize, i64, i64, i64, i64), f64> = prev_rows.iter().map(|r| ((r.0, r.1, r.2, r.3, r.4), r.7)).collect();
-                let worse = rows.iter().any(|r| r.7 < -1.0 && r.7 < before.get(&(r.0, r.1, r.2, r.3, r.4)).copied().unwrap_or(f64::INFINITY) - 1.0);
-                assert_eq!(cp.worse_somewhere(), worse, "seed {seed} step {step}: worse_somewhere");
-            }
             checked += 1;
             if undo {
                 cp.rollback();
@@ -782,7 +775,6 @@ fn incremental_edits_price_as_a_full_recompute() {
             } else {
                 ws = after;
                 prev = t_full;
-                prev_rows = rows;
             }
         }
         reused += cp.parts.1;

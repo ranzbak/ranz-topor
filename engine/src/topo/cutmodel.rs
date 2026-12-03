@@ -641,8 +641,6 @@ struct CutSt {
     /// Whether it held items when it was last priced (`slack` and `cost` are of that state; the
     /// items may have changed since, until the next pricing).
     live: bool,
-    /// The id of the last move that recorded its slack ([`Txn::slack`]; 0 = none).
-    txn: u32,
 }
 
 /// What one run or one via of a wire contributes: `(layer, cut, item)` and the junction ends
@@ -704,11 +702,6 @@ impl WireSt {
 #[derive(Default)]
 struct Txn {
     wires: BTreeMap<WireId, WireSt>,
-    /// The slack of every cut priced since [`CutPrice::begin`] as it was before (first touch,
-    /// [`CutSt::txn`]).
-    slack: Vec<(usize, usize, f64)>,
-    /// Its id ([`CutSt::txn`]).
-    id: u32,
     total: f64,
     over: usize,
 }
@@ -739,8 +732,6 @@ pub struct CutPrice<'a> {
     total: f64,
     over: usize,
     txn: Option<Txn>,
-    /// Id of the last move ([`Txn::id`]).
-    txn_id: u32,
     buf: Vec<u32>,
     /// A cut's item list being rebuilt ([`CutPrice::install`]).
     scratch: Vec<Itm>,
@@ -795,7 +786,6 @@ impl<'a> CutPrice<'a> {
             total: 0.0,
             over: 0,
             txn: None,
-            txn_id: 0,
             buf: Vec::new(),
             scratch: Vec::new(),
             seg: SegScratch::default(),
@@ -846,14 +836,8 @@ impl<'a> CutPrice<'a> {
         let cs = &mut self.cuts[l][ci];
         // The state as last priced (the items have changed since).
         let old = (cs.cost, cs.live && cs.slack < -OVER_TOL);
-        if let Some(t) = self.txn.as_mut() {
-            if cs.txn != t.id {
-                cs.txn = t.id;
-                t.slack.push((l, ci, if cs.live { cs.slack } else { f64::INFINITY }));
-            }
-        }
         if cs.items.is_empty() {
-            *cs = CutSt { txn: cs.txn, ..CutSt::default() };
+            *cs = CutSt::default();
         } else {
             let (cap, need, floor) = evaluate_need(&sh[l], ci, &mut cs.items, regime, &half, &self.o);
             let pitch = pitch_of(&cs.items);
@@ -1096,12 +1080,7 @@ impl<'a> CutPrice<'a> {
 
     /// Open a move: every later change can be undone by [`CutPrice::rollback`].
     pub fn begin(&mut self) {
-        self.txn_id = self.txn_id.wrapping_add(1).max(1);
-        if self.txn_id == 1 {
-            // Ids wrapped (or the first move): no cut may carry a stale id.
-            self.cuts.iter_mut().flatten().for_each(|c| c.txn = 0);
-        }
-        self.txn = Some(Txn { total: self.total, over: self.over, id: self.txn_id, ..Txn::default() });
+        self.txn = Some(Txn { total: self.total, over: self.over, ..Txn::default() });
     }
 
     /// Keep the changes since [`CutPrice::begin`].
@@ -1119,16 +1098,6 @@ impl<'a> CutPrice<'a> {
         // restored to avoid float drift.
         self.total = t.total;
         self.over = t.over;
-    }
-
-    /// Whether some cut touched since [`CutPrice::begin`] is over-full and more over-full than
-    /// before (the strict test of the P4 label moves).
-    pub fn worse_somewhere(&self) -> bool {
-        let Some(t) = self.txn.as_ref() else { return false };
-        t.slack.iter().any(|&(l, ci, s0)| {
-            let c = &self.cuts[l][ci];
-            !c.items.is_empty() && c.slack < -OVER_TOL && c.slack < s0 - 1.0
-        })
     }
 
     /// Total over-full price (mm).

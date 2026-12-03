@@ -4175,7 +4175,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             ripped: *ripped_total,
             max_ripped: opts.max_ripped,
             tight: Vec::new(),
-            over_mm: Some(overflow_mm),
+            over_mm: overflow_mm,
             tally: Tally::default(),
         };
         let mut resolved = 0usize;
@@ -4357,7 +4357,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                 }
                 t
             },
-            over_mm: Some(overflow_mm),
+            over_mm: overflow_mm,
             tally: Tally::default(),
         };
         let mut st2 = st.clone();
@@ -4414,7 +4414,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             n_signal: n_sig,
             evals: 0,
             max_evals: opts.max_moves,
-            strict: false,
             // Priced label moves may add a via when it removes over-full price worth more than the
             // via ([capacity] cut_vias).
             add_vias: opts.cut_vias,
@@ -5501,7 +5500,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                     // Only the price is read here (the sweep order); the predicted violations are
                     // the board measure's.
                     tight: Vec::new(),
-                    over_mm: Some(self.overflow_mm),
+                    over_mm: self.overflow_mm,
                     tally: Tally::default(),
                 };
                 // The sweep: every wire once, the most to gain first (its price minus the price of its
@@ -5627,7 +5626,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                         n_signal: self.n_sig,
                         evals: 0,
                         max_evals: self.max_moves,
-                        strict: false,
                         add_vias: self.cut_vias,
                         tally: Tally::default(),
                     };

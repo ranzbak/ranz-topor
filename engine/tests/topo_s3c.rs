@@ -65,7 +65,7 @@ fn topo(conns: Vec<Conn>, wire_conn: Vec<usize>) -> Topo {
         ripped: 0,
         max_ripped: 1000,
         tight: Vec::new(),
-        over_mm: None,
+        over_mm: 50.0,
         tally: Tally::default(),
     }
 }
@@ -330,7 +330,7 @@ fn labels_case(f: impl FnOnce(&State, &board::Board, &Packer, &[Vec<topor_engine
 }
 
 fn labels<'a>(st: &'a State<'a>, cm: CapModel<'a>, evl: Vec<Vec<(usize, f64, i32)>>, mask: &'a [Vec<u64>], partner: &'a [Vec<Option<(WireId, usize)>>]) -> Labels<'a> {
-    Labels { st, cm, evl, mask, partner, bottom: 1, via_mm: 25.0, omega: Default::default(), n_signal: 2, evals: 0, max_evals: 100, strict: true, add_vias: false, tally: Tally::default() }
+    Labels { st, cm, evl, mask, partner, bottom: 1, via_mm: 25.0, omega: Default::default(), n_signal: 2, evals: 0, max_evals: 100, add_vias: false, tally: Tally::default() }
 }
 
 #[test]
@@ -397,29 +397,11 @@ fn segment_lifting_puts_a_stretch_on_its_neighbours_layer() {
 }
 
 #[test]
-fn a_label_move_that_overfills_the_door_is_refused() {
-    labels_case(|st, _, packer, polys| {
-        // Lifting wire 0 onto layer 1 would drop its two vias but fill the door on layer 1, where
-        // wire 1 runs: refused by the capacity test.
-        let n = st.wires[0].passes.len();
-        let evl = vec![vec![(0, 0.5, 1), (1, 0.5, 0), (n, 0.5, 1)], vec![(0, 0.5, 1)]];
-        let (mask, partner) = (vec![vec![0b11; 3], vec![0b11]], vec![vec![None; 3], vec![None]]);
-        let cm = CapModel::new(st, packer, polys, &evl, 1, 50.0);
-        let before = cm.total();
-        let mut lb = labels(st, cm, evl.clone(), &mask, &partner);
-        lb.lifts(0);
-        let _ = before;
-        assert!(lb.cm.total() <= before + 1e-9, "never more over-full");
-    });
-}
-
-#[test]
 fn cut_model_label_moves_are_kept_on_price_alone() {
     // Shopping list 3.2: with [capacity] model = "cuts" the label moves have no hard capacity
-    // test. The lift of a_label_move_that_overfills_the_door_is_refused drops two vias (2 x 25)
-    // and over-fills the door on layer 1 (one track too many): at a dear overflow price the cut
-    // price refuses it, at a cheap one the move pays and is kept. (The strict test of the cut
-    // path has a 1 mm slack tolerance, so it would let this one-track over-fill through too.)
+    // test. Lifting wire 0's middle stretch onto layer 1 drops two vias (2 x 25) and over-fills
+    // the door on layer 1 (one track too many): at a dear overflow price the cut price refuses
+    // it, at a cheap one the move pays and is kept.
     let m = door();
     let b = board::build(&m, &BuildOpts::default()).unwrap();
     let conns = b.connections(&m);
@@ -433,15 +415,15 @@ fn cut_model_label_moves_are_kept_on_price_alone() {
     // The ends stay on layer 1 (their pads' layer here); only the middle stretch may move.
     let (mask, partner) = (vec![vec![0b10, 0b11, 0b10], vec![0b10]], vec![vec![None; 3], vec![None]]);
     let vias = |lb: &Labels| lb.evl[0].windows(2).filter(|x| x[0].2 != x[1].2).count();
-    for (price, strict, kept) in [(200.0, false, false), (2.0, false, true)] {
+    for (price, kept) in [(200.0, false), (2.0, true)] {
         let cm = CapModel::new_cut(&st, &packer, &polys, &evl, 1, price);
         assert!(cm.cut.is_some(), "priced by the cuts");
         let before = cm.total();
-        let mut lb = Labels { strict, add_vias: false, ..labels(&st, cm, evl.clone(), &mask, &partner) };
+        let mut lb = labels(&st, cm, evl.clone(), &mask, &partner);
         let lifted = lb.lifts(0);
         let after = lb.cm.total();
-        eprintln!("overflow price {price} strict {strict}: lifted {lifted}, vias {}, cut price {before:.3} -> {after:.3}", vias(&lb));
-        assert_eq!(lifted >= 1, kept, "price {price} strict {strict}");
+        eprintln!("overflow price {price}: lifted {lifted}, vias {}, cut price {before:.3} -> {after:.3}", vias(&lb));
+        assert_eq!(lifted >= 1, kept, "price {price}");
         if kept {
             assert!(after > before, "the door is over-full after the kept lift");
             assert!(after - before < 50.0, "the overflow costs less than the two vias saved");
@@ -450,13 +432,11 @@ fn cut_model_label_moves_are_kept_on_price_alone() {
 }
 
 #[test]
-fn edge_model_label_moves_are_priced_unless_refuse() {
-    // M0: with [capacity] model = "edges" the label moves are priced too (edges_test = "price",
-    // the default; Polubasov 2010: one price S = sum k_i x_i): the lift of
-    // a_label_move_that_overfills_the_door_is_refused drops two vias (2 x 25) and over-fills the
-    // door on layer 1; at a cheap overflow price it is kept, at a dear one refused by the price.
-    // Strict (the hard test before M0; the user option edges_test = "refuse" is gone) refuses it
-    // whatever the price.
+fn edge_model_label_moves_are_priced() {
+    // M0: with [capacity] model = "edges" the label moves are priced too (Polubasov 2010: one
+    // price S = sum k_i x_i): the lift of cut_model_label_moves_are_kept_on_price_alone drops two
+    // vias (2 x 25) and over-fills the door on layer 1; at a cheap overflow price it is kept, at
+    // a dear one refused by the price.
     let m = door();
     let b = board::build(&m, &BuildOpts::default()).unwrap();
     let conns = b.connections(&m);
@@ -468,15 +448,15 @@ fn edge_model_label_moves_are_priced_unless_refuse() {
     let n = st.wires[0].passes.len();
     let evl = vec![vec![(0, 0.5, 1), (1, 0.5, 0), (n, 0.5, 1)], vec![(0, 0.5, 1)]];
     let (mask, partner) = (vec![vec![0b10, 0b11, 0b10], vec![0b10]], vec![vec![None; 3], vec![None]]);
-    for (price, strict, kept) in [(2.0, true, false), (200.0, false, false), (2.0, false, true)] {
+    for (price, kept) in [(200.0, false), (2.0, true)] {
         let cm = CapModel::new(&st, &packer, &polys, &evl, 1, price);
         assert!(cm.cut.is_none(), "priced by the edges");
         let before = cm.total();
-        let mut lb = Labels { strict, add_vias: false, ..labels(&st, cm, evl.clone(), &mask, &partner) };
+        let mut lb = labels(&st, cm, evl.clone(), &mask, &partner);
         let lifted = lb.lifts(0);
         let after = lb.cm.total();
-        eprintln!("edges, overflow price {price} strict {strict}: lifted {lifted}, price {before:.3} -> {after:.3}");
-        assert_eq!(lifted >= 1, kept, "price {price} strict {strict}");
+        eprintln!("edges, overflow price {price}: lifted {lifted}, price {before:.3} -> {after:.3}");
+        assert_eq!(lifted >= 1, kept, "price {price}");
         if kept {
             assert!(after > before, "the door is over-full after the kept lift");
         }
