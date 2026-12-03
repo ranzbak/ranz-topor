@@ -1258,6 +1258,12 @@ pub struct Options {
     /// counted, so it needs no share kept for it). Below 1 the loop ends earlier, stop reason
     /// `loop_time_share`.
     pub loop_time_share: f64,
+    /// `[run] threads`: the cap on the engine's compute threads. A number builds the route's own
+    /// rayon pool of that size (runs, refine and draw lanes, checks all share it; cap on pool threads, brief peaks up to 2n-1 possible);
+    /// 0 / `"auto"` = no pool of its own: the calling pool (RAYON_NUM_THREADS / the global pool). The
+    /// plugin resolves its own `"auto"` (logical cores - 2) to a number before it gets here.
+    #[serde(with = "lanes_opt")]
+    pub threads: usize,
     /// `[optimize] refine_lanes` (par-refine, docs/design/47-parallel-refine.md): how many lanes
     /// evaluate the layer refinement's candidate moves at once. JSON `"auto"` (default; 0 in Rust)
     /// = one plus the engine's spare compute slots at that moment (TopoR loop; the whole-route
@@ -2135,6 +2141,7 @@ impl Default for Options {
             loop_via_start: 0.5,
             loop_via_end: 1.5,
             loop_time_share: 1.0,
+            threads: 0,
             refine_lanes: 0,
             refine_reference: false,
             measure_reuse: true,
@@ -2323,7 +2330,7 @@ mod overrun_cap {
     }
 }
 
-/// `Options::refine_lanes` on the wire: `"auto"` (= 0) or a lane count (0 reads as auto).
+/// `Options::threads` / `refine_lanes` / `draw_lanes` on the wire: `"auto"` (= 0) or a count (0 reads as auto).
 mod lanes_opt {
     use serde::{Deserialize, Deserializer, Serializer};
 
@@ -2345,7 +2352,7 @@ mod lanes_opt {
         match Raw::deserialize(d)? {
             Raw::Count(n) => Ok(n.min(1024) as usize),
             Raw::Word(w) if w.trim().eq_ignore_ascii_case("auto") => Ok(0),
-            Raw::Word(w) => Err(serde::de::Error::custom(format!("refine_lanes: {w:?} is not a lane count or \"auto\""))),
+            Raw::Word(w) => Err(serde::de::Error::custom(format!("threads / refine_lanes / draw_lanes: {w:?} is not a count or \"auto\""))),
         }
     }
 }

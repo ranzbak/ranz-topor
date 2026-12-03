@@ -676,7 +676,7 @@ pub fn route_topo(model: &BoardModel, opts: &Options, ctl: &RunControl, post: &m
     best.limit = limit_report(ctl, opts, &mut best);
     // time-limit-fix: the result's own figures, not the classic engine's placeholders (1 and 1):
     // the engine's thread pool (the compute slots the runs share) and the picked run's cycles.
-    best.threads_used = rayon::current_num_threads().max(1);
+    best.threads_used = coord.gate.slots.st.lock().map_or(1, |g| g.n); // the gate's slots = route_threads() at its start
     best.iterations = u32::try_from(picked_cycles).unwrap_or(u32::MAX);
     best
 }
@@ -1613,7 +1613,7 @@ enum RoundEnd<'s> {
 
 impl<'a> Coord<'a> {
     fn new(ctl: &'a RunControl, n: usize, obj: Objective, candidates: usize) -> Coord<'a> {
-        Coord { ctl, obj, st: std::sync::Mutex::new(vec![RunState::default(); n]), snap: std::sync::Mutex::new(None), gate: DrawGate::new(n, candidates, rayon::current_num_threads()), judge: std::sync::Mutex::new(None) }
+        Coord { ctl, obj, st: std::sync::Mutex::new(vec![RunState::default(); n]), snap: std::sync::Mutex::new(None), gate: DrawGate::new(n, candidates, crate::route::route_threads()), judge: std::sync::Mutex::new(None) }
     }
 
     /// TW3: the call's one variant table (`[optimize] loop = "topor"`). O(1).
@@ -2472,13 +2472,19 @@ fn run_all(model: &BoardModel, opts: &Options, ctl: &RunControl, coord: &Coord, 
     // gate's slots; a run waiting at the gate gives its slot back, and a loop run gives its slot at
     // each cycle boundary to a waiting run that is behind it, [`Slots::turn`]): the busy threads
     // stay as before.
-    let workers = if topor { n } else { n.min(rayon::current_num_threads()).max(1) };
+    let workers = if topor { n } else { n.min(crate::route::route_threads()).max(1) };
     if workers == 1 {
         worker();
     } else {
         std::thread::scope(|s| {
+            let rp = crate::route::route_pool();
             for _ in 0..workers {
-                s.spawn(worker);
+                let rp = rp.clone();
+                let worker = &worker;
+                s.spawn(move || {
+                    let _g = crate::route::set_route_pool(rp);
+                    worker()
+                });
             }
         });
     }

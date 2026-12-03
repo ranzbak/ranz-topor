@@ -127,7 +127,7 @@ folder if the run got that far); it names the cause. If it is not one of the sec
 on a very large board; a negative number is the signal.
 
 **Fix.** Route a selection instead of the whole board, set a time limit (`[run] timeout_s`), or fewer
-threads (environment variable `RAYON_NUM_THREADS` before starting KiCad); file a bug with the board if it recurs.
+threads (`[run] threads`); file a bug with the board if it recurs.
 
 ## Results
 

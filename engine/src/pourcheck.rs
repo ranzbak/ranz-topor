@@ -1142,9 +1142,10 @@ fn check_pour_reach_nets(
             .collect();
         let allowance = budget_left / keys.len().max(1) as u64;
         #[allow(clippy::type_complexity)]
-        let built: Vec<((usize, u32), Raster, u64, bool, Option<SpokeAux>)> = keys
+        let built: Vec<((usize, u32), Raster, u64, bool, Option<SpokeAux>)> = crate::route::in_route_pool(|| keys
             .par_iter()
             .map(|&(zi, layer)| {
+                crate::route::note_pool();
                 let z = &model.pours[zi];
                 let rings_owned: Vec<Vec<Vec2>> = z
                     .fills
@@ -1193,7 +1194,7 @@ fn check_pour_reach_nets(
                 let (raster, stamped, cut, aux) = build_raster(&rings, &outs, &reliefs, &stamps, allowance, &stop, half_min, cells);
                 ((zi, layer), raster, stamped, cut, aux)
             })
-            .collect();
+            .collect());
         for (k, _, stamped, cut, _) in &built {
             out.stamped_cells += stamped;
             budget_left = budget_left.saturating_sub(*stamped);

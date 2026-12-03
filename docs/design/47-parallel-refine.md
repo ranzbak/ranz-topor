@@ -51,7 +51,7 @@ time stamp (nondeterministic); fixing it to the serial index is Blelloch-Fineman
 
 ## 4. Cores: runs and lanes share one budget
 Today one std::thread per run (core.rs:1183), `Slots` = min(runs, rayon threads) compute (core.rs:417-470, 611). New: `Slots`
-sized to the rayon pool (RAYON_NUM_THREADS = the threads option, schema.py:375); a computing run holds 1 slot and, per
+sized to the rayon pool ([run] threads = the threads option, schema.py:375); a computing run holds 1 slot and, per
 refine call, `try_take`s spare slots as lanes without waiting (none while a run waits) and returns them. runs=5 on 4-8
 cores (KiCad default): no spare, serial path, no rayon call; lanes appear for runs=1, runs < cores (VM 16 vCPU) and the
 tail when runs finish. Option `[optimize] refine_lanes` (auto = spare slots, 1 = off) to pin it for benchmarks.
