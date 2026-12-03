@@ -86,6 +86,11 @@ pub struct Criteria {
     pub warnings: usize,
     /// Occupied area (mm²) for the `area` objective.
     pub area_mm2: f64,
+    /// graded-nosite-pick (docs/dev/design/graded-nosite-pick.md): of a plan, the shortfall part
+    /// of its vias without a site ([`super::optimise::MeasureParts::nosite`]): each such via
+    /// counts `1 + k x deficit / (d + s)` in [`Criteria::ranked`], its 1 being in `errors`.
+    /// 0 for drawn copper (its violations are counted, not predicted).
+    pub nosite: f64,
 }
 
 impl Criteria {
@@ -96,8 +101,12 @@ impl Criteria {
     /// variant with fewer errors of that kind win over one with somewhat fewer errors. Still
     /// first in every pick: "a design-rule violation cannot be compensated by any reduction of
     /// wire length" (Polubasov 2010, «Многовариантная оптимизация»). O(1).
+    /// graded-nosite-pick: plus the no-site shortfall [`Criteria::nosite`] at the clearance
+    /// kind's weight (a via without a site is a clearance place, [`Predicted::kinds`]).
+    ///
+    /// [`Predicted::kinds`]: super::optimise::Predicted::kinds
     pub fn ranked(&self) -> f64 {
-        self.errors as f64 + (0..5).map(|k| self.kind_extra[k] * self.kinds[k] as f64).sum::<f64>()
+        self.errors as f64 + (0..5).map(|k| self.kind_extra[k] * self.kinds[k] as f64).sum::<f64>() + self.nosite * (1.0 + self.kind_extra[2])
     }
     /// error-kinds: the progress table's row of this variant under `obj`. O(1).
     pub fn score_row(&self, obj: &Objective) -> crate::control::ScoreRow {
@@ -242,6 +251,16 @@ impl Role {
     }
 }
 
+/// The indices of `crits` with "the fewest errors", the pool of the Shortest and Vias roles and of
+/// the champions: ranked errors ([`Criteria::ranked`]) less than one error above the least.
+/// graded-nosite-pick: with integer ranked counts (every drawn row, every plan with `[optimize]
+/// nosite_depth` 0, integer error weights) exactly the least, as before; a plan's graded count
+/// keeps its neighbours within one error, so the roles stay alternatives. O(n).
+pub fn fewest_errors<'c>(crits: impl Iterator<Item = &'c Criteria> + Clone) -> Vec<usize> {
+    let min_err = crits.clone().map(|c| c.ranked()).fold(f64::INFINITY, f64::min);
+    crits.enumerate().filter(|(_, c)| c.ranked() < min_err + 1.0 - 1e-9).map(|(i, _)| i).collect()
+}
+
 /// The variants of `crits` that are the four bests ([`Role`]), by index: `[overall, errors,
 /// shortest, vias]`; ties go to the lower index. `None` only for an empty slice. O(n).
 pub fn bests(crits: &[&Criteria], obj: &Objective) -> [Option<usize>; 4] {
@@ -256,8 +275,7 @@ pub fn bests(crits: &[&Criteria], obj: &Objective) -> [Option<usize>; 4] {
         }
     }
     let key_err = |c: &Criteria| (c.ranked(), c.shorts, c.penalty);
-    let min_err = (0..n).map(|i| crits[i].ranked()).fold(f64::INFINITY, f64::min);
-    let pool: Vec<usize> = (0..n).filter(|&i| (crits[i].ranked() - min_err).abs() <= 1e-9).collect();
+    let pool = fewest_errors(crits.iter().copied());
     let min_by = |lt: &dyn Fn(&Criteria, &Criteria) -> std::cmp::Ordering| -> Option<usize> {
         let mut b: Option<usize> = None;
         for &i in &pool {
@@ -472,8 +490,7 @@ impl<T> Archive<T> {
 
     /// Champion names of variant `i` (each within the fewest errors, plus "fewest errors").
     pub fn champions(&self, i: usize) -> Vec<String> {
-        let Some(min_err) = self.items.iter().map(|v| v.crit.ranked()).min_by(f64::total_cmp) else { return Vec::new() };
-        let pool: Vec<usize> = (0..self.items.len()).filter(|&j| self.items[j].crit.ranked() <= min_err + 1e-9).collect();
+        let pool = fewest_errors(self.items.iter().map(|v| &v.crit));
         let mut out = Vec::new();
         let best = |key: &dyn Fn(&Criteria) -> f64| -> Option<usize> {
             pool.iter().copied().min_by(|&a, &b| key(&self.items[a].crit).total_cmp(&key(&self.items[b].crit)).then(a.cmp(&b)))
@@ -1055,5 +1072,59 @@ mod tests {
         assert_eq!(bests(&refs, &b25), [Some(0), Some(1), Some(0), Some(0)]);
         assert_eq!(Role::of_pick("shortest"), Role::Shortest);
         assert_eq!(Role::of_pick("errors_weighted"), Role::Overall);
+    }
+
+    #[test]
+    fn the_fewest_errors_band_is_the_old_pool_on_integer_counts() {
+        // graded-nosite-pick: the pool "ranked < least + 1" equals the old "ranked == least" when
+        // every ranked count is an integer (drawn rows, plans with nosite_depth 0, weights 1 or 3).
+        use rand::{Rng, SeedableRng};
+        for seed in 0..60u64 {
+            let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(seed);
+            let k = [1.0, 3.0][seed as usize % 2];
+            let xs: Vec<Criteria> = (0..rng.gen_range(1..12))
+                .map(|_| {
+                    let errors = rng.gen_range(0..5);
+                    sw(Criteria { errors, shorts: rng.gen_range(0..=errors), vias: rng.gen_range(0..9), length_mm: rng.gen_range(50..90) as f64, ..Criteria::default() }, k)
+                })
+                .collect();
+            let least = xs.iter().map(|c| c.ranked()).fold(f64::INFINITY, f64::min);
+            let old: Vec<usize> = (0..xs.len()).filter(|&i| (xs[i].ranked() - least).abs() <= 1e-9).collect();
+            assert_eq!(fewest_errors(xs.iter()), old, "seed {seed}");
+        }
+    }
+
+    #[test]
+    fn graded_no_site_plans_keep_four_distinct_bests() {
+        // graded-nosite-pick: plans with the same count whose no-site shortfall differs by less than
+        // one error stay in one pool, so overall / errors / shortest / vias remain alternatives; the
+        // shallower shortfall wins the errors role and the overall pick.
+        let obj = Objective::from_options("length_vias", 25.0, "best");
+        let mk = |nosite: f64, penalty: f64, vias: usize, length_mm: f64| Criteria { errors: 5, violations: 5, kinds: [0, 0, 5, 0, 0], nosite, penalty, vias, length_mm, ..Criteria::default() };
+        let rows = [mk(0.10, 9.0, 10, 100.0), mk(0.30, 1.0, 10, 100.0), mk(0.50, 0.0, 10, 60.0), mk(0.70, 0.0, 4, 90.0), mk(1.20, 0.0, 0, 10.0)];
+        let refs: Vec<&Criteria> = rows.iter().collect();
+        assert_eq!(fewest_errors(rows.iter()), vec![0, 1, 2, 3], "1.20 is a whole error above 0.10");
+        assert_eq!(bests(&refs, &obj), [Some(0), Some(0), Some(2), Some(3)]);
+        let ks = Criteria { kind_extra: [0.0, 0.0, 1.0, 0.0, 0.0], ..rows[0] };
+        assert!((ks.ranked() - (5.0 * 2.0 + 0.1 * 2.0)).abs() < 1e-9, "the shortfall at the clearance weight");
+        // the r3 shape: three fewer counted errors do not hide five deeper vias
+        let r3_tip = Criteria { errors: 61, nosite: 3.6, ..Criteria::default() };
+        let r3_main = Criteria { errors: 64, nosite: 0.4, ..Criteria::default() };
+        assert!(obj.better(&r3_main, &r3_tip), "64.4 < 64.6");
+        let flat = |c: Criteria| Criteria { nosite: 0.0, ..c };
+        assert!(obj.better(&flat(r3_tip), &flat(r3_main)), "nosite_depth 0: the count alone, as on main");
+    }
+
+    #[test]
+    fn the_champions_pool_is_the_fewest_errors_band() {
+        // graded-nosite-pick: the champions (kept from pruning, named in the table) come from the
+        // same band as the four bests: a plan less than one error deeper may still be "shortest",
+        // a whole error deeper may not.
+        let mk = |nosite: f64, length_mm: f64| Criteria { errors: 5, violations: 5, kinds: [0, 0, 5, 0, 0], nosite, length_mm, vias: 3, ..Criteria::default() };
+        let crits = [mk(0.1, 100.0), mk(0.5, 60.0), mk(1.3, 10.0)];
+        let a = Archive { items: crits.iter().enumerate().map(|(i, &crit)| Variant { label: format!("v{i}"), crit, payload: i }).collect(), cap: 8, offered: 3 };
+        assert!(a.champions(0).contains(&"fewest errors".to_string()));
+        assert!(a.champions(1).contains(&"shortest".to_string()), "0.4 deeper: in the band");
+        assert!(a.champions(2).is_empty(), "1.2 deeper: out of the band, no role");
     }
 }

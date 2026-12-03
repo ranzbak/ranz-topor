@@ -208,6 +208,8 @@ pub struct FinalCap {
     pub price: u64,
     pub key: u64,
     pub viol: (usize, f64),
+    /// graded-nosite-pick: [`CapModel::nosite_depth`] of the same model.
+    pub depth: f64,
 }
 
 /// A hash of what a capacity model is built from besides the packer: the live wires (net,
@@ -2661,7 +2663,8 @@ impl<'a> CapModel<'a> {
                         fx.end_key(w, ev, i).map_or(0.0, |(_, a, b)| Packer::site_deficit(fx.end_site_lane(&self.a, w, a, b).1, d))
                     }
                     Some(t) if d > 0.0 && fx.packer.site_lanes => Packer::site_deficit(fx.packer.site_room(t, wi.net, wi.s).min(fx.lane_room_k(w, k.min(wi.tris.len() - 1))), d),
-                    Some(t) if d > 0.0 => Packer::site_deficit(fx.packer.site_room(t, wi.net, wi.s), d),
+                    // graded-nosite-pick: measured where an obstacle lies in the triangle too
+                    Some(t) if d > 0.0 => Packer::site_deficit(fx.packer.measured_room(t, wi.net, wi.s), d),
                     _ => 0.0,
                 };
                 // plan-via-overlap: and the depth by which another net's planned via overlaps it
@@ -2793,6 +2796,23 @@ impl<'a> CapModel<'a> {
     pub fn nosite(&self) -> usize {
         self.nosite.iter().sum()
     }
+
+    /// graded-nosite-pick (docs/dev/design/graded-nosite-pick.md): the shortfall part of the vias
+    /// without a site, `Σ deficit / (d + s)` over the rows of [`CapModel::via_report`] without a
+    /// site (its deficit: the static one or the depth another net's planned via overlaps it, the
+    /// deeper; `d` the via diameter, `s` the wire's clearance, the pitch of
+    /// [`Packer::site_amount`]). With its count's 1 such a via amounts to `1 + deficit / (d + s)`,
+    /// below 2 (deficit <= d). O(vias of the wires without a site x one site test).
+    pub fn nosite_depth(&self, evl: &[Vec<LEv>]) -> f64 {
+        let st = self.fx.st;
+        self.nosite_wires()
+            .into_iter()
+            .map(|w| {
+                let p = (self.fx.packer.via_d(st.wires[w].net) + st.wires[w].s).max(1.0);
+                self.via_report(w, evl.get(w).map_or(&[][..], |e| e.as_slice())).iter().filter(|r| r.nosite).map(|r| r.deficit / p).sum::<f64>()
+            })
+            .sum()
+    }
 }
 
 /// Cost of the layer changes and per-event extras of wire `w`.
@@ -2889,7 +2909,7 @@ pub fn refine_only(
     }
     stats.memo = memo_hash(&cm.a.end_sites);
     if cm.cut.is_none() && only.is_none() {
-        stats.fin = Some(FinalCap { packer: packer as *const Packer as usize, bottom, price: cm.fx.price.to_bits(), key: cap_key(st, evl), viol: cm.violations() });
+        stats.fin = Some(FinalCap { packer: packer as *const Packer as usize, bottom, price: cm.fx.price.to_bits(), key: cap_key(st, evl), viol: cm.violations(), depth: cm.nosite_depth(evl) });
     }
     stats
 }
