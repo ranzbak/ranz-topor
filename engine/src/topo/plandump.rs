@@ -9,8 +9,8 @@
 //! `RouteResult::plan` with the row it belongs to (label, roles, round, seed), so the result handed
 //! back (and the plugin's `plan.json.gz` in the report folder) holds the plan of exactly the row
 //! that was drawn. The report adds per wire its planned vias (interval, traversal, place, site,
-//! static room deficit) and per connection the compass's planned vias, taut length, necks and
-//! predicted items by class.
+//! room deficit: static, or the overlap with another net's planned via) and per connection the
+//! compass's planned vias, taut length, necks and predicted items by class.
 //!
 //! Measurement only: reads the State, the layering, the capacity model and the compass the round
 //! has built anyway; never changes the plan or the drawing. Coordinates in KiCad mm (y down),
