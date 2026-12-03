@@ -852,6 +852,10 @@ pub struct MeasureParts {
     /// tw4-r2 (3) (`[capacity] pour_cuts`): the pour terminals the plan's copper cuts off
     /// `(count, graded)` ([`super::pourplan::pour_cuts`]).
     pub pour: (usize, f64),
+    /// graded-nosite-pick: the shortfall part of the vias without a site, `[optimize]
+    /// nosite_depth` x [`super::refine::CapModel::nosite_depth`]; in `graded` and in the plan's
+    /// ranked errors ([`Criteria::nosite`]), no count (each such via is already 1 in `cap`).
+    pub nosite: f64,
 }
 
 /// Equal predictions: the same numbers; how they were made ([`Predicted::parts`]) is not
@@ -867,13 +871,13 @@ impl Predicted {
     /// connections. O(1).
     pub fn of(cap: (usize, f64), unlayerable: usize, forced: usize) -> Predicted {
         let n = unlayerable + forced;
-        let parts = MeasureParts { cap, unlayerable, forced, foreign: (0, 0.0, 0), neck: 0.0, pour: (0, 0.0) };
+        let parts = MeasureParts { cap, unlayerable, forced, foreign: (0, 0.0, 0), neck: 0.0, pour: (0, 0.0), nosite: 0.0 };
         Predicted { count: cap.0 + n, graded: cap.1 + n as f64, shrink_n: 0, shrink_mm: 0.0, shorts: unlayerable, kind_extra: [0.0; 5], parts }
     }
     /// loop-local: the prediction of `parts` (the per-edge model; no shrinkages), ranked as
     /// [`Predicted::ranked_by`]. Equal to the measure's own prediction of the same parts. O(1).
     pub fn from_parts(parts: MeasureParts, opts: &crate::model::Options) -> Predicted {
-        Predicted::of(parts.cap, parts.unlayerable, parts.forced).with_foreign(parts.foreign).with_neck(parts.neck).with_pour(parts.pour).ranked_by(opts)
+        Predicted::of(parts.cap, parts.unlayerable, parts.forced).with_foreign(parts.foreign).with_neck(parts.neck).with_pour(parts.pour).with_nosite(parts.nosite).ranked_by(opts)
     }
     /// error-kinds: the predicted places per kind ([`super::archive::KINDS`]): short = the
     /// unlayerable crossings and the traversals of another net's copper; clearance = the capacity
@@ -896,6 +900,15 @@ impl Predicted {
             return self;
         }
         let parts = MeasureParts { neck: self.parts.neck + x, ..self.parts };
+        Predicted { graded: self.graded + x, parts, ..self }
+    }
+    /// graded-nosite-pick: plus the shortfall part `x` of the vias without a site (graded and
+    /// [`MeasureParts::nosite`], no count; 0 leaves it as it was). O(1).
+    pub fn with_nosite(self, x: f64) -> Predicted {
+        if x == 0.0 {
+            return self;
+        }
+        let parts = MeasureParts { nosite: self.parts.nosite + x, ..self.parts };
         Predicted { graded: self.graded + x, parts, ..self }
     }
     /// tw4-r2 (3): plus the pour terminals the plan cuts off `(count, graded)` (both 0 leaves it
@@ -1007,7 +1020,7 @@ pub fn foreign_copper_only(st: &State, layers: &[Vec<u64>], only: Option<&[bool]
 /// predicted count, shorts = the predicted shorts among them, penalty = its graded part
 /// ([`Predicted::penalty`]). O(1).
 pub fn criteria_of(p: Predicted, viol_mm: f64, vias: usize, length_mm: f64, shrinkages: usize, area_mm2: f64) -> Criteria {
-    Criteria { errors: p.count, shorts: p.shorts, kinds: p.kinds(), kind_extra: p.kind_extra, open: 0, violations: p.count, penalty: p.penalty(viol_mm), vias, length_mm, shrinkages, neck_mm2: 0.0, neck_vias: 0, necking: 0.0, warnings: 0, area_mm2 }
+    Criteria { errors: p.count, shorts: p.shorts, kinds: p.kinds(), kind_extra: p.kind_extra, open: 0, violations: p.count, penalty: p.penalty(viol_mm), vias, length_mm, shrinkages, neck_mm2: 0.0, neck_vias: 0, necking: 0.0, warnings: 0, area_mm2, nosite: p.parts.nosite }
 }
 
 /// The evaluation of a whole topology that every whole-board loop move (layer re-optimisation,
@@ -1154,6 +1167,27 @@ mod tests {
         // The loop-local prediction of the same parts (shorts ranked at weight 1 keep `of`'s shorts).
         assert_eq!(Predicted::from_parts(p.parts, &crate::model::Options::default()), p);
         assert_eq!(Predicted::of((2, 2.5), 1, 0).with_pour((0, 0.0)), Predicted::of((2, 2.5), 1, 0));
+    }
+
+    /// graded-nosite-pick: the no-site shortfall part is graded, no count, kept in the parts (the
+    /// local judge rebuilds it) and reaches the plan's ranked errors; at `[optimize] nosite_depth`
+    /// 0 (the caller passes 0) the prediction and the criteria are main's, bit for bit.
+    #[test]
+    fn the_nosite_part_grades_the_ranked_errors_and_zero_is_main() {
+        let o = crate::model::Options::default();
+        assert_eq!(o.nosite_depth, 1.0);
+        assert_eq!(crate::model::Options::from_json(r#"{"nosite_depth": 0}"#).expect("parses").nosite_depth, 0.0);
+        let base = Predicted::of((3, 3.5), 0, 0);
+        let p = base.with_nosite(0.25);
+        assert_eq!((p.count, p.graded, p.parts.nosite), (3, 3.75, 0.25));
+        assert_eq!(Predicted::from_parts(p.parts, &o), p.ranked_by(&o));
+        let c = criteria_of(p.ranked_by(&o), 1.0, 2, 10.0, 0, 0.0);
+        assert_eq!((c.errors, c.nosite, c.ranked()), (3, 0.25, 3.25));
+        let z = base.with_nosite(0.0);
+        assert_eq!((z.graded.to_bits(), z.parts), (base.graded.to_bits(), base.parts));
+        let cz = criteria_of(z.ranked_by(&o), 1.0, 2, 10.0, 0, 0.0);
+        assert_eq!(cz, Criteria { nosite: 0.0, ..criteria_of(base.ranked_by(&o), 1.0, 2, 10.0, 0, 0.0) });
+        assert_eq!(cz.ranked().to_bits(), 3.0f64.to_bits());
     }
     use super::*;
 
