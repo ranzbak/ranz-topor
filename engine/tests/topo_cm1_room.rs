@@ -472,3 +472,63 @@ fn the_plan_report_counts_the_other_nets_planned_vias() {
         }
     }
 }
+
+/// graded-nosite-pick (docs/dev/design/graded-nosite-pick.md): a channel between two 11 mm RXD
+/// pads (X1 above, U21 at `y` below: channel = y - 5.0 mm), TXD from S (F.Cu) to T1 (B.Cu) along
+/// it, so its via has to sit in the channel, too narrow for a 0.8 mm via + 0.2 clearance. Its
+/// measure: `(no-site count, the via_report rows without a site, the shortfall part
+/// nosite_depth, via d + clearance)`.
+fn nosite_measure(y: f64) -> (usize, Vec<f64>, f64, f64) {
+    use topor_engine::topo::board::{self as tb, BuildOpts};
+    use topor_engine::topo::init::InitWeights;
+    use topor_engine::topo::layers::{self, LayerParams};
+    use topor_engine::topo::pack::Packer;
+    use topor_engine::topo::refine::CapModel;
+    use topor_engine::topo::state::State;
+    let m = gap_with(&[("X1", 3, 6.0, 4.0, 11.0, 1.0, 0), ("S", 1, 1.5, 5.0, 0.3, 0.3, 0), ("T1", 1, 10.5, 5.0, 0.3, 0.3, 2), ("U21", 3, 6.0, y, 11.0, 1.0, 0)]);
+    let o = Options::default();
+    let b = tb::build(&m, &BuildOpts::default()).unwrap();
+    let mut st = State::new(&b.proj);
+    for c in &b.connections(&m) {
+        st.route_conn(c, &InitWeights::default(), (c.w + c.s) / 400_000.0).expect("routes");
+    }
+    let packer = Packer::for_model(&m, &o, &b.proj);
+    let smd = |ob: usize| b.smd_layer(ob);
+    let lr = layers::assign_with(&st, &smd, &LayerParams::default(), Some(&packer));
+    let dirs = packer.taut_dirs(&st);
+    let cm = CapModel::new(&st, &packer, &dirs, &lr.events, 1, 1.0);
+    let rows: Vec<f64> = (0..st.wires.len()).flat_map(|w| cm.via_report(w, &lr.events[w])).filter(|r| r.nosite).map(|r| r.deficit).collect();
+    (cm.nosite(), rows, cm.nosite_depth(&lr.events), packer.via_d(1) + 200_000.0)
+}
+
+/// Two plans that differ only in the no-site via's shortfall (the same connections, the same via,
+/// a channel of 0.9 or 0.7 mm: deficit 0.05 or 0.18 mm): both count one via without a site, and the measure
+/// grades it `deficit / (d + s)`, so the TopoR loop's pick takes the plan with the smaller
+/// shortfall. With `[optimize] nosite_depth = 0` the two tie, as on main.
+#[test]
+fn the_pick_takes_the_plan_with_the_smaller_no_site_shortfall() {
+    use topor_engine::topo::archive::{Archive, Objective, Variant};
+    use topor_engine::topo::optimise::{criteria_of, Predicted};
+    let (shallow, deep) = (nosite_measure(5.9), nosite_measure(5.7));
+    assert_eq!((shallow.0, deep.0), (1, 1), "one via without a site each");
+    for (n, rows, depth, p) in [&shallow, &deep] {
+        assert_eq!(rows.len(), *n, "via_report's no-site rows are the count's");
+        assert!((depth - rows.iter().sum::<f64>() / p).abs() < 1e-9, "depth = Σ deficit / (d + s)");
+    }
+    assert!(shallow.2 > 0.0 && deep.2 > shallow.2 + 0.1, "a narrower gap, a deeper shortfall: {} vs {}", shallow.2, deep.2);
+    for k in [1.0, 0.0] {
+        let o = Options { nosite_depth: k, ..Options::default() };
+        let obj = Objective::from_options("length_vias", o.mm_per_via, "best");
+        let crit = |m: &(usize, Vec<f64>, f64, f64)| criteria_of(Predicted::of((m.0, m.0 as f64), 0, 0).with_nosite(k * m.2).ranked_by(&o), 1.0, 1, 10.0, 0, 0.0);
+        let mut a: Archive<&str> = Archive::new(4);
+        a.offer(Variant { label: "deep".into(), crit: crit(&deep), payload: "deep" }, &obj);
+        a.offer(Variant { label: "shallow".into(), crit: crit(&shallow), payload: "shallow" }, &obj);
+        let pick = a.items[a.pick(&obj).expect("non-empty")].payload;
+        if k > 0.0 {
+            assert_eq!(pick, "shallow", "k {k}");
+        } else {
+            assert_eq!(crit(&deep), crit(&shallow), "k 0: the count alone");
+            assert_eq!(pick, "deep", "k 0: a tie keeps the first offered");
+        }
+    }
+}
