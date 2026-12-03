@@ -78,7 +78,7 @@ def test_plandump_reads_selects_and_summarises(tmp_path, capsys):
     lines = plandump.wire_lines(p, p["wires"][0])
     text = "\n".join(lines)
     assert "layers along it: F.Cu | B.Cu | F.Cu" in text
-    assert "via at [8.0, 0.0] (traversal 4 in [3, 4]): NO SITE, static room short 0.124 mm" in text
+    assert "via at [8.0, 0.0] (traversal 4 in [3, 4]): NO SITE, room short (static or to a planned via) 0.124 mm" in text
     assert "via at [4.0, 0.0] (traversal 2 in [1, 2]): site" in text
     # crossings sorted along the wire (k), with both layers
     assert "net 31 F.Cu/B.Cu, net 30 B.Cu/F.Cu" in text
