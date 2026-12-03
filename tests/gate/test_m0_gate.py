@@ -45,6 +45,15 @@ BOARDS = {
 ENV_DRC_TYPES = {"courtyards_overlap", "lib_footprint_issues", "lib_footprint_mismatch", "starved_thermal"}
 
 
+def measured_hand_facts(tmp):
+    """Hand copper facts read from a private copy of the eprom-to-kernal source board."""
+    from harness.copy import copy_project
+    from harness.measure import copper_facts
+    from harness.model import load_board
+
+    return copper_facts(load_board(copy_project(BENCH_BOARDS["eprom-to-kernal"], tmp / "facts")))
+
+
 def png_size(p: Path) -> tuple[int, int]:
     w, h = subprocess.check_output(["identify", "-format", "%w %h", str(p)], text=True).split()
     return int(w), int(h)

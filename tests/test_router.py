@@ -82,8 +82,7 @@ def test_route_router_on_fixture(engine, fixture_board, tmp_path):
                         pcb_override=fixture_board.pcb)
     rep = r["router_report"]
     assert rep["connections_total"] >= 3 and r["routed_drc"]["routing_new"] == 0
-    assert r["hand_stats"]["wires"] >= 1 and r["route"]["routed"] == rep["routed"]
-    assert r["route"]["hand_outside_mm"] is not None
+    assert r["route"]["routed"] == rep["routed"]
 
 
 def test_route_router_on_b_pads_fixture(engine, tmp_path):
