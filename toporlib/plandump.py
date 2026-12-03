@@ -15,7 +15,7 @@ Format (KiCad mm, y down; layers are signal layer indices into ``layers``):
             [[layer, points]], events, layers_now (per triangle traversal: layer bit mask), passes (k, edge, a, b, len,
             room per layer, need, n wires on the edge, pos = this wire's place in the edge's order, at), crossings
             (k = traversal, other wire / other_k / other_net, layers / other_layers at the crossing), vias (iv =
-            traversal interval, k, at, site, deficit mm = static room missing for the via disc), nosite
+            traversal interval, k, at, site, deficit mm = room missing for the via disc, static or to another net's planned via), nosite
 
 CLI: ``python3 -m toporlib.plandump <report folder | plan.json.gz> [--conn ID ...] [--net NAME ...]``: the row and one
 block per matching wire (layers in order, vias with site, crossings in order with layers, predicted items).
@@ -89,7 +89,7 @@ def wire_lines(plan: dict, w: dict) -> list:
     out.append(f"  layers along it: {' | '.join(seq)}")
     for v in w.get("vias") or []:
         out.append(f"  via at {v['at']} (traversal {v['k']} in {v['iv']}): "
-                   + ("site" if v.get("site") else "NO SITE") + (f", static room short {v['deficit']:.3f} mm" if v.get("deficit") else ""))
+                   + ("site" if v.get("site") else "NO SITE") + (f", room short (static or to a planned via) {v['deficit']:.3f} mm" if v.get("deficit") else ""))
     xs = sorted(w.get("crossings") or [], key=lambda x: x["k"])
     if xs:
         out.append("  crossings in order (this wire's layer / the other's): "

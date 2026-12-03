@@ -362,7 +362,12 @@ fn thick_dive_grouping_end_sites_only() {
     };
     let (on, on_main, off) = (o(true, false), o(true, true), o(false, true));
     let shorts = |r: &RouteResult| r.violations.iter().filter(|v| v.kind == "short").count();
-    assert_eq!((off.violations.len(), shorts(&off)), (6, 2), "main: {:?}", off.violations);
+    // plan-via-overlap r2 (verifier F1): main's 6 items were 4 clearance items (F3 and B1, twice each,
+    // 0.112 mm < 0.150 mm against the F3 pad) and the 2 shorts (B2, B3). The vertex-star corridor price
+    // of the via relocation (`chord_room`, default) takes the via off the F3 pad's room, so the 4
+    // clearance items are gone; the 2 shorts (P's forced funnel run over B2 / B3) stay, as on main.
+    // Checked by routing the control arm with the star ring off: exactly the 6 above.
+    assert_eq!((off.violations.len(), shorts(&off)), (2, 2), "control arm: {:?}", off.violations);
     assert!(on_main.violations.len() < off.violations.len() && shorts(&on_main) == 0, "{:?}", on_main.violations);
     assert!(on.violations.len() < off.violations.len() && shorts(&on) == 0, "{:?}", on.violations);
 }
