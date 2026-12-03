@@ -75,15 +75,14 @@ fn loop_opts() -> Options {
 /// lies on the wire piece between the two events). The plan predicts no violation for it, so
 /// the loop's archive holds a variant without errors.
 ///
-/// M0: the plan's prediction holds under both capacity models. The drawn copper is checked by
-/// the two ignored tests below: per-edge model (M3, taut geometry outside the window) and cut
-/// model (the same picked plan drawn with the SDA vias in passes without slack and an F.Cu
-/// overlap of SDA with VCC: planned != drawn, M2/M3).
+/// M0: the plan's prediction holds. The drawn copper is checked by the ignored test below (M3,
+/// taut geometry outside the window).
 #[test]
 fn planned_crossing_window_predicts_no_via_without_a_site() {
     let m = pcw();
-    for cap in ["cuts", "edges"] {
-        let r = route_with(&m, &Options { capacity_model: cap.into(), ..loop_opts() }, &RunControl::new());
+    {
+        let cap = "edges";
+        let r = route_with(&m, &loop_opts(), &RunControl::new());
         assert_eq!(r.failed, 0, "{cap}: {:?}", r.warnings);
         let metrics = r.warnings.iter().find(|w| w.starts_with("plan metrics:")).expect("plan metrics");
         assert!(metrics.contains("\"vias_without_site\":0"), "{cap}: {metrics}");
@@ -100,8 +99,9 @@ fn planned_crossing_window_predicts_no_via_without_a_site() {
 #[test]
 fn planned_crossing_window_predicts_no_via_without_a_site_with_planned_sites() {
     let m = pcw();
-    for cap in ["cuts", "edges"] {
-        let r = route_with(&m, &Options { capacity_model: cap.into(), via_site_planned: true, ..loop_opts() }, &RunControl::new());
+    {
+        let cap = "edges";
+        let r = route_with(&m, &Options { via_site_planned: true, ..loop_opts() }, &RunControl::new());
         assert_eq!(r.failed, 0, "{cap}: {:?}", r.warnings);
         let metrics = r.warnings.iter().find(|w| w.starts_with("plan metrics:")).expect("plan metrics");
         assert!(metrics.contains("\"vias_without_site\":0"), "{cap}: {metrics}");
@@ -115,7 +115,7 @@ fn planned_crossing_window_predicts_no_via_without_a_site_with_planned_sites() {
 #[test]
 fn planned_crossing_window_without_slack_has_a_via_without_a_site() {
     let m = pcw();
-    let r = route_with(&m, &Options { capacity_model: "edges".into(), via_site_planned: true, via_site_slack: 0.0, ..loop_opts() }, &RunControl::new());
+    let r = route_with(&m, &Options { via_site_planned: true, via_site_slack: 0.0, ..loop_opts() }, &RunControl::new());
     let metrics = r.warnings.iter().find(|w| w.starts_with("plan metrics:")).expect("plan metrics");
     let lp = r.warnings.iter().find(|w| w.starts_with("TopoR loop (")).expect("loop line");
     assert!(!metrics.contains("\"vias_without_site\":0") || !lp.contains("predicted 0 violations"), "{metrics} {lp}");
@@ -141,29 +141,7 @@ fn planned_crossing_window_without_slack_has_a_via_without_a_site() {
 #[ignore = "drawing, not CM1: the plan's VCC via sites are 1.67 mm apart (fits); the drawing's via relocation moves them to 1.36 mm with SDA between (needs 1.45); PK-TW"]
 fn planned_crossing_window_draws_clean_with_the_edges_model() {
     let m = pcw();
-    let r = route_with(&m, &Options { capacity_model: "edges".into(), ..loop_opts() }, &RunControl::new());
-    let rep = Checker::new(&m, &Options::default()).check_items(&r.items);
-    assert!(rep.violations.is_empty(), "{:?}", rep.violations);
-}
-
-/// The drawn half of the test above under the cut model (`[capacity] model = "cuts"`, the M0 default until 2026-11-13). Fails at M0: a
-/// drawn-side miss parked until the draw-once stages (M2/M3); un-ignore when they land.
-///
-/// cm1-room (2026-11-17): until then this test ran the default model (edges), not the cut model
-/// its name says; it now sets `capacity_model = "cuts"`. Under the cut model the plan predicts 0
-/// violations with the CM1 via cuts on (the via sites fit); the drawing finds all 4 planned via
-/// sites not free, places both VCC vias by its own site search, and SDA then shorts VCC's F.Cu
-/// track at (11.34, 6.38) mm. A drawing miss (planned room not reserved), not the capacity model.
-///
-/// Board-rules diagnosis (2026-11-13), shopping list item CM1 "Capacity measure completeness: a
-/// foreign band through a planned via disc must count": SDA's planned F.Cu band runs through the
-/// centre of a planned VCC via; the cut measure has no cut inside a feature, so the plan predicts 0
-/// violations and the drawing then finds no room for both vias (1.36 mm apart, 1.45 mm needed).
-#[test]
-#[ignore = "drawing, not CM1: plan predicts 0 with via cuts; the drawing finds the 4 planned via sites not free, site-searches the VCC vias, and SDA shorts VCC's F.Cu track at (11.34, 6.38); PK-TW"]
-fn planned_crossing_window_draws_clean_with_the_cut_model() {
-    let m = pcw();
-    let r = route_with(&m, &Options { capacity_model: "cuts".into(), ..loop_opts() }, &RunControl::new());
+    let r = route_with(&m, &loop_opts(), &RunControl::new());
     let rep = Checker::new(&m, &Options::default()).check_items(&r.items);
     assert!(rep.violations.is_empty(), "{:?}", rep.violations);
 }

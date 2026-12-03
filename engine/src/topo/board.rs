@@ -420,8 +420,7 @@ pub(crate) fn poly_poly_dist(p: &[Vec2], q: &[Vec2]) -> f64 {
 /// than the clearance: `s + width` past the tip (the octilinear drawing's pad exit leg,
 /// `octi::Exit::reach`, plus the copper's half width). That stretch is fixed before any topology
 /// is planned (as the plane stubs are, D6a): the planner routes the other nets round it, the
-/// clearance cuts between its end and the neighbour pads are cuts of the projection (and of the
-/// cut model's layer sheets: `[capacity] model = "cuts"` prices them), and the drawing keeps
+/// clearance cuts between its end and the neighbour pads are cuts of the projection, and the drawing keeps
 /// other copper off it. Its width is the wire's, at most the pad's own width (the neck rule: the
 /// pad's width first). The rectangle starts where its whole width has left the pad's polygon, so
 /// the two do not overlap.

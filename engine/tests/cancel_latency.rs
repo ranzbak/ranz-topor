@@ -84,7 +84,7 @@ fn cancel_in_the_topor_loop_draws_one_pick_quickly() {
 
 #[test]
 fn cancel_during_the_projection_ends_quickly() {
-    // Cancel at once, before the projection (with the cut model's cut room) is done: the call
+    // Cancel at once, before the projection is done: the call
     // ends quickly as a Cancel, with no copper and the reason in the warnings.
     let m = eprom();
     let o = opts("");
@@ -115,17 +115,17 @@ fn cancel_before_a_run_begins_skips_it() {
     }
 }
 
-/// M0 stop latency (verifier 2026-11-13): with the cut model (`[capacity] model = "cuts"`) a Cancel / the
-/// time limit during P3/P4 (layer assignment, rip-up and the topology and label moves, where the
-/// cut prices are computed per move) ends the call within seconds, on crops of real boards: a 4-layer
+/// M0 stop latency (verifier 2026-11-13; written for the cut model, deleted 2026-12-04, now on the
+/// per-edge model): a Cancel / the time limit during P3/P4 (layer assignment, rip-up and the
+/// topology and label moves) ends the call within seconds, on crops of real boards: a 4-layer
 /// one (qmtech-minimig) and a 2-layer one (esp-rs/esp-rust-board, CERN-OHL-P-2.0: USB-C, ESD diodes,
 /// charger; `source` in the fixture).
 #[test]
-fn cancel_in_p3_p4_with_the_cut_model_ends_quickly() {
+fn cancel_in_p3_p4_ends_quickly() {
     for fx in ["qmtech-usb-crop.json", "esp-rust-board-usb-crop.json"] {
         let path = format!("{}/tests/fixtures/{fx}", env!("CARGO_MANIFEST_DIR"));
         let m = BoardModel::from_json(&std::fs::read_to_string(&path).unwrap()).expect("fixture parses");
-        let o = opts(r#", "runs": 1, "capacity_model": "cuts""#);
+        let o = opts(r#", "runs": 1"#);
         let ctl = RunControl::new();
         ctl.limit.init(o.wall_clock_s);
         let c2 = ctl.clone();

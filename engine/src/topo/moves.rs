@@ -26,9 +26,7 @@
 //! flip of the capacity refinement ([`refine::try_move`], reused), shifting a via interval over
 //! one event along its wire, and segment lifting (a stretch between two layer changes onto
 //! another layer). They are kept when the price (`via` per layer change plus the over-full price:
-//! `overflow` per over-full edge-layer, or with `[capacity] model = "cuts"` the change of the
-//! graded over-full price of the per-layer cuts, [`super::cutmodel::CutPrice`]) drops; with
-//! `[capacity] cut_vias` they may add vias when that removes more over-full price than the via
+//! `overflow` per over-full edge-layer) drops; with `[capacity] cut_vias` they may add vias when that removes more over-full price than the via
 //! costs (the per-edge P3 refinement still only relabels, as before M0).
 //!
 //! Deterministic: candidates in wire, event and edge order; Vec + index ids.

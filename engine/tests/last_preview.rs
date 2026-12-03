@@ -304,7 +304,7 @@ fn drawn_sketches_carry_the_places_of_their_violations() {
     let path = format!("{}/tests/fixtures/fit/channel_overfull.json", env!("CARGO_MANIFEST_DIR"));
     let doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).expect("fixture")).expect("json");
     let m = BoardModel::from_json(&doc["model"].to_string()).expect("model");
-    let o = Options::from_json(r#"{"runs": 1, "wall_clock_s": 120.0, "topo_rounds": 1, "capacity_model": "cuts"}"#).expect("options");
+    let o = Options::from_json(r#"{"runs": 1, "wall_clock_s": 120.0, "topo_rounds": 1}"#).expect("options");
     let (r, ctl) = run(&m, &o, 1, true);
     let at: Vec<[i64; 2]> = r.violations.iter().map(|v| v.at).collect();
     assert!(!at.is_empty(), "the fixture must be drawn with violations, else this test proves nothing");
@@ -352,14 +352,15 @@ fn channel_overfull() -> BoardModel {
 
 /// plan-dots: a plan sketch carries one place per predicted violation its plan counts. On
 /// `channel_overfull` (4 wires through a slot between the pads at x = 4.15 and 6.05 mm, y = 6 mm
-/// that fits 2) every model (per-edge edges, per-layer cuts) predicts the slot over-full, and a
-/// dot lies in the slot's middle (x 5.1 +- 0.3 mm, y 6 +- 0.5 mm; the pads' facing sides are at
-/// x 4.30 and 5.90, their corners at y 5.6 / 6.4: an edge or cut across it has its middle there).
+/// that fits 2) the per-edge model predicts the slot over-full, and a dot lies in the slot's
+/// middle (x 5.1 +- 0.3 mm, y 6 +- 0.5 mm; the pads' facing sides are at x 4.30 and 5.90, their
+/// corners at y 5.6 / 6.4: an edge across it has its middle there).
 #[test]
 fn plan_sketches_carry_the_places_of_their_predicted_violations() {
     let m = channel_overfull();
-    for model in ["edges", "cuts"] {
-        let o = Options::from_json(&format!(r#"{{"runs": 1, "wall_clock_s": 120.0, "topo_rounds": 2, "capacity_model": "{model}"}}"#)).expect("options");
+    {
+        let model = "edges";
+        let o = Options::from_json(r#"{"runs": 1, "wall_clock_s": 120.0, "topo_rounds": 2}"#).expect("options");
         let seen = plan_sketches(&m, &o);
         assert!(!seen.is_empty(), "{model}: no plan sketch");
         for sk in &seen {

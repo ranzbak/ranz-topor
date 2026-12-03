@@ -487,20 +487,12 @@ pub fn route_topo(model: &BoardModel, opts: &Options, ctl: &RunControl, post: &m
     ctl.stage(1, opts.topo_rounds.max(1) as u32, "projection of the board");
     super::prof::mark("stubs");
     let t_fx = Instant::now();
-    // Cancel / OK during the projection (cancel-fix; the cut room of `[capacity] model = "cuts"`
-    // took 150-200 s on qmtech and did not look at Cancel): the sheets stop at once and no run begins.
+    // Cancel / OK during the projection (cancel-fix): the projection's own stop points see it.
     let fx = crate::control::with_cancel_of(ctl, || Fixed::build(model, opts, &stubs));
     if crate::dbg::on("TOPO_TIMES") {
         eprintln!("[topo call] projection built once (decomposition, triangulation, cut room): {:.3} s", t_fx.elapsed().as_secs_f64());
     }
     super::prof::mark("projection built once");
-    if ctl.is_cancelled() && opts.capacity_model == "cuts" {
-        // M2.TL (fail fast): no plan kept yet, so nothing to draw, said loudly.
-        let why = format!("{NOTHING_TO_DRAW}: Cancel / OK came during the projection of the board (the cut room of [capacity] model = \"cuts\"), before any run began, so no plan was kept and no copper is written");
-        let mut r = nothing_to_draw(model, opts, ctl, &why, t0, &mut *post);
-        r.converged = false;
-        return r;
-    }
     let mut coord = Coord::new(ctl, n, obj, opts.draw_candidates);
     // stable_gain_pct = 0: no gain is below 0 %, so the table is never stable
     let window = if opts.stable_gain_pct <= 0.0 { usize::MAX } else { opts.loop_stable_window.max(1) };
@@ -2560,10 +2552,10 @@ pub fn polish_line(n: usize, added_mm: f64) -> String {
 /// Warning when the time budget, the emergency stop, ended any part of the run.
 pub const TIME_HIT: &str = "time budget hit: result may differ between runs";
 
-/// The P4 score of a plan: (objective, predicted violations, vias, graded over-full price of the
-/// cut model, 0 for the per-edge model; predicted shorts among the violations: crossings no layer
+/// The P4 score of a plan: (objective, predicted violations, vias, graded over-full price
+/// ([`CapModel::total`] plus the unlayerable and foreign-copper parts); predicted shorts among the violations: crossings no layer
 /// separates and traversals through foreign copper, 0 with `[optimize] pick_shorts` off;
-/// error-kinds: predicted clearance-kind places among them, over-full edges / cuts and rule-area
+/// error-kinds: predicted clearance-kind places among them, over-full edges and rule-area
 /// traversals, [`Predicted::kinds`]).
 type Score = (f64, usize, usize, f64, usize, usize);
 
@@ -2574,50 +2566,26 @@ fn p4_kind_more(kx: &[f64; 5], s: &Score) -> f64 {
     kx[0] * s.4 as f64 + kx[2] * s.5 as f64
 }
 
-/// The projection edges of the passes nearest to cut items `(wire, traversal)` (where a wire
-/// crosses or wraps the cut), ascending.
-fn item_edges(st: &State, items: &[(WireId, usize)]) -> Vec<usize> {
-    let mut v: Vec<usize> = items
-        .iter()
-        .filter_map(|&(w, k)| {
-            let wi = st.wires.get(w).filter(|wi| wi.alive && !wi.passes.is_empty())?;
-            Some(st.passes[wi.passes[k.min(wi.passes.len() - 1)]].edge)
-        })
-        .collect();
-    v.sort_unstable();
-    v.dedup();
-    v
-}
-
 /// The victims of one negotiated P4 rip-up round (the pre-loop rounds), read from the capacity
 /// model `cm` of the present layering: the wires with a via without a site, a bad via cut's wire and its crosser routed last,
 /// `pre` (the caller's own, e.g. the first pre-loop round's via-rose wires), then per over-full
-/// edge-layer (per-edge model) or cut (cut model) its wires routed last first until the rest fits.
+/// edge-layer its wires routed last first until the rest fits.
 /// `None` when nothing is over-full (no over-full item at all, `pre` aside).
 /// Each victim carries a graded weight, the sum over the items that chose it of `(1 + d) / (2 + d)`
-/// with `d` the item's over-fullness in default pitches `ws0` (cuts: their missing room; edge-layers:
-/// their graded depth; a via without a site or a bad via cut: 0, so 1/2; `pre`: 1/2). `history`:
+/// with `d` the item's over-fullness in default pitches (edge-layers: their graded depth; a via
+/// without a site or a bad via cut: 0, so 1/2; `pre`: 1/2). `history`:
 /// +1 on the bad items' edges. O(items x wires on them).
-fn p4_victims(st: &State, cm: &CapModel, rank: &[usize], wire_conn: &[usize], pre: &BTreeSet<WireId>, ws0: f64, mut history: Option<&mut Vec<f64>>) -> Option<BTreeMap<WireId, f64>> {
+fn p4_victims(st: &State, cm: &CapModel, rank: &[usize], wire_conn: &[usize], pre: &BTreeSet<WireId>, mut history: Option<&mut Vec<f64>>) -> Option<BTreeMap<WireId, f64>> {
     let g = |d: f64| { let d = if d.is_finite() { d.max(0.0) } else { 0.0 }; (1.0 + d) / (2.0 + d) };
-    // Cut model: the over-full cuts (most over-full first) and the projection edges where
-    // their wires cross them; per-edge model: the over-full edge-layers.
-    let bad_cuts: Vec<(usize, usize, f64)> = cm.cut.as_ref().map(|c| c.overfull_list()).unwrap_or_default();
-    let bad = if cm.cut.is_some() { Vec::new() } else { cm.overfull_list() };
+    let bad = cm.overfull_list();
     let nosite = cm.nosite_wires();
     // CM1: vias whose gap / via-to-via cuts are over-full, with the wires crossing them.
     let bad_vias = cm.via_cut_list();
-    if bad.is_empty() && bad_cuts.is_empty() && nosite.is_empty() && bad_vias.is_empty() {
+    if bad.is_empty() && nosite.is_empty() && bad_vias.is_empty() {
         return None;
     }
     if let Some(history) = history.as_deref_mut() {
         let mut bad_edges: Vec<usize> = bad.iter().map(|x| x.0).collect();
-        if let Some(c) = cm.cut.as_ref() {
-            for &(l, ci, _) in &bad_cuts {
-                bad_edges.extend(item_edges(st, &c.items_at(l, ci)));
-            }
-            bad_edges.sort_unstable();
-        }
         bad_edges.dedup();
         for &e in &bad_edges {
             history[e] += 1.0;
@@ -2678,24 +2646,6 @@ fn p4_victims(st: &State, cm: &CapModel, rank: &[usize], wire_conn: &[usize], pr
                     break;
                 }
                 let w = st.passes[p].wire;
-                gone.insert(w);
-                add(&mut wt, w, d);
-            }
-        }
-    }
-    // Cut model: per over-full cut, its wires routed last first until the rest fits.
-    if let Some(c) = cm.cut.as_ref() {
-        for &(l, ci, slack) in &bad_cuts {
-            let mut on: Vec<WireId> = c.items_at(l, ci).into_iter().map(|x| x.0).filter(|&w| st.wires[w].alive && wire_conn.get(w).is_some_and(|&x| x != usize::MAX)).collect();
-            on.sort_unstable();
-            on.dedup();
-            on.sort_by_key(|&w| (std::cmp::Reverse(rank[wire_conn[w]]), w));
-            let mut gone: BTreeSet<WireId> = wt.keys().copied().collect();
-            let d = g(-slack / ws0.max(1.0));
-            for w in on {
-                if c.fits_without(l, ci, &gone) {
-                    break;
-                }
                 gone.insert(w);
                 add(&mut wt, w, d);
             }
@@ -2925,10 +2875,9 @@ struct PlaneStubs {
 ///   planning model in which the N half of a coupled pair carries the P net (`None` = the model);
 /// * `board`: the projection of that model with the plane stubs as obstacles: the constrained
 ///   triangulation (pads, existing vias, keepouts, copper graphics, outline), the LCT cuts, the
-///   Steiner grid when `[search] steiner` is on, and with `[capacity] model = "cuts"` the
-///   per-layer room of the edges from the layer's sheet; `Err` = the build failed (every cycle
+///   Steiner grid when `[search] steiner` is on; `Err` = the build failed (every cycle
 ///   reports it as the reason, as before);
-/// * `notes`: report lines of the build that are not the board's own (the sheet room failing).
+/// * `notes`: report lines of the build that are not the board's own (the planned exit stubs).
 ///
 /// Never in it (per cycle, in [`route_round`]): the drawing feedback rooms (`hints`, applied on a
 /// copy of the board), the over-full history (`Memory`), the seed and fluctuation of the weights,
@@ -2967,28 +2916,13 @@ impl Fixed {
             let (xs, cands) = exist_requests(pm, opts, &dec, &signal);
             extra.extend(xs);
             exist_cands = cands;
-            board::build_full(pm, &build_opts(opts), &[], &extra).map(|mut b| {
+            board::build_full(pm, &build_opts(opts), &[], &extra).inspect(|b| {
                 if !b.exit_stubs.is_empty() {
                     notes.push(format!(
                         "pad exits ([search] pad_exit_stubs): {} planned exit stubs (fine-pitch pads left through their tip along the pad axis, fixed before the topology)",
                         b.exit_stubs.len()
                     ));
                 }
-                // `[capacity] model = "cuts"` (shopping list 2.3): the per-layer room of the edges the
-                // shared projection leaves unbounded comes from the layer's sheet (P2 and the per-edge
-                // layer masks).
-                if opts.capacity_model == "cuts" {
-                    let co = super::cutmodel::CutOpts::from_options(opts);
-                    match super::cutmodel::bare_sheets(&b.proj, &board::outline_segments(pm), &co) {
-                        Ok(sh) => {
-                            for (e, l, room) in super::cutmodel::sheet_room(&b.proj, &sh) {
-                                b.proj.room[e][l] = room;
-                            }
-                        }
-                        Err(e) => notes.push(format!("capacity model \"cuts\": the sheets of the P2 room failed, P2 keeps the per-edge room: {e}")),
-                    }
-                }
-                b
             })
         };
         Fixed { dec, pairs, alias, board, notes, exist_cands }
@@ -3990,7 +3924,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         },
         ..LayerParams::default()
     };
-    let sub = super::capacity::subset_check(&st);
     let mut packer = Packer::for_model(model, opts, proj);
     packer.via_squeeze = reg.price(&Event::ViaSqueeze { wire: 0, at: Vec2::default(), slack_nm: 0.0, via_nm: 1.0 }, &WireCtx::default());
     if packer.site_price {
@@ -4071,17 +4004,10 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         let r = crate::vias::plan_via_need(&model.rules, opts);
         std::f64::consts::PI * r * r * b.signal_layers.len().max(1) as f64 / ws0 / MM
     };
-    // `[capacity] model = "cuts"` (shopping list 3.2): P4 is priced by the per-layer cuts: the
-    // round's victims come from the over-full cuts, the moves keep their changes on price alone
-    // (no hard capacity tests) and the pick of the best round is one graded sum (the objective
-    // plus the over-full price of the cuts, vias without a site and unlayerable crossings at the
-    // `overflow` weight; design docs/dev/inflated-sketch.md §4.4). The count stays in the report.
-    let cuts_on = packer.cuts.is_some();
-    // M0: the over-full edge-layers (per-edge model) or cuts (cut model) are priced, never a hard
-    // gate.
+    // M0: the over-full edge-layers are priced, never a hard gate.
     let score = |st: &State, lr: &layers::LayerReport| -> Score {
         let dirs = dirs_of(st);
-        let cm = if cuts_on { CapModel::new_cut(st, &packer, &dirs, &lr.events, bottom, overflow_mm) } else { CapModel::new(st, &packer, &dirs, &lr.events, bottom, overflow_mm) };
+        let cm = CapModel::new(st, &packer, &dirs, &lr.events, bottom, overflow_mm);
         let (mut len_mm, mut area_mm) = (0.0, 0.0);
         for w in (0..st.wires.len()).filter(|&w| st.wires[w].alive) {
             let l = st.wire_len(w) / MM;
@@ -4237,8 +4163,8 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             break;
         }
         let dirs = dirs_of(&st);
-        let cm = if cuts_on { CapModel::new_cut(&st, &packer, &dirs, &lr.events, bottom, 1.0) } else { CapModel::new(&st, &packer, &dirs, &lr.events, bottom, 1.0) };
-        let Some(victims) = p4_victims(&st, &cm, &rank, &wire_conn, &BTreeSet::new(), ws0, Some(&mut history)) else { break };
+        let cm = CapModel::new(&st, &packer, &dirs, &lr.events, bottom, 1.0);
+        let Some(victims) = p4_victims(&st, &cm, &rank, &wire_conn, &BTreeSet::new(), Some(&mut history)) else { break };
         let victims: BTreeSet<WireId> = victims.into_keys().collect();
         let alive = st.wires.iter().filter(|w| w.alive).count();
         let max_rip = (alive / 4).max(10);
@@ -4339,21 +4265,9 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             tight: {
                 let dirs = dirs_of(&st);
                 let mut t = vec![false; proj.edges.len()];
-                if cuts_on {
-                    // The projection edges where the wires of an over-full cut cross it.
-                    let cm = CapModel::new_cut(&st, &packer, &dirs, &lr.events, bottom, overflow_mm);
-                    if let Some(c) = cm.cut.as_ref() {
-                        for (l, ci, _) in c.overfull_list() {
-                            for e in item_edges(&st, &c.items_at(l, ci)) {
-                                t[e] = true;
-                            }
-                        }
-                    }
-                } else {
-                    let cm = CapModel::new(&st, &packer, &dirs, &lr.events, bottom, overflow_mm);
-                    for (e, _) in cm.overfull_list() {
-                        t[e] = true;
-                    }
+                let cm = CapModel::new(&st, &packer, &dirs, &lr.events, bottom, overflow_mm);
+                for (e, _) in cm.overfull_list() {
+                    t[e] = true;
                 }
                 t
             },
@@ -4399,7 +4313,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         // Label moves against the drawing's packer: flips, via shifts, segment lifting.
         let dirs = dirs_of(&st);
         let n_sig = if b.n_signal == 0 { proj.n_layers } else { b.n_signal };
-        let cm = if cuts_on { CapModel::new_cut(&st, &packer, &dirs, &lr.events, bottom, overflow_mm) } else { CapModel::new(&st, &packer, &dirs, &lr.events, bottom, overflow_mm) };
+        let cm = CapModel::new(&st, &packer, &dirs, &lr.events, bottom, overflow_mm);
         let (v0, o0) = (lr.vias, cm.overfull());
         let (mask, partner) = (lr.mask.clone(), lr.partner.clone());
         let mut lb = Labels {
@@ -4479,18 +4393,15 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         let tiers: Vec<u8> = (0..conns.len()).map(|ci| tier_of(conn_of[ci])).collect();
         // 5.2 (price = criterion): the predicted violations of a state with its layering, the one
         // measure the archive counts (errors) and every loop move pays at the `violation` weight
-        // ([`Predicted`]): the capacity model's over-full edge-layers (cut model: over-full cuts)
+        // ([`Predicted`]): the capacity model's over-full edge-layers
         // and vias without a site, graded by how far over; the crossings no layer separates; the
         // connections placed without a legal path; the traversals through foreign copper (Q14b,
         // [`foreign_copper`]: a short when drawn).
-        // 2.4 (cut model): a cut that fits only necked is a shrinkage, no violation; its price
-        // (`[factors] shrinkage`) is part of what a move pays, and the necked stretches its necks
-        // add count as the archive's shrinkages (TopoR 6.3 manual pp. 72-73).
         // par-refine item 3 (`[optimize] measure_reuse`): the per-edge model's violations come from
         // the layer refinement's final model when it was taken for this packer, bottom layer,
         // price, state and labels ([`super::refine::FinalCap`]); otherwise the model is built.
         let reused = |st: &State, lr: &layers::LayerReport| -> Option<((usize, f64), f64)> {
-            let f = lr.fin_cap.filter(|_| opts.measure_reuse && !cuts_on)?;
+            let f = lr.fin_cap.filter(|_| opts.measure_reuse)?;
             (f.packer == &packer as *const Packer as usize && f.bottom == bottom && f.price == overflow_mm.to_bits() && f.key == super::refine::cap_key(st, &lr.events)).then_some((f.viol, f.depth))
         };
         // graded-nosite-pick (`[optimize] nosite_depth`): the weight of the vias' shortfall
@@ -4534,14 +4445,8 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             }
             LoopCtr::add(&lctr.measure_global, 1);
             let dirs = dirs_of(st);
-            let cm = if cuts_on { CapModel::new_cut(st, &packer, &dirs, &lr.events, bottom, overflow_mm) } else { CapModel::new(st, &packer, &dirs, &lr.events, bottom, overflow_mm) };
-            let p = pred(cm.violations(), depth_of(&cm, &lr.events));
-            if !cuts_on {
-                return p;
-            }
-            let necks = st.cut_neck_widths(&cm.cut_necks());
-            let added: usize = (0..st.wires.len()).filter(|&w| st.wires[w].alive).map(|w| st.neck_stretches_with(w, &necks).saturating_sub(st.neck_stretches_with(w, &BTreeMap::new()))).sum();
-            p.with_shrink(added, cm.shrinkage().2)
+            let cm = CapModel::new(st, &packer, &dirs, &lr.events, bottom, overflow_mm);
+            pred(cm.violations(), depth_of(&cm, &lr.events))
         };
         // plan-dots: the places of a plan's predicted violations, for its sketch (built only while
         // the caller shows sketches, [`Sp::plan_sketch`]): the measure's capacity model built
@@ -4550,7 +4455,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         let places = |st: &State, lr: &layers::LayerReport| -> super::compass::PlanPlaces {
             super::refine::meter::suspended(|| {
                 let dirs = dirs_of(st);
-                let cm = if cuts_on { CapModel::new_cut(st, &packer, &dirs, &lr.events, bottom, overflow_mm) } else { CapModel::new(st, &packer, &dirs, &lr.events, bottom, overflow_mm) };
+                let cm = CapModel::new(st, &packer, &dirs, &lr.events, bottom, overflow_mm);
                 super::compass::plan_places(st, lr, &cm, bottom, forced.borrow().len(), &pour_comps_fn(st, &lr.events))
             })
         };
@@ -4568,10 +4473,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         // F, and by the exact unlayerable and forced counts; the vias are the new layering's.
         // Polubasov 2010 «Оптимизация расслоения»: the whole board is layered again once per
         // cycle (stage 2), the escape from the local optima of this local layering.
-        let judge_local = opts.loop_judge != "global" && !cuts_on;
-        if opts.loop_judge != "global" && cuts_on {
-            warnings.push("TopoR loop: [optimize] loop_judge = \"local\" prices the per-edge capacity model only; with [capacity] model = \"cuts\" every move is judged by the whole board (loop_judge = \"global\")".to_string());
-        }
+        let judge_local = opts.loop_judge != "global";
         let local_depth = opts.local_depth.max(1);
         let local_check = crate::dbg::on("TOPO_LOCALCHECK");
         let local_judge = |st: &mut State, saved: &super::state::Topology, gone: &[WireId], new: &[WireId], prev: &layers::LayerReport, pred: &Predicted, ties: u64| -> (layers::LayerReport, Predicted) {
@@ -4915,7 +4817,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             ws0: f64,
             overflow_mm: f64,
             viol_mm: f64,
-            cuts_on: bool,
             obj: Objective,
             via_area_mm: f64,
             crossing_share: f64,
@@ -5388,7 +5289,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                 let area = if matches!(self.obj, Objective::Area) { area_mm + self.via_area_mm * self.lr.vias_w } else { 0.0 };
                 // The predicted violations (5.2a): the same measure the moves paid for; the cut
                 // model's necks are shrinkages too (2.4).
-                criteria_of(self.pred, self.viol_mm, self.lr.vias, len_mm, shr + self.pred.shrink_n, area)
+                criteria_of(self.pred, self.viol_mm, self.lr.vias, len_mm, shr, area)
             }
             fn snapshot(&mut self) -> LoopVar {
                 let _pg = super::prof::g(super::prof::K::Snapshot);
@@ -5612,7 +5513,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                 // taken when the board's evaluation does not rise.
                 {
                     let dirs = self.packer.taut_dirs(self.st);
-                    let cm = if self.cuts_on { CapModel::new_cut(self.st, self.packer, &dirs, &self.lr.events, self.bottom, self.overflow_mm) } else { CapModel::new(self.st, self.packer, &dirs, &self.lr.events, self.bottom, self.overflow_mm) };
+                    let cm = CapModel::new(self.st, self.packer, &dirs, &self.lr.events, self.bottom, self.overflow_mm);
                     let (mask, partner) = (self.lr.mask.clone(), self.lr.partner.clone());
                     let mut lb = Labels {
                         st: self.st,
@@ -5780,7 +5681,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             ws0,
             overflow_mm,
             viol_mm,
-            cuts_on,
             obj,
             via_area_mm,
             crossing_share: opts.loop_crossing.max(0.0),
@@ -5995,15 +5895,10 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         drop(sp);
         if crate::dbg::on("TOPO_LOOPDBG") {
             let dirs = dirs_of(&st);
-            let cm = if cuts_on { CapModel::new_cut(&st, &packer, &dirs, &lr.events, bottom, overflow_mm) } else { CapModel::new(&st, &packer, &dirs, &lr.events, bottom, overflow_mm) };
+            let cm = CapModel::new(&st, &packer, &dirs, &lr.events, bottom, overflow_mm);
             eprintln!("LOOPDBG[{}] pick: violations {:?} nosite {} overfull {} unlayerable {} forced {}", opts.seed, cm.violations(), cm.nosite(), cm.overfull(), lr.unlayerable.len(), forced.borrow().len());
             for w in (0..st.wires.len()).filter(|&w| st.wires[w].alive && w < lr.events.len() && !lr.events[w].is_empty()) {
                 eprintln!("LOOPDBG[{}] pick via {}", opts.seed, cm.nosite_debug(w, &lr.events[w]));
-            }
-            if let Some(c) = cm.cut.as_ref() {
-                for r in c.report().iter().filter(|r| r.slack < 0.0) {
-                    eprintln!("LOOPDBG[{}] pick over-full cut layer {} ({:.3},{:.3})-({:.3},{:.3}) cap {:.3} need {:.3} slack {:.3} wires {:?}", opts.seed, r.layer, r.p.x / MM, -r.p.y / MM, r.q.x / MM, -r.q.y / MM, r.cap / MM, r.need / MM, r.slack / MM, r.wires);
-                }
             }
             for (e, l) in cm.overfull_list() {
                 eprintln!("LOOPDBG[{}] pick over-full edge {e} layer {l}", opts.seed);
@@ -6267,24 +6162,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
     for &w in &dropped {
         tree::remove_wire(&mut st, w);
     }
-    // 2.4 (cut model): the necks the plan priced at the cut level (the cuts that fit only
-    // necked) become the plan's pass widths, laid out by the neck rule (`State::cut_neck_widths`),
-    // so the drawing necks there (the plan's neck zones, at the widest width its checker accepts)
-    // and only there, and the variant's shrinkages count them. The carried plan (`once`) keeps
-    // its own widths: the next cycle prices its cuts again.
-    if cuts_on {
-        let dirs = dirs_of(&st);
-        let cm = CapModel::new_cut(&st, &packer, &dirs, &lr.events, bottom, overflow_mm);
-        let (n_cut, amount, price) = cm.shrinkage();
-        let necks = st.cut_neck_widths(&cm.cut_necks());
-        let wires: BTreeSet<WireId> = necks.keys().map(|&p| st.passes[p].wire).collect();
-        st.apply_neck_widths(&necks);
-        warnings.push(format!(
-            "cut shrinkages (2.4): {n_cut} cuts fit only with their traces necked below the netclass width (graded {amount:.2} pitches, {price:.1} mm at [factors] shrinkage); {} passes of {} connections necked for them in the plan",
-            necks.len(),
-            wires.len()
-        ));
-    }
     ctl.update("route", 2, 0, nconn, lr.vias, t0.elapsed().as_secs_f64());
     if ctl.is_discarded() {
         // limit-p3p4: the dialog's Cancel: the job is abandoned, its plan is never drawn.
@@ -6371,27 +6248,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         if let Some(lj) = loop_json.take() {
             m["loop"] = lj;
         }
-        // `[capacity] model = "cuts"`: the per-layer cuts of the plan (the authority there).
-        let cmc_plan = packer.cuts.is_some().then(|| CapModel::new_cut(&st, &packer, &dirs_plan, &lr.events, bottom, 1.0));
-        if let Some(cmc) = cmc_plan.as_ref() {
-            if let Some(c) = cmc.cut.as_ref() {
-                let rows = c.report();
-                let over: Vec<&super::cutmodel::CutRow> = rows.iter().filter(|r| r.slack < -super::cutmodel::OVER_TOL).collect();
-                m["overfull_cuts"] = serde_json::json!(over.len());
-                m["cut_overflow_mm"] = serde_json::json!((over.iter().map(|r| -r.slack).sum::<f64>() / MM * 1e4).round() / 1e4);
-                // 2.4: the cuts that fit only necked (over-full counts only beyond the floors).
-                let (sn, sa, _) = c.shrinkage();
-                m["shrink_cuts"] = serde_json::json!(sn);
-                m["cut_shrink_pitches"] = serde_json::json!((sa * 1e3).round() / 1e3);
-            }
-            if let Some(ctx) = packer.cuts.as_ref() {
-                let (b, h) = *super::cutmodel::lockp(&ctx.builds);
-                m["cut_sheets"] = serde_json::json!({"builds": b, "hits": h, "problems": super::cutmodel::lockp(&ctx.problems).len()});
-                for e in super::cutmodel::lockp(&ctx.problems).iter().take(3) {
-                    warnings.push(format!("capacity model \"cuts\": a sheet build failed, that plan was priced per edge: {e}"));
-                }
-            }
-        }
         // Cost per move (shopping list 3.1 measurement; process-wide sums so far).
         let (mv_n, mv_us, vp_n, vp_us) = super::refine::meter::read();
         m["move_cost"] = serde_json::json!({"moves": mv_n, "us_per_move": (mv_us * 10.0).round() / 10.0, "via_positions": vp_n, "us_per_via_position": (vp_us * 10.0).round() / 10.0});
@@ -6427,8 +6283,8 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             if packer.pad_exits {
                 px.get_or_insert_with(Vec::new).extend(super::compass::plan_exit_items(&cm_plan.exit_items(), &wc, &lname));
             }
-            let view = super::compass::PlanView { st: &st, lr: &lr, cm_edge: &cm_plan, cm_cut: cmc_plan.as_ref(), cut_is_plan: cmc_plan.is_some(), bottom, conn: &wc, layer: &lname, forced: &fset, pad_exits: px.as_deref() };
-            let mut cp = super::refine::meter::suspended(|| super::compass::plan_compass(&view, if cmc_plan.is_some() { "cuts" } else { "edges" }, round));
+            let view = super::compass::PlanView { st: &st, lr: &lr, cm_edge: &cm_plan, cm_cut: None, bottom, conn: &wc, layer: &lname, forced: &fset, pad_exits: px.as_deref() };
+            let mut cp = super::refine::meter::suspended(|| super::compass::plan_compass(&view, round));
             cp.loop_predicted = m.get("loop").and_then(|l| l.get("predicted")).and_then(|p| p.get("violations")).and_then(|v| v.as_u64()).map(|v| v as usize);
             // thick-layer F4 (`[output] plan_report`): the plan of this row as the drawing gets
             // it, carried with the round's result (the result handed back is a drawn row's, so it
@@ -8536,9 +8392,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         p2r.iter().filter(|&&r| r > 3.0).count()
     ));
     warnings.push(format!(
-        "capacity: before P3 {} of {} edges break the layer-subset (Hall) check; after P3 {} edge-layers are overfull when packed (a wire that does not fit is drawn on its best geometry as a violation, or with allow_violations = false not emitted)",
-        sub.violated.iter().map(|v| v.0).collect::<BTreeSet<_>>().len(),
-        sub.edges,
+        "capacity: after P3 {} edge-layers are overfull when packed (a wire that does not fit is drawn on its best geometry as a violation, or with allow_violations = false not emitted)",
         over_n
     ));
     if b.signal_layers.len() > b.n_signal {
@@ -8669,18 +8523,18 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
     // M1 compass, `[capacity] compass_cut_check` (model = "edges"; off by default, harness.score_runs
     // turns it on): the read-only cut test of the plan handed to the drawing, after the drawing; its
     // time goes back to the run's limit ([`RunControl::measured`]), so it never takes loop time.
-    if let Some(cp) = compass_plan.as_mut().filter(|_| !cuts_on && opts.compass_cut_check) {
+    if let Some(cp) = compass_plan.as_mut().filter(|_| opts.compass_cut_check) {
         let t_chk = Instant::now();
-        let opts_chk = Options { capacity_model: "cuts".into(), ..opts.clone() };
-        let mut pk = Packer::for_model(model, &opts_chk, proj);
+        let mut pk = Packer::for_model(model, opts, proj);
         pk.via_squeeze = packer.via_squeeze;
+        pk.cuts = Some(super::cutmodel::CutCtx::new(super::cutmodel::CutOpts::from_options(opts), board::outline_segments(model)));
         let lname = |l: usize| b.signal_layers.get(l).and_then(|&id| model.layers.iter().find(|x| x.id == id)).map_or(format!("layer {l}"), |x| x.name.clone());
         let wc = |w: WireId| wire_conn.get(w).filter(|&&c| c != usize::MAX).map(|&c| conn_of[c]);
         let fset = forced.borrow().clone();
         super::refine::meter::suspended(|| {
-            let cm_chk = CapModel::new_cut(&st, &pk, &dirs_plan, &lr.events, bottom, 1.0);
+            let cm_chk = CapModel::new(&st, &pk, &dirs_plan, &lr.events, bottom, 1.0);
             if cm_chk.cut.is_some() {
-                let view = super::compass::PlanView { st: &st, lr: &lr, cm_edge: &cm_plan, cm_cut: Some(&cm_chk), cut_is_plan: false, bottom, conn: &wc, layer: &lname, forced: &fset, pad_exits: None };
+                let view = super::compass::PlanView { st: &st, lr: &lr, cm_edge: &cm_plan, cm_cut: Some(&cm_chk), bottom, conn: &wc, layer: &lname, forced: &fset, pad_exits: None };
                 super::compass::model_check(&view, cp);
             }
         });
@@ -10012,14 +9866,14 @@ mod tests {
         // cycle can change it). Building it again gives exactly the same projection and
         // decomposition: one build per call gives each cycle what a rebuild per cycle gave.
         let m = eprom();
-        for (cap, steiner) in [("edges", false), ("cuts", false), ("edges", true), ("cuts", true)] {
-            let opts = Options { capacity_model: cap.into(), steiner, ..Options::default() };
+        for steiner in [false, true] {
+            let opts = Options { steiner, ..Options::default() };
             let stubs = PlaneStubs::default();
             let (a, b) = (Fixed::build(&m, &opts, &stubs), Fixed::build(&m, &opts, &stubs));
-            assert!(a.board.is_ok(), "{cap}: {:?}", a.board.as_ref().err());
-            assert_eq!(format!("{:?}", a.board), format!("{:?}", b.board), "{cap}");
-            assert_eq!(format!("{:?}", a.dec), format!("{:?}", b.dec), "{cap}");
-            assert_eq!(a.notes, b.notes, "{cap}");
+            assert!(a.board.is_ok(), "{steiner}: {:?}", a.board.as_ref().err());
+            assert_eq!(format!("{:?}", a.board), format!("{:?}", b.board), "{steiner}");
+            assert_eq!(format!("{:?}", a.dec), format!("{:?}", b.dec), "{steiner}");
+            assert_eq!(a.notes, b.notes, "{steiner}");
         }
     }
 

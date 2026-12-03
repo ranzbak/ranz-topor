@@ -160,7 +160,7 @@ type, default, unit, range and the KiCad place that influences it.
 | `[ripup]` | rip-up escalation |
 | `[iterations]` | when the optimiser stops (cap, patience, minimum gain) |
 | `[optimize]` | topological core: how a run iterates (TopoR's loop on the topology; fluctuation schedule, *Routes stable*, best of N `runs`), the safety and work caps that make a run reproducible (`rounds`, `max_ripped`, `max_expansions`, `max_moves`), the P4 moves, the board objective (`objective` = `length_vias` or `area`, `mm_per_via`) and how many result variants are kept (`variants`) |
-| `[capacity]` | topological core: the per-layer cut test (`mixed_clearance`, `cut_radius_mm`) and its debug report (`cut_report`: a folder that gets the cut test of every routing cycle, for `harness/cutclass.py`); by default (`model = "edges"`) the per-edge room is the capacity price, its over-full edge-layers priced; `model = "cuts"` makes the cut test the price of the layer assignment and of the rip-up rounds (with `overflow_softness`, `cut_vias`), for now an option: too slow for a large board within the time limit |
+| `[capacity]` | topological core: the per-layer cut test (`mixed_clearance`, `cut_radius_mm`) and its debug report (`cut_report`: a folder that gets the cut test of every routing cycle, for `harness/cutclass.py`), a measurement only; the per-edge room is the capacity price, its over-full edge-layers priced (`cut_vias`: the rip-up rounds' label moves may add vias); `model = "cuts"` was removed on 2026-12-04 |
 | `[factors]` | topological core: weight, scope and report level of each social factor (via, crossing, squeeze, blocks_pad, reroute, …; see the factor table in configuration.md) |
 | `[output]` | arcs or straight segments; report folder |
 | `[expert]` | router constants — leave them alone unless you know the router |
@@ -616,8 +616,8 @@ reported unrouted and nothing of them is written (the behaviour before).
 
 **The method by default (M0).** A run follows TopoR's method (Polubasov 2010): the initial routing once,
 lengths priced as the shortest path that keeps the clearances (`[search] length
-= "taut"`), the per-edge room as the capacity price (`[capacity] model = "edges"`; the
-per-layer cut test, `model = "cuts"`, is an option for now: too slow for a large board within the time limit), then TopoR's loop on the
+= "taut"`), the per-edge room as the capacity price (the per-layer cut test is a read-only
+measurement, `[capacity] compass_cut_check`), then TopoR's loop on the
 topology only, and the picked variant drawn once, without drawing feedback. Every judgement is one price (the sum of weight × amount over the
 factors): an over-full passage, a crossing on one layer or a trace through foreign copper is costly, never a
 refusal. The whole-route cycles of before M0 (`loop = "cycles"`, with `drawing_feedback`, `history_fade` and
@@ -838,7 +838,7 @@ once from it; KiCad's DRC judges the written board (p. 183). The table puts the 
 | planner: foreign copper | a trace the plan runs through copper of another net (a short if not moved) |
 | planner: forced path | a connection the plan placed without any legal path |
 | pad exit | a violation at the exit from the trace's own fine-pitch pad; "not predicted" = this version does not plan pad exits yet |
-| model gap (per-edge fits, cut test over-full) | a passage the per-edge measure (the drawing's, and the plan's with `[capacity] model = "edges"`) finds fitting but the per-layer cut test finds too narrow; with model = "edges" measured by a read-only cut test after the drawing, outside the time limit (`[capacity] compass_cut_check`, off by default: "not measured (compass_cut_check off)"; `harness.score_runs` turns it on) |
+| model gap (per-edge fits, cut test over-full) | a passage the per-edge measure (the drawing's and the plan's) finds fitting but the per-layer cut test finds too narrow; measured by a read-only cut test after the drawing, outside the time limit (`[capacity] compass_cut_check`, off by default: "not measured (compass_cut_check off)"; `harness.score_runs` turns it on) |
 | per-edge over-predicted (cut test fits) | the reverse: the per-edge measure finds a passage too narrow that the cut test finds fitting |
 | drawing loss | the plan said it fits, the drawing still broke a rule there (a drawing fault) |
 | open (no copper) | connections without copper; KiCad column = its new unconnected items |

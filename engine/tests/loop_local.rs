@@ -567,24 +567,6 @@ fn local_judge_keeps_every_partner_link_with_trees() {
     }
 }
 
-/// Step B (fallback): with `[capacity] model = "cuts"` the local judge has no local model, so the
-/// loop judges every move by the whole board, says so in a warning, and names the global judge in
-/// its report line; no move is laid out locally.
-#[test]
-fn local_judge_falls_back_to_global_under_cuts() {
-    let mut pads = fan_pads();
-    pads.push(("F3", 6, 26.0, 4.0, 1.0, 1.0, 0));
-    let m = board_layers(30.0, 20.0, 8, &pads, 2);
-    let o = loop_opts(r#""loop_judge": "local", "capacity_model": "cuts""#);
-    let ctl = RunControl::new();
-    ctl.limit.init(o.wall_clock_s);
-    let r = route_with(&m, &o, &ctl);
-    let warn = r.warnings.iter().find(|w| w.contains("prices the per-edge capacity model only")).unwrap_or_else(|| panic!("cuts fallback warning: {:?}", r.warnings));
-    assert!(warn.contains("loop_judge = \"global\""), "{warn}");
-    let (g, l, line) = judge_line(&m, &o);
-    assert!(line.contains("loop_judge = \"global\"") && l == 0.0 && g > 0.0, "{line}");
-}
-
 /// Step B (`[optimize] local_depth`): a deeper ring frees at least as many wires per local
 /// layering as depth 1 (the crossings of the crossings; more on one of the boards), and the layerings stay exact (no partner
 /// fault, no unpriced held-held crossing, no stale held event), 2 and 4 layers.

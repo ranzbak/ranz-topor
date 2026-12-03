@@ -649,12 +649,6 @@ fn optimise_in<S: Space>(sp: &mut S, arch: &mut Archive<Gen<S::Var>>, p: &LoopPa
 pub struct Predicted {
     pub count: usize,
     pub graded: f64,
-    /// Shopping list 2.4 (`[capacity] model = "cuts"`): the necked stretches the cut model's
-    /// necks add to the plan's own (the archive's shrinkages count them), and the shrinkage price
-    /// of the cuts that fit only necked (mm, `[factors] shrinkage`; part of [`Predicted::price`]).
-    /// 0 for the per-edge model.
-    pub shrink_n: usize,
-    pub shrink_mm: f64,
     /// Of `count`: the predicted shorts, crossings no layer separates and traversals through
     /// copper of another net (both a short when drawn: KiCad `shorting_items` /
     /// `tracks_crossing`; a traversal of a no-tracks rule area is a violation, no short); the
@@ -704,7 +698,7 @@ pub struct MeasureParts {
 /// compared.
 impl PartialEq for Predicted {
     fn eq(&self, o: &Self) -> bool {
-        (self.count, self.graded, self.shrink_n, self.shrink_mm, self.shorts, self.kind_extra) == (o.count, o.graded, o.shrink_n, o.shrink_mm, o.shorts, o.kind_extra)
+        (self.count, self.graded, self.shorts, self.kind_extra) == (o.count, o.graded, o.shorts, o.kind_extra)
     }
 }
 
@@ -714,7 +708,7 @@ impl Predicted {
     pub fn of(cap: (usize, f64), unlayerable: usize, forced: usize) -> Predicted {
         let n = unlayerable + forced;
         let parts = MeasureParts { cap, unlayerable, forced, foreign: (0, 0.0, 0), neck: 0.0, pour: (0, 0.0), nosite: 0.0 };
-        Predicted { count: cap.0 + n, graded: cap.1 + n as f64, shrink_n: 0, shrink_mm: 0.0, shorts: unlayerable, kind_extra: [0.0; 5], parts }
+        Predicted { count: cap.0 + n, graded: cap.1 + n as f64, shorts: unlayerable, kind_extra: [0.0; 5], parts }
     }
     /// loop-local: the prediction of `parts` (the per-edge model; no shrinkages), ranked as
     /// [`Predicted::ranked_by`]. Equal to the measure's own prediction of the same parts. O(1).
@@ -769,18 +763,10 @@ impl Predicted {
     pub fn ranked_by(self, opts: &crate::model::Options) -> Predicted {
         Predicted { shorts: if opts.pick_shorts { self.shorts } else { 0 }, kind_extra: super::archive::kind_extra(opts), ..self }
     }
-    /// With the cut model's shrinkages `(stretches added, price mm)` (2.4). O(1).
-    pub fn with_shrink(self, n: usize, mm: f64) -> Predicted {
-        Predicted { shrink_n: n, shrink_mm: mm, ..self }
-    }
     /// What the violations cost a move (mm): the `violation` weight `viol_mm` x the graded amount,
     /// so one more predicted violation costs at least `viol_mm` and one fewer gains as much.
     pub fn price(&self, viol_mm: f64) -> f64 {
-        if self.shrink_mm == 0.0 {
-            viol_mm * self.graded
-        } else {
-            viol_mm * self.graded + self.shrink_mm
-        }
+        viol_mm * self.graded
     }
     /// The archive's graded part ([`Criteria::penalty`]): the amount beyond 1 per violation at the
     /// `violation` weight (the count itself is [`Criteria::errors`]).
