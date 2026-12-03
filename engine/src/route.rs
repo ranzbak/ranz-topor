@@ -817,6 +817,7 @@ impl Drop for PoolGuard {
 /// (its `par_iter`s would else land on rayon's global pool and exceed `[run] threads`); else in
 /// place (a worker of the route's pool, or no cap).
 pub fn in_route_pool<R: Send>(f: impl FnOnce() -> R + Send) -> R {
+    crate::topo::par::assert_no_crew("in_route_pool");
     match route_pool() {
         Some(p) if p.current_thread_index().is_none() => p.install(f),
         _ => f(),
@@ -826,6 +827,7 @@ pub fn in_route_pool<R: Send>(f: impl FnOnce() -> R + Send) -> R {
 /// `rayon::in_place_scope` whose spawns run on the route's pool when this thread holds its handle
 /// (the lanes of a run thread, F5), else on the current pool. The body runs on this thread.
 pub fn route_scope<'s, R>(f: impl FnOnce(&rayon::Scope<'s>) -> R) -> R {
+    crate::topo::par::assert_no_crew("route_scope");
     match route_pool() {
         Some(p) => p.in_place_scope(f),
         None => rayon::in_place_scope(f),

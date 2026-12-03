@@ -1259,7 +1259,7 @@ pub struct Options {
     /// `loop_time_share`.
     pub loop_time_share: f64,
     /// `[run] threads`: the cap on the engine's compute threads. A number builds the route's own
-    /// rayon pool of that size (runs, refine and draw lanes, checks all share it, never multiplied);
+    /// rayon pool of that size (runs, refine and draw lanes, checks all share it; cap on pool threads, brief peaks up to 2n-1 possible);
     /// 0 / `"auto"` = no pool of its own: the calling pool (RAYON_NUM_THREADS / the global pool). The
     /// plugin resolves its own `"auto"` (logical cores - 2) to a number before it gets here.
     #[serde(with = "lanes_opt")]
