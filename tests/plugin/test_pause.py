@@ -104,6 +104,9 @@ class Recorder:
     def default_options(self):
         return topor_engine.default_options()
 
+    def probe_board(self, m, o):
+        return json.dumps({"ok": True, "error": None, "places": [], "notes": [], "path": "direct", "vertices": 0, "obstacles": 0, "seconds": 0.0})
+
     def route_async(self, m, o):
         job = topor_engine.route_async(m, o)
         rec = self.calls

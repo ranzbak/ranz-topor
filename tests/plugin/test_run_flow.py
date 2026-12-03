@@ -191,9 +191,15 @@ class ProxyJob:
         return self.patch(out) if self.patch else out
 
 
+OK_PROBE = json.dumps({"ok": True, "error": None, "places": [], "notes": [], "path": "direct", "vertices": 0, "obstacles": 0, "seconds": 0.0})
+
+
 class ProxyEngine:
     def __init__(self, hold=1, patch=None):
         self.hold, self.patch, self.jobs = hold, patch, []
+
+    def probe_board(self, m, o):
+        return OK_PROBE
 
     def default_options(self):
         return topor_engine.default_options()
@@ -212,6 +218,9 @@ def _dialog_without_cap(o):
 
 
 class ExplodingEngine:
+    def probe_board(self, m, o):
+        return OK_PROBE
+
     def default_options(self):
         return topor_engine.default_options()
 

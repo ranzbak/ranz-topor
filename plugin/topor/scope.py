@@ -1,6 +1,6 @@
 """Routing scope from the KiCad selection and the existing-copper / lock policies (46 row 22, 14, 8b).
 
-Path used: the engine already resolves ``Options.scope`` (pads / nets / area, `unrouted_only`, lone-terminal and
+Path used: the engine already resolves ``Options.scope`` (pads / nets / area, lone-terminal and
 MST rules in decompose.rs), so the scope is handed to it instead of filtering the model in Python. What the
 engine does not know is the footprint-level ``between`` semantics (a lone selected pad would be routed to its
 nearest partner anywhere), so footprints are expanded here to the pads whose net has at least two selected pads
@@ -44,17 +44,15 @@ class ScopePlan:
 
 @dataclass
 class RipPlan:
-    """Items to delete on Accept and the ``existing_copper`` value the engine gets."""
+    """Items to delete on Accept."""
     remove_uuids: list = field(default_factory=list)
-    engine_existing_copper: str = "fixed"
     kept_locked: int = 0
     kept_do_not_touch: int = 0
     kept_unconnected_vias: int = 0  # unflagged vias no same-net track end touches (keep_unconnected_vias)
 
 
-def _empty_scope(unrouted_only: bool) -> dict:
-    return {"nets": [], "netclasses": [], "pads": [], "vias": [], "footprints": [], "area": None,
-            "unrouted_only": bool(unrouted_only)}
+def _empty_scope() -> dict:
+    return {"nets": [], "netclasses": [], "pads": [], "vias": [], "footprints": [], "area": None}
 
 
 def do_not_touch_nets(model: dict, cfg: Config) -> set:
@@ -175,18 +173,17 @@ def scope_from_selection(sel: Selection, model: dict, cfg: Config, whole: bool =
     """Plan for `sel` and ``cfg run.scope_mode`` (between | touching). Empty selection or ``whole`` (the dialog's
     "whole board" answer) -> whole board. Findings: SCOPE_EMPTY (warning) when a selection yields no connection.
     O(see module docstring)."""
-    unrouted = bool(cfg.get("run", "unrouted_only"))
     (pads, names, excluded, by_net, sel_pads, sel_nets, counts, between_pads,
      touching_pads) = _compute(sel, model, cfg)
     if sel.empty or whole:
-        scope = _empty_scope(unrouted)
+        scope = _empty_scope()
         if excluded:  # engine has no exclude_nets: select every other net instead
             scope["nets"] = sorted(n["name"] for n in model.get("nets", []) if n["name"] not in excluded)
         nets = frozenset(n for n in names.values() if n not in excluded)
         return ScopePlan("whole", scope, nets, counts["whole"], counts)
     mode = cfg.get("run", "scope_mode")
     chosen = between_pads if mode == "between" else touching_pads
-    scope = _empty_scope(unrouted)
+    scope = _empty_scope()
     scope["pads"] = sorted({f"{pads[i]['ref']}.{pads[i]['number']}" for i in chosen})
     scope["nets"] = sorted(names[c] for c in sel_nets if c in names)
     if mode == "touching" and sel.area:
@@ -318,10 +315,10 @@ def rip_plan(model: dict, plan: ScopePlan, cfg: Config) -> RipPlan:
     with ``keep_unconnected_vias`` (default), every via that no same-net ``kept`` track end touches within its
     radius on a layer of its span (stitching vias without the flag; ruling C24); ``rip_free_vias`` removes those
     two kinds of via too (it overrides ``keep_unconnected_vias``); ``smooth`` nothing is removed
-    and the engine gets ``smooth``. ``unrouted_only`` never removes anything. O(K + V) plus the per-net via
+    (as ``fixed``: smoothing is not implemented). ``unrouted_only`` never removes anything. O(K + V) plus the per-net via
     test of :func:`_touched_vias`."""
     policy = cfg.get("run", "existing_copper")
-    out = RipPlan(engine_existing_copper="smooth" if policy == "smooth" else "fixed")
+    out = RipPlan()
     if cfg.get("run", "unrouted_only"):
         return out
     if policy != "rip":

@@ -146,7 +146,7 @@ def test_bench_drc_loop_reroutes_with_spots(fixture_board, tmp_path):
 def test_progress_m3_caption_and_path(engine, fixture_board, tmp_path):
     res = progress.render_progress("T4", board="fixture", date="2026-10-31",
                                    out_dir=tmp_path / "prog", pcb_override=fixture_board.pcb,
-                                   router="topor", milestone="m3")
+                                   milestone="m3")
     assert (tmp_path / "prog" / "2026-10-31-m3-T4.png").is_file()
     lines = res["caption"].split("\n")
     l1, l2 = lines[0], lines[1]
@@ -334,7 +334,7 @@ def test_progress_m4_name_and_caption_lines(engine, fixture_board, tmp_path):
     # default milestone is m4: <date>-m4-<task>-<board>.png; --options merge over board defaults
     res = progress.render_progress("A0", board="fixture", date="2026-11-01",
                                    out_dir=tmp_path / "prog", pcb_override=fixture_board.pcb,
-                                   router="topor", options={"wall_clock_s": 30})
+                                   options={"wall_clock_s": 30})
     assert (tmp_path / "prog" / "2026-11-01-m4-A0-fixture.png").is_file()
     lines = res["caption"].split("\n")
     stop = (res["router_report"] or {}).get("stop_reason")
