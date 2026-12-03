@@ -398,6 +398,7 @@ def test_the_cpu_clock_counts_optimizing_only_not_the_final_drawing(app, eprom, 
     _, _, out = do_run(eprom, tmp_path, ui=ScriptedUi(accept=False), cfg=cfg, engine=eng)
     assert not eng.jobs[0].reached and not eng.jobs[0].cancelled
     assert out.stop_reason == "stable" and out.router_cpu_s >= 10.0 and out.optimize_cpu_s == 0.0
+    assert out.optimize_s == 0.0, "the engine's optimizing seconds, not the job's wall seconds"
     res = _result_json(out)
     assert res["time_limit"]["reached"] is False and res["optimize_cpu_s"] == 0.0 and res["draw_s"] == 1.0
     assert not any(x.code == "TIME_BUDGET_HIT" for x in out.findings)
