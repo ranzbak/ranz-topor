@@ -820,19 +820,19 @@ def test_routed_fills_every_skip_path_is_named(accepted, tmp_path):
     """run.commit_fills: _routed_fills returns the fills, or why there are none ("off" = the user's own setting,
     "no_copy", "other_items"); a skip other than "off" is logged with its reason."""
     board, ui, out, tmp = accepted
-    state = {"judged_items": list(out.items)}
-    fills, skip = run_mod._routed_fills(CFG, out, state, _Log())
+    judged = list(out.items)
+    fills, skip = run_mod._routed_fills(CFG, out, judged, _Log())
     assert fills and skip is None
     log = _Log()
-    assert run_mod._routed_fills(CFG.with_values({("run", "commit_fills"): False}), out, state, log) == ({}, "off")
+    assert run_mod._routed_fills(CFG.with_values({("run", "commit_fills"): False}), out, judged, log) == ({}, "off")
     assert log.lines == []  # the user's own choice is not a failure
     log = _Log()
     out2 = replace(out, routed_pcb=tmp_path / "gone.kicad_pcb")
-    assert run_mod._routed_fills(CFG, out2, state, log) == ({}, "no_copy")
+    assert run_mod._routed_fills(CFG, out2, judged, log) == ({}, "no_copy")
     assert "refilled copy of the routed result is missing" in log.lines[0]
     log = _Log()
     other = [{**out.items[0], "x_nm": 1}] + list(out.items[1:])
-    assert run_mod._routed_fills(CFG, out, {"judged_items": other}, log) == ({}, "other_items")
+    assert run_mod._routed_fills(CFG, out, other, log) == ({}, "other_items")
     assert "judged for other items" in log.lines[0]
 
 
