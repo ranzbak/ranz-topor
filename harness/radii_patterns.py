@@ -394,7 +394,7 @@ def generate(name: str, out: Path, *, png: bool = True, drc: bool = False) -> di
              "reference": write_board(pat, d / "reference" / f"{name}.kicad_pcb", copper=True)}
     doc = expected_doc(pat)
     if drc:
-        from harness.drc import run_drc
+        from harness.kicad_env import run_drc
 
         rep = run_drc(paths["reference"], d / "reference" / "drc.json")
         doc["reference_drc"] = {"violations": len(rep.violations), "unconnected": len(rep.unconnected),

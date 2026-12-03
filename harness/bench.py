@@ -17,8 +17,10 @@ from typing import Callable, Literal
 from harness import writer
 from harness.copy import _sha as file_sha256
 from harness.copy import assert_unchanged, copy_project
-from harness.drc import classify, run_drc, summarise
-from harness.metrics import copper_metrics, detour_line, detour_stats
+from harness.kicad_env import run_drc
+from toporlib.drc import classify, summarise
+from harness.metrics import copper_metrics
+from toporlib.detour import detour_line, detour_stats
 from harness.model import export_model, load_board, write_model_json
 from harness.paths import BENCH_BOARDS
 from harness.render import caption, compose_compare, render_png

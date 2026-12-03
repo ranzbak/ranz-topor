@@ -13,7 +13,8 @@ import pytest
 
 from harness.bench import run_bench
 from harness.copy import assert_unchanged, sha256_tree
-from harness.drc import ROUTING_TYPES, run_drc
+from harness.kicad_env import run_drc
+from toporlib.drc import ROUTING_TYPES
 from harness.paths import BENCH_BOARDS
 from harness.render import CAPTION_PX
 from tests.test_fuzz_gate import fuzz_drc

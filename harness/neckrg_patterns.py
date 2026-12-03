@@ -141,7 +141,7 @@ def generate(name: str, out: Path, *, drc: bool = False) -> dict:
            "reference_tracks": [{"net": t.net, "layer": t.layer, "width": t.width, "pts": t.pts} for t in pat.ref_tracks],
            **pat.extra.get("nrg", {})}
     if drc:
-        from harness.drc import run_drc
+        from harness.kicad_env import run_drc
 
         rep = run_drc(paths["reference"], d / "reference" / "drc.json")
         doc["reference_drc"] = {"violations": len(rep.violations), "unconnected": len(rep.unconnected),

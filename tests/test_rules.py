@@ -8,7 +8,9 @@ from harness.fixtures import make_fixture_board, write_project_file
 from harness.paths import BENCH_BOARDS
 from harness.model import export_model, load_board
 from harness.rip import NetWidths, record_widths, rip_tracks
-from harness.rules import JLCPCB_1OZ, match_condition, parse_dru, resolve_rules
+from harness.rules import resolve_rules
+from toporlib.dru import match_condition, parse_dru
+from toporlib.rules import JLCPCB_1OZ
 
 
 CLASSES = [

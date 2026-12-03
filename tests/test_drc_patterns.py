@@ -8,7 +8,7 @@ import pcbnew
 import pytest
 
 from harness import drc_patterns as dp
-from harness.paths import kicad_cli
+from toporlib.kicad_cli import kicad_cli
 
 GENERIC_NETS = ({"DP", "DN", "A", "B", "C", "D", "P3V3", "GND", "SDA", "SCL", "VX", "P", "N", "X", "SIG", "CC1", "CC2", "VB",
                  "L1", "L2", "P5V", "Q"}

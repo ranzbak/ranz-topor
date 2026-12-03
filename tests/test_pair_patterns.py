@@ -3,7 +3,7 @@ import pytest
 
 from harness import pair_patterns as pp
 from harness import via_patterns as vp
-from harness.paths import kicad_cli
+from toporlib.kicad_cli import kicad_cli
 
 
 def test_numbers():

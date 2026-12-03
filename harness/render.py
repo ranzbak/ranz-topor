@@ -9,7 +9,7 @@ from pathlib import Path
 import harness  # noqa: F401,E402,I001  (KiCad isolated before pcbnew, also when run as a script)
 import pcbnew
 
-from harness.paths import kicad_cli
+from toporlib.kicad_cli import kicad_cli
 
 CAPTION_PX = 60
 CAPTION_FONT_PT = 28

@@ -62,7 +62,6 @@ def test_every_kicad_entry_point_launches_isolated(guard, tmp_path, monkeypatch)
     entries = {
         "kicad_env.run": lambda: K.run(["kicad-cli", "version"], capture_output=True),
         "kicad_env.run_drc": lambda: K.run_drc(pcb, out),
-        "harness.drc.run_drc": lambda: __import__("harness.drc", fromlist=["x"]).run_drc(pcb, out),
         "toporlib.drc.run_drc (in-process plugin code)": lambda: __import__("toporlib.drc", fromlist=["x"]).run_drc(
             pcb, out),
         "strip.upgrade_copy": lambda: __import__("harness.strip", fromlist=["x"]).upgrade_copy(_board(tmp_path, True)),

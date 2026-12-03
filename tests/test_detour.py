@@ -4,7 +4,7 @@ import subprocess
 import pytest
 
 from harness import progress
-from harness.metrics import detour_line, detour_stats
+from toporlib.detour import detour_line, detour_stats
 from harness.render import highlight_points
 
 

@@ -36,5 +36,3 @@ def copper_metrics(board, nets: set[str] | None = None) -> dict:
         "arc_mm": round(arc_nm / MM, 3),
     }
 
-
-from toporlib.detour import detour_line, detour_stats  # noqa: E402,F401  (re-export)

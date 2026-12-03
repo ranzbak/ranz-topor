@@ -21,5 +21,3 @@ def smooth_router(model: dict, options: dict) -> dict:
 
 
 
-
-from toporlib.drcloop import _dist_to_prim, drc_pins  # noqa: E402,F401  (re-export)

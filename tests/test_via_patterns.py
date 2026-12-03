@@ -4,7 +4,7 @@ import json
 import pytest
 
 from harness import via_patterns as vp
-from harness.paths import kicad_cli
+from toporlib.kicad_cli import kicad_cli
 
 
 @pytest.fixture(scope="module")

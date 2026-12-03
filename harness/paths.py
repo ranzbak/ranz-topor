@@ -152,8 +152,6 @@ class _BenchBoards(MutableMapping):
 BENCH_BOARDS = _BenchBoards()
 
 
-from toporlib.kicad_cli import kicad_cli  # noqa: E402,F401  (re-export)
-
 
 def plugin_dir(identifier: str = "org.topor.router") -> Path:
     return Path.home() / ".local/share/kicad/10.0/plugins" / identifier
