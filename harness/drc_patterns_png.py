@@ -245,6 +245,11 @@ def judge(pat: Pat, segs, vias, m: dict, drc: list[dict]) -> dict:
         same = same and r["free_angle_segments"] == 0
     if "bends" in e:
         same = same and all(r["bends"].get(n, 0) <= b for n, b in e["bends"].items())
+    if "via_at" in e:  # octi-tighten (lead 2026-12-03): each net has a via within via_tol_mm of its sketch site
+        tol = e.get("via_tol_mm", 0.75)
+        r["vias_off_site"] = sorted(n for n, xy in e["via_at"].items()
+                                    if not any(v[3] == n and math.dist(v[:2], xy) <= tol + 1e-6 for v in vias))
+        same = same and not r["vias_off_site"]
     if e.get("grid_mm"):
         r["off_grid_bends"] = off_grid_bends(pat, new)
         same = same and len(r["off_grid_bends"]) <= e.get("grid_off_bends_max", 0)
@@ -305,6 +310,9 @@ def main(argv: list[str] | None = None) -> int:
                 for x, y in r.get("off_grid_bends", []):
                     ax[k].plot([x], [y], marker="x", ms=5, mew=1.2, color="#e07000", zorder=11)
                 ax[k].set_title(ax[k].get_title() + f"\nbends off the grid: {len(r.get('off_grid_bends', []))} (orange x)", fontsize=8)
+            if "via_at" in pat.expect:
+                off = r["vias_off_site"]
+                ax[k].set_title(ax[k].get_title() + f"\nvias off the sketch site (> {pat.expect.get('via_tol_mm', 0.75)} mm): {', '.join(off) or 'none'}", fontsize=8)
         tag = f" [{ROUND[name]}]" if name in ROUND else ""
         fig.suptitle(f"{pat.cluster} {name}{tag}: {pat.title}\n[{status_line(name)}]  F.Cu red, B.Cu blue, hatched = kept hand copper, "
                      "grey = PTH, dashed frame = copper-to-edge line, yellow ring = KiCad DRC of the routed copy", fontsize=9)
