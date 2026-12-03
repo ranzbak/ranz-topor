@@ -9,7 +9,7 @@ import json
 
 import pcbnew  # noqa: F401  (KiCad's Python, needed by the harness modules below; absent = skipped, tests/conftest.py)
 from harness import bench
-from tests.test_smoother import _thin_router
+from tests.test_bench_fixtures import _thin_router
 
 # unconnected new/preexisting split is excluded: KiCad regenerates uuid-less pad uuids per load.
 _SUMMARY_KEYS = ("routing_new", "routing_preexisting", "other", "by_type_new", "by_type_preexisting")
