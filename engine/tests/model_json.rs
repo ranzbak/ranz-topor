@@ -60,12 +60,7 @@ fn model_with_slotted_hole_parses() {
 fn options_defaults() {
     let o = Options::from_json("{}").unwrap();
     assert_eq!(o.margin_nm, 0);
-    assert_eq!(o.drc_loop_cap, 5);
     assert_eq!(o.wall_clock_s, 60.0);
-    assert_eq!(
-        o.existing_copper,
-        topor_engine::model::ExistingCopper::Fixed
-    );
     assert!(o.scope.is_whole_board());
     // Options of the classic router removed in the CL cleanup are ignored, never an error.
     let old = Options::from_json(
@@ -79,7 +74,7 @@ fn options_defaults() {
 #[test]
 fn scope_pad_ref_parses() {
     let o = Options::from_json(
-        r#"{"scope":{"pads":["U1.3","J2.7"],"footprints":["R5"]},"existing_copper":"rip"}"#,
+        r#"{"scope":{"pads":["U1.3","J2.7"],"footprints":["R5"]}}"#,
     )
     .unwrap();
     assert_eq!(

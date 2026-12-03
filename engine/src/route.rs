@@ -7,10 +7,8 @@
 use crate::control::RunControl;
 use crate::decompose::{decompose, TermKind, TermRef};
 use crate::geom::Vec2;
-use crate::lengths::{hand_outside, terminal_skeletons};
-use crate::model::{BoardModel, ExistingCopper, Item, Options};
+use crate::model::{BoardModel, Item, Options};
 use crate::stubs::StubOut;
-use crate::wires::extract_wires;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
@@ -616,34 +614,6 @@ pub struct RipReport {
 pub struct ClinchReport {
     pub regular: Vec<(usize, usize)>,
     pub u: Vec<(usize, usize)>,
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub struct WireStats {
-    pub wires: usize,
-    pub skipped: usize,
-    pub hand_length_nm: i64,
-    pub hand_outside_pads_nm: i64,
-}
-
-/// Hand-copper statistics of the unripped board (the length gate's reference).
-pub fn wire_stats(model: &BoardModel) -> WireStats {
-    let smooth = Options {
-        existing_copper: ExistingCopper::Smooth,
-        ..Options::default()
-    };
-    let ex = extract_wires(model, &smooth);
-    let (mut len, mut out) = (0.0, 0.0);
-    for w in &ex.wires {
-        len += w.hand_len;
-        out += hand_outside(w, &terminal_skeletons(model, w));
-    }
-    WireStats {
-        wires: ex.wires.len(),
-        skipped: ex.skipped.len(),
-        hand_length_nm: len.round() as i64,
-        hand_outside_pads_nm: out.round() as i64,
-    }
 }
 
 impl ConnReport {

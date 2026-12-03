@@ -1,10 +1,9 @@
-use topor_engine::decompose::{decompose, order, terminal_of, Connection, TermKind, TermRef};
+use topor_engine::decompose::{decompose, order, Connection, TermKind, TermRef};
 use topor_engine::geom::{IVec2, TrackPrim, Vec2};
 use topor_engine::model::{
     BoardModel, PourFill, DanglingEnd, KeptItem, Net, NetRule, Options, Pad, PadRef, PadShape, Pour, Pt,
     Scope,
 };
-use topor_engine::wires::Terminal;
 
 const MM: i64 = 1_000_000;
 
@@ -136,11 +135,6 @@ fn partial_trace_cluster_attaches_at_track_end() {
     assert_eq!(c.to.kind, TermKind::Pad(1));
     assert!((c.to.at.x - 30.0 * MM as f64).abs() < 1.0);
     assert!((c.est_len - 18.0 * MM as f64).abs() < 1.0);
-    assert!(matches!(
-        terminal_of(&c.from),
-        Terminal::Junction { at } if (at.x - 12.0 * MM as f64).abs() < 1.0
-    ));
-    assert!(matches!(terminal_of(&c.to), Terminal::Pad { pad: 1, .. }));
 }
 
 #[test]
@@ -361,7 +355,6 @@ fn dangling_end_is_a_terminal() {
     let c = &d.connections[0];
     assert_eq!(c.from.kind, TermKind::Dangling("k1".into(), Some([1.0, 0.0])));
     assert!((c.from.at.x - 5.0 * MM as f64).abs() < 1.0);
-    assert!(matches!(terminal_of(&c.from), Terminal::Dangling { .. }));
 }
 
 #[test]
@@ -498,7 +491,6 @@ fn pour_completion_connects_unreached_cluster_to_pour() {
     assert!((c.to.at.x - 30.0 * MM as f64).abs() < 1.0 && (c.to.at.y - 15.0 * MM as f64).abs() < 1.0);
     assert!(!d.nets[0].pour_served);
     assert_eq!(d.nets[0].connections, vec![0]);
-    assert!(matches!(terminal_of(&c.to), Terminal::Site { .. }));
 }
 
 #[test]
