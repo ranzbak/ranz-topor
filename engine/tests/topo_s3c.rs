@@ -455,7 +455,8 @@ fn edge_model_label_moves_are_priced_unless_refuse() {
     // the default; Polubasov 2010: one price S = sum k_i x_i): the lift of
     // a_label_move_that_overfills_the_door_is_refused drops two vias (2 x 25) and over-fills the
     // door on layer 1; at a cheap overflow price it is kept, at a dear one refused by the price.
-    // edges_test = "refuse" (strict, the hard test before M0) refuses it whatever the price.
+    // Strict (the hard test before M0; the user option edges_test = "refuse" is gone) refuses it
+    // whatever the price.
     let m = door();
     let b = board::build(&m, &BuildOpts::default()).unwrap();
     let conns = b.connections(&m);
