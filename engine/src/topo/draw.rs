@@ -1445,7 +1445,7 @@ impl<'a> Drawer<'a> {
         let packer = Packer::for_model(model, opts, &b.proj);
         let (eps, edge_clear, outline) = (packer.eps(), packer.edge_clear(), super::board::outline_segments(model));
         let dirs = packer.taut_dirs(st);
-        if let Ok(v) = std::env::var("TOPO_TAUTDBG") {
+        if let Some(v) = crate::dbg::val("TOPO_TAUTDBG") {
             // Debug: the taut path of the listed wires (crossing point, direction, edge, infl).
             for w in v.split(',').filter_map(|x| x.parse::<usize>().ok()).filter(|&w| w < st.wires.len() && st.wires[w].alive) {
                 let t = packer.taut(st, w);
@@ -2332,7 +2332,7 @@ impl<'a> Drawer<'a> {
                 let pitch = (oi.w + s).max(1.0);
                 let depth = 0.5 * d + s + 0.5 * oi.w - dist;
                 if depth > 0.0 {
-                    if std::env::var_os("TOPO_VIAPLANDBG").is_some() {
+                    if crate::dbg::on("TOPO_VIAPLANDBG") {
                         eprintln!("VIAPLANP wire {w} at ({:.3},{:.3}) other {o} net {} ok {ok} dist {:.3} depth {:.3} pitch {:.3}", p.x / 1e6, -p.y / 1e6, oi.net, dist / 1e6, depth / 1e6, pitch / 1e6);
                     }
                     let x = depth / pitch;
@@ -2534,7 +2534,7 @@ impl<'a> Drawer<'a> {
                     continue;
                 }
                 self.stats.planned_sites_missed += 1;
-                if std::env::var("TOPO_VIADBG").is_ok() {
+                if crate::dbg::on("TOPO_VIADBG") {
                     // Diagnosis only: which test refused the planned site (first size).
                     let sz = sizes[0];
                     let item = via_item(net, p, sz, Some(w));
@@ -2611,7 +2611,7 @@ impl<'a> Drawer<'a> {
                 // the first triangle it is 47.
                 let mut best: Option<(f64, usize, Vec2)> = None;
                 let mut best_price = f64::INFINITY;
-                let dbg = std::env::var("TOPO_VIADBG").is_ok();
+                let dbg = crate::dbg::on("TOPO_VIADBG");
                 let (mut n_side, mut n_check) = (0usize, 0usize);
                 // In a traversal where the wire turns at a junction, only the junction itself:
                 // elsewhere in it the via could stand on the wrong side of the tee (D6b).
@@ -2627,7 +2627,7 @@ impl<'a> Drawer<'a> {
                     if dbg {
                         // RCA aid: TOPO_VIAREJAT="x,y;x,y" (KiCad mm): every test of the sites within
                         // 0.06 mm of that point, with the blocking item's net.
-                        let pts: Vec<(f64, f64)> = std::env::var("TOPO_VIAREJAT").unwrap_or_default().split(';').filter_map(|v| v.split_once(',').and_then(|(a, b)| Some((a.parse::<f64>().ok()?, b.parse::<f64>().ok()?)))).collect();
+                        let pts: Vec<(f64, f64)> = crate::dbg::val("TOPO_VIAREJAT").unwrap_or_default().split(';').filter_map(|v| v.split_once(',').and_then(|(a, b)| Some((a.parse::<f64>().ok()?, b.parse::<f64>().ok()?)))).collect();
                         {
                             if pts.iter().any(|&(qx, qy)| (p.x / 1e6 - qx).hypot(-p.y / 1e6 - qy) < 0.06) {
                                 let item = via_item(net, p, sz, Some(w));
@@ -2639,7 +2639,7 @@ impl<'a> Drawer<'a> {
                     }
                     if !self.via_side_ok(w, k, p, plan.layers[i], plan.layers[i + 1]) {
                         n_side += usize::from(Some(k) == at);
-                        if dbg && Some(k) == at && std::env::var("TOPO_VIASIDE").is_ok() {
+                        if dbg && Some(k) == at && crate::dbg::on("TOPO_VIASIDE") {
                             eprintln!("VIASIDE wire {w} via {i} k {k} at ({:.3},{:.3}) la {} lb {} entry ({:.3},{:.3}) exit ({:.3},{:.3})", p.x / 1e6, -p.y / 1e6, plan.layers[i], plan.layers[i + 1], self.chord_pt(w, k).x / 1e6, -self.chord_pt(w, k).y / 1e6, self.chord_pt(w, k + 1).x / 1e6, -self.chord_pt(w, k + 1).y / 1e6);
                         }
                         continue;
@@ -2758,13 +2758,13 @@ impl<'a> Drawer<'a> {
             // that puts it out of the class ([`way_cross_short`]); it beats a shorting class site
             // only when that is the smaller short.
             let oob_wins = |o: &(f64, f64, usize, Vec2, ViaSize, f64)| short_in.as_ref().is_none_or(|s| class_short_gives_way(s.4, Some([way_cross_short(self.way_depth(w, o.2, o.3, plan.layers[i], plan.layers[i + 1], prev, next), wi.w), 0.0, 0.0])));
-            if let (Some(o), Some(sh), true) = (oob.as_ref(), short_in.as_ref(), std::env::var_os("TOPO_VIADBG").is_some()) {
+            if let (Some(o), Some(sh), true) = (oob.as_ref(), short_in.as_ref(), crate::dbg::on("TOPO_VIADBG")) {
                 // r10 RCA (copper-neutral): the out-of-class site's chord reach vs its way from the anchors
                 eprintln!("VIAWAY wire {w} via {i} oob ({:.3},{:.3}) reach_short {:.0} way {:.0} short_in {:?}", o.3.x / 1e6, -o.3.y / 1e6, o.5, self.way_depth(w, o.2, o.3, plan.layers[i], plan.layers[i + 1], prev, next), sh.4);
             }
             if !done && forced_in.is_none() && oob.as_ref().is_some_and(oob_wins) {
                 if let Some((_, room, k, p, sz, _)) = oob {
-                    if std::env::var("TOPO_VIADBG").is_ok() {
+                    if crate::dbg::on("TOPO_VIADBG") {
                         eprintln!("VIAPICK wire {w} net {net} via {i} out of class at ({:.3},{:.3}) room {room:.0} size {}", p.x / 1e6, -p.y / 1e6, sz.d);
                     }
                     let id = self.commit(&via_item(net, p, sz, Some(w)));
@@ -2814,7 +2814,7 @@ impl<'a> Drawer<'a> {
                 }
             }
             if !done {
-                if std::env::var("TOPO_VIADBG").is_ok() {
+                if crate::dbg::on("TOPO_VIADBG") {
                     let wi = &self.st.wires[w];
                     let pr = &self.b.proj;
                     let need_r = 0.5 * sizes[0].d as f64 + self.model.rules.net_rule(net).clearance as f64;
@@ -2915,10 +2915,10 @@ impl<'a> Drawer<'a> {
         #[allow(clippy::type_complexity)]
         let mut best: Option<([f64; 3], f64, usize, Vec2, ViaSize, Vec<Viol>)> = None;
         // pad-snap r2b debug (`TOPO_VIADBG`): every forced candidate site with its price
-        let fdbg = std::env::var_os("TOPO_VIADBG").is_some();
+        let fdbg = crate::dbg::on("TOPO_VIADBG");
         let mut cands: Vec<(f64, usize, Vec2, i64, String)> = Vec::new();
         // TOPO_VIADBG (copper-neutral): every priced site as (price, short amount, k, site, size).
-        let dbg = std::env::var_os("TOPO_VIADBG").is_some();
+        let dbg = crate::dbg::on("TOPO_VIADBG");
         let mut seen: Vec<(f64, f64, usize, Vec2, i64)> = Vec::new();
         // r8: the trace width the power via rule prices a smaller drill against (0 = rule off)
         let carry_w = if self.opts.via_size_room || self.opts.via_search_room { wi.w } else { 0.0 };
@@ -2983,7 +2983,7 @@ impl<'a> Drawer<'a> {
     /// r8 RCA (`TOPO_VIAFINAL`, copper-neutral): a via just placed, how (`origin`), and its
     /// violations against the copper indexed now.
     fn via_place_dbg(&self, w: WireId, i: usize, p: Vec2, sz: ViaSize, origin: &str) {
-        if std::env::var_os("TOPO_VIAFINAL").is_some() {
+        if crate::dbg::on("TOPO_VIAFINAL") {
             let v = self.via_site_viols(w, p, sz);
             eprintln!("VIAPLACE wire {w} via {i} {origin} at ({:.4},{:.4}) d {} viols [{}]", p.x / 1e6, -p.y / 1e6, sz.d, v.iter().map(|x| format!("{} {} {:.0}", x.kind, x.against, x.depth_nm)).collect::<Vec<_>>().join("; "));
         }
@@ -3657,7 +3657,7 @@ pub fn viols_measured(model: &BoardModel, _opts: &Options, checker: &Checker, id
 /// writer (`ladder` = the first-draw ladder, `forced` = never drop), its source, the forced run's
 /// octilinear outcome, its free-angle stretches and its points (mm, KiCad frame). Read only.
 fn run_prov(kind: &str, w: WireId, net: i32, layer: usize, src: impl std::fmt::Display, tag: &str, pts: &[Vec2]) {
-    if std::env::var_os("TOPO_RUNPROV").is_none() {
+    if !crate::dbg::on("TOPO_RUNPROV") {
         return;
     }
     let any = super::octi::breaks(pts).0;
@@ -3776,7 +3776,7 @@ fn search_size_pick<T>(carry: SizePick<T>, best: SizePick<T>, last: bool) -> (Si
 /// nd-perf F2: `via_reach` prices its reach segments only when the price is read: `[vias]
 /// reach_price` on (`reach_cost` is 0 while it is off), or the `TOPO_VIADBG` line that prints it.
 pub fn reach_priced(opts: &Options) -> bool {
-    opts.via_reach_price || std::env::var_os("TOPO_VIADBG").is_some()
+    opts.via_reach_price || crate::dbg::on("TOPO_VIADBG")
 }
 
 /// The key a forced candidate is chosen by: `(short amount, total amount, price)` ([`viol_key`]).
@@ -3873,7 +3873,7 @@ impl<'a> Drawer<'a> {
             forced_key(&cands[j].3, cands[j].0)
         });
         debug_assert!(pick.is_none_or(|j| forced_key_cmp(&lbs[j], &forced_key(&cands[j].3, cands[j].0)).is_le()), "nd-perf F1: a forced candidate's bound above its price");
-        if std::env::var_os("TOPO_FORCED_CHECK").is_some() {
+        if crate::dbg::on("TOPO_FORCED_CHECK") {
             let mut all: Vec<ForcedCand> = cands.to_vec();
             for c in all.iter_mut() {
                 self.price_cand(c);
@@ -4002,7 +4002,7 @@ impl<'a> Drawer<'a> {
     /// Diagnosis (`TOPO_PAIRVIADBG`): how via `i` of a pair wire was placed. O(1).
     fn pair_via_dbg(&self, w: WireId, i: usize, how: &str, p: Vec2, sz: ViaSize, viols: usize) {
         let net = self.st.wires[w].net;
-        if self.model.rules.pair_disc(net) && std::env::var("TOPO_PAIRVIADBG").is_ok() {
+        if self.model.rules.pair_disc(net) && crate::dbg::on("TOPO_PAIRVIADBG") {
             let planned = self.via_site.get(&(w, i)).map(|s| format!("({:.3},{:.3})", s.1.x / 1e6, -s.1.y / 1e6)).unwrap_or_else(|| "none".into());
             eprintln!("PAIRVIA wire {w} net {net} via {i} {how} at ({:.3},{:.3}) d {} planned site {planned} violations {viols}", p.x / 1e6, -p.y / 1e6, sz.d);
         }
@@ -4477,7 +4477,7 @@ impl<'a> Drawer<'a> {
                     erbs_octi = x.octi;
                     adopt = Some(x.handles);
                 }
-                if pneck.is_some() && !full.violations.is_empty() && std::env::var("TOPO_NECKDBG").is_ok() {
+                if pneck.is_some() && !full.violations.is_empty() && crate::dbg::on("TOPO_NECKDBG") {
                     let nm = self.model.nets.iter().find(|n| n.code == wi.net).map_or("?", |n| n.name.as_str());
                     let vs: Vec<String> = full.violations.iter().map(|v| {
                         let it = &items[v.item.min(items.len().saturating_sub(1))];
@@ -4539,10 +4539,10 @@ impl<'a> Drawer<'a> {
                     // (`super::octi`); else the taut run stays (its any-angle stretches priced).
                     let (mut pts, mut items, mut pneck_out) = (pts, items, pneck_out);
                     // Debug (`TOPO_ERBS_DEBUG`): the run before its octilinear form and pull.
-                    let pre_octi = (band.is_some() && std::env::var_os("TOPO_ERBS_DEBUG").is_some()).then(|| pts.clone());
+                    let pre_octi = (band.is_some() && crate::dbg::on("TOPO_ERBS_DEBUG")).then(|| pts.clone());
                     // first-draw-45 r9 forensics (`TOPO_RUNPROV`): the run's octilinear outcome.
                     let mut otag: &str = if restored { "erbs-kept" } else { "skip" };
-                    if self.octi.on && restored && std::env::var_os("TOPO_OCTIDBG").is_some() {
+                    if self.octi.on && restored && crate::dbg::on("TOPO_OCTIDBG") {
                         eprintln!("OCTISKIP wire {w} net {} L{layer} restored {restored} from ({:.4},{:.4})", wi.net, pts[0].x / 1e6, -pts[0].y / 1e6);
                     }
                     if self.octi.on && pts.len() >= 2 && !restored {
@@ -4550,7 +4550,7 @@ impl<'a> Drawer<'a> {
                         let wneck = if pneck_out.is_some() || attempt == 1 { pneck } else { None };
                         let exits = [if ps { self.pad_exit(w, 0, pts[1]) } else { None }, if pe { self.pad_exit(w, 1, pts[pts.len() - 2]) } else { None }];
                         let got = self.octilinear(w, k0, k1, layer, &pts, wneck, exits, None);
-                        let dbg = std::env::var("TOPO_OCTIDBG").is_ok();
+                        let dbg = crate::dbg::on("TOPO_OCTIDBG");
                         // draw-absorb A1: an adopted band necked against a gap partner takes its
                         // octilinear form at its neck (zones and width), never wider.
                         let real = |o_pts: &[Vec2]| match &a1z {
@@ -4568,7 +4568,7 @@ impl<'a> Drawer<'a> {
                                 // to main's realise of the same form (legal or None), so the
                                 // band never loses its octilinear form to the neck.
                                 let main = self.realise(w, layer, lid, o_pts, &pneck);
-                                if std::env::var_os("TOPO_ABSORBDBG").is_some() {
+                                if crate::dbg::on("TOPO_ABSORBDBG") {
                                     eprintln!("ABSORBDBG a1z octi fail wire {w} net {} run {r}: main realise {}", wi.net, if main.is_some() { "ok" } else { "none" });
                                 }
                                 main
@@ -4635,7 +4635,7 @@ impl<'a> Drawer<'a> {
                     // by construction, and keeps the room of the wires not drawn yet.
                     if self.opts.draw_pull_taut && attempt >= 0 && !restored {
                         if let Some((p2, its2, pn2)) = self.pull_taut(w, k0, k1, layer, lid, &pts, &pneck) {
-                            if std::env::var_os("TOPO_OCTIDBG").is_some() {
+                            if crate::dbg::on("TOPO_OCTIDBG") {
                                 eprintln!("PULL wire {w} {:?} -> {:?}", pts.iter().map(|p| (p.x / 1e6, -p.y / 1e6)).collect::<Vec<_>>(), p2.iter().map(|p| (p.x / 1e6, -p.y / 1e6)).collect::<Vec<_>>());
                             }
                             self.stats.pulled += pts.len() - p2.len();
@@ -4672,11 +4672,11 @@ impl<'a> Drawer<'a> {
                             let keep = |o: WireId| class_test_wire(w, wi.net, o, st.wires[o].alive, st.wires[o].net, drawn[o]);
                             let cr = self.class_ref.as_ref().expect("built");
                             let (xs, xe) = (cr.crossings(&pts, layer, &keep), cr.crossings(&k.2, layer, &keep));
-                            if std::env::var_os("TOPO_ERBS_DEBUG").is_some() {
+                            if crate::dbg::on("TOPO_ERBS_DEBUG") {
                                 eprintln!("ERBS class check wire {w} L{layer}: competitor {xs:?}, the ERBS {xe:?}");
                             }
                             if !competitor_keeps_class(&xs, &xe) {
-                                if std::env::var_os("TOPO_ERBS_DEBUG").is_some() {
+                                if crate::dbg::on("TOPO_ERBS_DEBUG") {
                                     eprintln!("ERBS class kept wire {w} net {} L{layer}: competitor {:.3} mm crosses {xs:?}, the ERBS {xe:?}; pre {:?}", wi.net, ls / 1e6, pre_octi.as_ref().map(|v| v.len()));
                                 }
                                 replaced = false;
@@ -4733,7 +4733,7 @@ impl<'a> Drawer<'a> {
                         }
                     }
                     // Debug (`TOPO_ERBS_DEBUG`): how each run of the ERBS drawing was drawn.
-                    if band.is_some() && std::env::var_os("TOPO_ERBS_DEBUG").is_some() {
+                    if band.is_some() && crate::dbg::on("TOPO_ERBS_DEBUG") {
                         eprintln!("ERBS draw wire {w} net {} L{layer} k {k0}..{k1}: src {src} len {:.3} band {:.3} replaced {replaced}", wi.net, poly_len(&pts) / 1e6, band_len / 1e6);
                         let mm = |v: &[Vec2]| v.iter().map(|p| ((p.x / 1e3).round() / 1e3, (-p.y / 1e3).round() / 1e3)).collect::<Vec<_>>();
                         eprintln!("  pre {:?}\n  drawn {:?}", pre_octi.as_deref().map(mm), mm(&pts));
@@ -4771,7 +4771,7 @@ impl<'a> Drawer<'a> {
                 }
                 let v = &rep.violations[0];
                 last_viol = Some(v.clone());
-                if std::env::var("TOPO_DEBUG").is_ok() {
+                if crate::dbg::on("TOPO_DEBUG") {
                     eprintln!("wire {w} net {} layer {layer} attempt {attempt} k {k0}..{k1}: viol {} gap {} req {} pts {:?}", wi.net, v.against, v.gap, v.required, pts.iter().map(|p| (p.x.round() as i64 / 1000, -p.y.round() as i64 / 1000)).collect::<Vec<_>>());
                 }
                 last_reason = format!(
@@ -4854,7 +4854,7 @@ impl<'a> Drawer<'a> {
                     cands.push((price, pts, items, vs, "funnel", lazy));
                 }
                 let pick = self.pick_forced(w, &mut cands);
-                if std::env::var("TOPO_FORCEDBG").is_ok() {
+                if crate::dbg::on("TOPO_FORCEDBG") {
                     for c in &cands {
                         // A candidate the bound ruled out is not priced: "unpriced", graze violations only.
                         eprintln!("FORCED wire {w} layer {layer} k {k0}..{k1}: {} price {}, {} pts, viols {:?}", c.4, if c.5.is_some() { "unpriced".to_string() } else { format!("{:.1}", c.0) }, c.1.len(), c.3.iter().map(|v| (v.kind, v.against.clone(), (v.depth_nm / 1e3).round(), (v.len_nm / 1e3).round())).collect::<Vec<_>>());
@@ -4876,7 +4876,7 @@ impl<'a> Drawer<'a> {
                         let t_o = std::time::Instant::now();
                         let (ps, pe) = (r == 0, r == plan.layers.len() - 1);
                         let exits = [if ps { self.pad_exit(w, 0, pts[1]) } else { None }, if pe { self.pad_exit(w, 1, pts[pts.len() - 2]) } else { None }];
-                        let dbg = std::env::var_os("TOPO_OCTIDBG").is_some();
+                        let dbg = crate::dbg::on("TOPO_OCTIDBG");
                         let mut forms: Vec<(Vec<Vec2>, Vec<Item>, Vec<Viol>)> = Vec::new();
                         for short_nm in [self.octi.viol_nm, self.octi.short_nm] {
                             let Some(o) = self.octilinear(w, k0, k1, layer, &pts, pneck, exits, Some(short_nm)) else { continue };
@@ -5006,7 +5006,7 @@ impl<'a> Drawer<'a> {
                             // defaults-flip-a1 forensics (`TOPO_ABSORBDBG`, copper-neutral): one line
                             // per forced shrink: the neck and the violations it removed, each with
                             // the wire it hit (the A1 neck list of the flip report).
-                            if std::env::var_os("TOPO_ABSORBDBG").is_some() {
+                            if crate::dbg::on("TOPO_ABSORBDBG") {
                                 let nm = |n: i32| self.model.nets.iter().find(|x| x.code == n).map_or("?".to_string(), |x| x.name.clone());
                                 let hit = |v: &Viol| against_item(&v.against).and_then(|id| self.wire_of_item(id)).map_or(v.against.clone(), |(hw, _)| format!("w{hw} {}", nm(self.st.wires[hw].net)));
                                 let q = |p: Vec2| ((p.x / 1e3).round() / 1e3, (-p.y / 1e3).round() / 1e3);
@@ -5072,7 +5072,7 @@ impl<'a> Drawer<'a> {
                     let pts = pts.clone();
                     self.diagnose(w, layer, k0, k1, s, e, v, &pts);
                 }
-                if std::env::var("TOPO_DUMP").is_ok() {
+                if crate::dbg::on("TOPO_DUMP") {
                     self.fails.push((w, layer, tried, last_reason.clone()));
                 }
                 for id in committed {
@@ -5546,7 +5546,7 @@ impl<'a> Drawer<'a> {
         let st = self.st;
         let wi = &st.wires[w];
         let (na, nb, mid) = st.neck_runs(w);
-        if std::env::var("TOPO_NECKDBG").is_ok() {
+        if crate::dbg::on("TOPO_NECKDBG") {
             let nm = self.model.nets.iter().find(|n| n.code == wi.net).map_or("?", |n| n.name.as_str());
             eprintln!("PLANNECK wire {w} net {nm} a ({:.3},{:.3}) b ({:.3},{:.3}) n {} na {na} nb {nb} mid {mid:?} widths {:?}", self.b.proj.pos[wi.a].x / 1e6, -self.b.proj.pos[wi.a].y / 1e6, self.b.proj.pos[wi.b].x / 1e6, -self.b.proj.pos[wi.b].y / 1e6, wi.passes.len(), wi.passes.iter().map(|&p| st.pass_w[p]).collect::<Vec<_>>());
         }
@@ -5766,7 +5766,7 @@ impl<'a> Drawer<'a> {
             }
             self.stats.mono_stubs += stubs;
             self.stats.mono_wires += 1;
-            if std::env::var("TOPO_NECKDBG").is_ok() {
+            if crate::dbg::on("TOPO_NECKDBG") {
                 eprintln!("NECKMONO wire {w} narrowed to a monotone profile: {:?}", ws.iter().map(|x| (x / 1e3).round()).collect::<Vec<_>>());
             }
         }
@@ -5823,7 +5823,7 @@ impl<'a> Drawer<'a> {
         // fitted zones are checked; where they break a rule the plan's zones (which passed at
         // `wn` above) are drawn instead. Never a violation without a report.
         if nk.ends != neck.ends && !self.checker.check_against(&self.idx, &items, &[]).violations.is_empty() {
-            if std::env::var("TOPO_NECKDBG").is_ok() {
+            if crate::dbg::on("TOPO_NECKDBG") {
                 eprintln!("NECKFITBAD wire {w} wn {wn:.0}: the fitted zones break a rule, the plan's zones are drawn");
             }
             let (items, lens) = self.neck_items(w, lid, pts, neck, wn);
@@ -5964,7 +5964,7 @@ impl<'a> Drawer<'a> {
                 hi = mid;
             }
         }
-        if std::env::var("TOPO_NECKDBG").is_ok() {
+        if crate::dbg::on("TOPO_NECKDBG") {
             eprintln!("NECKWIDEST wire {w} floor {:.0} -> {:.0} (violated objects {})", neck.min_w, lo.floor(), floor.len());
         }
         lo.floor().max(neck.min_w)
@@ -6062,7 +6062,7 @@ impl<'a> Drawer<'a> {
             }
         }
         let nk = self.neck_out_of_pads(w, lid, pts, nk);
-        if std::env::var("TOPO_NECKDBG").is_ok() {
+        if crate::dbg::on("TOPO_NECKDBG") {
             eprintln!("NECKFIT wire {w} wn {wn:.0} plan {:?} trim {:?} fit {:?}", neck.ends.iter().flatten().map(|z| z.1.round()).collect::<Vec<_>>(), trimmed_dbg.ends.iter().flatten().map(|z| z.1.round()).collect::<Vec<_>>(), nk.ends.iter().flatten().map(|z| z.1.round()).collect::<Vec<_>>());
         }
         nk
@@ -6263,11 +6263,11 @@ impl<'a> Drawer<'a> {
             "chord"
         };
         let bumps = last_pts.len().saturating_sub(pre0.len());
-        let deep = std::env::var("TOPO_DIAG_DEEP").is_ok();
+        let deep = crate::dbg::on("TOPO_DIAG_DEEP");
         self.only_static.store(deep, std::sync::atomic::Ordering::Relaxed);
         let static_infeasible = deep && self.exact_fix(w, k0, k1, layer, pre0.clone(), neck).is_none();
         self.only_static.store(false, std::sync::atomic::Ordering::Relaxed);
-        if std::env::var("TOPO_DEBUG").is_ok() {
+        if crate::dbg::on("TOPO_DEBUG") {
             // Diagnosis (D1): per pass of the run, the room its packed lane promised (`lmin ..
             // rmax`) and what the neighbours drawn so far left of it (`tight_span`).
             let pr = &self.b.proj;
@@ -6714,7 +6714,7 @@ mod tests {
     /// nd-perf F2: `via_reach` prices its reach exactly when `[vias] reach_price` reads the price.
     #[test]
     fn via_reach_is_priced_only_when_the_price_is_read() {
-        if std::env::var_os("TOPO_VIADBG").is_some() {
+        if crate::dbg::on("TOPO_VIADBG") {
             return;
         }
         let mut o = Options::default();

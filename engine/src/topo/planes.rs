@@ -514,7 +514,7 @@ pub fn place(dr: &mut Drawer, rq: &Req, cost: &SiteCost, vias: &[(Vec2, f64)], s
         }
         _ => {}
     }
-    if std::env::var("TOPO_VIADBG").is_ok() {
+    if crate::dbg::on("TOPO_VIADBG") {
         // Diagnosis (D1, report only): would a site be clean on the static board alone (pads,
         // holes, edge, keepouts, existing copper), i.e. is the pad crowded out by the copper
         // placed before it (wide wires, other vias and stubs)?

@@ -317,6 +317,10 @@ pub struct RouteResult {
     pub runtime_s: f64,
     pub threads_used: usize,
     pub warnings: Vec<String>,
+    /// The debug switches set for this run that change the routing or its scheduling (variable ->
+    /// value, [`crate::dbg::set_switches`]); each also has a warning line. Absent when none is.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub debug_switches: BTreeMap<String, String>,
     /// Zero-slack retry (R6) connections, by id.
     pub zero_slack_wires: Vec<ZeroSlackWire>,
     /// Outcome of the zero-slack retry: `off`, `kept`, `no candidate`, `no length gain`,
@@ -838,11 +842,14 @@ pub fn route_with(model: &BoardModel, opts: &Options, ctl: &RunControl) -> Route
         set_route_pool(Some(std::sync::Arc::new(pool)))
     });
     // TOPO_POOL_PROBE (debug): log the pool sizes the route's parallel units ran on ([`note_pool`])
-    let probe = std::env::var_os("TOPO_POOL_PROBE").is_some();
+    let probe = crate::dbg::on("TOPO_POOL_PROBE");
     if probe {
         POOL_PROBE.store(true, std::sync::atomic::Ordering::Relaxed);
     }
-    let r = route_in_pool(model, opts, ctl);
+    let mut r = route_in_pool(model, opts, ctl);
+    // OP-3: a set behaviour / scheduling switch is named in the result, never silent.
+    r.warnings.extend(crate::dbg::warnings());
+    r.debug_switches = crate::dbg::set_switches().into_iter().map(|(s, v)| (s.name.to_string(), v.to_string())).collect();
     if probe {
         let seen = POOLS_SEEN.load(std::sync::atomic::Ordering::Relaxed);
         eprintln!("pool-probe: [run] threads {}: parallel units ran on pools of sizes {:?}", opts.threads, (0..64).filter(|b| seen >> b & 1 == 1).collect::<Vec<_>>());
@@ -1066,6 +1073,7 @@ pub(crate) fn unrouted(model: &BoardModel, opts: &Options, reason: &str) -> Rout
         runtime_s: t0.elapsed().as_secs_f64(),
         threads_used: 1,
         warnings,
+        debug_switches: BTreeMap::new(),
         zero_slack_wires: Vec::new(),
         zero_slack: "not run".into(),
         profile: None,

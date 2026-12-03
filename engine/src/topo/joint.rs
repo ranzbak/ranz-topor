@@ -339,7 +339,7 @@ impl<'a> Drawer<'a> {
         // ([`Drawer::neck_band`]); its pairs are then measured again from both sides. A band
         // whose neck does not clear keeps its copper. Only ever narrower than the reserved band.
         if self.opts.forced_shrink {
-            let dbg = std::env::var_os("TOPO_ABSORBDBG").is_some();
+            let dbg = crate::dbg::on("TOPO_ABSORBDBG");
             let gapb: Vec<bool> = bands.iter().map(|b| b.gap).collect();
             let is_gap = |deep: &BTreeMap<(usize, usize), Overlap>, a: usize, c: usize| deep.get(&(a.min(c), a.max(c))).is_some_and(|&(d, _, _)| (gapb[a] || gapb[c]) && d <= gap_max);
             let pairs: Vec<(usize, usize)> = deep.keys().filter(|&&(a, c)| is_gap(&deep, a, c)).copied().collect();

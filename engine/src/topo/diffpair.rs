@@ -754,7 +754,7 @@ fn expand_point_runs(model: &BoardModel, runs: &[(u32, Vec<Vec2>)], start: Ends,
             cl[k].1 = shift_ends(&cl[k].1, da, db);
         }
     }
-    if (head || tail) && centre && std::env::var_os("TOPO_DPDBG").is_some() {
+    if (head || tail) && centre && crate::dbg::on("TOPO_DPDBG") {
         eprintln!("TOPO_DPDBG one-point run kept: head={head} tail={tail} runs={n} at {:?}", if head { cl[0].1[0] } else { cl[n - 1].1[0] });
     }
     let done = centre && n == 2 && (head || tail);

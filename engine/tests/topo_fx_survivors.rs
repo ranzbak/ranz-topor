@@ -31,8 +31,10 @@ fn route(p: &str) -> Run {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::env::set_var("TOPO_ERBS_DUMP", &dir);
+    topor_engine::dbg::reread();
     let r = topor_engine::route::route_with(&m, &o, &RunControl::new());
     std::env::remove_var("TOPO_ERBS_DUMP");
+    topor_engine::dbg::reread();
     assert_eq!(r.routed, r.connections_total, "{p}: every connection routes");
     let mut dumps = Vec::new();
     for l in 0..8 {

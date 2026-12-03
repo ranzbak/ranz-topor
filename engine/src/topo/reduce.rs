@@ -154,7 +154,7 @@ pub fn reduce_vias(
                 let mut ids = Vec::new();
                 // first-draw-45 r9 debug (`TOPO_REDUCEDBG`, copper-neutral): each try's time and
                 // where it went (octilinear DP / exact search seconds of the drawing's counters).
-                let rdbg = std::env::var_os("TOPO_REDUCEDBG").map(|_| (Instant::now(), dr.stats));
+                let rdbg = crate::dbg::val("TOPO_REDUCEDBG").map(|_| (Instant::now(), dr.stats));
                 let wo = dr.draw_wire(w, &new_plan, &new_placed, &mut ids);
                 if let Some((t, s0)) = rdbg {
                     let s1 = dr.stats;

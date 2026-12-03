@@ -892,7 +892,7 @@ pub fn relocate_vias(cx: &ViaCtx, plans: &mut BTreeMap<WireId, super::draw::Plan
                 // `[vias] site_window = "taut"` at its taut crossing.
                 let alt: Vec<f64> = if cx.window_taut { Vec::new() } else { lanes_of(w, x.other, x.other_k).into_iter().filter_map(|pts| track_crossing(tr, &Track { pts, cum: Vec::new(), sig: Vec::new() }, a, b)).collect() };
                 let (arc_lo, arc_hi) = (alt.iter().fold(arc, |m, &v| m.min(v)), alt.iter().fold(arc, |m, &v| m.max(v)));
-                if std::env::var_os("TOPO_VIAREL").is_some() {
+                if crate::dbg::on("TOPO_VIAREL") {
                     eprintln!("VIACLAMP w{w} v{i} ka{ka} sa{sa:.3} kb{kb} sb{sb:.3} x.k{} other{} es{es:.3} arc{:.3} slack[{:.3},{:.3}] trav[{:.3},{:.3}]", x.k, x.other, arc / 1e6, arc_lo / 1e6, arc_hi / 1e6, a / 1e6, b / 1e6);
                 }
                 if x.k == ka && es <= sa + 1e-9 {
@@ -913,7 +913,7 @@ pub fn relocate_vias(cx: &ViaCtx, plans: &mut BTreeMap<WireId, super::draw::Plan
                 hi = if hi_is_x { v } else { hi.min(v) };
             }
             let pinched = lo > hi;
-            if std::env::var_os("TOPO_VIAREL").is_some() {
+            if crate::dbg::on("TOPO_VIAREL") {
                 eprintln!("VIACLAMP w{w} v{i} -> lo {:.3} hi {:.3} mm pinched {pinched}", lo / 1e6, hi / 1e6);
             }
             if pinched {
@@ -1026,7 +1026,7 @@ pub fn relocate_vias(cx: &ViaCtx, plans: &mut BTreeMap<WireId, super::draw::Plan
                 best = (gc, pc, cur.k, cur.p, cost(cur.k, cur.p, &sites));
             }
             sites[vi] = Site { wire: v.w, i: v.i, k: best.2, p: best.3 };
-            if cx.graded && std::env::var_os("TOPO_VIAREL").is_some() && (best.3 - cur.p).len() > 1.0 {
+            if cx.graded && crate::dbg::on("TOPO_VIAREL") && (best.3 - cur.p).len() > 1.0 {
                 eprintln!("VIARELCOST wire {} via {} cost {:.3} -> {:.3}", v.w, v.i, cost(cur.k, cur.p, &sites), best.4);
             }
         }

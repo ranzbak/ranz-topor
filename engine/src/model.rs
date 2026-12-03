@@ -1360,6 +1360,10 @@ pub struct Options {
     /// Tests (engine only): the drawing's first units start late ([`crate::topo::par`] reverse
     /// hook), so with several lanes they finish last; the copper must not change.
     pub draw_test_reverse: bool,
+    /// Tests (engine only, was the env hook `TOPO_TW3_DRAWONLY`): every row of the variant table a
+    /// run gets is drawn in a draw-only round (TW3), so that path is compared with the in-round
+    /// drawing of the same row.
+    pub draw_test_drawonly: bool,
     /// `[optimize] loop_crossing` (5.2, `loop = "topor"`): the share of the `crossing` factor's
     /// weight the loop's layer-aware reroute keeps for a crossing itself. The loop prices the via
     /// a crossing implies against the crossed stretch's present layer as a via (Polubasov 2010
@@ -2122,6 +2126,7 @@ impl Default for Options {
             loop_p4_test_fail: false,
             draw_lanes: 0,
             draw_test_reverse: false,
+            draw_test_drawonly: false,
             loop_crossing: 0.25,
             crossing_vias: "crossing".into(),
             junction_pad_mm: 0.0,

@@ -115,13 +115,16 @@ fn loopdbg_flag_does_not_change_copper() {
         for seed in 1..=1 {
             let o = loop_opts(&format!(r#""seed": {seed}"#));
             unsafe { std::env::remove_var("TOPO_LOOPDBG") };
+            topor_engine::dbg::reread();
             let off = copper_hash(&m, &o);
             let off2 = copper_hash(&m, &o);
             assert_eq!(off, off2, "{n_layers} layers seed {seed}: the run is not deterministic without the flag");
             // SAFETY: ENV_LOCK is held.
             unsafe { std::env::set_var("TOPO_LOOPDBG", "1") };
+            topor_engine::dbg::reread();
             let on = copper_hash(&m, &o);
             unsafe { std::env::remove_var("TOPO_LOOPDBG") };
+            topor_engine::dbg::reread();
             if on != off {
                 bad.push(format!("{n_layers} layers seed {seed}: off {off:?} on {on:?}"));
             }

@@ -164,7 +164,7 @@ pub fn cpu_ns() -> u64 {
 pub fn on() -> bool {
     if INIT.get().is_none() {
         INIT.get_or_init(|| {
-            if std::env::var_os("TOPO_PROF").is_some() {
+            if crate::dbg::on("TOPO_PROF") {
                 ON.store(true, Relaxed);
             }
         });

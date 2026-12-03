@@ -960,7 +960,7 @@ impl<'p> State<'p> {
                 *nk = true;
                 dk[k] = ((need - room) / (wn - ws)).clamp(0.0, 1.0);
             }
-            if std::env::var("TOPO_NECKDBG").is_ok() {
+            if crate::dbg::on("TOPO_NECKDBG") {
                 eprintln!("NECKDBG wire {w} k {k} e {e} mask {m:b} held {:b}/{:b} both {both:b} room {room:.0} need {:.0}", held[k], held[k + 1], self.edge_need_at(e, false, None));
             }
         }
@@ -1184,7 +1184,7 @@ impl<'p> State<'p> {
         }
         // (1 um slack: the relaxed band is a polyline round the discs, a few nm inside them)
         let tc = too_close_by(&taut, 1_000.0);
-        if std::env::var("TOPO_NECKDBG").is_ok() {
+        if crate::dbg::on("TOPO_NECKDBG") {
             let p: Vec<String> = taut.iter().map(|q| format!("({:.3},{:.3})", q.x / 1e6, -q.y / 1e6)).collect();
             eprintln!("EXITTAUT wire {w} end {end} ks {ks:?} turns {:?} taut [{}] close {tc:?}", wi.turns, p.join(", "));
         }
@@ -1199,7 +1199,7 @@ impl<'p> State<'p> {
                 return false;
             }
         }
-        if std::env::var("TOPO_NECKDBG").is_ok() {
+        if crate::dbg::on("TOPO_NECKDBG") {
             match pr.obstacles.get(o) {
                 Some(ob) => eprintln!("EXITTIGHT wire {w} end {end} obstacle {o} net {:?} centre ({:.3},{:.3}) dist {d:.0} need {:.0}", ob.net, ob.center.x / 1e6, -ob.center.y / 1e6, need(o)),
                 None => eprintln!("EXITTIGHT wire {w} end {end} the board outline dist {d:.0} need {:.0}", 0.5 * wi.w + pr.edge_clear),
@@ -1359,7 +1359,7 @@ impl<'p> State<'p> {
     /// Write the widths of [`State::cut_neck_widths`] into the pass widths (narrower only).
     pub fn apply_neck_widths(&mut self, m: &BTreeMap<PassId, f64>) {
         for (&p, &wn) in m {
-            if std::env::var("TOPO_NECKDBG").is_ok() {
+            if crate::dbg::on("TOPO_NECKDBG") {
                 eprintln!("CUTNECK wire {} pass {p} edge {} -> {wn:.0}", self.passes[p].wire, self.passes[p].edge);
             }
             self.pass_w[p] = self.pass_w[p].min(wn);

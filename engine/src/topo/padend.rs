@@ -248,7 +248,7 @@ impl Drawer<'_> {
                 // draw-absorb A1: a band the joint commit necked against a gap partner keeps its
                 // neck (re-anchoring draws it at full width; never wider after the neck).
                 if res.pts.len() < 2 || res.zones.is_some() {
-                    if res.zones.is_some() && std::env::var_os("TOPO_ABSORBDBG").is_some() {
+                    if res.zones.is_some() && crate::dbg::on("TOPO_ABSORBDBG") {
                         let q = |p: Vec2| ((p.x / 1e3).round() / 1e3, (-p.y / 1e3).round() / 1e3);
                         eprintln!("ABSORBDBG tip skip wire {w} net {} run {r} ends {:?} {:?}", self.st.wires[w].net, q(res.pts[0]), q(res.pts[res.pts.len() - 1]));
                     }
@@ -337,7 +337,7 @@ impl Drawer<'_> {
         }
         let exit = a + (b - a) * lo;
         let ax = (exit - pc).dot(d);
-        let dbg = std::env::var("TOPO_TIPDBG").is_ok();
+        let dbg = crate::dbg::on("TOPO_TIPDBG");
         if dbg {
             eprintln!("TIPEND wire {w} end {end} pad ({:.3},{:.3}) exit ({:.3},{:.3}) axial {:.3} hl {:.3} hw {:.3}", pc.x / 1e6, -pc.y / 1e6, exit.x / 1e6, -exit.y / 1e6, ax / 1e6, hl / 1e6, hw / 1e6);
         }
@@ -396,7 +396,7 @@ impl Drawer<'_> {
                 }
                 continue;
             }
-            if std::env::var("TOPO_TIPDBG").is_ok() {
+            if crate::dbg::on("TOPO_TIPDBG") {
                 eprintln!("TIPANCHOR wire {w} end {end} pad ({:.3},{:.3}) exit axial {:.3} hl {:.3} t {:.3}", pc.x / 1e6, -pc.y / 1e6, ax / 1e6, hl / 1e6, t / 1e6);
             }
             return Some(pts);

@@ -647,7 +647,7 @@ fn lead_len(obs: &[Obstacle], kept: &[KeptPoly], osegs: &[(Vec2, Vec2)], edge: f
         let q = at + d * t;
         foreign.iter().all(|&(poly, on, need, _)| !on || seg_poly_dist(at, q, poly) >= need) && osegs.iter().all(|&(a, b)| super::draw::seg_seg_dist(at, q, a, b) >= r + edge)
     };
-    if std::env::var_os("TOPO_KEPTDBG").is_some() {
+    if crate::dbg::on("TOPO_KEPTDBG") {
         // Debug: the lead's room, the tightest constraints at the full length (slack nm).
         let q = at + d * len;
         let mut v: Vec<(f64, String)> = foreign.iter().map(|&(poly, on, need, end)| ((if on { seg_poly_dist(at, q, poly) - need } else { f64::INFINITY }).min(if rv > 0.0 { seg_poly_dist(q, q, poly) - end } else { f64::INFINITY }), format!("poly {} on {on} need {need:.0} end {end:.0}", kicad_mm(poly[0])))).collect();
@@ -972,7 +972,7 @@ pub fn build_full_checked(m: &BoardModel, o: &BuildOpts, nodes: &[Vec2], extra: 
                     lv = lead_of(Some(z)).1;
                     size = lv.map(|_| *z);
                 }
-                if std::env::var_os("TOPO_KEPTDBG").is_some() {
+                if crate::dbg::on("TOPO_KEPTDBG") {
                     let e = at + d * l;
                     eprintln!("KEPTLEAD net {} at ({:.1}, {:.1}) nm lead {l:.1} of {len:.0} -> end ({:.1}, {:.1}) nm margin {:.1}", net_name(m, net), at.x, -at.y, e.x, -e.y, o.lead_margin_nm);
                 }
@@ -1083,7 +1083,7 @@ pub fn build_full_checked(m: &BoardModel, o: &BuildOpts, nodes: &[Vec2], extra: 
             let c = poly.iter().fold(Vec2 { x: 0.0, y: 0.0 }, |acc, &p| acc + p) * (1.0 / poly.len() as f64);
             let clear = (m.rules.net_rule(net).clearance).max(m.rules.min_clearance) as f64;
             let layers = ob.layers;
-            if std::env::var_os("TOPO_EXITDBG").is_some() {
+            if crate::dbg::on("TOPO_EXITDBG") {
                 let (lo, hi) = poly.iter().fold(((f64::MAX, f64::MAX), (f64::MIN, f64::MIN)), |(l, h), p| ((l.0.min(p.x), l.1.min(-p.y)), (h.0.max(p.x), h.1.max(-p.y))));
                 eprintln!("EXITSTUB pad {}.{} net {net} x {:.3}..{:.3} y {:.3}..{:.3}", m.pads[pad].ref_, m.pads[pad].number, lo.0 / 1e6, hi.0 / 1e6, lo.1 / 1e6, hi.1 / 1e6);
             }
@@ -1276,7 +1276,7 @@ pub fn build_full_checked(m: &BoardModel, o: &BuildOpts, nodes: &[Vec2], extra: 
                 .filter(|x| x.0 == ki)
                 .filter_map(|&(_, p, t)| proj.vertex_at(p, 1.0).filter(|&v| v != vq && proj.vkind[v] == VertKind::Centre(k.obs)).map(|v| (v, t)))
                 .collect();
-            if std::env::var_os("TOPO_T3DBG").is_some() {
+            if crate::dbg::on("TOPO_T3DBG") {
                 for &(_, p, t) in lead_pts.iter().filter(|x| x.0 == ki) {
                     let hit = proj.vertex_at(p, 1.0);
                     let near = (0..proj.pos.len()).filter(|&v| proj.vkind[v] == VertKind::Centre(k.obs)).map(|v| ((proj.pos[v] - p).len(), v)).min_by(|a, b| a.0.total_cmp(&b.0));

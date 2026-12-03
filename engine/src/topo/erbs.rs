@@ -82,8 +82,8 @@ thread_local! {
 /// Print the sleeve of this stretch: `TOPO_ERBS_SLEEVE` set (any value but `bad`), or the
 /// second run of a bad stretch under `TOPO_ERBS_SLEEVE=bad`.
 fn sleeve_dbg() -> bool {
-    match std::env::var_os("TOPO_ERBS_SLEEVE") {
-        Some(v) if v == "bad" => SLEEVE_AGAIN.with(|c| c.get()),
+    match crate::dbg::val("TOPO_ERBS_SLEEVE") {
+        Some("bad") => SLEEVE_AGAIN.with(|c| c.get()),
         Some(_) => true,
         None => false,
     }
@@ -1606,7 +1606,7 @@ pub fn erbs_layer_with(sh: &LayerSheet, sts: &[Stretch], mine: &[usize], o: &Lay
     own.dedup();
     let none = Vec::new();
     let no_skip = BTreeSet::new();
-    let time = std::env::var_os("TOPO_ERBS_TIME").is_some();
+    let time = crate::dbg::on("TOPO_ERBS_TIME");
     let ids: Vec<usize> = own.into_iter().filter(|&si| sts[si].band.len() >= 2).collect();
     // par-draw phase A: every stretch is a pure unit (its obstacles come from the plan, never from
     // another ERBS) and may run on its own lane ([`super::par::map`]); the fold below takes the
@@ -1635,7 +1635,7 @@ pub fn erbs_layer_with(sh: &LayerSheet, sts: &[Stretch], mine: &[usize], o: &Lay
         let s = &sts[si];
         // Debug: `TOPO_ERBS_SLEEVE=bad` prints the sleeve of a failed stretch or one longer
         // than 1.3 x its band (run again with the print on).
-        if std::env::var_os("TOPO_ERBS_SLEEVE").is_some_and(|v| v == "bad") && r.as_ref().map_or(true, |e| e.len > 1.3 * e.band_len) {
+        if crate::dbg::val("TOPO_ERBS_SLEEVE").is_some_and(|v| v == "bad") && r.as_ref().map_or(true, |e| e.len > 1.3 * e.band_len) {
             eprintln!("ERBS bad st {si} wire {} net {} layer {}: {}", s.wire, s.net, sh.l, r.as_ref().map_or_else(|m| m.clone(), |e| format!("len {:.3} mm band {:.3} mm", e.len / 1e6, e.band_len / 1e6)));
             SLEEVE_AGAIN.with(|c| c.set(true));
             let _ = erbs_stretch(sh, &fg, fclear, s, si, o, per.get(&si).unwrap_or(&none), &radius, squeezed.get(&si).unwrap_or(&no_skip), opts, &[]);
@@ -1789,7 +1789,7 @@ pub fn band_passes(sh: &LayerSheet, sts: &[Stretch], o: &LayerOrder, opts: &Erbs
                     es[at[y]] = e.clone();
                 }
                 let nvs = check_layer(sh, sts, o, &es);
-                if std::env::var_os("TOPO_A3DBG").is_some() {
+                if crate::dbg::on("TOPO_A3DBG") {
                     for (y, e) in &cand {
                         let vio = |vs: &[Violation]| vs.iter().filter(|v| v.stretch == *y || v.other == Party::Stretch(*y)).map(|v| format!("{:?}{}{:.3}", v.other, if v.predicted { "p" } else { "g" }, v.amount / 1e6)).collect::<Vec<_>>();
                         eprintln!("A3 L{} st {y} wire {} price {:.4} -> {:.4} mm len {:.4} -> {:.4} viol {:?} -> {:?} path {:?}", sh.l, sts[*y].wire, price(&old_es, &at, &old_vs, *y) / 1e6, price(&es, &at, &nvs, *y) / 1e6, old_es[at[y]].len / 1e6, e.len / 1e6, vio(&old_vs), vio(&nvs), e.path.iter().map(|p| ((p.x / 1e3).round() / 1e3, (p.y / 1e3).round() / 1e3)).collect::<Vec<_>>());
@@ -1804,7 +1804,7 @@ pub fn band_passes(sh: &LayerSheet, sts: &[Stretch], o: &LayerOrder, opts: &Erbs
                 cand.retain(|(y, _)| !worse.contains(y));
             }
             st.moved += cand.len();
-            if std::env::var_os("TOPO_A3DBG").is_some() {
+            if crate::dbg::on("TOPO_A3DBG") {
                 for (y, e) in &cand {
                     eprintln!("A3 KEPT L{} st {y} wire {} len {:.4} -> {:.4} path {:?}", sh.l, sts[*y].wire, old_es[at[y]].len / 1e6, e.len / 1e6, e.path.iter().map(|p| ((p.x / 1e3).round() / 1e3, (p.y / 1e3).round() / 1e3)).collect::<Vec<_>>());
                 }
@@ -2794,7 +2794,7 @@ pub fn realise(st: &super::state::State, events: &[Vec<super::refine::LEv>], pac
             out.passes.add(&ps);
         }
         // Debug: the drawing's ERBS per layer (harness/erbs_accept.py reads `realise-L<n>.json`).
-        if let Some(d) = std::env::var_os("TOPO_ERBS_DUMP") {
+        if let Some(d) = crate::dbg::val("TOPO_ERBS_DUMP") {
             let path = std::path::Path::new(&d).join(format!("realise-L{}.json", lf.sheet.l));
             let mut j = dump(&lf.sheet, &m.stretches, &le, &vs);
             j["overfull"] = overfull(&lf.sheet, &m.stretches, o);
@@ -2835,7 +2835,7 @@ pub fn realise(st: &super::state::State, events: &[Vec<super::refine::LEv>], pac
         add_sweep(&sweep, &mut before, &mut weight);
     }
     out.order = precedes_order(given, &before, &weight, stops.octi_order);
-    if std::env::var_os("TOPO_ERBS_DEBUG").is_some() {
+    if crate::dbg::on("TOPO_ERBS_DEBUG") {
         eprintln!("ERBS precedes {:?} given {:?} order {:?} weights {:?} sweep [vy, vx, |vy|, |vx|] {:?}", before, given, out.order, weight, sweep);
     }
     out.seconds = t0.elapsed().as_secs_f64();

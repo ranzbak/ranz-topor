@@ -1609,7 +1609,7 @@ pub fn crossings_report(
                     let touching = geo[i].is_empty() || geo[j].is_empty() || geo[i].iter().any(|&(p, q, _)| {
                         geo[j].iter().any(|&(r, u, _)| seg_point_dist(r, p, q).min(seg_point_dist(u, p, q)).min(seg_point_dist(p, r, u)).min(seg_point_dist(q, r, u)) < 1.0)
                     });
-                    if !near && !touching && std::env::var("R0_DEBUG").is_ok() {
+                    if !near && !touching && crate::dbg::on("R0_DEBUG") {
                         let f = |g: &Pieces| g.iter().map(|s| format!("({:.4},{:.4})->({:.4},{:.4})L{}", s.0.x / MM, -s.0.y / MM, s.1.x / MM, -s.1.y / MM, s.2)).collect::<Vec<_>>().join(" ");
                         let cs = pr.tris[t].map(|v| format!("({:.4},{:.4})", pr.pos[v].x / MM, -pr.pos[v].y / MM)).join(" ");
                         eprintln!("  tri corners {cs}; chords A {cha:?} B {chb:?}; turns A {:?} B {:?}; wire a/b {:?}/{:?} k {ka}/{kb} of {}/{}", st.wires[wa].turns, st.wires[wb].turns, (st.wires[wa].a, st.wires[wa].b), (st.wires[wb].a, st.wires[wb].b), st.wires[wa].passes.len(), st.wires[wb].passes.len());

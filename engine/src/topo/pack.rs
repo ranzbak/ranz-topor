@@ -931,7 +931,7 @@ impl<'a> Packer<'a> {
         }
         ports.push((pb, pb));
         let path = funnel(&ports);
-        if std::env::var("TOPO_TAUTDBG").is_ok_and(|v| v.split(',').any(|x| x == w.to_string())) {
+        if crate::dbg::val("TOPO_TAUTDBG").is_some_and(|v| v.split(',').any(|x| x == w.to_string())) {
             eprintln!("TAUTPATH wire {w}: {}", path.iter().map(|(p, i)| format!("({:.3},{:.3})@{i}", p.x / 1e6, -p.y / 1e6)).collect::<Vec<_>>().join(" "));
             eprintln!("TAUTPORTS wire {w}: {}", ports.iter().enumerate().map(|(i, (l, r))| format!("{i}:({:.3},{:.3})-({:.3},{:.3})", l.x / 1e6, -l.y / 1e6, r.x / 1e6, -r.y / 1e6)).collect::<Vec<_>>().join(" "));
         }

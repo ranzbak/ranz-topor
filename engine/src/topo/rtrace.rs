@@ -9,8 +9,7 @@ use std::hash::{Hash, Hasher};
 use std::io::Write;
 
 fn dir() -> Option<&'static str> {
-    static D: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-    D.get_or_init(|| std::env::var("TOPO_REFINE_TRACE").ok().filter(|d| !d.is_empty())).as_deref()
+    crate::dbg::val("TOPO_REFINE_TRACE").filter(|d| !d.is_empty())
 }
 
 /// Whether the trace is on. O(1).

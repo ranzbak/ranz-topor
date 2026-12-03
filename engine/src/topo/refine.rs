@@ -2889,7 +2889,7 @@ pub fn refine_only(
         super::refine_par::run(&ctx, &mut cm, evl, &mut stats);
     }
     stats.after = cm.overfull();
-    let vc_env = std::env::var_os("TOPO_VIACHECK").is_some();
+    let vc_env = crate::dbg::on("TOPO_VIACHECK");
     if cm.fx.packer.via_cuts.is_some() && (vc_env || viacheck::ON.load(std::sync::atomic::Ordering::Relaxed)) {
         let (bad, n) = cm.via_check();
         viacheck::BAD.fetch_add(bad, std::sync::atomic::Ordering::Relaxed);

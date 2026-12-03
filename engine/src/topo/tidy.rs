@@ -294,7 +294,7 @@ pub fn off_centre_pad_ends(model: &BoardModel, items: &[Item]) -> (usize, f64) {
     let mut ends: HashMap<(i32, u32, P), usize> = HashMap::new();
     let mut vias: HashSet<(i32, P)> = model.vias.iter().map(|v| (v.net, (v.at.x, -v.at.y))).collect();
     // pad-snap r2b debug (`TOPO_PADSNAPDBG`): the wire of each off-centre end
-    let dbg = std::env::var_os("TOPO_PADSNAPDBG").is_some();
+    let dbg = crate::dbg::on("TOPO_PADSNAPDBG");
     let mut wire_of: HashMap<(i32, u32, P), Option<usize>> = HashMap::new();
     for it in items {
         match it {
@@ -696,7 +696,7 @@ pub fn tidy(model: &BoardModel, items: &mut Vec<Item>, conn: &mut Vec<usize>) ->
                     }
                 };
                 if inside || redundant {
-                    if std::env::var_os("TOPO_PADSNAPDBG").is_some() {
+                    if crate::dbg::on("TOPO_PADSNAPDBG") {
                         // pad-snap r2 debug: which run left a stub in its pad (wire id: OCTI / OCTIFORCEDBG lines)
                         let c = model.pads[pi].center;
                         eprintln!("PADSTUB wire {:?} net {} L{} w {} ({:.4},{:.4})-({:.4},{:.4}) pad ({:.4},{:.4}) {}", t.wire, t.net, t.layer, t.width, a.0 as f64 / 1e6, a.1 as f64 / 1e6, b.0 as f64 / 1e6, b.1 as f64 / 1e6, c.x as f64 / 1e6, -c.y as f64 / 1e6, if inside { "inside" } else { "redundant" });

@@ -359,7 +359,7 @@ pub struct OctiOut {
 /// Debug (`TOPO_OCTINODES=<wire>[,<wire>...]`): dump the DP's nodes, chain and gates of these wires.
 fn octi_nodes_dbg(w: WireId) -> bool {
     static W: std::sync::OnceLock<Vec<usize>> = std::sync::OnceLock::new();
-    W.get_or_init(|| std::env::var("TOPO_OCTINODES").unwrap_or_default().split(',').filter_map(|x| x.trim().parse().ok()).collect()).contains(&w)
+    W.get_or_init(|| crate::dbg::val("TOPO_OCTINODES").unwrap_or_default().split(',').filter_map(|x| x.trim().parse().ok()).collect()).contains(&w)
 }
 
 /// Unit vector of octilinear direction `k` (k x 45 degrees, math frame).
@@ -726,7 +726,7 @@ impl Drawer<'_> {
             _ => self.octilinear_dp(w, k0, k1, layer, pts, neck, exits, forced, false, &mut [0.0; 3]),
         };
         // first-draw-45 r9 debug (`TOPO_REDUCEDBG`, copper-neutral): an octilinear call over 0.5 s.
-        if std::env::var_os("TOPO_REDUCEDBG").is_some() && t.elapsed().as_secs_f64() > 0.5 {
+        if crate::dbg::on("TOPO_REDUCEDBG") && t.elapsed().as_secs_f64() > 0.5 {
             eprintln!("OCTISLOW w{w} L{layer} passes {k0}..{k1} taut pts {} forced {} -> {}: {:.2} s", pts.len(), forced.is_some(), r.as_ref().map_or(0, |o| o.pts.len()), t.elapsed().as_secs_f64());
         }
         super::par::meter::time(super::par::meter::OCTI, t);
@@ -870,7 +870,7 @@ impl Drawer<'_> {
         {
             let (st, pr) = (self.st, &self.b.proj);
             let mut guard: Vec<(usize, [Option<Vec2>; 2])> = Vec::new();
-            let dbg = std::env::var("TOPO_LANEDBG").is_ok();
+            let dbg = crate::dbg::on("TOPO_LANEDBG");
             for k in k0..k1 {
                 let pid = wi.passes[k];
                 let [p, q] = pr.edges[st.passes[pid].edge];
@@ -1355,7 +1355,7 @@ impl Drawer<'_> {
         };
         // bundle-turn RCA (`TOPO_OCTIPROBE=<wire>:x,y;x,y;...`, KiCad mm, copper-neutral): the leg
         // tests and prices of a given polyline in this call of the DP.
-        if let Ok(v) = std::env::var("TOPO_OCTIPROBE") {
+        if let Some(v) = crate::dbg::val("TOPO_OCTIPROBE") {
             for spec in v.split('|') {
                 let Some((ws, pl)) = spec.split_once(':') else { continue };
                 if ws.trim().parse::<usize>().ok() != Some(w) {
@@ -1811,7 +1811,7 @@ impl Drawer<'_> {
         }
         // Debug (`TOPO_OCTIWHYF`, forced-draw): a forced run's (relax > 0) octilinear legs the
         // legality refused, by the first test that failed (read only).
-        if forced && std::env::var_os("TOPO_OCTIWHYF").is_some() {
+        if forced && crate::dbg::on("TOPO_OCTIWHYF") {
             let nr0 = self.near(ents.clone(), &wp);
             let mut c = [0usize; 6];
             for (k, &ok) in &memo.legal {
@@ -1921,7 +1921,7 @@ impl Drawer<'_> {
         }
         // first-draw-45 r9 forensics (`TOPO_FREEDBG`, copper-neutral): every free-angle leg the chain
         // takes, with the octilinear connectors between its ends whose legs all pass the leg test.
-        if std::env::var_os("TOPO_FREEDBG").is_some() {
+        if crate::dbg::on("TOPO_FREEDBG") {
             let mut from = taut[0];
             for s in &chain {
                 for &(e, dk) in s {
@@ -1964,7 +1964,7 @@ impl Drawer<'_> {
         }
         // fd45 r11 debug (`TOPO_BANDDBG`, copper-neutral): a form that crosses a P2 band, with the
         // undrawn wire, the draw kind (first / forced) and the run's ends.
-        if std::env::var_os("TOPO_BANDDBG").is_some() {
+        if crate::dbg::on("TOPO_BANDDBG") {
             for (ow, nx) in band_crossings(&cors, &out) {
                 eprintln!("BANDX w{w} net {} L{layer} {} crosses w{ow} net {} x{nx} from ({:.3},{:.3}) to ({:.3},{:.3})", wi.net, if forced { "forced" } else { "first" }, self.st.wires[ow].net, out[0].x / MM, -out[0].y / MM, out[out.len() - 1].x / MM, -out[out.len() - 1].y / MM);
             }
@@ -3338,7 +3338,7 @@ impl Drawer<'_> {
         let leff = jog_leg(&cfg, pitch);
         let tol = 0.05 * pitch + 1_000.0;
         let plen = |p: &[Vec2]| p.windows(2).map(|x| (x[1] - x[0]).len()).sum::<f64>();
-        let dbg = std::env::var_os("TOPO_STRDBG").is_some();
+        let dbg = crate::dbg::on("TOPO_STRDBG");
         let mut n = 0;
         for r in 0..wo.runs.len() {
             crate::control::pause_point(); // pause-button: refit trials per corner, no stop test

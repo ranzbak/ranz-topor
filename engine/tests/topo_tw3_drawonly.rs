@@ -1,4 +1,4 @@
-//! TW3 draw-only rounds (its own test binary: the TOPO_TW3_DRAWONLY hook is a process env var).
+//! TW3 draw-only rounds (the `draw_test_drawonly` test hook).
 //! TW3 TABLE (docs/dev/design/tw3-table.md; topor-way plan stage TW3): one variant table for all
 //! runs, periodic restarts on the re-lay work clock, the four bests drawn and compared at 100 %
 //! drawn (TopoR 6.3 manual pp. 72-73; Polubasov 2010 «Многовариантная оптимизация»).
@@ -40,9 +40,7 @@ fn a_row_drawn_in_a_draw_only_round_is_the_same_copper() {
     let m = eprom();
     let o = topor(r#", "runs": 1, "draw_candidates": 1"#);
     let own = run(&m, &o, 2);
-    std::env::set_var("TOPO_TW3_DRAWONLY", "1");
-    let only = run(&m, &o, 2);
-    std::env::remove_var("TOPO_TW3_DRAWONLY");
+    let only = run(&m, &Options { draw_test_drawonly: true, ..o.clone() }, 2);
     assert_eq!(own.bests.len(), 1);
     assert_eq!(only.bests.len(), 1, "{:?}", only.warnings);
     assert_eq!(own.bests[0]["row"], only.bests[0]["row"]);
@@ -59,9 +57,7 @@ fn a_draw_only_row_keeps_the_loops_counter_warnings() {
     let m = eprom();
     let o = topor(r#", "runs": 1, "draw_candidates": 1, "escape": "layering", "topo_rounds": 3"#);
     let own = run(&m, &o, 2);
-    std::env::set_var("TOPO_TW3_DRAWONLY", "1");
-    let only = run(&m, &o, 2);
-    std::env::remove_var("TOPO_TW3_DRAWONLY");
+    let only = run(&m, &Options { draw_test_drawonly: true, ..o.clone() }, 2);
     let lines = |r: &RouteResult, p: &str| r.warnings.iter().filter(|w| w.starts_with(p)).cloned().collect::<Vec<_>>();
     for p in ["TopoR loop judge (", "TopoR loop escapes (TW5)"] {
         let (a, b) = (lines(&own, p), lines(&only, p));

@@ -29,7 +29,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// TOPO_TIMES=1 (debug): phase times of the layer assignment on stderr; never part of the result.
 fn ttimes() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("TOPO_TIMES").is_some())
+    *ON.get_or_init(|| crate::dbg::on("TOPO_TIMES"))
 }
 
 const EPS: f64 = 1e-9;
@@ -1398,7 +1398,7 @@ fn assign_two(st: &State, smd_layer: &dyn Fn(usize) -> Option<usize>, p: &LayerP
                 match (mask.single(), mo.single()) {
                     (Some(a), Some(b)) => {
                         if a == b {
-                            if std::env::var("TOPO_UNLDBG").is_ok() {
+                            if crate::dbg::on("TOPO_UNLDBG") {
                                 let vs: Vec<String> = pr.tris[x.tri].iter().map(|&v| format!("{:?}@({:.3},{:.3})", pr.vkind[v], pr.pos[v].x / 1e6, -pr.pos[v].y / 1e6)).collect();
                                 let obs: Vec<String> = pr.tri_obs[x.tri].iter().map(|&o| format!("{o}:{:?}:{:?}:({:.2},{:.2})", pr.obstacles[o].net, pr.obstacles[o].layers, pr.obstacles[o].center.x / 1e6, -pr.obstacles[o].center.y / 1e6)).collect();
                                 eprintln!("UNLDBG w {w} net {} k {k}/{} o {o} net {} ok {}/{} tri {} verts {vs:?} obs {obs:?}", wi.net, wi.tris.len(), st.wires[o].net, x.other_k, st.wires[o].tris.len(), x.tri);
@@ -1475,7 +1475,7 @@ fn assign_two(st: &State, smd_layer: &dyn Fn(usize) -> Option<usize>, p: &LayerP
     if let Some(g0) = g0 {
         rep.walked = g0.plateau_walk(&mut o, p.walk.saturating_mul(rep.domains.max(1)), p.ties);
     }
-    if std::env::var("TOPO_TEEDBG").is_ok() {
+    if crate::dbg::on("TOPO_TEEDBG") {
         for &(bw, end, tw, k, v) in &tees {
             eprintln!("TEEDBG tee branch {bw} end {end} trunk {tw} k {k} v ({:.3},{:.3}) node {}", pr.pos[v].x / 1e6, -pr.pos[v].y / 1e6, tee_branch[&(bw, end)]);
             for w in [tw, bw] {

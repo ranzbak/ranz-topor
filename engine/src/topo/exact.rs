@@ -750,7 +750,7 @@ impl Drawer<'_> {
         let mut nodes: Vec<Vec2> = vec![a, b];
         for p in cand {
             if nodes.len() > MAX_NODES {
-                if std::env::var("TOPO_DEBUG").is_ok() {
+                if crate::dbg::on("TOPO_DEBUG") {
                     eprintln!("EXACTWIN wire {} cap: more than {MAX_NODES} nodes in a {:.1} x {:.1} mm window", wp.wire, (bb.max.x - bb.min.x) / 1e6, (bb.max.y - bb.min.y) / 1e6);
                 }
                 return None;
@@ -796,7 +796,7 @@ impl Drawer<'_> {
             }
         }
         if !done[1] {
-            if std::env::var("TOPO_DEBUG").is_ok() {
+            if crate::dbg::on("TOPO_DEBUG") {
                 let reached: Vec<String> = (0..n).filter(|&i| done[i]).map(|i| format!("({:.3},{:.3})", nodes[i].x / 1e6, -nodes[i].y / 1e6)).collect();
                 eprintln!(
                     "EXACTWIN wire {} no path: {n} nodes in a {:.1} x {:.1} mm window; from ({:.3},{:.3}) to ({:.3},{:.3}); reached {}: {}",
@@ -957,7 +957,7 @@ impl Drawer<'_> {
                 }
             }
             let Some(sub) = sub else {
-                if std::env::var("TOPO_DEBUG").is_ok() {
+                if crate::dbg::on("TOPO_DEBUG") {
                     // Diagnosis: what the violating segment hits, and whether the static board
                     // alone already blocks the stretch.
                     let ents = self.local_ents(&wp, bbox_of(&[pts[i], pts[i + 1]]).grow(self.qgrow));
@@ -1211,7 +1211,7 @@ mod tests {
     /// traversals of the pad field with drawn copper.
     #[test]
     fn via_reach_verdict_is_the_same_and_priced_only_when_read() {
-        if std::env::var_os("TOPO_VIADBG").is_some() {
+        if crate::dbg::on("TOPO_VIADBG") {
             return;
         }
         let crossed = crate::topo::draw::ClassCrossings::new();
@@ -1245,7 +1245,7 @@ mod tests {
     /// planned room pays it with `via_search_room`; each option off leaves its part unpriced.
     #[test]
     fn via_site_short_prices_drawn_reach_and_planned_room_per_option() {
-        if std::env::var_os("TOPO_VIADBG").is_some() {
+        if crate::dbg::on("TOPO_VIADBG") {
             return;
         }
         let none = crate::topo::draw::ClassCrossings::new();
@@ -1296,7 +1296,7 @@ mod tests {
     /// in class, its copper still on HPD_C's track).
     #[test]
     fn via_reach_short_is_the_overlap_depth_in_class_or_not() {
-        if std::env::var_os("TOPO_VIADBG").is_some() {
+        if crate::dbg::on("TOPO_VIADBG") {
             return;
         }
         let none = crate::topo::draw::ClassCrossings::new();

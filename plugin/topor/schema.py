@@ -644,6 +644,7 @@ ENGINE_INTERNAL = {
     "refine_test_window": "test-only switch that caps the lane look-ahead window to force speculation conflicts",
     "loop_p4_test_fail": "test-only switch (TW5 f): every in-loop P4 round treats its second placing as failed, so the round's restore is tested",
     "draw_test_reverse": "test-only switch: the drawing's first lane units start late, so they finish last (par-draw determinism tests)",
+    "draw_test_drawonly": "test-only switch: every row a run gets is drawn in a TW3 draw-only round (topo_tw3_drawonly tests)",
 }
 
 # KiCad-owned behaviours, written as comment-only entries: (name, place)
