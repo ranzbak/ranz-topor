@@ -930,7 +930,6 @@ class _RunFlow:
 
     def abort_preflight(self, reason: str) -> RunOutcome:
         self.log.line("aborted at pre-flight: " + reason)
-        self.report.write(result=_facts_result("aborted_preflight", self.out, None))
         self.report.set_outcome("aborted_preflight")
         self.report.write(result=_facts_result("aborted_preflight", self.out, None))
         return self.finish("aborted_preflight")
@@ -1431,7 +1430,6 @@ class _RunFlow:
             log.line(f"nothing to route: {ntr.message}")
             findings.append(ntr)
             report.facts["findings"] = findings
-            report.write(result=_facts_result("rejected", out, rr), drc_src=drc_src)
             report.set_outcome("rejected", ntr.code)
             report.write(result=_facts_result("rejected", out, rr), drc_src=drc_src)
             self.ctx()
@@ -1439,7 +1437,6 @@ class _RunFlow:
             return self.finish("rejected", error_code=ntr.code)
         if not out.items:  # nothing to show or apply (cancelled early): silent, no window
             status = "cancelled" if out.cancelled else "rejected"
-            report.write(result=_facts_result(status, out, rr), drc_src=drc_src)
             report.set_outcome(status)
             report.write(result=_facts_result(status, out, rr), drc_src=drc_src)
             self.ctx()
