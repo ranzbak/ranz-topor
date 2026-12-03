@@ -33,7 +33,7 @@ use super::board::{self, BuildOpts};
 use super::descent::{descend_labels, descend_topo};
 use super::moves::{Labels, Tally, Topo};
 use super::diffpair::{self, Pairs};
-use super::draw::{self, plan, Diag, Drawer, Plan, WireOut};
+use super::draw::{self, plan, Drawer, Plan, WireOut};
 use super::factors::{standard_factors, Event, Finding, Registry, Report, WireCtx};
 use super::init::{Conn, InitWeights};
 use super::pack::Packer;
@@ -405,13 +405,6 @@ struct Outcome {
     cause: String,
 }
 
-impl Outcome {
-    /// Routed with legal copper.
-    fn clean(&self) -> bool {
-        self.routed && self.viol.is_empty()
-    }
-}
-
 fn fail(o: &mut [Outcome], i: usize, reason: impl Into<String>) {
     if !o[i].routed && !o[i].reason.is_empty() {
         return;
@@ -457,8 +450,6 @@ pub fn route_topo(model: &BoardModel, opts: &Options, ctl: &RunControl, post: &m
         // the run's weights (header hints), not the last written criteria's
         p.error_weights = super::archive::kind_extra(opts).map(|x| x + 1.0);
     });
-    // The soft step the wait counts (TIME_LIMIT_WAIT): with loop = "cycles" the whole-route cycle.
-    ctl.limit.set_whole_cycle(opts.opt_loop != "topor");
     ctl.stage(1, opts.topo_rounds.max(1) as u32, "plane stubs (pads of plane nets onto their pour)");
     ctl.limit.init(opts.wall_clock_s); // live limit (control::TimeLimit): the caller may change it during the run
     ctl.limit.set_hard(opts.timeout_mode == "hard");
@@ -520,11 +511,9 @@ pub fn route_topo(model: &BoardModel, opts: &Options, ctl: &RunControl, post: &m
         return r;
     }
     let mut coord = Coord::new(ctl, n, obj, opts.draw_candidates);
-    if opts.opt_loop == "topor" {
-        // stable_gain_pct = 0: no gain is below 0 %, so the table is never stable (as the run's meter)
-        let window = if opts.stable_gain_pct <= 0.0 { usize::MAX } else { opts.loop_stable_window.max(1) };
-        coord = coord.with_table(super::table::SharedTable::new(n, opts.variants, obj, window).with_lag(opts.table_lag));
-    }
+    // stable_gain_pct = 0: no gain is below 0 %, so the table is never stable
+    let window = if opts.stable_gain_pct <= 0.0 { usize::MAX } else { opts.loop_stable_window.max(1) };
+    coord = coord.with_table(super::table::SharedTable::new(n, opts.variants, obj, window).with_lag(opts.table_lag));
     let (mut outs, skipped) = run_all(model, opts, ctl, &coord, &stubs, &fx, n);
     if ctl.is_discarded() {
         return discarded(model, opts, t0);
@@ -577,7 +566,7 @@ pub fn route_topo(model: &BoardModel, opts: &Options, ctl: &RunControl, post: &m
     // the share (before, the share's stop was reported as the limit's "timeout").
     let share_stop = time_hit && !cancel && !draw_cut && outs.iter().filter(|o| o.time_hit).all(|o| o.share_stop);
     let share_end_s = outs.iter().filter(|o| o.share_stop).map(|o| o.loop_end_s).fold(0.0f64, f64::max);
-    // the picked run's cycles (TopoR loop cycles, or whole-route cycles with loop = "cycles")
+    // the picked run's TopoR loop cycles
     let picked_cycles = outs[pick].loop_cycles;
     // Every cycle's variants were stitched before they were judged (pour pieces still cut off
     // count as errors), so the picked board is the one the progress showed.
@@ -871,7 +860,7 @@ fn limit_report(ctl: &RunControl, opts: &Options, r: &mut RouteResult) -> Option
     }
     let cut_steps = steps.iter().map(|s| s.name().to_string()).collect();
     // The wait of the soft step the limit fell in (the initial routing, the TopoR loop, the drawing;
-    // with loop = "cycles" the whole-route cycle; lead 2026-11-17), always named (TIME_LIMIT_WAIT),
+    // lead 2026-11-17), always named (TIME_LIMIT_WAIT),
     // in hard mode too. A step no soft-step change ended after the limit (the last one) ran to the
     // result.
     let grace_s = ctl.limit.grace_s().map(|g| (g * 1e3).round() / 1e3);
@@ -886,7 +875,6 @@ fn limit_report(ctl: &RunControl, opts: &Options, r: &mut RouteResult) -> Option
     if wait_line_due(reached, wait_raw, cycle_dropped) {
         let w = WaitFacts {
             step: step.clone(),
-            whole_cycle: opts.opt_loop != "topor",
             hard: mode == "hard",
             cap_hit,
             step_cut: ctl.limit.cut_in_wait(),
@@ -911,8 +899,6 @@ fn limit_report(ctl: &RunControl, opts: &Options, r: &mut RouteResult) -> Option
 pub(crate) struct WaitFacts {
     /// The stage text(s) the limit fell in (`Progress::limit_step`).
     pub step: String,
-    /// `[optimize] loop = "cycles"`: the soft step is the whole-route cycle.
-    pub whole_cycle: bool,
     /// `[run] timeout_mode = "hard"`.
     pub hard: bool,
     /// The soft limit's overrun cap fired (or the plugin's CPU clock hardened the limit).
@@ -953,12 +939,8 @@ pub(crate) fn wait_line(w: &WaitFacts) -> String {
     let in_drawing = soft == Some(crate::control::SoftStep::Drawing);
     // limit-p3p4: the layer assignment, rip-up and moves of the initial plan (P3/P4) are bounded by
     // `[run] limit_grace_s` like the TopoR loop step; the plan so far is kept.
-    // With `[optimize] loop = "cycles"` (verify r1 F1) the bound holds too: the cycle that runs has
-    // its P3/P4 cut at limit + grace; only the texts of a step that finished differ (the cycle is
-    // the soft step there).
     let plan_step = soft == Some(crate::control::SoftStep::Initial) && (first.starts_with("layer assignment") || first.starts_with("first plan ready"));
-    let in_plan = plan_step && !w.whole_cycle;
-    let part = if w.whole_cycle && soft.is_some() { " (part of its whole-route cycle, [optimize] loop = \"cycles\")".to_string() } else { soft.map_or(String::new(), |s| format!(" (part of {})", s.words())) };
+    let part = soft.map_or(String::new(), |s| format!(" (part of {})", s.words()));
     let as_hard = w.hard || w.cap_hit;
     let who = if w.hard { "[run] timeout_mode = hard" } else { "the overrun cap ([run] timeout_overrun_s, or the plugin's CPU-clock cap)" };
     let shown = if w.wait_s < 0.1 { format!("{:.3}", w.wait_s) } else { format!("{:.1}", w.wait_s) };
@@ -980,9 +962,8 @@ pub(crate) fn wait_line(w: &WaitFacts) -> String {
         format!("[run] limit_grace_s = {} s ran out: the step was stopped at its next check, {dropped}; raise limit_grace_s to let a cycle finish", secs_text(w.grace_s.unwrap_or(0.0)))
     } else if plan_step && w.grace_hit && w.grace_s.is_some() && !as_hard {
         format!(
-            "[run] limit_grace_s = {} s ran out: the layer assignment, rip-up and moves (P3/P4){} stopped at their next check, the plan so far (every connection placed) was kept and drawn; raise limit_grace_s to let them run longer",
-            secs_text(w.grace_s.unwrap_or(0.0)),
-            if w.whole_cycle { " of the whole-route cycle that ran" } else { "" }
+            "[run] limit_grace_s = {} s ran out: the layer assignment, rip-up and moves (P3/P4) stopped at their next check, the plan so far (every connection placed) was kept and drawn; raise limit_grace_s to let them run longer",
+            secs_text(w.grace_s.unwrap_or(0.0))
         )
     } else if w.cycle_dropped && as_hard {
         format!("{who}: the step was cut at its next check, {dropped}{}", draw_note("; "))
@@ -998,13 +979,13 @@ pub(crate) fn wait_line(w: &WaitFacts) -> String {
             Some(g) => format!("the step ran past [run] limit_grace_s = {} s because it was between two checks or finishing its last cycle; no cycle was dropped", secs_text(g)),
             None => "[run] limit_grace_s is unbounded (negative): the step ran to the end of its cycle".to_string(),
         }
-    } else if in_plan {
+    } else if plan_step {
         match w.grace_s {
             Some(g) if w.wait_s <= g => format!("the layer assignment, rip-up and moves (P3/P4) finished within [run] limit_grace_s = {} s", secs_text(g)),
             Some(g) => format!("the layer assignment, rip-up and moves (P3/P4) ran past [run] limit_grace_s = {} s because they were between two checks", secs_text(g)),
             None => "[run] limit_grace_s is unbounded (negative): the layer assignment, rip-up and moves (P3/P4) ran to their end".to_string(),
         }
-    } else if in_drawing && !w.whole_cycle {
+    } else if in_drawing {
         let d = draw_note("");
         if !d.is_empty() {
             d
@@ -1017,7 +998,7 @@ pub(crate) fn wait_line(w: &WaitFacts) -> String {
     } else {
         "the soft limit lets this step run to its end ([run] limit_grace_s bounds only the layer assignment and rip-up after the topological search and the TopoR loop step, drawing_grace_s only the drawing's optional passes)".to_string()
     };
-    let tail = if in_drawing && !w.whole_cycle { String::new() } else { draw_note("; then the drawing: ") };
+    let tail = if in_drawing { String::new() } else { draw_note("; then the drawing: ") };
     format!(
         "time limit wait: the limit was reached during {}{part}; {} {shown} s ({why}){tail}",
         if w.step.is_empty() { "the run" } else { w.step.as_str() },
@@ -1101,7 +1082,6 @@ struct Coord<'a> {
 /// «на метрическом этапе»). Every run has a thread of its own ([`run_all`]), so the decision sees
 /// every run's pick and does not depend on the thread count; only `slots` of them compute at a
 /// time ([`Slots`]: the engine's share of the cores), a run waiting here gives its slot back.
-/// `opt_loop = "cycles"` draws every cycle and does not use the gate.
 struct DrawGate {
     st: std::sync::Mutex<GateState>,
     cv: std::sync::Condvar,
@@ -1505,7 +1485,6 @@ struct RunState {
     cycle: usize,
     stable: bool,
     done: bool,
-    gain: Option<f64>,
     /// Best so far: criteria, routed, total and the round (cycle) it came from.
     best: Option<RunBest>,
     /// The TopoR loop's pick so far, predicted (the plan's measure, nothing drawn; reported live
@@ -1668,7 +1647,6 @@ impl<'a> Coord<'a> {
         let stable_n = s.iter().filter(|r| r.stable).count();
         let shows_stable = self.shows_stable(&s);
         let shown = self.shown_best(&s);
-        let gain = s.iter().filter(|r| !r.done).map(|r| r.gain).try_fold(None::<f64>, |acc, g| g.map(|g| Some(acc.map_or(g, |a: f64| a.max(g)))));
         let bi = self.best_of(&s).map(|i| (i, s[i].best.expect("best")));
         let at = |i: usize, cycle: usize| format!("run {}, round {cycle}", i + 1);
         // The round against the best: (verdict, decider and delta, the best compared with).
@@ -1724,7 +1702,6 @@ impl<'a> Coord<'a> {
             p.runs_stable = stable_n as u32;
             p.runs_done = s.iter().filter(|r| r.done).count() as u32;
             p.stable = shows_stable;
-            p.gain_pct = gain.flatten();
             if let Some((i, b)) = shown {
                 p.best_routed = b.routed;
                 p.best_total = b.total;
@@ -1854,12 +1831,6 @@ struct Run {
     k: usize,
     seed: u64,
     arch: Archive<Drawn>,
-    sched: super::schedule::Schedule,
-    meter: super::schedule::Meter,
-    /// Drawing feedback (plan S2c item 4): the rooms the drawing found too small, lowered by what
-    /// was missing, in every later cycle.
-    all: BTreeMap<(usize, usize), f64>,
-    mem: Memory,
     notes: Vec<String>,
     time_hit: bool,
     stable_stop: bool,
@@ -1872,7 +1843,6 @@ struct Run {
     stable_at: Option<usize>,
     first: Option<usize>,
     cycles: usize,
-    picked_at: usize,
     /// Router time of its cycles (s).
     busy_s: f64,
     done: bool,
@@ -1898,10 +1868,6 @@ impl Run {
             k,
             seed: run_seed(opts.seed, k),
             arch: Archive::new(opts.variants),
-            sched: super::schedule::Schedule::new(opts.fluctuation, opts.fluctuation_narrowing, opts.fluctuation_stuck, opts.fluctuation_reheat),
-            meter: super::schedule::Meter::new(opts.stable_window, opts.stable_gain_pct),
-            all: BTreeMap::new(),
-            mem: Memory::default(),
             notes: Vec::new(),
             time_hit: false,
             stable_stop: false,
@@ -1913,7 +1879,6 @@ impl Run {
             stable_at: None,
             first: None,
             cycles: 0,
-            picked_at: 0,
             busy_s: 0.0,
             done: false,
             queue: Vec::new(),
@@ -1923,8 +1888,9 @@ impl Run {
         }
     }
 
-    /// One whole-route cycle; sets `done` when the run ends (stable for a run that stops by
-    /// itself, the safety cap, Cancel / OK, the time budget).
+    /// One round of the run: cycle 1 = the initial routing, the TopoR loop and the drawing of its
+    /// pick; a later cycle draws one more row of the four bests (TW3 draw-only round). Sets `done`
+    /// when the run ends.
     #[allow(clippy::too_many_arguments)]
     fn step(&mut self, model: &BoardModel, opts: &Options, ctl: &RunControl, coord: &Coord, stubs: &PlaneStubs, fx: &Fixed) {
         let t = Instant::now();
@@ -1934,21 +1900,13 @@ impl Run {
         let over_budget = ctl.limit_reached();
         // M2: a TopoR-loop run offers its pick or withdraws exactly once ([`DrawGate`]); the guard
         // withdraws it on every way out, also a panic.
-        let topor = opts.opt_loop == "topor";
-        let _gate = topor.then(|| GateGuard(&coord.gate, self.k));
-        // C0: `[run] stop_after = "plan"` plans one cycle (the next would need the drawing's feedback).
-        let plan_only = cycle > 1 && opts.stop_after == "plan";
+        let _gate = GateGuard(&coord.gate, self.k);
         // TW3: a row of the four bests still to draw (draw-only round); Cancel / OK or the limit
         // end the run instead (the rows drawn so far stay).
-        let draw_row = if topor && cycle > 1 && !self.queue.is_empty() && !(ctl.is_cancelled() || over_budget) { Some(self.queue.remove(0)) } else { None };
-        if topor && cycle > 1 && draw_row.is_none() {
+        let draw_row = if cycle > 1 && !self.queue.is_empty() && !(ctl.is_cancelled() || over_budget) { Some(self.queue.remove(0)) } else { None };
+        if cycle > 1 && draw_row.is_none() {
             // TW3: the rows not drawn (Cancel / OK, the limit) stay undrawn; the run's flags stay.
             self.queue.clear();
-            self.done = true;
-            return;
-        }
-        if draw_row.is_none() && (plan_only || cycle > opts.topo_rounds.max(1) || (cycle > 1 && (ctl.is_cancelled() || over_budget))) {
-            self.time_hit = !plan_only && cycle <= opts.topo_rounds.max(1) && self.stable_at.is_none();
             self.done = true;
             return;
         }
@@ -1961,7 +1919,7 @@ impl Run {
         }
         // The first cycle of the first run routes with the plain weights (the reference).
         let reference = self.k == 0 && cycle == 1;
-        let width = if reference { 0.0 } else { self.sched.width };
+        let width = if reference { 0.0 } else { opts.fluctuation.max(0.0) };
         coord.begin(self.k, cycle, width);
         let mut o2 = opts.clone();
         if !opts.cut_report.is_empty() {
@@ -1969,14 +1927,10 @@ impl Run {
         }
         o2.seed = self.seed;
         o2.fluctuation = width;
-        // 5.1 `[optimize] loop = "topor"`: one cycle per run: the initial routing once, the TopoR
-        // loop on the topology, the picked variant drawn once. M2 (6.1): nothing of the drawing
-        // feeds back into the plan on this path: no room hints from a drawing reach a plan (the
-        // plan is decided on the topology, the drawing only realises it; Polubasov 2010,
-        // introduction). `drawing_feedback` there only says whether the drawing redraws the
-        // blockers of a trace it could not fit, inside that one drawing (M0: "auto" = off with
-        // this loop; removing that rescue is M6).
-        let hv: Hints = if o2.drawing_feedback && !topor { self.all.iter().map(|(&(e, l), &r)| (e, l, r)).collect() } else { Vec::new() };
+        // 5.1 the TopoR loop: one cycle per run: the initial routing once, the TopoR loop on the
+        // topology, the picked variant drawn once. M2 (6.1): nothing of the drawing feeds back
+        // into the plan (the plan is decided on the topology, the drawing only realises it;
+        // Polubasov 2010, introduction).
         let k = self.k;
         // The TopoR loop's live report: its predicted pick is Best so far until a pick is drawn,
         // and its stable shows at once ("Report stable live", user 2026-11-17).
@@ -1986,8 +1940,7 @@ impl Run {
                 r.stable |= l.stable;
             })
         };
-        let fresh = Memory::default();
-        let (mut ro, h2, mem2) = route_round(model, &o2, ctl, &hv, if draw_row.is_some() { &fresh } else { &self.mem }, cycle, stubs, fx, opts.fluctuation, (self.k, &coord.gate, &obj, &live), draw_row.as_ref());
+        let mut ro = route_round(model, &o2, ctl, cycle, stubs, fx, opts.fluctuation, (self.k, &coord.gate, &obj, &live), draw_row.as_ref());
         let drew = ro.drew.take();
         if cycle == 1 {
             // TW3-R5: the counters of this run's loop (taken before any early return below).
@@ -1995,21 +1948,14 @@ impl Run {
         }
         self.queue.extend(std::mem::take(&mut ro.extra));
         self.cycles = cycle;
-        self.mem = mem2;
-        for (e, l, r) in h2 {
-            let v = self.all.entry((e, l)).or_insert(r);
-            *v = v.min(r);
-        }
         let interrupted = ro.result.timed_out;
         let loop_end = ro.lp;
         let routed = ro.result.routed;
-        let (mut cyc_err, mut cyc_viol, mut cyc_rank) = (ro.crit.errors, ro.crit.violations, ro.crit.ranked());
+        let (mut cyc_err, mut cyc_viol) = (ro.crit.errors, ro.crit.violations);
         let total = ro.result.connections_total;
         self.first.get_or_insert(routed);
         // An interrupted cycle is offered only when nothing else is there: what OK returns is the
         // best of the cycles that finished.
-        // Errors of the best result before this cycle (for the soft cuts below).
-        let best_before = self.arch.pick(&obj).map(|i| self.arch.items[i].crit.ranked());
         // cancel-fix: after Cancel / OK a cycle is not stitched and judged any more when there is a
         // result already (this run's, or another run's): what OK / Cancel returns is the best of the
         // cycles that finished before; the stitching of a big board takes seconds.
@@ -2126,7 +2072,7 @@ impl Run {
             // here (verify-sl2 V1: after a Cancel the other runs end, and "every run stable or
             // done" turned true while this one stitched). The dialog disables its button after
             // the first press, so there is no second request to honour.
-            let ok_at_stable = || topor && ctl.ok_at_stable();
+            let ok_at_stable = || ctl.ok_at_stable();
             let stitched = |mut r: RouteResult, mut c: Criteria| -> (RouteResult, Criteria) {
                 if opts.stitch_islands {
                     ctl.stage(cycle as u32, opts.topo_rounds.max(1) as u32, "pour stitching");
@@ -2181,7 +2127,7 @@ impl Run {
                 eprintln!("STITCH variant: round {cycle} (reduced + fused)");
             }
             let (r, c) = stitched(with_counts(result), crit);
-            (cyc_err, cyc_viol, cyc_rank) = (c.errors, c.violations, c.ranked());
+            (cyc_err, cyc_viol) = (c.errors, c.violations);
             if !past() || self.arch.items.is_empty() {
                 note_judged(c, r.routed, false);
                 keep_items(&c, &r);
@@ -2221,34 +2167,8 @@ impl Run {
                 }
             }
         }
-        // Soft cuts (M-B2, Haas 2026 §VI-E: "every hard cut so far becomes a soft cost"): a cycle
-        // worse than the best so far turns the lowered rooms into a price on their passages (edge
-        // history, which fades like the rest), so they no longer forbid what the plan needs.
-        if opts.soft_cuts && !self.all.is_empty() && best_before.is_some_and(|b| cyc_rank > b + 1e-9) {
-            let n = self.all.len();
-            for &(e, _) in self.all.keys() {
-                if self.mem.edge.len() <= e {
-                    self.mem.edge.resize(e + 1, 0.0);
-                }
-                self.mem.edge[e] += 1.0;
-            }
-            self.all.clear();
-            self.notes.push(format!("{cycle}: worse than the best ({cyc_rank} > {} ranked errors): {n} lowered rooms turned soft", best_before.unwrap_or(0.0)));
-        }
-        let gained = self.meter.push(super::schedule::Score { incomplete: pc.errors, shorts: pc.shorts, ranked: pc.ranked(), value: obj.value(&pc), scale: obj.base(&pc) });
-        if gained {
-            self.picked_at = cycle;
-        }
-        if self.meter.stable() && self.stable_at.is_none() {
-            self.stable_at = Some(cycle);
-        }
         let (best_routed, best_cycle) = (self.arch.items[pick].payload.result.routed, self.arch.items[pick].payload.cycle);
-        let gain = self.meter.gain_pct();
-        self.notes.push(format!(
-            "{cycle}: w {width:.3}, routed {routed}, errors {cyc_err} ({cyc_viol} violations){}{}",
-            if gained { " (new best)" } else { "" },
-            gain.map(|g| format!(", gain {g:.2} %")).unwrap_or_default()
-        ));
+        self.notes.push(format!("{cycle}: w {width:.3}, routed {routed}, errors {cyc_err} ({cyc_viol} violations){}", if best_cycle == cycle { " (new best)" } else { "" }));
         let stable = self.stable_at.is_some();
         let end = match judged {
             Some(j) => RoundEnd::Judged(j),
@@ -2259,7 +2179,6 @@ impl Run {
             self.k,
             |r| {
                 r.stable = stable;
-                r.gain = gain;
                 r.best = Some(RunBest { crit: pc, routed: best_routed, total, cycle: best_cycle });
             },
             Some((cycle, end)),
@@ -2269,7 +2188,7 @@ impl Run {
         if crate::dbg::on("TOPO_TIMES") {
             eprintln!("[topo run {} cycle {cycle}] cycle: {:.3} s", self.k + 1, t.elapsed().as_secs_f64());
         }
-        if topor && cycle > 1 {
+        if cycle > 1 {
             // TW3 draw-only round: the loop's flags are those of the first round.
             self.draw_cut |= interrupted || cycle_stitch_cut;
             self.time_hit |= interrupted;
@@ -2277,45 +2196,24 @@ impl Run {
             self.done = self.queue.is_empty();
             return;
         }
-        if topor {
-            // The loop's own end says whether the run was stable or the time limit cut it.
-            if let Some(e) = loop_end {
-                if e.stable {
-                    self.stable_at.get_or_insert(cycle);
-                }
-                self.stable_stop = e.stopped_stable && !interrupted;
-                self.relay_stop = e.relay_stop && !interrupted;
-                self.time_hit = e.time_hit || interrupted;
-                // a drawing the limit or a Cancel cut: the share is no longer what ended the run
-                (self.share_stop, self.loop_cycles, self.loop_end_s) = (e.share_stop && !interrupted, e.cycles, e.at_s);
-            } else {
-                self.time_hit = interrupted;
+        // The loop's own end says whether the run was stable or the time limit cut it.
+        if let Some(e) = loop_end {
+            if e.stable {
+                self.stable_at.get_or_insert(cycle);
             }
-            // The loop's one drawing (draw once): the limit cut its traces / via reduction
-            // (`interrupted`; a Cancel cuts nothing of it, `draw_through`) or its pour stitching.
-            self.draw_cut = interrupted || cycle_stitch_cut;
-            self.done = self.queue.is_empty();
-            coord.report(self.k, |r| r.stable = loop_end.is_some_and(|e| e.stable));
-            return;
+            self.stable_stop = e.stopped_stable && !interrupted;
+            self.relay_stop = e.relay_stop && !interrupted;
+            self.time_hit = e.time_hit || interrupted;
+            // a drawing the limit or a Cancel cut: the share is no longer what ended the run
+            (self.share_stop, self.loop_cycles, self.loop_end_s) = (e.share_stop && !interrupted, e.cycles, e.at_s);
+        } else {
+            self.time_hit = interrupted;
         }
-        if interrupted {
-            self.time_hit = self.stable_at.is_none();
-            self.done = true;
-            return;
-        }
-        if !reference && self.sched.after_cycle(gained, pc.errors > 0) {
-            self.notes.push(format!("{cycle}: stuck {} cycles, reheat to {:.3}", opts.fluctuation_stuck, self.sched.width));
-        }
-        if let Some(s) = self.stable_at {
-            // Headless: stop at stable (+ patience). With the dialog: OK, or finish by itself when the
-            // best has not improved for `finish_patience` cycles after stable.
-            if opts.stop_when_stable && cycle >= s + opts.stable_patience
-                || !opts.stop_when_stable && opts.finish_when_stable && cycle >= s.max(self.picked_at) + opts.finish_patience
-            {
-                self.done = true;
-                self.stable_stop = true;
-            }
-        }
+        // The loop's one drawing (draw once): the limit cut its traces / via reduction
+        // (`interrupted`; a Cancel cuts nothing of it, `draw_through`) or its pour stitching.
+        self.draw_cut = interrupted || cycle_stitch_cut;
+        self.done = self.queue.is_empty();
+        coord.report(self.k, |r| r.stable = loop_end.is_some_and(|e| e.stable));
     }
 
     /// The run's result: its archive's pick, with the variant table and its cycle line; for a run
@@ -2337,14 +2235,8 @@ impl Run {
         };
         let cycles = self.cycles;
         let cycles_line = format!(
-            "{run}cycles (fluctuation schedule {:.2} x {:.2}/cycle, reheat {:.2} after {} without gain; stable below {:.2} % over {} cycles): {cycles} cycles, {stable_txt}, {} reheats; first cycle routed {} of {}, picked {} (routed {}); {}",
+            "{run}cycles (the TopoR loop's round, then its draw-only rounds; fluctuation {:.2}): {cycles} cycles, {stable_txt}, first cycle routed {} of {}, picked {} (routed {}); {}",
             opts.fluctuation,
-            opts.fluctuation_narrowing,
-            opts.fluctuation_reheat,
-            opts.fluctuation_stuck,
-            opts.stable_gain_pct,
-            opts.stable_window,
-            self.sched.reheats,
             self.first.unwrap_or(0),
             best.connections_total,
             self.arch.items[pick].label,
@@ -2359,10 +2251,10 @@ impl Run {
             best.routed,
             best.connections_total,
             obj.value(&crit),
-            self.picked_at,
+            self.arch.items[pick].payload.cycle,
             self.busy_s
         );
-        Ok(RunOut { k: self.k, rows_drawn: std::mem::take(&mut self.rows_drawn), result: best, crit, time_hit: self.time_hit, stable_stop: self.stable_stop, relay_stop: self.relay_stop, share_stop: self.share_stop, loop_cycles: if opts.opt_loop == "topor" { self.loop_cycles } else { self.cycles }, loop_end_s: self.loop_end_s, draw_cut: self.draw_cut, stable: self.stable_at.is_some(), line, cycles_line })
+        Ok(RunOut { k: self.k, rows_drawn: std::mem::take(&mut self.rows_drawn), result: best, crit, time_hit: self.time_hit, stable_stop: self.stable_stop, relay_stop: self.relay_stop, share_stop: self.share_stop, loop_cycles: self.loop_cycles, loop_end_s: self.loop_end_s, draw_cut: self.draw_cut, stable: self.stable_at.is_some(), line, cycles_line })
     }
 }
 
@@ -2374,7 +2266,6 @@ impl Run {
 #[allow(clippy::too_many_arguments)]
 fn run_all(model: &BoardModel, opts: &Options, ctl: &RunControl, coord: &Coord, stubs: &PlaneStubs, fx: &Fixed, n: usize) -> (Vec<RunOut>, Vec<(usize, String)>) {
     use std::sync::Mutex;
-    let topor = opts.opt_loop == "topor";
     let runs: Vec<Mutex<Run>> = (0..n).map(|k| Mutex::new(Run::new(opts, k))).collect();
     let taken: Mutex<Vec<bool>> = Mutex::new(vec![false; n]);
     let cycles: Mutex<Vec<(usize, bool)>> = Mutex::new(vec![(0, false); n]);
@@ -2388,10 +2279,10 @@ fn run_all(model: &BoardModel, opts: &Options, ctl: &RunControl, coord: &Coord, 
         let Ok(mut r) = runs[k].lock() else { return };
         let c = if n == 1 { ctl.clone() } else { ctl.for_run(k as u32 + 1) };
         // M2.TL: with the soft limit only Cancel / OK stops the moves inside a step (M0's stop checks)
-        let _slot = topor.then(|| SlotGuard::take(&coord.gate.slots));
-        // par-refine: the refinements of this step take their lanes from the free slots (TopoR
-        // loop; whole-route cycles: none) or the fixed `[optimize] refine_lanes`.
-        let pool: Option<std::sync::Arc<dyn super::refine_par::lanes::Pool>> = topor.then(|| coord.gate.slots.clone() as std::sync::Arc<dyn super::refine_par::lanes::Pool>);
+        let _slot = SlotGuard::take(&coord.gate.slots);
+        // par-refine: the refinements of this step take their lanes from the free slots or the
+        // fixed `[optimize] refine_lanes`.
+        let pool: Option<std::sync::Arc<dyn super::refine_par::lanes::Pool>> = Some(coord.gate.slots.clone() as std::sync::Arc<dyn super::refine_par::lanes::Pool>);
         let mode = super::refine_par::lanes::mode_of(opts.refine_lanes);
         crate::control::with_control_mode(&c, opts.timeout_mode == "hard", || super::refine_par::lanes::with(mode, pool, || super::refine_par::lanes::with_window(opts.refine_test_window, || r.step(model, opts, &c, coord, stubs, fx))));
         c.idle(); // between its cycles or done: the soft limit's notice no longer names its step (F6)
@@ -2408,7 +2299,7 @@ fn run_all(model: &BoardModel, opts: &Options, ctl: &RunControl, coord: &Coord, 
     // gate's slots; a run waiting at the gate gives its slot back, and a loop run gives its slot at
     // each cycle boundary to a waiting run that is behind it, [`Slots::turn`]): the busy threads
     // stay as before.
-    let workers = if topor { n } else { n.min(crate::route::route_threads()).max(1) };
+    let workers = n;
     if workers == 1 {
         worker();
     } else {
@@ -2681,55 +2572,8 @@ pub fn polish_line(n: usize, added_mm: f64) -> String {
     )
 }
 
-/// Start of the line (`[optimize] loop = "cycles"` only) that says what a whole-route cycle hands
-/// the next one: room hints, connections with their own history, edges with history (M6 R2: the
-/// TopoR loop computes none of it).
-pub const CYCLES_MEMORY: &str = "cycles memory for the next cycle:";
-
-/// Warning when `drawing_feedback` is set with the TopoR loop, where it has no effect (M6, 6b).
-pub const FEEDBACK_IGNORED: &str = "[search] drawing_feedback is ignored with [optimize] loop = \"topor\": the picked plan is drawn once, no blocker is ripped and redrawn (only loop = \"cycles\" redraws them; M6, 2026-11-18)";
-
 /// Warning when the time budget, the emergency stop, ended any part of the run.
 pub const TIME_HIT: &str = "time budget hit: result may differ between runs";
-
-/// What a whole route remembers for the next one (negotiated rip-up and reroute across repeats).
-/// Everything here fades by `[optimize] history_fade` per cycle (M-B2, Dr. CU §IV-C).
-#[derive(Clone, Debug, Default)]
-struct Memory {
-    /// Per edge: rounds in which it was over-full (the `congestion` history all wires pay), plus
-    /// the soft cuts (lowered rooms turned into a price, Haas 2026 §VI-E).
-    edge: Vec<f64>,
-    /// Per connection id: the edges of the stretch where its drawing broke a rule (or was
-    /// rejected), weighted by how near they are to the violation, which only that connection pays
-    /// for (it is the one being ripped up and rerouted). M-B2: the violating stretch only, not
-    /// the whole sleeve.
-    own: BTreeMap<usize, BTreeMap<usize, f64>>,
-    /// Per connection id: its planned via count in the cycle before (Polubasov 2010: the wires
-    /// whose via count rose after the layer assignment are rerouted first).
-    vias: BTreeMap<usize, usize>,
-    /// 4.3 (initial routing once): the plan of the cycle before (its topology before the
-    /// drawing), which the next cycle starts from instead of routing again. Never fades.
-    plan: Option<PlanCarry>,
-}
-
-/// The plan one cycle hands to the next (4.3, initial routing once): the topology
-/// (wires, their passes in edge order), the wire -> connection map, the connections' pad pairs
-/// (the P4 moves may attach a connection to another pad pair of its tree) and the terminals the
-/// report gives such a connection.
-#[derive(Clone, Debug)]
-struct PlanCarry {
-    topo: super::state::Topology,
-    wire_conn: Vec<usize>,
-    conns: Vec<Conn>,
-    term_over: BTreeMap<usize, (TermRef, TermRef)>,
-}
-
-/// Weight of a pass at distance `d` from a violation whose stretch has the radius `r` (nm):
-/// 1 on the stretch, falling smoothly with the distance (no cutoff; M-B2 local history).
-fn near_weight(d: f64, r: f64) -> f64 {
-    let x = d / r.max(1.0);
-    1.0 / (1.0 + x * x)
-}
 
 /// The P4 score of a plan: (objective, predicted violations, vias, graded over-full price of the
 /// cut model, 0 for the per-edge model; predicted shorts among the violations: crossings no layer
@@ -2939,20 +2783,6 @@ fn p4_keep_heaviest(mut v: Vec<(f64, usize, WireId)>, cap: usize) -> Vec<WireId>
     v.truncate(cap);
     v.into_iter().map(|x| x.2).collect()
 }
-
-/// Distance from `p` to the segment `a`-`b`.
-fn seg_dist(p: Vec2, a: Vec2, b: Vec2) -> f64 {
-    let ab = b - a;
-    let t = ((p - a).dot(ab) / ab.len2().max(1.0)).clamp(0.0, 1.0);
-    (a + ab * t - p).len()
-}
-
-/// Smallest local history a cycle keeps (a pass weighted below it, or faded below it, is
-/// forgotten: memory size, not a judgement on the copper).
-const HIST_EPS: f64 = 0.02;
-
-/// Lowered rooms `(edge, layer, room nm)` that a second round applies.
-type Hints = Vec<(usize, usize, f64)>;
 
 /// The projection options of a route (the same in every round, so edge ids stay comparable).
 /// The engine's reading of a board without routing (the plugin's fail-fast probe, run right
@@ -3673,12 +3503,12 @@ fn existing_plane_vias(model: &BoardModel) -> Vec<planes::PlaneVia> {
 /// octilinear straightening, the sheets' cancel tests) wait there while paused, also outside a
 /// step's `with_control` (the drawing of a pick).
 #[allow(clippy::type_complexity)]
-fn route_round(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &[(usize, usize, f64)], mem: &Memory, round: usize, stubs: &PlaneStubs, fx: &Fixed, fluct0: f64, gate: (usize, &DrawGate, &Objective, &dyn Fn(&LiveLoop)), draw_row: Option<&Assigned>) -> (RoundOut, Hints, Memory) {
-    crate::control::with_gate(Some(ctl.limit.clone()), || route_round_in(model, opts, ctl, hints, mem, round, stubs, fx, fluct0, gate, draw_row))
+fn route_round(model: &BoardModel, opts: &Options, ctl: &RunControl, round: usize, stubs: &PlaneStubs, fx: &Fixed, fluct0: f64, gate: (usize, &DrawGate, &Objective, &dyn Fn(&LiveLoop)), draw_row: Option<&Assigned>) -> RoundOut {
+    crate::control::with_gate(Some(ctl.limit.clone()), || route_round_in(model, opts, ctl, round, stubs, fx, fluct0, gate, draw_row))
 }
 
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
-fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &[(usize, usize, f64)], mem: &Memory, round: usize, stubs: &PlaneStubs, fx: &Fixed, fluct0: f64, gate: (usize, &DrawGate, &Objective, &dyn Fn(&LiveLoop)), draw_row: Option<&Assigned>) -> (RoundOut, Hints, Memory) {
+fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: usize, stubs: &PlaneStubs, fx: &Fixed, fluct0: f64, gate: (usize, &DrawGate, &Objective, &dyn Fn(&LiveLoop)), draw_row: Option<&Assigned>) -> RoundOut {
     // TOPO_TIMES=1 (debug): phase times on stderr; never part of the result.
     let times = crate::dbg::on("TOPO_TIMES");
     // draw-bound (bornhack 2026-12-02: 29 min after the loop without a log line): from the drawing
@@ -3693,7 +3523,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
             ctl.cycle_line(format!("drawing: {what} done in {:.1} s", t.elapsed().as_secs_f64()));
         }
     };
-    let hist0: &[f64] = &mem.edge;
     let t0 = Instant::now();
     // pause-button: the floor is on the run's clock (`TimeLimit::now`: paused time left out), as the
     // limit instants it is compared with
@@ -3743,7 +3572,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
     let signal: Vec<u32> = model.layers.iter().filter(|l| l.routable).map(|l| l.id).collect();
     if signal.len() < 2 {
         let why = format!("the topological core routes boards with two or more signal layers; this board has {}", signal.len());
-        return (RoundOut::unrouted(unrouted(model, opts, &why)), Vec::new(), Memory::default());
+        return RoundOut::unrouted(unrouted(model, opts, &why));
     }
     let (rnd, rnds) = (round as u32, opts.topo_rounds.max(1) as u32);
     ctl.update("setup", 0, 0, 0, 0, 0.0);
@@ -3763,23 +3592,12 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
     warnings.extend(problems);
     let base = match &fx.board {
         Ok(b) => b,
-        Err(e) => return (RoundOut::unrouted(unrouted(model, opts, &format!("projection failed: {e}"))), Vec::new(), Memory::default()),
+        Err(e) => return RoundOut::unrouted(unrouted(model, opts, &format!("projection failed: {e}"))),
     };
     warnings.extend(base.notes.iter().cloned());
     warnings.extend(fx.notes.iter().cloned());
-    // Drawing feedback (`[optimize] drawing_feedback`) lowers rooms for this cycle only: on a copy
-    // of the projection, so nothing that depends on routed wires leaks into the shared one.
-    let mut b: std::borrow::Cow<board::Board> = std::borrow::Cow::Borrowed(base);
-    if !hints.is_empty() {
-        let bm = b.to_mut();
-        for &(e, l, room) in hints {
-            if let Some(r) = bm.proj.room.get_mut(e).and_then(|r| r.get_mut(l)) {
-                *r = r.min(room);
-            }
-        }
-    }
-    let b: &board::Board = &b;
-    tlog("projection (shared, built once per call; feedback rooms applied)", t0);
+    let b: &board::Board = base;
+    tlog("projection (shared, built once per call)", t0);
     let nconn = dec.connections.len();
     let mut out: Vec<Outcome> = vec![Outcome::default(); nconn];
     let diff = diff_pair_nets(model);
@@ -3945,12 +3763,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
         }
         g.1.sort_unstable();
         g.1.dedup();
-    }
-    // 4.3 initial routing once: the connections' pad pairs as the plan of the cycle before left them.
-    if let Some(pl) = mem.plan.as_ref() {
-        if pl.conns.len() == conns.len() {
-            conns.clone_from(&pl.conns);
-        }
     }
     ctl.update("route", 0, 0, nconn, 0, t0.elapsed().as_secs_f64());
     ctl.stage(rnd, rnds, "topological search");
@@ -4148,18 +3960,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
         }
         true
     };
-    // A connection whose sleeve the drawing rejected earlier pays a history on its old edges.
-    let route_one_w = |st: &mut State, ci: usize, cap: usize, wire_conn: &mut Vec<usize>, rg: &Registry, wall: f64| -> bool {
-        let Some(own) = mem.own.get(&conn_of[ci]) else { return route_one_raw(st, ci, cap, wire_conn, rg, wall) };
-        let saved = st.history.clone();
-        for (&e, &n) in own {
-            st.history[e] += n;
-        }
-        let r = route_one_raw(st, ci, cap, wire_conn, rg, wall);
-        st.history = saved;
-        r
-    };
-    let route_one = |st: &mut State, ci: usize, cap: usize, wire_conn: &mut Vec<usize>, rg: &Registry| -> bool { route_one_w(st, ci, cap, wire_conn, rg, 0.0) };
+    let route_one = |st: &mut State, ci: usize, cap: usize, wire_conn: &mut Vec<usize>, rg: &Registry| -> bool { route_one_raw(st, ci, cap, wire_conn, rg, 0.0) };
     // 4.3 never fail (`initial = "once"`): the search, the search with four times the cap, the
     // search through walls at the `violation` price, then any sequence of triangles; the wire is
     // always made (it is the optimiser's to improve). Each connection placed without a legal
@@ -4170,7 +3971,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
     let place = |st: &mut State, ci: usize, cap: usize, wire_conn: &mut Vec<usize>, rg: &Registry| -> bool {
         let n0 = st.wires.len();
         let ok = route_one(st, ci, cap, wire_conn, rg) || route_one(st, ci, cap * 4, wire_conn, rg) || {
-            let r = route_one_w(st, ci, cap * 4, wire_conn, rg, viol_mm) || {
+            let r = route_one_raw(st, ci, cap * 4, wire_conn, rg, viol_mm) || {
                 let c = &conns[ci];
                 match st.any_path(c) {
                     Some((path, tris)) => {
@@ -4214,49 +4015,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
     let cap = opts.max_expansions.max(1);
     // Fluctuating coefficients of this cycle (M-B0 schedule) also in the initial search.
     let reg_p2 = if opts.fluctuation > 0.0 { reg.fluctuated(seed_of(opts.seed, round, 0), opts.fluctuation) } else { reg.clone() };
-    // 4.3 initial routing once: a later cycle starts from the plan of the cycle before and
-    // improves it: the connections whose drawing broke a rule (their stretch's history,
-    // `Memory::own`) and the wires through a passage the drawing found too narrow (a lowered
-    // room, `hints`) are taken out and placed again, the rest stays.
-    let carried = mem.plan.is_some();
-    let mut p2_replaced = 0usize;
-    if let Some(pl) = mem.plan.as_ref() {
-        st.restore(pl.topo.clone());
-        wire_conn = pl.wire_conn.clone();
-        let mut vic: BTreeSet<WireId> = BTreeSet::new();
-        for (w, wi) in st.wires.iter().enumerate().filter(|(_, wi)| wi.alive) {
-            let Some(&ci) = wire_conn.get(w).filter(|&&c| c != usize::MAX) else { continue };
-            if mem.own.contains_key(&conn_of[ci]) {
-                vic.insert(w);
-                continue;
-            }
-            let narrow = wi.passes.iter().any(|&p| {
-                let e = st.passes[p].edge;
-                hints.iter().any(|&(he, _, r)| he == e && st.edge_need(e, None) > r)
-            });
-            if narrow {
-                vic.insert(w);
-            }
-        }
-        let deps = tree::dependents(&st, &vic);
-        vic.extend(deps);
-        let mut vic_conns: Vec<usize> = vic.iter().map(|&w| wire_conn[w]).collect();
-        vic_conns.sort_by_key(|&ci| order.iter().position(|&x| x == ci));
-        for &w in &vic {
-            tree::remove_wire(&mut st, w);
-        }
-        p2_replaced = vic_conns.len();
-        for ci in vic_conns {
-            if cut_here() {
-                timed_out = true;
-                fail(&mut out, conn_of[ci], if stop_now() { "Cancel / OK came before this connection was routed again" } else { "time limit reached before this connection was routed again" });
-                continue;
-            }
-            if !place(&mut st, ci, cap, &mut wire_conn, &reg_p2) {
-                p2_failed.push(ci);
-            }
-        }
-    } else if draw_row.is_none() {
+    if draw_row.is_none() {
         for &ci in &order {
             if cut_here() {
                 timed_out = true;
@@ -4386,7 +4145,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
     tlog("P2 + P3", t0);
     let t_p4 = Instant::now();
     // ---- P4: negotiated rip-up and reroute ----
-    let mut history: Vec<f64> = (0..proj.edges.len()).map(|e| hist0.get(e).copied().unwrap_or(0.0)).collect();
+    let mut history: Vec<f64> = vec![0.0; proj.edges.len()];
     let bottom = (if b.n_signal == 0 { proj.n_layers } else { b.n_signal }) as i32 - 1;
     let rank: Vec<usize> = {
         let mut r = vec![0usize; conns.len()];
@@ -4450,15 +4209,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
     let mut reroutes: Vec<u32> = vec![0; conns.len()];
     // Wires taken out and routed again in this whole route (the `max_ripped` work cap).
     let mut ripped_total = 0usize;
-    let plan_vias = |st: &State, lr: &layers::LayerReport| -> Vec<(WireId, usize)> {
-        (0..st.wires.len()).filter(|&w| st.wires[w].alive && w < lr.events.len()).map(|w| (w, plan(&lr.events[w], b.n_signal).vias.len())).collect()
-    };
-    // Wires whose planned via count rose against the cycle before (wire, conns index).
-    let via_rose: Vec<(WireId, usize)> = plan_vias(&st, &lr)
-        .into_iter()
-        .filter(|&(w, n)| mem.vias.get(&conn_of[wire_conn[w]]).is_some_and(|&n0| n > n0))
-        .map(|(w, _)| (w, wire_conn[w]))
-        .collect();
     // ---- Crossing rules (M-B2, [`super::xrules`]): clinches at terminals, double crossings that
     // enclose an obstacle and crossings that cannot be layered are re-planned locally: the pair
     // is taken out and routed again in the rule's order (`Topo::try_joint`, kept when the pair's
@@ -4573,7 +4323,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
     // before it are folded into the loop (its fading history on over-full edges and the layering
     // escapes do their work, docs/dev/design/tw5-escape.md); `true` runs them as before TW5.
     // TW3: a draw-only round takes its row's plan (no rounds).
-    let p4_rounds_max = if draw_row.is_some() || (opts.opt_loop == "topor" && !opts.preloop_p4) { 0 } else { opts.reroute_rounds };
+    let p4_rounds_max = if draw_row.is_some() || !opts.preloop_p4 { 0 } else { opts.reroute_rounds };
     for _round in 0..p4_rounds_max {
         if expired() {
             timed_out = true;
@@ -4584,23 +4334,12 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
         }
         let dirs = dirs_of(&st);
         let cm = if cuts_on { CapModel::new_cut(&st, &packer, &dirs, &lr.events, bottom, 1.0) } else { CapModel::new(&st, &packer, &dirs, &lr.events, bottom, 1.0) };
-        // First P4 round: the wires whose planned via count rose against the cycle before are
-        // rerouted first (Polubasov 2010, «Оптимизация расслоения»), once per cycle.
-        let mut pre: BTreeSet<WireId> = BTreeSet::new();
-        if p4_rounds == 0 {
-            for (w, ci) in via_rose.iter().copied() {
-                if st.wires[w].alive && reroutes[ci] == 0 {
-                    pre.insert(w);
-                }
-            }
-        }
-        let Some(victims) = p4_victims(&st, &cm, &rank, &wire_conn, &pre, ws0, Some(&mut history)) else { break };
+        let Some(victims) = p4_victims(&st, &cm, &rank, &wire_conn, &BTreeSet::new(), ws0, Some(&mut history)) else { break };
         let victims: BTreeSet<WireId> = victims.into_keys().collect();
         let alive = st.wires.iter().filter(|w| w.alive).count();
         let max_rip = (alive / 4).max(10);
         let mut vic: Vec<WireId> = victims.into_iter().collect();
-        let rose: BTreeSet<WireId> = if p4_rounds == 0 { via_rose.iter().map(|x| x.0).collect() } else { BTreeSet::new() };
-        vic.sort_by_key(|&w| (!rose.contains(&w), std::cmp::Reverse(rank[wire_conn[w]])));
+        vic.sort_by_key(|&w| std::cmp::Reverse(rank[wire_conn[w]]));
         vic.truncate(max_rip.min(opts.max_ripped - ripped_total));
         // A ripped trunk takes the branches that end on its junctions with it (D5 net trees).
         let vic_set: BTreeSet<WireId> = vic.iter().copied().collect();
@@ -4671,7 +4410,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
     tlog("P4 rip-up and reroute", t_p4);
     // ---- P4 moves: descent on the topology, then on the layer labels ----
     let mut tally = Tally::default();
-    let mut term_over: BTreeMap<usize, (TermRef, TermRef)> = mem.plan.as_ref().map(|p| p.term_over.clone()).unwrap_or_default();
+    let mut term_over: BTreeMap<usize, (TermRef, TermRef)> = BTreeMap::new();
     // The topological moves re-search whole pad-to-pad connections; they do not know branch
     // points yet (D5), so a state with branch points skips them.
     let has_junctions = tree_free && st.wires.iter().any(|w| w.alive && !w.turns.is_empty());
@@ -4738,7 +4477,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
             st = st2;
             lr = lr2;
             wire_conn = topo.wire_conn.clone();
-            ripped_total = topo.ripped;
             tally.add(&tt);
             // Connections now attached to another pad pair of their tree: report the new pads.
             let tref = |x: ObsId| -> Option<TermRef> {
@@ -4810,8 +4548,8 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
     // again, floating up, the crossing rules), every cycle's plan judged by its predicted criteria
     // and kept in an archive of topological variants with restarts from it; the pick goes on to
     // the one drawing below. No drawing inside the loop, nothing fed back from a drawing.
-    let mut loop_end: Option<LoopEnd> = None;
-    let mut loop_json: Option<serde_json::Value> = None;
+    let loop_end: Option<LoopEnd>;
+    let mut loop_json: Option<serde_json::Value>;
     let (mut drew_row, mut extra_rows): (Option<Assigned>, Vec<Assigned>) = (None, Vec::new());
     // M2.TL: the initial routing (P2-P4) has ended; its plan is the run's first variant (the TopoR
     // loop's generation 0, or this whole-route cycle's plan). Cancel / OK during it (P2 before
@@ -4830,26 +4568,15 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
     plan_span.set(false);
     if plan_cut.get() {
         let why = "Cancel / OK came during the initial routing, before every connection had its place in the plan";
-        return (RoundOut::not_drawn(model, opts, None, Some(why.to_string()), None), Vec::new(), Memory::default());
-    }
-    if stop_now() && opts.opt_loop != "topor" && round > 1 {
-        // `[optimize] loop = "cycles"`: the earlier cycles' drawn variants are the best so far; this
-        // cycle's plan is not complete and is dropped (as before limit-p3p4).
-        let why = "Cancel / OK came during the initial routing (layer assignment, rip-up and reroute) of a later whole-route cycle; the earlier cycles' variants are kept";
-        return (RoundOut::not_drawn(model, opts, None, Some(why.to_string()), None), Vec::new(), Memory::default());
+        return RoundOut::not_drawn(model, opts, None, Some(why.to_string()), None);
     }
     if stop_now() {
         warnings.push(PLAN_KEPT_STOP.to_string());
-        if opts.opt_loop != "topor" {
-            // No loop follows: the kept plan is drawn in full (the TopoR loop sets this for its pick).
-            draw_through.set(true);
-        }
     } else if plan_bounded {
         timed_out = true;
         warnings.push(format!("{PLAN_KEPT_LIMIT} ([run] limit_grace_s = {} s)", ctl.limit.grace_s().map_or("unbounded".to_string(), secs_text)));
     }
-    let topor = opts.opt_loop == "topor";
-    if topor {
+    {
         use super::optimise::{criteria_of, evaluation, foreign_copper, foreign_copper_only, k_osc, layers_now, layers_now_only, optimise_shared, reroute_set, LoopReport, Shared, wire_amp, CycleCtx, CycleStats, Emphasis, Gen, LoopParams, Predicted, Rerouter, Space, VIA_FACTORS};
         let t_loop = Instant::now();
         let t_loop_c = ctl.limit.now(); // pause-button: the loop's share counts on the run's clock
@@ -4959,7 +4686,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
         // Polubasov 2010 «Оптимизация расслоения»: the whole board is layered again once per
         // cycle (stage 2), the escape from the local optima of this local layering.
         let judge_local = opts.loop_judge != "global" && !cuts_on;
-        if opts.loop_judge != "global" && cuts_on && opts.opt_loop == "topor" {
+        if opts.loop_judge != "global" && cuts_on {
             warnings.push("TopoR loop: [optimize] loop_judge = \"local\" prices the per-edge capacity model only; with [capacity] model = \"cuts\" every move is judged by the whole board (loop_judge = \"global\")".to_string());
         }
         let local_depth = opts.local_depth.max(1);
@@ -7595,7 +7322,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
         // not counted): the gate opened, every run has ended its loop and offered its pick; the final
         // drawing (the picked variants, their via reduction and stitching) runs off the clock. The
         // first run here stops the clock (idempotent); a draw-only round finds it stopped.
-        if opts.opt_loop == "topor" && opts.timeout_scope != "all" {
+        if opts.timeout_scope != "all" {
             ctl.limit.enter_drawing();
         }
         if super::prof::on() {
@@ -7661,7 +7388,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
             ));
         }
         warnings.push(format!(
-            "TopoR loop ([optimize] loop = \"topor\"; Polubasov 2010): {} cycles in {loop_s:.1} s, ended by {}{}; {} restarts from the archive{}; {} variants offered, {} archived, first loop variant after {}; picked {} (gen {}): predicted {} violations, {} vias, {:.1} mm, {} shrinkages; reroutes kept {}/{}, via-rose laid again {}/{}, floating-up moves {}, crossing passes kept {}, whole-board moves undone {}, layer re-optimisation {} runs, {} taken ({:.0} % of the loop's time); every move priced with the archive's predicted violations at the violation weight ({:.0} mm each), crossings layer-aware ({:.2} of the crossing factor kept); per cycle: {}",
+            "TopoR loop (Polubasov 2010): {} cycles in {loop_s:.1} s, ended by {}{}; {} restarts from the archive{}; {} variants offered, {} archived, first loop variant after {}; picked {} (gen {}): predicted {} violations, {} vias, {:.1} mm, {} shrinkages; reroutes kept {}/{}, via-rose laid again {}/{}, floating-up moves {}, crossing passes kept {}, whole-board moves undone {}, layer re-optimisation {} runs, {} taken ({:.0} % of the loop's time); every move priced with the archive's predicted violations at the violation weight ({:.0} mm each), crossings layer-aware ({:.2} of the crossing factor kept); per cycle: {}",
             rep.cycles,
             rep.stop,
             rep.stable_at.map(|s| format!(" (stable after cycle {s})")).unwrap_or_default(),
@@ -7884,7 +7611,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
             // TW3-R5: the loop ran, only its pick is drawn elsewhere: its counters go on to the rows this run draws.
             let mut ro = RoundOut { extra: extra_rows, ..RoundOut::not_drawn(model, opts, Some(why), None, loop_end) };
             ro.result.warnings.extend(warnings.iter().filter(|w| is_loop_counts(w)).cloned());
-            return (ro, Vec::new(), Memory::default());
+            return ro;
         }
         draw_through.set(true);
     }
@@ -7905,8 +7632,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
     // the drawing began, so it cut a planning step; the kept plan is drawn in full.
     draw_exempt.set(ctl.limit.is_hard() && ctl.over_limit());
     cut_step.set(CutStep::Drawing);
-    // 4.3 initial routing once: the plan handed to the next cycle (before anything is dropped).
-    let plan_carry = Some(PlanCarry { topo: st.topology(), wire_conn: wire_conn.clone(), conns: conns.clone(), term_over: term_over.clone() });
     let f = forced.borrow();
     if !f.is_empty() {
         warnings.push(format!(
@@ -7916,11 +7641,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
         ));
     }
     drop(f);
-    warnings.push(if carried {
-        format!("initial routing (once): this cycle started from the plan of the cycle before; {} connection(s) placed again", p2_replaced)
-    } else {
-        format!("initial routing (once): {} connections laid one at a time, double crossings removed after every wire", conns.len())
-    });
+    warnings.push(format!("initial routing (once): {} connections laid one at a time, double crossings removed after every wire", conns.len()));
     // A different-net crossing still on one layer is an error: the lower-tier wire stays unrouted.
     let wlen: Vec<f64> = (0..st.wires.len()).map(|w| if !st.wires[w].alive { 0.0 } else { st.wire_len(w) }).collect();
     let wire_len = |w: WireId| wlen[w];
@@ -8018,7 +7739,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
     ctl.update("route", 2, 0, nconn, lr.vias, t0.elapsed().as_secs_f64());
     if ctl.is_discarded() {
         // limit-p3p4: the dialog's Cancel: the job is abandoned, its plan is never drawn.
-        return (RoundOut::not_drawn(model, opts, None, Some(DISCARDED.to_string()), None), Vec::new(), Memory::default());
+        return RoundOut::not_drawn(model, opts, None, Some(DISCARDED.to_string()), None);
     }
     ctl.stage(rnd, rnds, "drawing the traces");
     // ---- Drawing ----
@@ -8158,7 +7879,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
                 px.get_or_insert_with(Vec::new).extend(super::compass::plan_exit_items(&cm_plan.exit_items(), &wc, &lname));
             }
             let view = super::compass::PlanView { st: &st, lr: &lr, cm_edge: &cm_plan, cm_cut: cmc_plan.as_ref(), cut_is_plan: cmc_plan.is_some(), bottom, conn: &wc, layer: &lname, forced: &fset, pad_exits: px.as_deref() };
-            let mut cp = super::refine::meter::suspended(|| super::compass::plan_compass(&view, if cmc_plan.is_some() { "cuts" } else { "edges" }, &opts.opt_loop, round));
+            let mut cp = super::refine::meter::suspended(|| super::compass::plan_compass(&view, if cmc_plan.is_some() { "cuts" } else { "edges" }, round));
             cp.loop_predicted = m.get("loop").and_then(|l| l.get("predicted")).and_then(|p| p.get("violations")).and_then(|v| v.as_u64()).map(|v| v as usize);
             // thick-layer F4 (`[output] plan_report`): the plan of this row as the drawing gets
             // it, carried with the round's result (the result handed back is a drawn row's, so it
@@ -8173,7 +7894,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
                     roles: drew_row.as_ref().map_or_else(Vec::new, |a| a.roles.iter().map(|r| r.name()).collect()),
                     round,
                     seed: opts.seed,
-                    opt_loop: &opts.opt_loop,
                 };
                 plan_dump = Some(super::refine::meter::suspended(|| super::plandump::plan_json(&st, &lr, bottom, &cm_plan, Some(&cp), &wc, &net_name, &names, fc_plan.0, &row)).to_string());
             }
@@ -8184,7 +7904,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
             r.warnings.extend(warnings);
             r.compass = compass_plan.take();
             r.plan = plan_dump.take();
-            return (RoundOut::unrouted(r), Vec::new(), mem.clone());
+            return RoundOut::unrouted(r);
         }
     }
     if crate::dbg::on("TOPO_VIADBG") {
@@ -8692,7 +8412,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
     let octi_on = dr.octi.on;
     let mut drawn: BTreeMap<WireId, WireOut> = BTreeMap::new();
     let mut via_h: BTreeMap<WireId, Vec<usize>> = BTreeMap::new();
-    let mut failed_draw: Vec<WireId> = Vec::new();
     // draw-loss-shorts D (`[drawing] keep_failed_vias`): the placed vias (sites, handles) of each
     // wire whose drawing failed in the main pass, still committed until never drop redraws it.
     let mut kept_vias: BTreeMap<WireId, (Vec<(usize, Vec2, crate::vias::ViaSize)>, Vec<usize>)> = BTreeMap::new();
@@ -8759,7 +8478,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
                 kept_vias.insert(w, (placed[&w].clone(), vh));
             }
             fail(&mut out, ci, wo.reason);
-            failed_draw.push(w);
         }
         if drawn_ok.is_multiple_of(50) {
             ctl.update("route", 3, drawn_ok, nconn, 0, t0.elapsed().as_secs_f64());
@@ -8772,159 +8490,8 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
     for w in left {
         dr.release_bands(w);
     }
-    // ---- Feedback (plan S2c item 4): a wire the drawing could not fit is drawn before the
-    // wires that block its sleeve, which are then redrawn around it; at most one round per wire.
-    // M6 (6b, user 2026-11-18): only the whole-route cycles redraw blockers (`[optimize] loop =
-    // "cycles"`). With the TopoR loop the picked plan is drawn once (M2 draw once, Polubasov 2010:
-    // the drawing realises the plan); `drawing_feedback = true` there is ignored with a warning.
-    let (mut fb_tried, mut fb_rescued) = (0usize, 0usize);
-    let feedback = opts.drawing_feedback && opts.opt_loop == "cycles";
-    if opts.drawing_feedback && !feedback {
-        warnings.push(FEEDBACK_IGNORED.to_string());
-    }
-    if feedback {
-        let rejected: Vec<Diag> = dr.diag.clone();
-        // M-B2: whether the blockers are ripped is a graded price, not a count cutoff: ripping
-        // costs the `reroute` price per blocker (more for one redrawn before in this cycle);
-        // keeping the rejected wire costs the `violation` price it would be drawn with (or left
-        // open with). The cheapest rescues go first; `feedback_max_rip` and `max_ripped` remain
-        // as work caps.
-        let rr = |n: u32| reg.price(&Event::Rerouted { wire: 0, count: n }, &WireCtx::default());
-        let mut redrawn_n: BTreeMap<WireId, u32> = BTreeMap::new();
-        let mut cand: Vec<(f64, f64, WireId, Vec<WireId>)> = Vec::new();
-        for &f in &failed_draw {
-            let Some(d) = rejected.iter().rev().find(|d| d.wire == f) else { continue };
-            let cf = conn_of[wire_conn[f]];
-            if !out[cf].reason.starts_with("drawing:") {
-                continue;
-            }
-            let blockers = dr.blockers(d, drawn.iter().map(|(&w, wo)| (w, wo)));
-            let keep = reg.price(
-                &Event::Violation {
-                    kind: "clearance".into(),
-                    at: d.at,
-                    layer: String::new(),
-                    depth_nm: (d.req_nm - d.gap_nm).max(1) as f64,
-                    len_nm: (d.to - d.from).len(),
-                    against: d.against.clone(),
-                    cause: String::new(),
-                },
-                &WireCtx { net: d.net, tier: tier_of(cf) },
-            );
-            let rip: f64 = blockers.iter().map(|_| rr(1)).sum();
-            if rip < keep {
-                cand.push((rip / keep.max(1e-9), keep, f, blockers));
-            }
-        }
-        cand.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.2.cmp(&b.2)));
-        for (_, keep, f, blockers) in cand {
-            if expired() {
-                timed_out = true;
-                break;
-            }
-            let cf = conn_of[wire_conn[f]];
-            // The blockers' price grows with each earlier redraw of them in this cycle.
-            let rip: f64 = blockers.iter().map(|b| rr(1 + redrawn_n.get(b).copied().unwrap_or(0))).sum();
-            if rip >= keep || blockers.len() > opts.feedback_max_rip || ripped_total + blockers.len() > opts.max_ripped {
-                continue;
-            }
-            for b in &blockers {
-                *redrawn_n.entry(*b).or_insert(0) += 1;
-            }
-            ripped_total += blockers.len();
-            fb_tried += 1;
-            // Rip the blockers' tracks, draw the rejected wire, then redraw the blockers.
-            for bw in &blockers {
-                for &h in &drawn[bw].handles {
-                    dr.uncommit(h);
-                }
-            }
-            // The vias are placed again: copper drawn since the first placement may be in the way.
-            if let Some((_, hs)) = kept_vias.remove(&f) {
-                for h in hs {
-                    dr.uncommit(h);
-                }
-            }
-            let mut ids: Vec<usize> = Vec::new();
-            let vias_f = match dr.place_vias(f, &plans[&f], &mut ids) {
-                Ok(v) => v,
-                Err(_) => {
-                    for h in ids {
-                        dr.uncommit(h);
-                    }
-                    // Put the ripped blockers' copper back.
-                    for bw in &blockers {
-                        let mut hs = Vec::new();
-                        for it in drawn[bw].items.iter().filter(|i| matches!(i, Item::Track(_))) {
-                            hs.push(dr.commit(it));
-                        }
-                        if let Some(x) = drawn.get_mut(bw) {
-                            x.handles = hs;
-                        }
-                    }
-                    continue;
-                }
-            };
-            if let Some((key, q)) = joint_of(f, &drawn, &plans) {
-                dr.end_at.insert(key, q);
-            }
-            let wf = dr.draw_wire(f, &plans[&f], &vias_f, &mut ids);
-            let mut redrawn: Vec<(WireId, WireOut)> = Vec::new();
-            let mut ok = wf.ok;
-            if ok {
-                for &bw in &blockers {
-                    let mut bids = Vec::new();
-                    let wb = dr.draw_wire(bw, &plans[&bw], &placed[&bw], &mut bids);
-                    if !wb.ok {
-                        ok = false;
-                        break;
-                    }
-                    redrawn.push((bw, wb));
-                }
-            }
-            if ok {
-                fb_rescued += 1;
-                drawn_ok += 1;
-                for (bw, wb) in redrawn {
-                    let cb = conn_of[wire_conn[bw]];
-                    necking.retain(|(c, _)| *c != cb);
-                    settle(octi_on, &mut out, &mut necking, cb, bw, &wb, b, &st, model.rules.default.width as f64);
-                    drawn.insert(bw, wb);
-                }
-                out[cf].reason.clear();
-                via_h.insert(f, ids[..vias_f.len().min(ids.len())].to_vec());
-                placed.insert(f, vias_f);
-                settle(octi_on, &mut out, &mut necking, cf, f, &wf, b, &st, model.rules.default.width as f64);
-                drawn.insert(f, wf);
-            } else {
-                // Undo: whatever was drawn in this round goes, the old copper comes back.
-                for &h in &ids {
-                    dr.uncommit(h);
-                }
-                if wf.ok {
-                    for &h in &wf.handles {
-                        dr.uncommit(h);
-                    }
-                }
-                for (_, wb) in &redrawn {
-                    for &h in &wb.handles {
-                        dr.uncommit(h);
-                    }
-                }
-                for bw in &blockers {
-                    let mut hs = Vec::new();
-                    for it in drawn[bw].items.iter().filter(|i| matches!(i, Item::Track(_))) {
-                        hs.push(dr.commit(it));
-                    }
-                    if let Some(x) = drawn.get_mut(bw) {
-                        x.handles = hs;
-                    }
-                }
-            }
-        }
-    }
     // ---- Never drop (M-B1): every wire still without copper (its drawing found no legal
-    // geometry, the feedback did not rescue it) is drawn on its best geometry against all copper
+    // geometry) is drawn on its best geometry against all copper
     // drawn so far; the rules it breaks are recorded with it and priced by the `violation` factor.
     let mut n_forced = 0usize;
     let (mut kept_reused, mut kept_repicked, mut kept_released) = (0usize, 0usize, 0usize);
@@ -9397,7 +8964,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
     if ctl.is_discarded() {
         // limit-p3p4: the dialog's Cancel came while the traces were drawn: no via reduction,
         // polish or stitching for a job that is abandoned.
-        return (RoundOut::not_drawn(model, opts, None, Some(DISCARDED.to_string()), None), Vec::new(), Memory::default());
+        return RoundOut::not_drawn(model, opts, None, Some(DISCARDED.to_string()), None);
     }
     if super::par::meter::on() {
         eprintln!("[topo round {round}] {}", super::par::meter::report());
@@ -10122,27 +9689,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
         }
         warnings.push(format!("via_squeeze: {narrow} of {n_vias} wire vias in a narrow pass (less slack than half the via diameter next to them)"));
     }
-    // History for the next whole route (M-B2: fading, Dr. CU §IV-C): what came in fades by
-    // `history_fade`, this cycle's P4 increments and every edge that was over-full under the
-    // drawing's packer are added in full.
-    // M6 (6b, 2026-11-18): only `[optimize] loop = "cycles"` routes again from this memory (and
-    // from the room hints below); with the TopoR loop a run is one route_round, so none of it is
-    // computed there (F1-F5 of the 6b inventory: drawing feedback into a later plan).
-    let cycles = opts.opt_loop == "cycles";
-    let fade = opts.history_fade.clamp(0.0, 1.0);
-    let mut hist_out: Vec<f64> = if !cycles { Vec::new() } else { history.iter().enumerate().map(|(e, &h)| {
-        let h0 = hist0.get(e).copied().unwrap_or(0.0);
-        let v = fade * h0 + (h - h0);
-        if v < HIST_EPS { 0.0 } else { v }
-    }).collect() };
-    if cycles {
-        let nl = proj.n_layers;
-        let mut over_edges: Vec<usize> = dr.over.iter().enumerate().filter(|(_, &o)| o).map(|(i, _)| i / nl).collect();
-        over_edges.dedup();
-        for e in over_edges {
-            hist_out[e] += 1.0;
-        }
-    }
     if ctl.limit.in_drawing() && ctl.limit.draw_grace_hit() {
         // draw-bound (user 2026-12-02): loud, the final drawing off the clock had its optional passes cut
         warnings.push(draw_bound_line(ctl.limit.seconds().unwrap_or(0.0), ctl.limit.draw_grace_s().unwrap_or(0.0), ctl.limit.wall_s(), t_draw.elapsed().as_secs_f64()));
@@ -10154,88 +9700,10 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
     }
     let diag = std::mem::take(&mut dr.diag);
     let forced_stats = dr.stats;
-    // Hints for a second round: per cut of a still-failed wire, the room is lowered by the
-    // violation depth (what was really missing) at the cut nearest to the violation.
-    let mut hint_map: BTreeMap<(usize, usize), f64> = BTreeMap::new();
-    // M-B2: the carried stretch history fades; this cycle's goes on the violating stretch only
-    // (Dr. CU §IV-C: "the intervals with violations"), each pass weighted by its distance to the
-    // nearest violation (1 on it, falling smoothly; at most 1 per pass and cycle).
-    let mut own_out: BTreeMap<usize, BTreeMap<usize, f64>> = BTreeMap::new();
-    for (&ci, m) in mem.own.iter().filter(|_| cycles) {
-        let m2: BTreeMap<usize, f64> = m.iter().map(|(&e, &h)| (e, h * fade)).filter(|&(_, h)| h >= HIST_EPS).collect();
-        if !m2.is_empty() {
-            own_out.insert(ci, m2);
-        }
-    }
-    // Per connection: the places (point, radius) where its copper breaks a rule or its drawing
-    // was rejected.
-    let mut spots: BTreeMap<WireId, Vec<(Vec2, f64)>> = BTreeMap::new();
-    for (w, wo) in drawn.iter().filter(|_| cycles) {
-        let pitch = st.wires[*w].w + st.wires[*w].s;
-        for v in &wo.viol {
-            spots.entry(*w).or_default().push((v.at, (0.5 * v.len_nm).max(pitch)));
-        }
-    }
-    for d in diag.iter().filter(|_| cycles) {
-        let ci = conn_of[wire_conn[d.wire]];
-        if !out[ci].clean() && d.passes > 0 && !drawn.contains_key(&d.wire) {
-            let pitch = st.wires[d.wire].w + st.wires[d.wire].s;
-            spots.entry(d.wire).or_default().push((d.at, (0.5 * (d.to - d.from).len()).max(pitch)));
-        }
-    }
-    for (&w, sp) in &spots {
-        let ci = conn_of[wire_conn[w]];
-        let wi = &st.wires[w];
-        let m = own_out.entry(ci).or_default();
-        for &p in &wi.passes {
-            let e = st.passes[p].edge;
-            let [a, c] = proj.edges[e];
-            let (pa, pc) = (proj.pos[a], proj.pos[c]);
-            let miss: f64 = sp.iter().map(|&(at, r)| 1.0 - near_weight(seg_dist(at, pa, pc), r)).product();
-            let wgt = 1.0 - miss;
-            if wgt >= HIST_EPS {
-                *m.entry(e).or_insert(0.0) += wgt;
-            }
-        }
-    }
-    own_out.retain(|_, m| !m.is_empty());
-    for d in diag.iter().filter(|_| cycles) {
-        let ci = conn_of[wire_conn[d.wire]];
-        // A connection drawn with violations (never drop) feeds back like an unrouted one.
-        if out[ci].clean() || d.passes == 0 {
-            continue;
-        }
-        let wi = &st.wires[d.wire];
-        let short = ((d.req_nm - d.gap_nm).max(0) as f64).max(20_000.0);
-        let best = (d.k0..d.k1)
-            .map(|k| st.passes[wi.passes[k]].edge)
-            .filter(|&e| proj.room[e][d.layer].is_finite())
-            .map(|e| {
-                let [p, q] = proj.edges[e];
-                let (a, c) = (proj.pos[p], proj.pos[q]);
-                let ab = c - a;
-                let t = ((d.at - a).dot(ab) / ab.len2().max(1.0)).clamp(0.0, 1.0);
-                (((a + ab * t) - d.at).len(), e)
-            })
-            .min_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
-        if let Some((_, e)) = best {
-            let v = hint_map.entry((e, d.layer)).or_insert(0.0);
-            *v = v.max(short);
-        }
-    }
-    let new_hints: Hints = hint_map.into_iter().map(|((e, l), sh)| (e, l, (proj.room[e][l] - sh).max(0.0))).collect();
-    if cycles {
-        warnings.push(format!(
-            "{CYCLES_MEMORY} {} room hints, {} connections with their own history, {} edges with history",
-            new_hints.len(),
-            own_out.len(),
-            hist_out.iter().filter(|&&h| h > 0.0).count()
-        ));
-    }
     {
         let cnt = |c: &str| diag.iter().filter(|d| d.class == c).count();
         warnings.push(format!(
-            "layers: P3 capacity refinement over-full (edge-layers + vias without a site, on the state before the unlayerable drops) {} before, {} after ({} moves); plan handed to the drawing: {} over-full edge-layers, {} vias without a site ({} wires dropped as unlayerable); drawing packer over-full edge-layers {}; plan vs drawing packer: {} edge-layers planned to fit but over-full when drawn, {} planned over-full but fitting when drawn; drawing yield: {} wires entered drawing, {} drawn ({} lost at the via stage); rejected runs {}: packing {}, repair {}, chord {}, of which infeasible against the static board alone {}; runs accepted by the exact path {}, by the S2a funnel+repair fallback {}, exact path without result {} ({:.1} s in the exact search); feedback tried {}, rescued {}",
+            "layers: P3 capacity refinement over-full (edge-layers + vias without a site, on the state before the unlayerable drops) {} before, {} after ({} moves); plan handed to the drawing: {} over-full edge-layers, {} vias without a site ({} wires dropped as unlayerable); drawing packer over-full edge-layers {}; plan vs drawing packer: {} edge-layers planned to fit but over-full when drawn, {} planned over-full but fitting when drawn; drawing yield: {} wires entered drawing, {} drawn ({} lost at the via stage); rejected runs {}: packing {}, repair {}, chord {}, of which infeasible against the static board alone {}; runs accepted by the exact path {}, by the S2a funnel+repair fallback {}, exact path without result {} ({:.1} s in the exact search)",
             lr.overfull_before,
             lr.overfull_after,
             lr.refine_moves,
@@ -10256,9 +9724,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
             dr.stats.exact_ok,
             dr.stats.fallback_ok,
             dr.stats.exact_none,
-            dr.stats.exact_s,
-            fb_tried,
-            fb_rescued
+            dr.stats.exact_s
         ));
     }
     // edge-clear: pad ends moved off their centre (a track end there broke a static clearance).
@@ -10727,8 +10193,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
         plan: plan_dump,
     };
     let pre = pre_parts.map(|(c, a)| (c, with_parts(&result, a)));
-    let vias_out: BTreeMap<usize, usize> = plans.iter().filter(|_| cycles).map(|(&w, pl)| (conn_of[wire_conn[w]], pl.vias.len())).collect();
-    (RoundOut { result, crit: crit_main, pre, lp: loop_end, skipped: None, nothing: None, draw_exempt: draw_exempt.get(), drew: drew_row, extra: extra_rows }, new_hints, Memory { edge: hist_out, own: own_out, vias: vias_out, plan: plan_carry })
+    RoundOut { result, crit: crit_main, pre, lp: loop_end, skipped: None, nothing: None, draw_exempt: draw_exempt.get(), drew: drew_row, extra: extra_rows }
 }
 
 /// D7: realise every coupled pair connection of `out`: the lead's drawn centre line becomes the P
@@ -11639,17 +11104,9 @@ mod tests {
         assert!(pu.contains("unbounded") && pu.contains("(P3/P4) ran to their end"), "{pu}");
         let pm = wait_line(&WaitFacts { step: format!("run 2: {}; run 3: topological search", super::PLAN_READY_STAGE), grace_hit: true, ..plan.clone() });
         assert!(pm.contains("(P3/P4) stopped at their next check"), "{pm}");
-        // hard mode and whole-route cycles keep their own texts
+        // hard mode keeps its own text
         let phard = wait_line(&WaitFacts { hard: true, step_cut: true, grace_hit: true, ..plan.clone() });
         assert!(phard.contains("timeout_mode = hard: the limit cut this step") && !phard.contains("ran out"), "{phard}");
-        let pcyc = wait_line(&WaitFacts { whole_cycle: true, ..plan.clone() });
-        assert!(pcyc.contains("whole-route cycle") && pcyc.contains("run to its end"), "{pcyc}");
-        // verify r1 F1: loop = "cycles" with the grace run out in P3/P4: the cycle's P3/P4 were cut
-        let pcyc_hit = wait_line(&WaitFacts { whole_cycle: true, wait_s: 30.2, grace_hit: true, ..plan.clone() });
-        assert!(
-            pcyc_hit.contains("limit_grace_s = 30 s ran out") && pcyc_hit.contains("(P3/P4) of the whole-route cycle that ran stopped at their next check") && !pcyc_hit.contains("run to its end"),
-            "{pcyc_hit}"
-        );
         // the stage before the plan-ready words came first counts the same
         let old = wait_line(&WaitFacts { step: "layer assignment, rip-up and reroute".into(), grace_hit: true, ..plan.clone() });
         assert!(old.contains("(P3/P4) stopped at their next check"), "{old}");
@@ -11676,9 +11133,6 @@ mod tests {
             let t = wait_line(&dc);
             assert!(t.contains("drawing_grace_s = 60 s ran out") && !t.contains("every wire was drawn") && t.contains("cut the drawing of the traces"), "{t}");
         }
-        // whole-route cycles
-        let cyc = wait_line(&WaitFacts { whole_cycle: true, step: "drawing the traces".into(), ..loop_.clone() });
-        assert!(cyc.contains("whole-route cycle") && cyc.contains("run to its end"), "{cyc}");
         // a run of many
         let many = wait_line(&WaitFacts { step: "run 1: TopoR loop on the topology; run 2: topological search".into(), ..loop_.clone() });
         assert!(many.contains("(part of the TopoR loop)") && many.contains("finished within"), "{many}");

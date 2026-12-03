@@ -45,7 +45,7 @@ fn site_prices_stay_fresh_and_focus_exact() {
     use topor_engine::topo::refine::viacheck;
     let m = qmtech_crop();
     let o = Options::from_json(
-        r#"{"wall_clock_s": 86400.0, "opt_loop": "topor", "initial": "once", "search_length": "taut", "topo_rounds": 2, "via_cuts": true, "via_site_price": "graded", "via_disc_height": true, "pad_exits": true}"#,
+        r#"{"wall_clock_s": 86400.0, "search_length": "taut", "topo_rounds": 2, "via_cuts": true, "via_site_price": "graded", "via_disc_height": true, "pad_exits": true}"#,
     )
     .expect("options parse");
     viacheck::ON.store(true, Ordering::Relaxed);
@@ -68,7 +68,7 @@ fn site_prices_stay_fresh_and_focus_exact() {
 #[test]
 fn off_is_the_default_copper() {
     let m = qmtech_crop();
-    let base = r#""wall_clock_s": 86400.0, "opt_loop": "topor", "initial": "once", "search_length": "taut", "topo_rounds": 1, "via_cuts": true"#;
+    let base = r#""wall_clock_s": 86400.0, "search_length": "taut", "topo_rounds": 1, "via_cuts": true"#;
     let run = |extra: &str| {
         let o = Options::from_json(&format!("{{{base}{extra}}}")).expect("options parse");
         let ctl = RunControl::new();
@@ -92,7 +92,7 @@ fn pair_room_is_opt_in_and_parses() {
 #[test]
 fn pair_room_off_is_the_default_copper() {
     let m = qmtech_crop();
-    let base = r#""wall_clock_s": 86400.0, "opt_loop": "topor", "initial": "once", "search_length": "taut", "topo_rounds": 1, "via_cuts": true"#;
+    let base = r#""wall_clock_s": 86400.0, "search_length": "taut", "topo_rounds": 1, "via_cuts": true"#;
     let run = |extra: &str| {
         let o = Options::from_json(&format!("{{{base}{extra}}}")).expect("options parse");
         let ctl = RunControl::new();
@@ -155,7 +155,7 @@ fn memo_keeps_the_graded_copper() {
     use std::sync::atomic::Ordering;
     use topor_engine::topo::pack::point_free_memo;
     let m = qmtech_crop();
-    let base = r#""wall_clock_s": 86400.0, "opt_loop": "topor", "initial": "once", "search_length": "taut", "topo_rounds": 1, "via_cuts": true, "via_disc_height": true, "pad_exits": true"#;
+    let base = r#""wall_clock_s": 86400.0, "search_length": "taut", "topo_rounds": 1, "via_cuts": true, "via_disc_height": true, "pad_exits": true"#;
     let run = |extra: &str| {
         let o = Options::from_json(&format!("{{{base}{extra}}}")).expect("options parse");
         let ctl = RunControl::new();

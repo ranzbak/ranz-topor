@@ -117,7 +117,7 @@ fn via_prices_stay_fresh_through_rejected_moves() {
     use topor_engine::topo::refine::viacheck;
     let path = format!("{}/tests/fixtures/qmtech-usb-crop.json", env!("CARGO_MANIFEST_DIR"));
     let m = BoardModel::from_json(&std::fs::read_to_string(path).expect("fixture")).expect("fixture parses");
-    let o = Options::from_json(r#"{"wall_clock_s": 86400.0, "opt_loop": "topor", "initial": "once", "search_length": "taut", "topo_rounds": 2, "via_cuts": true}"#).expect("options parse");
+    let o = Options::from_json(r#"{"wall_clock_s": 86400.0, "search_length": "taut", "topo_rounds": 2, "via_cuts": true}"#).expect("options parse");
     viacheck::ON.store(true, Ordering::Relaxed);
     let ctl = RunControl::new();
     ctl.limit.init(o.wall_clock_s);
@@ -137,7 +137,7 @@ fn the_via_focus_of_the_local_judge_equals_every_wire_in_focus() {
     use topor_engine::topo::refine::viacheck;
     let path = format!("{}/tests/fixtures/qmtech-usb-crop.json", env!("CARGO_MANIFEST_DIR"));
     let m = BoardModel::from_json(&std::fs::read_to_string(path).expect("fixture")).expect("fixture parses");
-    let o = Options::from_json(r#"{"wall_clock_s": 86400.0, "opt_loop": "topor", "initial": "once", "search_length": "taut", "topo_rounds": 2, "via_cuts": true}"#).expect("options parse");
+    let o = Options::from_json(r#"{"wall_clock_s": 86400.0, "search_length": "taut", "topo_rounds": 2, "via_cuts": true}"#).expect("options parse");
     viacheck::FOCUS_ON.store(true, Ordering::Relaxed);
     let ctl = RunControl::new();
     ctl.limit.init(o.wall_clock_s);
@@ -171,7 +171,7 @@ fn best_point_and_ramp_prices_stay_fresh_and_focus_exact() {
     let path = format!("{}/tests/fixtures/qmtech-usb-crop.json", env!("CARGO_MANIFEST_DIR"));
     let m = BoardModel::from_json(&std::fs::read_to_string(path).expect("fixture")).expect("fixture parses");
     let o = Options::from_json(
-        r#"{"wall_clock_s": 86400.0, "opt_loop": "topor", "initial": "once", "search_length": "taut", "topo_rounds": 2, "via_cuts": true, "via_best_point": true, "via_over_ramp_mm": 0.05}"#,
+        r#"{"wall_clock_s": 86400.0, "search_length": "taut", "topo_rounds": 2, "via_cuts": true, "via_best_point": true, "via_over_ramp_mm": 0.05}"#,
     )
     .expect("options parse");
     viacheck::ON.store(true, Ordering::Relaxed);
@@ -199,7 +199,7 @@ fn disc_heights_stay_fresh_and_focus_exact() {
     let path = format!("{}/tests/fixtures/qmtech-usb-crop.json", env!("CARGO_MANIFEST_DIR"));
     let m = BoardModel::from_json(&std::fs::read_to_string(path).expect("fixture")).expect("fixture parses");
     let o = Options::from_json(
-        r#"{"wall_clock_s": 86400.0, "opt_loop": "topor", "initial": "once", "search_length": "taut", "topo_rounds": 2, "via_cuts": true, "via_best_point": true, "via_disc_height": true}"#,
+        r#"{"wall_clock_s": 86400.0, "search_length": "taut", "topo_rounds": 2, "via_cuts": true, "via_best_point": true, "via_disc_height": true}"#,
     )
     .expect("options parse");
     viacheck::ON.store(true, Ordering::Relaxed);
@@ -541,7 +541,7 @@ fn the_loop_measure_carries_the_nosite_shortfall_and_the_local_judge_agrees() {
     let path = format!("{}/tests/fixtures/qmtech-usb-crop.json", env!("CARGO_MANIFEST_DIR"));
     let m = BoardModel::from_json(&std::fs::read_to_string(path).expect("fixture")).expect("fixture parses");
     for k in [1.0, 0.0] {
-        let o = Options::from_json(&format!(r#"{{"wall_clock_s": 86400.0, "opt_loop": "topor", "initial": "once", "search_length": "taut", "topo_rounds": 2, "loop_shadow": 1, "nosite_depth": {k}}}"#)).expect("options parse");
+        let o = Options::from_json(&format!(r#"{{"wall_clock_s": 86400.0, "search_length": "taut", "topo_rounds": 2, "loop_shadow": 1, "nosite_depth": {k}}}"#)).expect("options parse");
         let ctl = RunControl::new();
         ctl.limit.init(o.wall_clock_s);
         let r = route_with(&m, &o, &ctl);

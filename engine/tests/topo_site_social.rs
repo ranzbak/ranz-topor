@@ -443,7 +443,7 @@ fn off_is_the_default_copper_and_on_reports() {
     use topor_engine::control::RunControl;
     use topor_engine::route::route_with;
     let m = qmtech_crop();
-    let base = r#""wall_clock_s": 86400.0, "opt_loop": "topor", "initial": "once", "search_length": "taut", "topo_rounds": 1, "via_cuts": true"#;
+    let base = r#""wall_clock_s": 86400.0, "search_length": "taut", "topo_rounds": 1, "via_cuts": true"#;
     let run = |extra: &str| {
         let o = Options::from_json(&format!("{{{base}{extra}}}")).expect("options parse");
         let ctl = RunControl::new();
@@ -497,7 +497,7 @@ fn a_strict_detour_price_keeps_the_moves_that_shorten() {
     use topor_engine::route::route_with;
     let m = qmtech_crop();
     let run = |det: &str| {
-        let o = Options::from_json(&format!(r#"{{"wall_clock_s": 86400.0, "opt_loop": "topor", "initial": "once", "search_length": "taut", "topo_rounds": 3, "via_cuts": true, "seed": 0, "opt_site_move": true, "opt_branch_move": true, "opt_site_move_detour": {det}, "oblique_price": 0.0}}"#)).expect("options parse");
+        let o = Options::from_json(&format!(r#"{{"wall_clock_s": 86400.0, "search_length": "taut", "topo_rounds": 3, "via_cuts": true, "seed": 0, "opt_site_move": true, "opt_branch_move": true, "opt_site_move_detour": {det}, "oblique_price": 0.0}}"#)).expect("options parse");
         let ctl = RunControl::new();
         ctl.limit.init(o.wall_clock_s);
         let r = route_with(&m, &o, &ctl);

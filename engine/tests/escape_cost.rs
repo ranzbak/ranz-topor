@@ -66,7 +66,7 @@ fn fan4() -> BoardModel {
 /// The TW5 loop of tests/loop_local.rs (`loop_opts` + `TW5`, local judge) with `extra` fields.
 fn opts(extra: &str) -> Options {
     let s = format!(
-        r#"{{"wall_clock_s": 86400.0, "opt_loop": "topor", "initial": "once", "search_length": "taut", "topo_rounds": 3, "runs": 1, "seed": 3,
+        r#"{{"wall_clock_s": 86400.0, "search_length": "taut", "topo_rounds": 3, "runs": 1, "seed": 3,
             "loop_judge": "local", "oscillation": "bounded", "escape": "layering", "escape_take": "always", "relay_count_fade": 0.8,
             "loop_history": true, "float_wire": true, "preloop_p4": false{extra}}}"#
     );

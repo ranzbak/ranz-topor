@@ -68,11 +68,11 @@ def _mask(plan: dict, m: int) -> str:
 
 
 def row_line(plan: dict) -> str:
-    """One line: which row this plan is (label, roles, round, seed, loop). O(1)."""
+    """One line: which row this plan is (label, roles, round, seed). O(1)."""
     r = plan.get("row") or {}
     label = r.get("label") or f"round {r.get('round')}"
     roles = f" [{', '.join(r['roles'])}]" if r.get("roles") else ""
-    return (f"plan of {label}{roles}, round {r.get('round')}, seed {r.get('seed')}, loop {r.get('loop')}; "
+    return (f"plan of {label}{roles}, round {r.get('round')}, seed {r.get('seed')}; "
             f"{len(plan.get('wires') or [])} wires, predicted violations {plan.get('predicted_violations')}")
 
 

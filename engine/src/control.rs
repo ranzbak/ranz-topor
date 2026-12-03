@@ -476,8 +476,6 @@ pub struct TimeLimit {
     /// The soft step each run is in ([`SoftSlot`], index = run, 0 = the only run or the call's
     /// shared plane stubs / projection): its first change after the limit ends the wait.
     soft: Mutex<Vec<SoftSlot>>,
-    /// `[optimize] loop = "cycles"`: the soft step is the whole-route cycle ([`soft_step_of`]).
-    whole_cycle: AtomicBool,
     /// A stop test saw the limit, acting as hard, cut a step before the first run's soft step at
     /// the limit ended ([`TimeLimit::note_cut_in`]): that step was cut, it did not run to its end.
     cut_in_wait: AtomicBool,
@@ -566,11 +564,10 @@ enum SoftSlot {
     Closed,
 }
 
-/// The key of a stage's soft step within its round: the class, or with `whole_cycle` one key for
-/// the whole cycle; a stage outside [`SOFT_STAGES`] is a step of its own (its text). O(len).
-fn soft_key(stage: &str, whole_cycle: bool) -> u64 {
+/// The key of a stage's soft step within its round: the class; a stage outside [`SOFT_STAGES`] is
+/// a step of its own (its text). O(len).
+fn soft_key(stage: &str) -> u64 {
     match soft_step_of(stage) {
-        Some(_) if whole_cycle => 1,
         Some(s) => 2 + s as u64,
         None => {
             use std::hash::{Hash, Hasher};
@@ -640,7 +637,7 @@ const LIMIT_NONE: u64 = u64::MAX - 1;
 
 impl Default for TimeLimit {
     fn default() -> TimeLimit {
-        TimeLimit { start: Instant::now(), ns: AtomicU64::new(LIMIT_UNSET), changed: AtomicBool::new(false), hard: AtomicBool::new(false), cap_ns: AtomicU64::new(LIMIT_NONE), capped: AtomicBool::new(false), cut: AtomicU8::new(0), grace_ns: AtomicU64::new(LIMIT_NONE), grace_hit: AtomicBool::new(false), wait_ns: AtomicU64::new(0), wait_runs: AtomicU64::new(0), cycle_dropped: AtomicBool::new(false), soft: Mutex::new(Vec::new()), whole_cycle: AtomicBool::new(false), cut_in_wait: AtomicBool::new(false), draw_grace_ns: AtomicU64::new(LIMIT_NONE), draw_grace_hit: AtomicBool::new(false), draw_grace_erbs: AtomicU64::new(0), harden_ns: AtomicU64::new(LIMIT_NONE), draw_ns: AtomicU64::new(LIMIT_NONE), clock: AtomicU64::new(0), pause_m: Mutex::new(()), pause_cv: Condvar::new(), holds: AtomicU64::new(0) }
+        TimeLimit { start: Instant::now(), ns: AtomicU64::new(LIMIT_UNSET), changed: AtomicBool::new(false), hard: AtomicBool::new(false), cap_ns: AtomicU64::new(LIMIT_NONE), capped: AtomicBool::new(false), cut: AtomicU8::new(0), grace_ns: AtomicU64::new(LIMIT_NONE), grace_hit: AtomicBool::new(false), wait_ns: AtomicU64::new(0), wait_runs: AtomicU64::new(0), cycle_dropped: AtomicBool::new(false), soft: Mutex::new(Vec::new()), cut_in_wait: AtomicBool::new(false), draw_grace_ns: AtomicU64::new(LIMIT_NONE), draw_grace_hit: AtomicBool::new(false), draw_grace_erbs: AtomicU64::new(0), harden_ns: AtomicU64::new(LIMIT_NONE), draw_ns: AtomicU64::new(LIMIT_NONE), clock: AtomicU64::new(0), pause_m: Mutex::new(()), pause_cv: Condvar::new(), holds: AtomicU64::new(0) }
     }
 }
 
@@ -815,11 +812,6 @@ impl TimeLimit {
         }
     }
 
-    /// `[optimize] loop = "cycles"`: the soft step is the whole-route cycle. O(1).
-    pub fn set_whole_cycle(&self, on: bool) {
-        self.whole_cycle.store(on, Ordering::Relaxed);
-    }
-
     /// Run `run` enters the stage `stage` of round `round` (`""` = it computes nothing now): a
     /// change of its soft step ends the one before (noted once per run, [`TimeLimit::note_step_end`]).
     /// A run's first stage of a best-of-N call continues the call's shared step (plane stubs,
@@ -828,7 +820,7 @@ impl TimeLimit {
     /// draw gate) whose drawing begins later has no wait of its own.
     fn soft_enter(&self, run: u32, round: u32, stage: &str) {
         let now = self.clock_ns().min(LIMIT_NONE - 1);
-        let key = (!stage.is_empty()).then(|| (round, soft_key(stage, self.whole_cycle.load(Ordering::Relaxed))));
+        let key = (!stage.is_empty()).then(|| (round, soft_key(stage)));
         let Ok(mut v) = self.soft.lock() else { return };
         let i = run as usize;
         if v.len() <= i {
@@ -2150,22 +2142,6 @@ mod tests {
         std::thread::sleep(Duration::from_millis(150));
         ctl.stage(1, 1, "drawing the traces");
         assert_eq!(ctl.limit.wait_s(), w, "the pick and the drawing are one step");
-    }
-
-    #[test]
-    fn with_whole_route_cycles_the_cycle_is_the_step() {
-        let ctl = RunControl::new();
-        ctl.limit.set_whole_cycle(true);
-        ctl.limit.init(0.05);
-        ctl.stage(1, 2, "projection of the board");
-        std::thread::sleep(Duration::from_millis(100));
-        ctl.stage(1, 2, "drawing the traces");
-        ctl.stage(1, 2, "via reduction and fuse");
-        ctl.stage(1, 2, "pour stitching");
-        assert!(!ctl.limit.step_end_noted(), "the cycle runs to its end");
-        std::thread::sleep(Duration::from_millis(100));
-        ctl.stage(2, 2, "projection of the board"); // the next cycle
-        assert!(ctl.limit.step_end_noted() && ctl.limit.wait_s() > 0.14, "{}", ctl.limit.wait_s());
     }
 
     #[test]

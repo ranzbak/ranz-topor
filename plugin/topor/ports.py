@@ -129,7 +129,7 @@ class Progress:
     drawing: bool = False
     opt_cpu_s: float = 0.0
     # M-B0 (iterations like TopoR): "Routes stable" (the gain of the best result over the last
-    # [optimize] stable_window rounds is below stable_gain_pct in every run), that gain (None before a
+    # [optimize] loop_stable_window rounds is below stable_gain_pct in every run), that gain (None before a
     # full window), the best of N runs and the best result so far (what Accept keeps).
     stable: bool = False
     gain_pct: float | None = None

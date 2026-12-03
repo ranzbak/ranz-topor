@@ -66,8 +66,6 @@ pub struct CompassConn {
 pub struct Compass {
     /// The plan's capacity authority: `cuts` (per-layer cut test) or `edges` (per-edge packer).
     pub model: String,
-    /// `[optimize] loop` of the run.
-    pub opt_loop: String,
     /// The cycle (round) whose plan this is.
     pub round: usize,
     /// Predicted items per class of the plan handed to the drawing, counted as the plan counts
@@ -460,7 +458,7 @@ pub fn model_check(v: &PlanView, cp: &mut Compass) {
 
 /// The compass of the plan `v` (predicted side; the drawn side is filled by the caller and the
 /// Python classifier). O(see module doc).
-pub fn plan_compass(v: &PlanView, model: &str, opt_loop: &str, round: usize) -> Compass {
+pub fn plan_compass(v: &PlanView, model: &str, round: usize) -> Compass {
     let st = v.st;
     let auth = if v.cut_is_plan { v.cm_cut.unwrap_or(v.cm_edge) } else { v.cm_edge };
     let mut items: Vec<CompassItem> = Vec::new();
@@ -550,7 +548,6 @@ pub fn plan_compass(v: &PlanView, model: &str, opt_loop: &str, round: usize) -> 
     }
     Compass {
         model: model.into(),
-        opt_loop: opt_loop.into(),
         round,
         predicted,
         bottlenecks: bn,

@@ -86,7 +86,6 @@ pub struct Row<'a> {
     pub roles: Vec<&'static str>,
     pub round: usize,
     pub seed: u64,
-    pub opt_loop: &'a str,
 }
 
 /// The plan report of the plan handed to the drawing (see the module doc). `cm` = the plan's
@@ -133,7 +132,7 @@ pub fn plan_json(st: &State, lr: &LayerReport, bottom: i32, cm: &CapModel, cp: O
         .unwrap_or_default();
     json!({
         "format": FORMAT, "version": VERSION,
-        "row": {"label": row.label, "roles": row.roles, "round": row.round, "seed": row.seed, "loop": row.opt_loop},
+        "row": {"label": row.label, "roles": row.roles, "round": row.round, "seed": row.seed},
         "units": "mm, KiCad frame (y down); layers = signal layer indices into \"layers\"",
         "layers": layers,
         "predicted": cp.map(|c| json!(c.predicted)).unwrap_or(Value::Null),

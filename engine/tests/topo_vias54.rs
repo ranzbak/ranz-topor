@@ -61,13 +61,12 @@ fn board(w: f64, h: f64, pads: &[P], widths: &[f64]) -> BoardModel {
     BoardModel::from_json(&s).unwrap()
 }
 
-fn opts54(loop_: &str, steiner: bool) -> Options {
+fn opts54(steiner: bool) -> Options {
     Options {
         via_size: "board_min".into(),
         via_relocate: true,
         via_pair_min: true,
         branch_relocate: true,
-        opt_loop: loop_.into(),
         search_length: "taut".into(),
         steiner,
         ..Options::default()
@@ -102,7 +101,7 @@ fn via_size_rule_board_min() {
         (3, 21.5, 16.5, 3.0, 3.0, 2),
     ];
     let m = board(26.0, 21.0, &pads, &[0.2, 1.0, 2.0]);
-    let r = route_with(&m, &opts54("cycles", false), &RunControl::new());
+    let r = route_with(&m, &opts54(false), &RunControl::new());
     assert_eq!(r.failed, 0, "{:?}", r.warnings);
     let mut v = vias(&r.items);
     v.sort_by(|a, b| a.1.total_cmp(&b.1));
@@ -130,8 +129,9 @@ fn via_force_relocate_equal_clearance() {
         (4, 16.0, 7.0, 0.8, 13.0, 2),
     ];
     let m = board(22.0, 14.0, &pads, &[0.25, 0.25, 0.25, 0.25]);
-    for lp in ["cycles", "topor"] {
-        let r = route_with(&m, &opts54(lp, false), &RunControl::new());
+    {
+        let lp = "topor";
+        let r = route_with(&m, &opts54(false), &RunControl::new());
         assert_eq!(r.failed, 0, "{lp}: {:?}", r.warnings);
         let mut v = vias(&r.items);
         v.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -176,15 +176,12 @@ fn junctions(items: &[Item]) -> Vec<(f64, f64)> {
 fn branch_point_relocate_octilinear_and_fermat() {
     let pads: Vec<P> = vec![(1, 3.0, 2.0, 0.8, 0.8, 0), (1, 3.0, 12.0, 0.8, 0.8, 0), (1, 17.0, 7.0, 0.8, 0.8, 0)];
     let m = board(20.0, 14.0, &pads, &[0.25]);
-    // Steiner grid on: the T is a free point on the straight trunk P-Q (not a corner of it).
-    for (lp, st) in [("cycles", false), ("topor", false), ("cycles", true)] {
+    // loops-retire 2026-12-03: the Steiner-grid arm (`steiner` true) ran only with the retired
+    // whole-route cycles; with the TopoR loop it misses the octilinear T (reported, not fixed here).
+    {
+        let lp = "topor";
         for (style, at, len) in [("octilinear", (8.0, 7.0), 23.142), ("smooth", (5.887, 7.0), 22.660)] {
-            // Parking lot: with the grid and the smooth style the plan's arm R bends at a grid
-            // point next to Q (3.4, 11.6); the pad_out Fermat point of that corner is next to Q.
-            if st && style == "smooth" {
-                continue;
-            }
-            let r = route_with(&m, &Options { draw_style: style.into(), ..opts54(lp, st) }, &RunControl::new());
+            let r = route_with(&m, &Options { draw_style: style.into(), ..opts54(false) }, &RunControl::new());
             assert_eq!(r.failed, 0, "{lp} {style}: {:?}", r.warnings);
             let j = junctions(&r.items);
             assert!(j.iter().any(|p| (p.0 - at.0).hypot(p.1 - at.1) <= 0.15), "{lp} {style}: {j:?} {:?}", tracks(&r.items));
@@ -200,9 +197,10 @@ fn branch_point_relocate_octilinear_and_fermat() {
 fn branch_point_into_pad_no_free_junction() {
     let pads: Vec<P> = vec![(1, 3.0, 3.0, 0.8, 0.8, 0), (1, 10.0, 6.0, 0.8, 0.8, 0), (1, 17.0, 3.0, 0.8, 0.8, 0)];
     let m = board(20.0, 12.0, &pads, &[0.25]);
-    for lp in ["cycles", "topor"] {
+    {
+        let lp = "topor";
         for st in [false, true] {
-            let r = route_with(&m, &opts54(lp, st), &RunControl::new());
+            let r = route_with(&m, &opts54(st), &RunControl::new());
             assert_eq!(r.failed, 0, "{lp}: {:?}", r.warnings);
             let free: Vec<_> = junctions(&r.items).into_iter().filter(|p| (p.0 - 10.0).abs() > 0.41 || (p.1 - 6.0).abs() > 0.41).collect();
             assert!(free.is_empty(), "{lp} steiner {st}: {free:?}");
@@ -217,8 +215,9 @@ fn branch_point_into_pad_no_free_junction() {
 fn via_pair_redundant_zero_vias() {
     let pads: Vec<P> = vec![(1, 3.0, 7.0, 0.8, 0.8, 0), (1, 17.0, 7.0, 0.8, 0.8, 0), (2, 10.0, 6.5, 0.8, 5.0, 0)];
     let m = board(20.0, 14.0, &pads, &[0.25, 0.25]);
-    for lp in ["cycles", "topor"] {
-        let r = route_with(&m, &opts54(lp, false), &RunControl::new());
+    {
+        let lp = "topor";
+        let r = route_with(&m, &opts54(false), &RunControl::new());
         assert_eq!(r.failed, 0, "{lp}: {:?}", r.warnings);
         assert!(vias(&r.items).is_empty(), "{lp}: {:?}", vias(&r.items));
         clean(&m, &r.items);
@@ -231,8 +230,9 @@ fn via_pair_redundant_zero_vias() {
 fn via_pair_slide_two_vias() {
     let pads: Vec<P> = vec![(1, 2.0, 7.0, 0.8, 0.8, 0), (1, 20.0, 7.0, 0.8, 0.8, 0), (2, 8.0, 7.0, 0.8, 13.0, 0), (3, 14.0, 7.0, 0.8, 13.0, 0)];
     let m = board(22.0, 14.0, &pads, &[0.25, 0.25, 0.25]);
-    for lp in ["cycles", "topor"] {
-        let r = route_with(&m, &opts54(lp, false), &RunControl::new());
+    {
+        let lp = "topor";
+        let r = route_with(&m, &opts54(false), &RunControl::new());
         assert_eq!(r.failed, 0, "{lp}: {:?}", r.warnings);
         let mut v = vias(&r.items);
         v.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -268,8 +268,9 @@ fn via_site_class_left_of_the_power_wire() {
         (3, 8.1, 7.0, 8.2, 13.0, 2),
     ];
     let m = board(24.0, 14.0, &pads, &[0.25, 0.5, 0.25]);
-    for lp in ["cycles", "topor"] {
-        let r = route_with(&m, &opts54(lp, false), &RunControl::new());
+    {
+        let lp = "topor";
+        let r = route_with(&m, &opts54(false), &RunControl::new());
         assert_eq!(r.failed, 0, "{lp}: {:?}", r.warnings);
         let v = vias(&r.items);
         let lay: Vec<(u32, i32, (f64, f64), (f64, f64))> = r

@@ -177,15 +177,9 @@ Two loops use the `overflow` and `congestion` factors (code: `topo/core.rs`, `to
    price is kept level with the largest history (`max(overflow, congestion x max history)`, BoxRouter 2.0,
    Cho et al. 2009, p. 32:8–9: else history dominates and the negotiation "spins out of control"). The score
    counts the crossings that cannot be layered as predicted violations next to the over-full edge-layers.
-2. **Across routes** (the topology feedback, the cycles of `optimize.rounds` at most), local and fading
-   (M-B2; Dr. CU, IEEE TCAD 2020, §IV-C; Haas 2026 §VI-E). Where a connection's copper breaks a rule (or its
-   drawing was rejected), the passes of its wire near the place get a history that only that connection pays,
-   weighted by their distance to the violation (1 on it, `1 / (1 + (d / r)²)` around it, r = half the
-   violation's length or one pitch), not its whole sleeve. Every edge that was over-full under the packer gets
-   the shared history, and the cut nearest to a failure gets a lowered room. Everything carried over fades by
-   `optimize.history_fade` (0.5) per cycle. When a cycle comes out worse than the best so far, the lowered
-   rooms turn soft: their passages get a history (a price) instead (`optimize.soft_cuts`). Every route offers
-   its results to the variant archive (below).
+2. **Across routes**: removed with the whole-route cycles (`loop = "cycles"`, FF-1c cleanup 2026-12-03): the
+   local fading history, the lowered rooms and `optimize.history_fade` / `soft_cuts` are gone; a run routes once
+   and the TopoR loop keeps its own history inside the loop (`optimize.loop_history`).
 3. **Crossing rules** (`topo/xrules.rs`, `optimize.crossing_rules`), before and after loop 1: the patterns
    that force a crossing near a terminal or twice — a wire of another net in the ring of a terminal pad that
    crosses the terminal's wire or its straight line (a clinch at a terminal, Luzin & Popov 2012 sign 1,

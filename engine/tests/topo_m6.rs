@@ -1,51 +1,17 @@
 //! M6 (6b "remove firefighting", user approval 2026-11-18): what stays of the removed drawing-side
 //! stand-ins, and the two report fixes of the phase 1 findings.
 //!
-//! * `drawing_feedback` acts with `[optimize] loop = "cycles"` only; with the TopoR loop a true
-//!   value is ignored with the warning `FEEDBACK_IGNORED` (the picked plan is drawn once, M2).
 //! * The fuse pass reports the length it saved in mm and the junction-angle and style price apart (F-3: the
 //!   sum of both was printed as "mm cheaper", 1281560.3 mm on esp-rust-board).
 //!
-//! Fixture: `harness/mechfix.py fx_narrow_gap_forced` (one connection, a gap too narrow for it),
-//! the smallest board that reaches the drawing.
+//! Fixture: the esp-rust-board USB crop (the fuse line as a route writes it).
 
 use topor_engine::model::{BoardModel, Options};
 use topor_engine::route::route;
-use topor_engine::topo::core::{fuse_line, polish_line, split_line, CYCLES_MEMORY, FEEDBACK_IGNORED};
-
-fn gap() -> BoardModel {
-    BoardModel::from_json(include_str!("fixtures/fx-narrow-gap.json")).expect("fixture parses")
-}
+use topor_engine::topo::core::{fuse_line, polish_line, split_line};
 
 fn opts(json: &str) -> Options {
     Options::from_json(json).expect("options parse")
-}
-
-fn ignored(json: &str) -> bool {
-    route(&gap(), &opts(json)).warnings.iter().any(|w| w == FEEDBACK_IGNORED)
-}
-
-#[test]
-fn drawing_feedback_is_ignored_with_a_warning_on_the_topor_loop_only() {
-    // TopoR loop (the default): true is ignored and says so; false says nothing.
-    assert!(ignored(r#"{"runs": 1, "wall_clock_s": 60.0, "opt_loop": "topor", "drawing_feedback": true}"#));
-    assert!(!ignored(r#"{"runs": 1, "wall_clock_s": 60.0, "opt_loop": "topor", "drawing_feedback": false}"#));
-    // Whole-route cycles: the option acts, no warning either way.
-    assert!(!ignored(r#"{"runs": 1, "wall_clock_s": 60.0, "opt_loop": "cycles", "topo_rounds": 1, "drawing_feedback": true}"#));
-    assert!(!ignored(r#"{"runs": 1, "wall_clock_s": 60.0, "opt_loop": "cycles", "topo_rounds": 1, "drawing_feedback": false}"#));
-}
-
-#[test]
-fn drawing_feedback_redraws_only_with_the_cycles_loop() {
-    // The narrow gap's connection cannot be drawn legally: with feedback it is a rejected wire
-    // the feedback looks at ("feedback tried N" in the layers line). Only the cycles loop tries.
-    let tried = |json: &str| -> String {
-        let r = route(&gap(), &opts(json));
-        let l = r.warnings.iter().find(|w| w.contains("feedback tried ")).unwrap_or_else(|| panic!("layers line: {:?}", r.warnings));
-        l.split("feedback tried ").nth(1).and_then(|t| t.split(',').next()).expect("count").to_string()
-    };
-    assert_eq!(tried(r#"{"runs": 1, "wall_clock_s": 60.0, "opt_loop": "topor", "drawing_feedback": true}"#), "0");
-    assert_ne!(tried(r#"{"runs": 1, "wall_clock_s": 60.0, "opt_loop": "cycles", "topo_rounds": 1, "drawing_feedback": true}"#), "0");
 }
 
 #[test]
@@ -80,18 +46,6 @@ fn split_line_names_the_refused_steps_and_the_split_nets() {
     assert!(l.starts_with("split guard after drawing: 0 fuse and 0 polish steps") && l.ends_with("; engine bug: 1 net with copper apart or a new dangling end after the steps after the drawing: JS2_9"), "{l}");
     let l = split_line(1, 1, &["A".into(), "B".into()]).unwrap();
     assert!(l.ends_with("; engine bug: nets with copper apart or a new dangling end after the steps after the drawing: A, B"), "{l}");
-}
-
-#[test]
-fn the_cycles_memory_is_kept_with_the_cycles_loop_only() {
-    // The narrow gap's connection is drawn with violations (never drop): with whole-route cycles
-    // its violation becomes its own history for the next cycle (no over-full edge here, so 0 room
-    // hints and 0 edges with history); the TopoR loop routes once per run and keeps nothing (M6 R2).
-    let mem = |json: &str| -> Option<String> { route(&gap(), &opts(json)).warnings.into_iter().find(|w| w.starts_with(CYCLES_MEMORY)) };
-    let l = mem(r#"{"runs": 1, "wall_clock_s": 60.0, "opt_loop": "cycles", "topo_rounds": 1}"#).expect("cycles memory line");
-    let n = |key: &str| -> usize { l.split(key).next().and_then(|t| t.rsplit(' ').find(|x| !x.is_empty())).and_then(|x| x.parse().ok()).unwrap_or_else(|| panic!("{key}: {l}")) };
-    assert!(n(" room hints") == 0 && n(" connections with their own history") >= 1, "{l}");
-    assert!(mem(r#"{"runs": 1, "wall_clock_s": 60.0, "opt_loop": "topor"}"#).is_none());
 }
 
 #[test]

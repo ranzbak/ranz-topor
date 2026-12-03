@@ -87,7 +87,6 @@ fn u_clinch_at(y: f64) -> BoardModel {
 
 fn opts(kinds: &[&str], seed: u64) -> Options {
     Options {
-        opt_loop: "topor".into(),
         search_length: "taut".into(),
         steiner: false,
         crossing_rules: false,

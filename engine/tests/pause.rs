@@ -27,7 +27,7 @@ fn eprom() -> BoardModel {
 /// units); the wall limit is a day: nothing is cut by the clock (a cut run differs by timing).
 fn opts(extra: &str) -> Options {
     let mut o: serde_json::Map<String, serde_json::Value> = serde_json::from_str(
-        r#"{"wall_clock_s": 86400.0, "opt_loop": "topor", "initial": "once", "search_length": "taut", "topo_rounds": 2, "runs": 2, "realise": "erbs"}"#,
+        r#"{"wall_clock_s": 86400.0, "search_length": "taut", "topo_rounds": 2, "runs": 2, "realise": "erbs"}"#,
     )
     .expect("base");
     let more: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&format!("{{{}}}", extra.trim_start_matches(','))).expect("extra options");
@@ -223,7 +223,7 @@ const STOP_BOUND_S: f64 = if cfg!(debug_assertions) { 60.0 } else { 5.0 };
 /// The dialog's run (ends only by a stop), paused 0.8 s into its TopoR loop for 1.5 s, then `stop`.
 fn stop_while_paused(stop: impl Fn(&RunControl)) -> (RouteResult, f64, RunControl) {
     let m = eprom();
-    let o = Options::from_json(r#"{"wall_clock_s": 600.0, "stop_when_stable": false, "finish_when_stable": false, "topo_rounds": 100000, "stable_window": 100000, "loop_stable_window": 100000}"#).expect("options");
+    let o = Options::from_json(r#"{"wall_clock_s": 600.0, "stop_when_stable": false, "finish_when_stable": false, "topo_rounds": 100000, "loop_stable_window": 100000}"#).expect("options");
     let ctl = RunControl::new();
     ctl.limit.init(o.wall_clock_s);
     let c2 = ctl.clone();
@@ -254,7 +254,7 @@ fn a_pause_while_waiting_past_the_limit_uses_no_cpu_and_no_grace() {
     let _g = serial();
     let m = eprom();
     for stage in ["topological search", "first plan ready", "TopoR loop"] {
-        let o = Options::from_json(r#"{"wall_clock_s": 600.0, "limit_grace_s": 2.0, "stop_when_stable": false, "finish_when_stable": false, "topo_rounds": 100000, "stable_window": 100000, "loop_stable_window": 100000}"#).expect("options");
+        let o = Options::from_json(r#"{"wall_clock_s": 600.0, "limit_grace_s": 2.0, "stop_when_stable": false, "finish_when_stable": false, "topo_rounds": 100000, "loop_stable_window": 100000}"#).expect("options");
         let ctl = RunControl::new();
         ctl.limit.init(o.wall_clock_s);
         ctl.limit.set_grace(o.limit_grace_s);

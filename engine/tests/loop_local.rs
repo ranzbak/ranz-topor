@@ -430,7 +430,7 @@ fn local_layering_of_a_null_move_changes_nothing() {
 /// The options of a short TopoR loop on the fan (`extra`: JSON fields).
 fn loop_opts(extra: &str) -> Options {
     let mut o: serde_json::Map<String, serde_json::Value> =
-        serde_json::from_str(r#"{"wall_clock_s": 86400.0, "opt_loop": "topor", "initial": "once", "search_length": "taut", "topo_rounds": 3, "runs": 1, "seed": 3}"#).unwrap();
+        serde_json::from_str(r#"{"wall_clock_s": 86400.0, "search_length": "taut", "topo_rounds": 3, "runs": 1, "seed": 3}"#).unwrap();
     let more: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&format!("{{{extra}}}")).unwrap();
     o.extend(more);
     Options::from_json(&serde_json::Value::Object(o).to_string()).unwrap()

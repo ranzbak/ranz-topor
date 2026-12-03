@@ -95,8 +95,9 @@ is unchanged by K1 (eprom 27/27, wiccon 60/60, private-badge-b 189/n, qmtech 346
 
 ### Iterations like TopoR: "Routes stable", OK, best of N runs (M-B0)
 
-(Since M0 this whole-route cycle loop is `[optimize] loop = "cycles"`; the default is TopoR's loop on the topology,
-see *Defaults = the TopoR method (M0)* below.) A run no longer stops after a fixed four rounds. Like TopoR it keeps iterating whole-route cycles: every cycle
+(Since M0 this whole-route cycle loop was `[optimize] loop = "cycles"`, removed in the FF-1c cleanup of 2026-12-03:
+TopoR's loop on the topology is the only loop, see *Defaults = the TopoR method (M0)* below; *Routes stable* is its
+`loop_stable_window`.) A run no longer stops after a fixed four rounds. Like TopoR it keeps iterating whole-route cycles: every cycle
 routes the board again with the passages the drawing found too small lowered and with fluctuating factor weights
 (Polubasov 2010) whose width starts wide, narrows every cycle and widens again when the run is stuck with
 connections still open (annealing with reheating; `[optimize] fluctuation`, `fluctuation_narrowing`,
@@ -166,7 +167,8 @@ topology — is the next stage (M-B2).
 ### Failures feed back locally; crossing rules in the planner (M-B2)
 
 A cycle now feeds what went wrong back to the next one *where it happened*, and the planner removes the
-crossing patterns that force violations while change is still cheap:
+crossing patterns that force violations while change is still cheap (the feedback between whole-route cycles,
+`history_fade`, `soft_cuts` and the drawing's rescue went with `loop = "cycles"` in 2026-12; the crossing rules stay):
 
 - **Local, fading history.** A violation puts history (a price for that connection only) on the passes of its
   trace near the place, weighted by the distance (1 on it, falling smoothly), not on the whole trace (Dr. CU,
@@ -340,13 +342,12 @@ table. eprom and wiccon have no pairs; their higher CPU seconds (11 vs 7, 142 vs
 The TopoR pipeline (Polubasov 2010; TopoR 6.3 manual pp. 65, 72–73) is now what a run does by default, step by step:
 the fixed board is triangulated once; every connection is laid once, widest first, never dropped, its length priced as the shortest path that keeps the clearances (`[search] length = "taut"`);
 layers are assigned by via minimisation with the per-edge room as the capacity price (`[capacity] model = "edges"`; the method's per-layer cut test, `model = "cuts"`, is an option for now: on a
-large board its prices take the whole time limit before TopoR's loop starts, user decision 2026-11-13); TopoR's loop then works on the topology only (`[optimize] loop = "topor"`: single-wire rip-up and reroute
+large board its prices take the whole time limit before TopoR's loop starts, user decision 2026-11-13); TopoR's loop then works on the topology only (single-wire rip-up and reroute
 with oscillating weights, layer re-optimisation, vias relocated between their crossings, crossing rules, an archive
-of variants with restarts); the picked variant is drawn once, without drawing feedback (`[search] drawing_feedback`
-only acts with `loop = "cycles"` since M6, 2026-11-18). Every judgement is one price (S = Σ weight × amount): an over-full passage, a crossing on one layer or a
+of variants with restarts); the picked variant is drawn once, without drawing feedback. Every judgement is one price (S = Σ weight × amount): an over-full passage, a crossing on one layer or a
 trace through foreign copper is costly, never a refusal (the per-edge model's hard move tests and the lexicographic
-P4 pick of before M0 were removed in 2026-12). The whole-route cycles of before M0 are still there: `loop = "cycles"`,
-`length = "even"` (`drawing_feedback = "auto"` is on with the cycles loop).
+P4 pick of before M0 were removed in 2026-12, the whole-route cycles of before M0 (`loop = "cycles"`, with
+`drawing_feedback`) in the FF-1c cleanup of 2026-12-03). `length = "even"` is still there.
 
 The drawing is still sequential (each wire an obstacle for the next) until the draw-once stages land; the stage
 order from here (method first, then symptoms): M1 predicted-vs-drawn report → M2 draw once → M3 radii, spokes and

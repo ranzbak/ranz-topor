@@ -28,7 +28,7 @@ fn boards() -> Vec<(&'static str, BoardModel)> {
 /// wall limit is a day: nothing here may be cut by the clock (a cut run differs by timing).
 fn opts(extra: &str) -> Options {
     let mut o: serde_json::Map<String, serde_json::Value> =
-        serde_json::from_str(r#"{"wall_clock_s": 86400.0, "opt_loop": "topor", "initial": "once", "search_length": "taut", "topo_rounds": 2}"#).expect("base");
+        serde_json::from_str(r#"{"wall_clock_s": 86400.0, "search_length": "taut", "topo_rounds": 2}"#).expect("base");
     let more: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&format!("{{{}}}", extra.trim_start_matches(','))).expect("extra options");
     o.extend(more);
     Options::from_json(&serde_json::Value::Object(o).to_string()).expect("options parse")

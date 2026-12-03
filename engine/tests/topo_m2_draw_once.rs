@@ -4,7 +4,7 @@
 //!   the best pick over all runs by its predicted criteria is drawn, the other runs draw nothing
 //!   (`[drawing] candidates = 1`; TopoR 6.3 manual pp. 72-73: variants judged and saved before
 //!   any copper; Polubasov 2010: the exact geometry is computed once, on the metric stage).
-//! * On the TopoR-loop path the drawing never changes the plan (`drawing_feedback` has no effect).
+//! * The drawing never changes the plan it was handed.
 //! * Soft limit: a limit reached during the initial routing (P2-P4) still draws its plan; Cancel
 //!   before any plan was kept is a loud "nothing to draw yet" (fail fast), never a quiet empty run.
 //! time-limit-fix r2: these tests check the time limit inside the final drawing, which only
@@ -40,7 +40,7 @@ fn crop(name: &str) -> BoardModel {
 /// times slower than release, so a 600 s limit fired on its own there (verify-m2d). The product
 /// default (`[run] timeout_s` 600) is untouched.
 fn topor(extra: &str) -> Options {
-    let mut o: serde_json::Map<String, serde_json::Value> = serde_json::from_str(r#"{"timeout_scope": "all", "wall_clock_s": 86400.0, "opt_loop": "topor", "initial": "once", "search_length": "taut"}"#).expect("base");
+    let mut o: serde_json::Map<String, serde_json::Value> = serde_json::from_str(r#"{"timeout_scope": "all", "wall_clock_s": 86400.0, "search_length": "taut"}"#).expect("base");
     let more: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&format!("{{{}}}", extra.trim_start_matches(','))).expect("extra options");
     o.extend(more);
     Options::from_json(&serde_json::Value::Object(o).to_string()).expect("options parse")
@@ -103,23 +103,18 @@ fn only_the_picked_variant_is_drawn() {
 }
 
 #[test]
-fn regression_guard_drawing_feedback_leaves_the_topor_plan_alone() {
+fn regression_guard_the_drawing_leaves_the_topor_plan_alone() {
     // A regression guard, not a proof (verify-m2 D): with one run and the TopoR loop the plan is
-    // handed to the drawing once, so a feedback path that changed the plan could not show here on
-    // the base either. It guards the M2 claim that the drawing never reaches the plan: drawing
-    // feedback asked for leaves the plan line, the one drawing and the planning-only plan alone.
+    // handed to the drawing once. It guards the M2 claim that the drawing never reaches the plan:
+    // the plan line of the one drawing equals the planning-only plan.
     let m = eprom();
-    let off = run(&m, &topor(r#", "runs": 1, "drawing_feedback": false"#));
-    let on = run(&m, &topor(r#", "runs": 1, "drawing_feedback": true"#));
-    assert_eq!(plan_line(&off), plan_line(&on));
+    let on = run(&m, &topor(r#", "runs": 1"#));
     // the plan that was drawn is the loop's pick: one plan line, one drawing, nothing after it
-    for r in [&off, &on] {
-        assert_eq!(r.warnings.iter().filter(|w| w.starts_with("plan metrics:")).count(), 1);
-        assert!(r.warnings.iter().any(|w| w.starts_with("TopoR loop ([optimize]")), "{:?}", r.warnings);
-        assert_eq!(r.routed, r.connections_total, "{:?}", r.warnings);
-    }
+    assert_eq!(on.warnings.iter().filter(|w| w.starts_with("plan metrics:")).count(), 1);
+    assert!(on.warnings.iter().any(|w| w.starts_with("TopoR loop (")), "{:?}", on.warnings);
+    assert_eq!(on.routed, on.connections_total, "{:?}", on.warnings);
     // and the plan of a planning-only run (no copper) is the plan the full run drew
-    let plan = run(&m, &topor(r#", "runs": 1, "drawing_feedback": true, "stop_after": "plan""#));
+    let plan = run(&m, &topor(r#", "runs": 1, "stop_after": "plan""#));
     assert!(plan.items.is_empty());
     assert_eq!(plan_line(&plan), plan_line(&on), "the drawing does not change the plan it was handed");
 }
@@ -134,7 +129,7 @@ fn a_limit_reached_before_the_run_draws_the_initial_plan() {
     ctl.limit.init(1e-6);
     let r = route_with(&m, &o, &ctl);
     assert_eq!(r.routed, r.connections_total, "the initial plan is drawn completely: {:?}", r.warnings);
-    assert!(r.warnings.iter().any(|w| w.starts_with("TopoR loop ([optimize]") && w.contains(": 0 cycles") && w.contains("ended by time limit")), "{:?}", r.warnings);
+    assert!(r.warnings.iter().any(|w| w.starts_with("TopoR loop (") && w.contains(": 0 cycles") && w.contains("ended by time limit")), "{:?}", r.warnings);
     let l = r.limit.as_ref().expect("limit report");
     assert!(l.reached && l.mode == "soft" && l.overrun_s > 0.0, "{l:?}");
     assert!(r.warnings.iter().any(|w| w.starts_with("time limit (soft, [run] timeout_mode)")), "{:?}", r.warnings);
@@ -179,8 +174,8 @@ fn plane_stubs(r: &RouteResult) -> String {
     }
 }
 
-/// [`plan_line`] without what differs between the TopoR loop's pick of the initial plan and the
-/// same plan drawn by one whole-route cycle: the loop's own block and the cut sheets' cache hits.
+/// [`plan_line`] without what differs between two runs that draw the same initial plan: the loop's
+/// own block and the cut sheets' cache hits.
 fn plan_core(r: &RouteResult) -> serde_json::Value {
     let mut v = plan_line(r);
     if let Some(m) = v.as_object_mut() {
@@ -190,10 +185,14 @@ fn plan_core(r: &RouteResult) -> serde_json::Value {
     v
 }
 
-/// The initial plan drawn without a time limit: one whole-route cycle, no TopoR loop (the
-/// reference of the limit tests: the drawing of the same plan, with nothing cut).
+/// The initial plan drawn with nothing cut (the reference of the limit tests): the soft limit has
+/// passed before the run begins, so the TopoR loop runs no cycle; with both graces unbounded the
+/// layer assignment, the rip-up rounds and the drawing run to their end.
 fn initial_plan_free(m: &BoardModel, extra: &str) -> RouteResult {
-    run(m, &topor(&format!(r#"{extra}, "opt_loop": "cycles", "topo_rounds": 1"#)))
+    let o = topor(&format!(r#"{extra}, "limit_grace_s": -1, "drawing_grace_s": -1"#));
+    let ctl = RunControl::new();
+    ctl.limit.init(1e-6);
+    route_with(m, &o, &ctl)
 }
 
 /// The fixture named `fx`: "eprom" is the small default-CI board, anything else a crop file.
@@ -264,8 +263,8 @@ fn a_limit_reached_in_p3_p4_still_draws_the_initial_plan_qmtech() {
 
 #[test]
 fn cancel_before_any_plan_is_a_loud_error() {
-    // the TopoR loop, whole-route cycles, and the cut model (Cancel during its projection)
-    for extra in [r#", "runs": 2"#, r#", "runs": 2, "opt_loop": "cycles""#, r#", "runs": 2, "capacity_model": "cuts""#] {
+    // the TopoR loop, and the cut model (Cancel during its projection)
+    for extra in [r#", "runs": 2"#, r#", "runs": 2, "capacity_model": "cuts""#] {
         let m = eprom();
         let o = topor(extra);
         let ctl = RunControl::new();
@@ -497,7 +496,7 @@ fn a_hard_limit_reached_in_the_via_reduction_names_that_step() {
     // starts, the run is then over within a few ms of the reach, i.e. less than the limit's own clock
     // (`reached` read the run's later clock: cut_steps named the step with reached = false).
     let m = crop(SMALL_CROP);
-    let o = topor(r#", "runs": 1, "capacity_model": "cuts", "timeout_mode": "hard", "opt_loop": "cycles", "topo_rounds": 1"#);
+    let o = topor(r#", "runs": 1, "capacity_model": "cuts", "timeout_mode": "hard", "topo_rounds": 1"#);
     let mut ctl = RunControl::new();
     ctl.limit.init(o.wall_clock_s);
     let l2 = ctl.limit.clone();
@@ -522,7 +521,7 @@ fn a_wire_never_drop_skips_because_of_the_cut_keeps_both_reasons() {
     // never drop; the skipped wire's reason names the cut AND why its own drawing had failed. The test
     // hook injects the failed drawing of the first wire and reaches the (hard) limit at never drop's start.
     let m = eprom();
-    let o = topor(r#", "runs": 1, "timeout_mode": "hard", "opt_loop": "cycles", "topo_rounds": 1"#);
+    let o = topor(r#", "runs": 1, "timeout_mode": "hard", "topo_rounds": 1"#);
     let mut ctl = RunControl::new();
     ctl.limit.init(o.wall_clock_s);
     let failed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -576,17 +575,9 @@ fn the_overrun_cap_firing_in_the_drawing_cuts_it() {
 
 #[test]
 fn a_cancel_is_no_limit_cut_and_leaves_its_own_reason() {
-    // verify-m2c 4: Cancel / OK is no cut by the time limit (cut "none", whatever the mode), and a
-    // whole-route cycle's drawing it ends leaves Cancel's reason, not the time limit's.
+    // verify-m2c 4: Cancel / OK is no cut by the time limit (cut "none", whatever the mode). The
+    // TopoR loop, hard: a Cancel in P3 is no limit cut.
     let m = crop(SMALL_CROP);
-    let o = topor(r#", "runs": 1, "capacity_model": "cuts", "timeout_mode": "hard", "opt_loop": "cycles", "topo_rounds": 3"#);
-    let (r, hit) = act_at(&m, &o, &["drawing the traces"], |c| c.request_cancel());
-    assert!(hit, "the run ended before the drawing");
-    let l = r.limit.as_ref().expect("limit report");
-    assert_eq!((l.cut.as_str(), l.cut_steps.len(), l.reached), ("none", 0, false), "a Cancel is no limit cut: {l:?}");
-    assert!(reasons(&r, DRAW_CANCEL) > 0 && reasons(&r, DRAW_CUT) == 0, "Cancel's own reason: {:?}", r.connections.iter().map(|c| &c.reason).collect::<Vec<_>>());
-    assert!(!r.warnings.iter().any(|w| w.starts_with(DRAWING_CUT_LINE)), "{:?}", r.warnings);
-    // the TopoR loop, hard: a Cancel in P3 keeps no plan, and is no limit cut either
     let o = topor(r#", "runs": 1, "capacity_model": "cuts", "timeout_mode": "hard""#);
     let (r, hit) = act_at(&m, &o, &["layer assignment"], |c| c.request_cancel());
     assert!(hit, "the run ended before P3");

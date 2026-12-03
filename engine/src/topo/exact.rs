@@ -179,11 +179,6 @@ impl Strip {
         g.cells[c].iter().any(|&i| self.in_tri(i as usize, p))
     }
 
-    /// The segment `a-b` lies at least partly in the sleeve.
-    pub(super) fn touches(&self, a: Vec2, b: Vec2) -> bool {
-        self.contains(a) || self.contains(b) || self.contains((a + b) * 0.5) || self.crosses_wall(a, b)
-    }
-
     /// The segment `a-b` properly crosses a wall.
     pub(super) fn crosses_wall(&self, a: Vec2, b: Vec2) -> bool {
         let bb = bbox_of(&[a, b]);
@@ -985,26 +980,6 @@ impl Drawer<'_> {
             pts = np;
         }
         Err(Vec::new())
-    }
-}
-
-impl Drawer<'_> {
-    /// Drawn wires (other than the rejected one) whose copper on the layer of `d` lies in the
-    /// sleeve of its rejected run: the candidates to rip up and redraw after it (feedback,
-    /// plan S2c item 4). O(sleeve walls x drawn segments).
-    pub fn blockers<'w>(&self, d: &super::draw::Diag, drawn: impl Iterator<Item = (WireId, &'w super::draw::WireOut)>) -> Vec<WireId> {
-        let strip = self.strip(d.wire, d.k0, d.k1);
-        let mut out = Vec::new();
-        for (w, wo) in drawn {
-            if w == d.wire {
-                continue;
-            }
-            let hit = wo.runs.iter().filter(|(l, _)| *l == d.layer).any(|(_, pl)| pl.windows(2).any(|p| strip.touches(p[0], p[1])));
-            if hit {
-                out.push(w);
-            }
-        }
-        out
     }
 }
 

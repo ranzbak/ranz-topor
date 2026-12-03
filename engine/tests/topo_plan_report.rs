@@ -19,7 +19,7 @@ fn eprom() -> BoardModel {
 }
 
 fn topor(extra: &str) -> Options {
-    let mut o: serde_json::Map<String, serde_json::Value> = serde_json::from_str(r#"{"wall_clock_s": 86400.0, "opt_loop": "topor", "initial": "once", "search_length": "taut", "runs": 3, "restart_relays": 60, "topo_rounds": 12}"#).expect("base");
+    let mut o: serde_json::Map<String, serde_json::Value> = serde_json::from_str(r#"{"wall_clock_s": 86400.0, "search_length": "taut", "runs": 3, "restart_relays": 60, "topo_rounds": 12}"#).expect("base");
     let more: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&format!("{{{}}}", extra.trim_start_matches(','))).expect("extra options");
     o.extend(more);
     Options::from_json(&serde_json::Value::Object(o).to_string()).expect("options parse")
@@ -49,7 +49,6 @@ fn the_plan_is_the_applied_rows_plan_for_every_pick() {
         let applied: Vec<&serde_json::Value> = r.bests.iter().filter(|b| b["applied"].as_bool() == Some(true)).collect();
         assert_eq!(applied.len(), 1, "{pick}: {:?}", r.bests);
         assert_eq!(p["row"]["label"], applied[0]["row"], "{pick}: the plan belongs to the applied row");
-        assert_eq!(p["row"]["loop"], "topor");
         // the compass of the result is the same plan's (one round built both)
         let cp = r.compass.as_ref().expect("compass");
         assert_eq!(p["predicted_violations"].as_u64(), Some(cp.predicted_violations as u64), "{pick}");
@@ -113,13 +112,10 @@ fn the_plan_report_changes_no_copper() {
     assert_eq!(on.bests, off.bests);
     let j = serde_json::to_value(&off).unwrap();
     assert!(j.get("plan").is_none(), "off: no plan key in the result JSON");
-    // cycles loop, one run, one round: the plan before the drawing (C0 stop_after = plan) is the
-    // plan the full round drew
-    let cyc = |extra: &str| Options::from_json(&format!(r#"{{"runs": 1, "wall_clock_s": 600.0, "topo_rounds": 1, "opt_loop": "cycles"{extra}}}"#)).expect("options");
-    let a = run(&m, &cyc(""));
-    let s = run(&m, &cyc(r#", "stop_after": "plan""#));
+    // one run: the plan before the drawing (C0 stop_after = plan) is the plan the drawing got
+    let a = run(&m, &topor(r#", "runs": 1, "topo_rounds": 1"#));
+    let s = run(&m, &topor(r#", "runs": 1, "topo_rounds": 1, "stop_after": "plan""#));
     let (pa, ps) = (plan(&a), plan(&s));
     assert_eq!(pa["wires"], ps["wires"]);
-    assert_eq!(pa["row"]["label"], serde_json::Value::Null);
     assert_eq!(pa["row"]["round"], 1);
 }

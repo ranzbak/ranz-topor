@@ -66,7 +66,7 @@ fn the_measure_prices_the_neck_depth_by_its_weight() {
 }
 
 fn route(m: &BoardModel, judge: &str, weight: f64) -> f64 {
-    let s = format!(r#"{{"wall_clock_s": 86400.0, "opt_loop": "topor", "initial": "once", "search_length": "taut", "topo_rounds": 3, "runs": 1, "loop_judge": "{judge}", "factors": {{"weight": {{"neck_depth": {weight}, "shrinkage": 0.0, "necking": 0.0}}}}}}"#);
+    let s = format!(r#"{{"wall_clock_s": 86400.0, "search_length": "taut", "topo_rounds": 3, "runs": 1, "loop_judge": "{judge}", "factors": {{"weight": {{"neck_depth": {weight}, "shrinkage": 0.0, "necking": 0.0}}}}}}"#);
     let o = Options::from_json(&s).expect("options parse");
     let ctl = RunControl::new();
     ctl.limit.init(o.wall_clock_s);

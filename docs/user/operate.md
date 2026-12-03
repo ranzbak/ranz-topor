@@ -159,7 +159,7 @@ type, default, unit, range and the KiCad place that influences it.
 | `[search]` | detour factor, safety margin, zero-slack retry |
 | `[ripup]` | rip-up escalation |
 | `[iterations]` | when the optimiser stops (cap, patience, minimum gain) |
-| `[optimize]` | topological core: how a run iterates (`loop`: TopoR's loop on the topology by default, `"cycles"` = the whole-route cycles before M0; fluctuation schedule, *Routes stable*, best of N `runs`), the safety and work caps that make a run reproducible (`rounds`, `max_ripped`, `max_expansions`, `max_moves`), the P4 moves, the board objective (`objective` = `length_vias` or `area`, `mm_per_via`) and how many result variants are kept (`variants`) |
+| `[optimize]` | topological core: how a run iterates (TopoR's loop on the topology; fluctuation schedule, *Routes stable*, best of N `runs`), the safety and work caps that make a run reproducible (`rounds`, `max_ripped`, `max_expansions`, `max_moves`), the P4 moves, the board objective (`objective` = `length_vias` or `area`, `mm_per_via`) and how many result variants are kept (`variants`) |
 | `[capacity]` | topological core: the per-layer cut test (`mixed_clearance`, `cut_radius_mm`) and its debug report (`cut_report`: a folder that gets the cut test of every routing cycle, for `harness/cutclass.py`); by default (`model = "edges"`) the per-edge room is the capacity price, its over-full edge-layers priced; `model = "cuts"` makes the cut test the price of the layer assignment and of the rip-up rounds (with `overflow_softness`, `cut_vias`), for now an option: too slow for a large board within the time limit |
 | `[factors]` | topological core: weight, scope and report level of each social factor (via, crossing, squeeze, blocks_pad, reroute, …; see the factor table in configuration.md) |
 | `[output]` | arcs or straight segments; report folder |
@@ -300,8 +300,8 @@ A selection that yields nothing gives [`SCOPE_EMPTY`](troubleshoot.md#scope_empt
 board (KiCad DRC)*, then *Routing — &lt;stage&gt;* with the stage the topological core is in (*plane stubs*, *projection
 of the board*, *topological search*, *layer assignment, rip-up and reroute*, *drawing the traces*, *via reduction and
 fuse*, *pour stitching*), then *Verifying with KiCad DRC* and *Rendering the preview*. Below it: **Round** — the
-whole-route round (cycle) now running; **Gain** — how much the best result improved over the last
-`[optimize] stable_window` rounds; **Runs** — how many of the `[optimize] runs` seeded runs are stable; routed/total;
+round now running; **Gain** — no value since the whole-route cycles were removed (2026-12-03; *Routes stable* is the
+TopoR loop's, `[optimize] loop_stable_window`); **Runs** — how many of the `[optimize] runs` seeded runs are stable; routed/total;
 vias; **Optimizing** time and, next to it, its **CPU time** (all threads summed), against the time limit (on the clock you chose); **Optimizing ends** (the clock time the optimizing ends at the limit; *limit reached* while the step that runs finishes; *ended* once the final drawing runs); **Drawing** (the seconds of the final drawing, not counted); **Total time** since you pressed Route (the drawing, KiCad's DRC and the preview
 included); and the **score** of the **Last round** and of the **Best so far**.
 
@@ -354,8 +354,8 @@ compute: their layer refinement tries its candidate moves on several lanes at on
 *auto*). The lanes keep the same moves in the same order as one lane, so the result does not depend on the thread
 count or the lane setting, only the time does.
 
-When the best result has gained less than `[optimize] stable_gain_pct` (0.5 %) over the last `stable_window` (4)
-rounds in every run, the dialog says **Routes stable** (also in its window title). The two buttons never change (they are **Accept** and
+When the best result has gained less than `[optimize] stable_gain_pct` (0.5 %) over the last `loop_stable_window` (8)
+TopoR loop cycles in every run, the dialog says **Routes stable** (also in its window title). The two buttons never change (they are **Accept** and
 **Cancel** for the whole run; since 2026-11-22 there is no OK): **Accept** stops the run and keeps the best result so far
 — exactly the board shown under *Best so far*, which then goes to KiCad's DRC and the preview — and **Cancel** stops
 at once and takes nothing. By default the run does not stop at *Routes stable* by itself
@@ -399,8 +399,7 @@ best of 5 runs) may hit it and keep the best result so far. `0` = no limit.
 progress dialog says *Time limit reached, waiting for the current step to finish (<step>); press Accept to stop
 now and keep the best*. The step that runs finishes and its plan is kept as a variant: the topological search of the initial routing (the
 first plan), the layer assignment and rip-up after it and the TopoR loop cycle that runs (both at most
-`limit_grace_s` past the limit, below), or (with `[optimize] loop = "cycles"`) the whole-route cycle that runs (its layer
-assignment, rip-up and moves are cut at limit + `limit_grace_s` too, and its plan so far is drawn). No new step
+`limit_grace_s` past the limit, below). No new step
 begins, and the best kept variant is drawn to its end, so a limit never leaves half-drawn copper. **Accept** stops
 at once and draws the best variant kept so far (**Cancel** stops at once and takes nothing); when none is kept yet (Accept before the topological search of
 any run placed every connection) the run ends with the error [`NOTHING_TO_DRAW`](troubleshoot.md#nothing_to_draw) and writes no copper. How far
@@ -425,7 +424,7 @@ value = no bound); then it stops at the next check, the cycle it was in is dropp
 the best variant kept so far is drawn. This holds in the KiCad dialog too, where the overrun cap is off.
 
 **A drawing's optional passes are bounded too** (`[run] drawing_grace_s`, default 300 s). On a drawing the limit counts
-(a whole-route cycle's with `loop = "cycles"`, or the final drawing with `[run] timeout_scope = "all"`) the bound counts
+(the final drawing with `[run] timeout_scope = "all"`) the bound counts
 from the later of the limit and the drawing's start. The final drawing off the clock (the default scope) still has
 its optional passes (via reduction, straightening, fuse, octilinear polish, ERBS) stop at the run's start + `timeout_s`
 + `drawing_grace_s` (user 2026-12-02; the warning *drawing bound:* says so). Every wire is always drawn and the pour stitching always finishes (never drop), but
@@ -435,7 +434,7 @@ past the limit, any negative value = no bound. Measured: qmtech draws its wires 
 about 5 s; a bornhack via reduction that runs to its end took 110-760 s. The initial routing is never cut by either bound.
 
 [`TIME_LIMIT_WAIT`](troubleshoot.md#time_limit_wait) names the step the limit fell in (the stage, and the whole step it
-belongs to: the initial routing, the TopoR loop, the drawing; with `loop = "cycles"` the whole-route cycle), the seconds
+belongs to: the initial routing, the TopoR loop, the drawing), the seconds
 that step ran past the limit and why, in soft and in hard mode (log.txt, the findings, report.md, `result.json`
 `time_limit.wait_s`, `cycle_dropped`, `grace_hit`, `draw_grace_hit`, `draw_grace_erbs`). Runs that do not reach the
 limit are not affected.
@@ -463,8 +462,7 @@ stop and their plan so far is kept, and a TopoR loop cycle the limit cut is thro
 before the drawing began never cuts the drawing of the kept plan.
 
 **A hard limit cuts a drawing only where the limit counts it.** With `[run] timeout_scope = "optimizing"` (the
-default) the final drawing is off the clock and never cut (see *Optimizing time* below). With `timeout_scope = "all"`,
-or a whole-route cycle's drawing with `loop = "cycles"`, a limit reached while the drawing runs (its via reduction and
+default) the final drawing is off the clock and never cut (see *Optimizing time* below). With `timeout_scope = "all"`, a limit reached while the drawing runs (its via reduction and
 pour stitching included) cuts the drawing there: the drawing began before the limit and ran past it, so the board is drawn only
 in part. The connections it had not drawn stay unrouted (reason *time limit reached before this connection was
 drawn*), a cut via reduction keeps the vias it had not removed yet, and the pour stitching after a cut drawing is
@@ -478,14 +476,11 @@ spare a drawing that has begun is an open question.
 **How long a hard run takes.** About the limit plus the drawing of one plan, plus:
 
 - the time the step that runs takes to see the stop: its next stop check (within a move in the rip-up rounds and
-  the TopoR loop, one connection in the drawing); a round (the initial routing, or a whole-route cycle) gets at
+  the TopoR loop, one connection in the drawing); a round (the initial routing, or a drawing round) gets at
   least 1 s from its start, also past the limit;
 - measurements outside the limit: `[capacity] compass_cut_check` moves the limit later by the time it took (it is
   not optimizing time, and the overrun leaves it out);
-- more drawings: with `[optimize] loop = "cycles"` every whole-route cycle draws its own plan (a cycle the limit
-  cut in its planning still draws its plan in full, and is then kept only when no other cycle is); with
-  `[optimize] runs` > 1 every run that draws (`loop = "cycles"`: each run; `loop = "topor"`: `[drawing]
-  candidates` of them) draws at the same time, sharing the threads, so each drawing takes longer.
+- more drawings: with `[optimize] runs` > 1 every run that draws (`[drawing] candidates` of them) draws at the same time, sharing the threads, so each drawing takes longer.
 
 With `timeout_clock = "cpu"` the plugin reaches the engine's limit when the CPU seconds pass it (polled every
 0.25 s); with `hard` it then acts as above, the same path as on the wall clock (not a Cancel). What 2026-11-13
@@ -529,7 +524,7 @@ preview exports. Measurements outside the limit (`[capacity] compass_cut_check`)
 counted)*. The time the preview dialog waits for your Accept is counted nowhere. The summary also names the cycles of
 the picked run (*after N cycles*: TopoR loop cycles) and the engine's thread pool (*N threads*).
 `timeout_scope = "all"` counts the final drawing too, as before 2026-11-22 (then the hard limit, the overrun cap and
-`drawing_grace_s` act on it; off the clock only `drawing_grace_s` bounds its optional passes). With `[optimize] loop = "cycles"` every cycle draws its own plan, so all of it counts.
+`drawing_grace_s` act on it; off the clock only `drawing_grace_s` bounds its optional passes).
 Scripts and wrappers with a hard kill of their own (a `timeout` around a headless run, `harness/score_runs.py`) must
 leave room for the drawing after the limit: qmtech draws in about 50-360 s.
 
@@ -623,20 +618,13 @@ reported unrouted and nothing of them is written (the behaviour before).
 lengths priced as the shortest path that keeps the clearances (`[search] length
 = "taut"`), the per-edge room as the capacity price (`[capacity] model = "edges"`; the
 per-layer cut test, `model = "cuts"`, is an option for now: too slow for a large board within the time limit), then TopoR's loop on the
-topology only (`[optimize] loop = "topor"`), and the picked variant drawn once, without drawing feedback
-(`[search] drawing_feedback` only acts with `loop = "cycles"`; set with the TopoR loop it is ignored with a
-warning, M6 2026-11-18). Every judgement is one price (the sum of weight × amount over the
+topology only, and the picked variant drawn once, without drawing feedback. Every judgement is one price (the sum of weight × amount over the
 factors): an over-full passage, a crossing on one layer or a trace through foreign copper is costly, never a
-refusal. The whole-route cycles below are the method before M0, still available with `loop = "cycles"`
-(with `length = "even"` and `drawing_feedback = "on"`; the per-cycle initial routing and the per-edge hard
-tests of before M0 were removed in 2026-12).
+refusal. The whole-route cycles of before M0 (`loop = "cycles"`, with `drawing_feedback`, `history_fade` and
+`soft_cuts`) were removed in the FF-1c cleanup of 2026-12-03; the per-cycle initial routing and the per-edge hard
+tests of before M0 in 2026-12.
 
-**How the cycles remove violations (M-B2, `loop = "cycles"`).** Each cycle feeds what went wrong back to the next one *locally*:
-the history (a price) goes only on the stretch of the trace where its copper broke a rule, weighted by the
-distance to the place, and on the passages that were over-full; a passage the drawing found too narrow gets a
-lowered room (a cut). Old findings fade every cycle (`[optimize] history_fade`, default 0.5), and when a cycle
-comes out worse than the best so far the cuts turn into a price instead of a hard limit (`[optimize]
-soft_cuts`). Before the drawing, the planner applies the crossing rules (`[optimize] crossing_rules`): a trace of
+**Crossing rules (M-B2).** Before the drawing, the planner applies the crossing rules (`[optimize] crossing_rules`): a trace of
 another net that wraps around a connection's terminal pad (so the connection has to cross it or go around it), two
 traces crossing twice, and a crossing that cannot be put on two layers are re-planned, the two traces routed again
 in the other order, and kept when the plan gets better. The `VIOLATIONS` finding groups what is left by origin;
