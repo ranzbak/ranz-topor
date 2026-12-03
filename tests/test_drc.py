@@ -1,7 +1,8 @@
 import pcbnew
 import pytest
 
-from harness.drc import classify, is_clean, run_drc, summarise
+from harness.kicad_env import run_drc
+from toporlib.drc import classify, is_clean, summarise
 
 MM = 1_000_000
 

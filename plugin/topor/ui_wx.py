@@ -30,7 +30,7 @@ import wx
 from .config import PINNED_LINE_CODES, Config, plugin_value, unreleased_allowed
 from .schema import SETTINGS_BY_KEY, available
 from .findings import Finding
-from .ports import Decision, Progress, RunSummary
+from .ports import Decision, DialogState, Progress, RunSummary
 
 try:  # B5 owns the constants; the fallback is the value fixed in the note (§4)
     from .preview import PREVIEW_HIGHLIGHT_RGB  # type: ignore[attr-defined]
@@ -596,15 +596,15 @@ def score_delta(decider: str, delta: float, kind: str = "") -> str:
 def loop_mode(p: Progress) -> bool:
     """The engine reports TopoR loop rounds (``loop_run`` / ``cycles_total``): its whole-route round is then 1 for
     every run, and a drawn result's round is the drawing's number. O(1)."""
-    return bool(getattr(p, "loop_run", 0) or getattr(p, "cycles_total", 0))
+    return bool(p.loop_run or p.cycles_total)
 
 
 def last_is_predicted(p: Progress) -> bool:
     """The Last round row shows the TopoR loop round that finished last (predicted) rather than the round judged last
     (drawn): the loop round is newer (or nothing was drawn yet). O(1)."""
-    if not getattr(p, "loop_run", 0):
+    if not p.loop_run:
         return False
-    return not getattr(p, "last_round", 0) or getattr(p, "loop_at_s", 0.0) > getattr(p, "last_at_s", 0.0)
+    return not p.last_round or p.loop_at_s > p.last_at_s
 
 
 def score_rows(p: Progress) -> tuple[dict, str]:
@@ -617,7 +617,7 @@ def score_rows(p: Progress) -> tuple[dict, str]:
     round is 1 for every run, the user's "goes back to 1 / 1", 2026-11-19). O(1)."""
     W = WORDING["progress"]
     loop = loop_mode(p)
-    weights = list(getattr(p, "error_weights", None) or [])
+    weights = list(p.error_weights)
     whole = all(float(w).is_integer() for w in weights)
 
     def cells(run, rnd, errors, open_, vias, length_mm, predicted, sc=None):
@@ -626,7 +626,7 @@ def score_rows(p: Progress) -> tuple[dict, str]:
                "errors": str(errors), "open": str(open_), "vias": str(vias),
                "length": W["score_length"].format(length=f"{length_mm / 1000:.3f}")}
         out.update({c: W["score_pending"] for c in SCORE_KEYS if c not in out})
-        if sc:  # error-kinds: the engine's row with every pick key (an older engine sends none: "–")
+        if sc:  # error-kinds: the engine's row with every pick key (none yet: "–")
             e = float(sc.get("errors", errors))
             out["errors"] = str(int(round(e))) if whole and e.is_integer() else f"{e:.1f}"
             kinds = list(sc.get("kinds") or [0] * 5)
@@ -640,32 +640,30 @@ def score_rows(p: Progress) -> tuple[dict, str]:
             out["penalty"] = f"{float(sc.get('penalty', 0.0)):.0f}"
         return out
 
-    sc = lambda name: getattr(p, name, None) or None  # noqa: E731
     if last_is_predicted(p):
         last = cells(p.loop_run, p.loop_cycle, p.loop_errors, p.loop_open, p.loop_vias, p.loop_length_mm, True,
-                     sc("loop_score"))
-    elif getattr(p, "last_round", 0):
+                     p.loop_score)
+    elif p.last_round:
         last = cells(p.last_run, p.last_round, p.last_errors, p.last_open, p.last_vias, p.last_length_mm, False,
-                     sc("last_score"))
+                     p.last_score)
     else:
         last = None
     run = None
-    if getattr(p, "runbest_run", 0):
-        pred = getattr(p, "runbest_kind", "") == "plan"
+    if p.runbest_run:
+        pred = p.runbest_kind == "plan"
         run = cells(p.runbest_run, p.runbest_cycle, p.runbest_errors, p.runbest_open, p.runbest_vias,
-                    p.runbest_length_mm, pred, sc("runbest_score"))
+                    p.runbest_length_mm, pred, p.runbest_score)
     best = None
-    if getattr(p, "best_round", 0):
-        pred = getattr(p, "best_kind", "") == "plan"
-        pc = list(getattr(p, "pick_cycles", []) or [])
+    if p.best_round:
+        pred = p.best_kind == "plan"
+        pc = p.pick_cycles
         rnd = pc[p.best_run - 1] if pred and 0 < p.best_run <= len(pc) else p.best_round
         best = cells(p.best_run, rnd, p.best_errors, p.best_open, p.best_vias, p.best_length_mm, pred,
-                     sc("best_score"))
+                     p.best_score)
     if last_is_predicted(p):
         return {"last": last, "run": run, "best": best}, W["vs_predicted"]
-    vs = getattr(p, "last_vs_best", "")
-    delta = score_delta(getattr(p, "last_decider", ""), getattr(p, "last_delta", 0.0),
-                        getattr(p, "last_decider_kind", ""))
+    vs = p.last_vs_best
+    delta = score_delta(p.last_decider, p.last_delta, p.last_decider_kind)
     if last is None or not vs:
         verdict = ""
     elif vs == "new best":
@@ -685,11 +683,11 @@ def round_context(p: Progress, finished_wall: float | None, now: float | None = 
     """The line under the score table: when the last TopoR loop round finished (wall clock, `finished_wall` =
     ``time.time()`` when the dialog saw it), where (run, restart of that run's loop, its round): a long round shows
     as long. "" before the first loop round. O(1)."""
-    if not getattr(p, "loop_run", 0) or finished_wall is None:
+    if not p.loop_run or finished_wall is None:
         return ""
     W = WORDING["progress"]
     now = time.time() if now is None else now
-    rs = int(getattr(p, "loop_restarts", 0) or 0)
+    rs = p.loop_restarts
     return W["round_context"].format(time=time.strftime("%H:%M:%S", time.localtime(finished_wall)),
                                      ago=max(0, int(now - finished_wall)), run=p.loop_run,
                                      restart=W["round_context_restart"].format(n=rs) if rs else "", cycle=p.loop_cycle)
@@ -727,27 +725,25 @@ def verdict_tone(p: Progress) -> str:
     """Colour of the verdict line (user 2026-11-11): ``ok`` (green) when the last round beat the best (a new best
     with a margin, or better but not kept), ``warning`` (amber) when it is worse, "" otherwise (the first result,
     ties, the same score). O(1)."""
-    vs = getattr(p, "last_vs_best", "")
-    if not getattr(p, "last_round", 0):
+    vs = p.last_vs_best
+    if not p.last_round:
         return ""
     if vs == "worse":
         return "warning"
-    if vs == "better" or (vs == "new best" and getattr(p, "last_decider", "")):
+    if vs == "better" or (vs == "new best" and p.last_decider):
         return "ok"
     return ""
 
 
 def _opt_times(p) -> tuple:
     """time-limit-fix r2: (optimizing wall seconds, optimizing CPU seconds) of a progress: the run flow's
-    ``optimize_s`` / ``opt_cpu_s``; a progress without them (before the first engine poll, an older flow) falls back
-    to the router time and CPU seconds. O(1)."""
-    opt = float(getattr(p, "optimize_s", 0.0) or 0.0)
-    drawing = bool(getattr(p, "drawing", False))
-    if opt <= 0 and not drawing:
-        opt = float(getattr(p, "elapsed_s", 0.0) or 0.0)
-    cpu = float(getattr(p, "opt_cpu_s", 0.0) or 0.0)
-    if cpu <= 0 and not drawing:
-        cpu = float(getattr(p, "cpu_s", 0.0) or 0.0)
+    ``optimize_s`` / ``opt_cpu_s``; a progress without them (before the first engine poll) falls back to the router
+    time and CPU seconds. O(1)."""
+    opt, cpu = p.optimize_s, p.opt_cpu_s
+    if opt <= 0 and not p.drawing:
+        opt = p.elapsed_s
+    if cpu <= 0 and not p.drawing:
+        cpu = p.cpu_s
     return opt, cpu
 
 
@@ -1370,21 +1366,13 @@ class ProgressDialog(_Base):
         self.board = board
         self.timeout_s = float(timeout_s or 0)
         self.timeout_clock = timeout_clock
-        self.limit_editable = limit_editable
-        self.limit_request: float | None = None  # a change the run flow has not taken yet
+        #: stop / pause / stable / limit state (PY-9): Accept, Cancel, Pause, "Routes stable", the limit request
+        self.state = DialogState(limit_editable=limit_editable)
+        self._last: Progress | None = None  # the progress shown last
         self._spent = 0.0  # optimizing time on the run's clock at the last update (what the limit counts)
         self._phase = ""
         self.iteration_cap = iteration_cap
         self._round, self._round_from_engine = (0, iteration_cap), False
-        self.cancelled = False  # a stop was requested (Accept or Cancel); the run flow ends the run on it
-        self.accepted = False  # Accept: stop and take the best so far
-        self.discarded = False  # Cancel: stop at once, take nothing (also after an Accept, which it overrides)
-        self.cancelled_at: float | None = None
-        # pause-button: the user wants the run paused (Pause pressed, not yet Resume / Accept / Cancel); the run flow
-        # reads it (WxUi.pause_wanted) and pauses the engine job or kicad-cli; `pausable`: a step that can pause runs
-        self.paused_wanted = False
-        self.paused_at: float | None = None
-        self.pausable = False
         W = WORDING["progress"]
 
         # the phase never widens the dialog: a fixed width, a long stage name ends in "…" (full text: tooltip)
@@ -1439,11 +1427,6 @@ class ProgressDialog(_Base):
         if self.preview_mode != "off":
             self._build_preview()
             self.TAB_ORDER = ("preview_last", "preview_run", "preview_best") + type(self).TAB_ORDER
-        self.stable = False
-        #: Whether the routes were stable when Accept was pressed (False for Cancel; None = nothing pressed), latched
-        #: in ``accept`` / ``cancel`` (verify-sl3 F2: the next poll may already say stable); the engine keeps the
-        #: pour stitching of a stable end for it.
-        self.ok_at_press: bool | None = None
         self.stable_window = stable_window
         self._build_limit_row()
         hint = self.text(self, "progress", "cancel_hint")  # one short line; the full text is its tooltip
@@ -1701,7 +1684,7 @@ class ProgressDialog(_Base):
         """Fill the score rows from the engine's progress (``score_rows``); the verdict in its tone's colour (green:
         the last round beat the best, amber: worse; ``verdict_tone``)."""
         rows, verdict = score_rows(p)
-        weights = tuple(getattr(p, "error_weights", None) or ())
+        weights = tuple(p.error_weights)
         if weights and weights != self._tip_weights:
             self._score_tips(weights)
         if any(r is not None for r in rows.values()) != self.scores_shown:
@@ -1757,8 +1740,8 @@ class ProgressDialog(_Base):
         ended (the final drawing is off the clock), not in the DRC / preview after the routing (the limit counts
         optimizing time only)."""
         reached = 0 < self.timeout_s <= self._spent
-        drawing = bool(getattr(getattr(self, "_last", None), "drawing", False))
-        return (self.limit_editable and not self.cancelled and not reached and not drawing
+        drawing = self._last is not None and self._last.drawing
+        return (self.state.limit_editable and not self.state.stopped and not reached and not drawing
                 and self._phase not in ("drc", "preview"))
 
     def _sync_limit_controls(self) -> None:
@@ -1774,7 +1757,7 @@ class ProgressDialog(_Base):
         s = float(seconds)
         s = 0.0 if not math.isfinite(s) or s <= 0 else min(self.LIMIT_MAX_S, max(s, self._spent))
         self.timeout_s = s
-        self.limit_request = s
+        self.state.limit_request = s
         self.limit.SetValue(s)
         self._show_times()
         self._sync_limit_controls()
@@ -1798,16 +1781,16 @@ class ProgressDialog(_Base):
         return st
 
     def set_phase(self, phase: str, stage: str = "", notice: str = "") -> None:
-        if self.paused_wanted and not self.cancelled:
+        if self.state.paused:
             # pause-button: the line says the run is paused, and for how long (the dialog's own clock)
-            t = _fmt_time(time.monotonic() - (self.paused_at or time.monotonic()))
+            t = _fmt_time(time.monotonic() - self.state.paused_at)
             self._phase_label(WORDING["progress"]["phase_paused"].format(t=t))
             return
-        if notice and not self.cancelled and phase in ("setup", "route"):
+        if notice and not self.state.stopped and phase in ("setup", "route"):
             # M2.TL: the time limit is reached; the engine finishes the step that runs (Cancel stops now)
             self._phase_label(WORDING["progress"]["phase_limit"].format(notice=notice[:1].upper() + notice[1:]))
             return
-        if self.cancelled:
+        if self.state.stopped:
             # The engine finishes the stage it is in after Cancel / OK: say so, with the seconds since the click; the
             # DRC and the preview of the result that follow keep their own labels.
             if phase in ("setup", "route", "done"):
@@ -1816,7 +1799,7 @@ class ProgressDialog(_Base):
             key = PHASE_KEYS.get(phase)
             self._phase_label(WORDING["progress"][key] if key else phase)
             return
-        if self.stable and phase in ("setup", "route", "done"):  # M-B0: the user's cue that OK is fine now
+        if self.state.stable and phase in ("setup", "route", "done"):  # M-B0: the user's cue that OK is fine now
             self._phase_label(WORDING["progress"]["phase_stable"])
             return
         if phase in ("setup", "route", "done") and stage:  # the topological core names its stage (K1)
@@ -1845,16 +1828,13 @@ class ProgressDialog(_Base):
         """pause-button: Pause <-> Resume. Pause: the run flow pauses the engine job (or kicad-cli) at its next poll:
         no CPU, the time limit stands still; Resume goes on with the same run. Nothing after Accept / Cancel or while
         no step that can pause runs."""
-        if self.cancelled or not self.pausable:
-            return
-        self._set_paused(not self.paused_wanted)
-        self.set_phase(self._phase, getattr(getattr(self, "_last", None), "stage", "") or "")
+        if self.state.toggle_pause(time.monotonic()):
+            self._show_pause()
+            self.set_phase(self._phase, self._last.stage if self._last is not None else "")
 
-    def _set_paused(self, on: bool) -> None:
-        W = WORDING["progress"]
-        self.paused_wanted = on
-        self.paused_at = time.monotonic() if on else None
-        self.pause_button.SetLabel(_mn(W["resume" if on else "pause"], "r" if on else "p"))
+    def _show_pause(self) -> None:
+        on = self.state.paused
+        self.pause_button.SetLabel(_mn(WORDING["progress"]["resume" if on else "pause"], "r" if on else "p"))
 
     def _on_key(self, evt) -> None:
         """Esc = Cancel. Enter never presses Accept or Cancel (user 2026-11-22: Enter = Accept only if it cannot fire by
@@ -1876,40 +1856,34 @@ class ProgressDialog(_Base):
 
     def _set_stopping_label(self, stage: str = "") -> None:
         W = WORDING["progress"]
-        s = int(time.monotonic() - (self.cancelled_at or time.monotonic()))
-        self._phase_label(W["phase_cancelling" if self.discarded else "phase_finishing"].format(
-            stage=f" ({stage})" if stage and not self.discarded else "", s=s))
+        s = int(time.monotonic() - (self.state.stopped_at or time.monotonic()))
+        self._phase_label(W["phase_cancelling" if self.state.discarded else "phase_finishing"].format(
+            stage=f" ({stage})" if stage and not self.state.discarded else "", s=s))
 
-    def _stop(self) -> None:
+    def _show_stop(self) -> None:
         """The first stop request (Accept or Cancel): the run flow ends the run at its next ``progress`` call. A pause
         ends with it (pause-button: Accept while paused draws the best, Cancel while paused drops the run)."""
-        if self.paused_wanted:
-            self._set_paused(False)
+        self._show_pause()
         self.pause_button.Disable()
-        self.cancelled = True
-        self.cancelled_at = time.monotonic()
         self._sync_limit_controls()
         self.gauge.Pulse()
 
     def accept(self) -> None:
         """Accept: stop the run and take the best result so far; the engine finishes the stage it is in. Cancel stays
         possible until the run ends (it then drops the run and takes nothing)."""
-        if self.cancelled:
+        if not self.state.accept(time.monotonic()):
             return
-        self.ok_at_press = self.stable  # the routes were stable at the press (full pour stitching in the engine)
-        self.accepted = True
-        self._stop()
+        self._show_stop()
         self._set_stopping_label()
         self.accept_button.Disable()
 
     def cancel(self) -> None:
         """Cancel: stop at once and take nothing. The run flow drops the engine job without waiting for it."""
-        if self.discarded:
+        first = not self.state.stopped
+        if not self.state.cancel(time.monotonic()):
             return
-        if not self.cancelled:
-            self.ok_at_press = False
-            self._stop()
-        self.discarded = True
+        if first:
+            self._show_stop()
         self._set_stopping_label()
         self.cancel_button.Disable()
         self.accept_button.Disable()
@@ -1917,42 +1891,40 @@ class ProgressDialog(_Base):
     def set_stable(self, stable: bool) -> None:
         """M-B0: once the routes are stable the dialog says "Routes stable" (title and phase line). The run goes on
         (no stop on stable; the buttons stay Accept / Cancel); stable never goes back within a run."""
-        if stable and not self.stable:
-            self.stable = True
+        if self.state.set_stable(stable):
             self.SetTitle(WORDING["progress"]["title_stable"].format(board=self.board))
 
     def update(self, p: Progress) -> None:
         W = WORDING["progress"]
         # pause-button: Pause acts only while a step that can pause runs (an engine job, a kicad-cli step); when none
         # runs any more (the job ended) the pause is over
-        self.pausable = bool(getattr(p, "pausable", False)) and not self.cancelled
-        if not self.pausable and self.paused_wanted:
-            self._set_paused(False)
-        if self.pause_button.IsEnabled() != self.pausable:
-            self.pause_button.Enable(self.pausable)
-        self.set_stable(bool(getattr(p, "stable", False)))
-        self.set_phase(p.phase, getattr(p, "stage", ""), getattr(p, "notice", "") if getattr(p, "limit_reached", False) else "")
-        if self.cancelled or not (p.phase == "route" and p.total > 0):
+        if self.state.set_pausable(p.pausable):
+            self._show_pause()
+        if self.pause_button.IsEnabled() != self.state.pausable:
+            self.pause_button.Enable(self.state.pausable)
+        self.set_stable(p.stable)
+        self.set_phase(p.phase, p.stage, p.notice if p.limit_reached else "")
+        if self.state.stopped or not (p.phase == "route" and p.total > 0):
             self.gauge.Pulse()
             self.gauge_value.SetLabel("")
         else:
             self.gauge.SetRange(p.total)
             self.gauge.SetValue(max(0, min(p.routed, p.total)))
             self.gauge_value.SetLabel(W["gauge_value"].format(routed=p.routed, total=p.total))
-        if getattr(p, "rounds", 0):  # the engine names its round; the plugin's own phases keep the last one
+        if p.rounds:  # the engine names its round; the plugin's own phases keep the last one
             if p.round:
                 self._round = (p.round, p.rounds)
         elif not self._round_from_engine:
-            self._round = (p.iteration, self.iteration_cap)  # an engine without rounds: its iteration
-        self._round_from_engine = self._round_from_engine or bool(getattr(p, "rounds", 0))
+            self._round = (p.iteration, self.iteration_cap)  # before the engine names a round (pre-flight DRC, setup)
+        self._round_from_engine = self._round_from_engine or bool(p.rounds)
         rnd, cap = self._round
         if loop_mode(p):
             # last-preview (user 2026-11-19, "goes back to 1 / 1"): the TopoR loop's whole-route round is 1 for
             # every run; the count shown is the loop rounds over all runs, which never goes back (also not across
             # a progress that lost it)
-            self._total_seen = max(self._total_seen, int(getattr(p, "cycles_total", 0) or 0))
+            self._total_seen = max(self._total_seen, p.cycles_total)
             self.iteration_value.SetLabel(W["round_value"].format(round=self._total_seen))
-            key = (p.loop_run, p.loop_cycle, getattr(p, "cycles_total", 0))
+            key = (p.loop_run, p.loop_cycle, p.cycles_total)
             if key != self._loop_key:
                 self._loop_key, self._loop_wall = key, time.time()
         elif self._round_from_engine:  # M-B0: [optimize] rounds is only a safety cap; the run ends at "stable"
@@ -1960,11 +1932,11 @@ class ProgressDialog(_Base):
             self.iteration_value.SetLabel(W["round_value"].format(round=self._total_seen))
         else:
             self.iteration_value.SetLabel(W["iteration_value"].format(iteration=rnd, cap=cap) if cap else str(rnd))
-        g = getattr(p, "gain_pct", None)
+        g = p.gain_pct
         self.gain_value.SetLabel(W["gain_value"].format(gain=f"{g:.1f}", window=self.stable_window) if g is not None
                                  else W["gain_pending"])
-        runs = int(getattr(p, "runs", 0) or 0)
-        self.runs_value.SetLabel(W["runs_value"].format(stable=getattr(p, "runs_stable", 0), runs=runs) if runs
+        runs = p.runs
+        self.runs_value.SetLabel(W["runs_value"].format(stable=p.runs_stable, runs=runs) if runs
                                  else W["gain_pending"])
         self._set_score(p)
         ctx = round_context(p, self._loop_wall) or " "
@@ -1979,8 +1951,8 @@ class ProgressDialog(_Base):
         self._phase = p.phase
         opt, opt_cpu = _opt_times(p)
         self._spent = opt_cpu if self.timeout_clock == "cpu" else opt
-        limit = getattr(p, "limit_s", None)
-        if limit is not None and self.limit_request is None and float(limit) != self.timeout_s:
+        limit = p.limit_s
+        if limit is not None and self.state.limit_request is None and float(limit) != self.timeout_s:
             # the limit the run applies (after a change the run took); the field follows unless being edited
             self.timeout_s = float(limit)
             if wx.Window.FindFocus() is not self.limit:
@@ -1988,10 +1960,10 @@ class ProgressDialog(_Base):
         self._last = p
         self._show_times()
         self._sync_limit_controls()
-        self.total_value.SetLabel(_fmt_time(max(getattr(p, "wall_s", 0.0), p.elapsed_s)))
+        self.total_value.SetLabel(_fmt_time(max(p.wall_s, p.elapsed_s)))
 
     def _show_times(self) -> None:
-        p = getattr(self, "_last", None)
+        p = self._last
         if p is None:
             return
         W = WORDING["progress"]
@@ -2003,10 +1975,10 @@ class ProgressDialog(_Base):
             key = "elapsed_cpu_value" if self.timeout_clock == "cpu" else "elapsed_value"
             txt = W[key].format(elapsed=el, cpu=cpu, limit=_fmt_time(self.timeout_s))
         self.elapsed_value.SetLabel(txt)
-        drawing = bool(getattr(p, "drawing", False))
+        drawing = p.drawing
         self.ends_value.SetLabel(_ends_text(self.timeout_s, self._spent, opt, opt_cpu, self.timeout_clock == "cpu",
                                             drawing, time.time()))
-        draw = float(getattr(p, "draw_s", 0.0) or 0.0)
+        draw = p.draw_s
         self.draw_value.SetLabel(W["draw_value"].format(draw=_fmt_time(draw)) if drawing or draw > 0
                                  else W["draw_pending"])
 
@@ -2376,7 +2348,6 @@ class WxUi:
         self._app = wx.GetApp() or wx.App(False)
         self.ctx = UiContext()
         self._progress: ProgressDialog | None = None
-        self._cancelled = False
         self._timeout_s = float(Config.defaults().get("run", "timeout_s"))
         self._timeout_clock = str(Config.defaults().get("run", "timeout_clock"))
         self._iter_cap = int(Config.defaults().get("optimize", "rounds"))
@@ -2428,7 +2399,6 @@ class WxUi:
         if self._progress is not None:
             self._progress.Destroy()
             self._progress = None
-        self._cancelled = False
 
     # -- UiPort
     def splash(self, status: str, version: str | None = None) -> None:
@@ -2455,7 +2425,7 @@ class WxUi:
             d = dlg.decision(rc == wx.ID_OK)
         finally:
             dlg.Destroy()
-        defaults, use = Config.defaults(), set(getattr(d, "use_defaults", ()))
+        defaults, use = Config.defaults(), set(d.use_defaults)
 
         def eff(sec: str, key: str):
             """The value the run uses (run.py: the dialog's own field, else the current default for a pinned line the
@@ -2492,9 +2462,7 @@ class WxUi:
         self._pump()
         dlg.update(p)
         self._pump()
-        if dlg.cancelled:
-            self._cancelled = True
-        return not self._cancelled
+        return not dlg.state.stopped
 
     # -- the progress dialog's board image (last-preview; ports.UiPort optional methods)
     def preview_wanted(self) -> str | None:
@@ -2521,27 +2489,27 @@ class WxUi:
         """Whether the routes were stable when the stop button (Accept; Cancel = False) was pressed, None = not
         pressed (or no progress dialog). The run flow sends it to the engine, which latches it. O(1)."""
         dlg = self._progress
-        return dlg.ok_at_press if dlg is not None and dlg.cancelled else None
+        return dlg.state.ok_at_press if dlg is not None and dlg.state.stopped else None
 
     def pause_wanted(self) -> bool:
         """pause-button: the user has the run paused (Pause pressed, no Resume / Accept / Cancel since). The run flow
         pauses the engine job or kicad-cli while it is True. O(1)."""
         dlg = self._progress
-        return bool(dlg is not None and dlg.paused_wanted and not dlg.cancelled)
+        return bool(dlg is not None and dlg.state.paused)
 
     def stop_discards(self) -> bool:
         """True once Cancel was pressed (sticky, also after an Accept): the run flow drops the run at once and takes
         no result; False for Accept (the best so far is taken) and before any press. O(1)."""
         dlg = self._progress
-        return bool(dlg is not None and dlg.discarded)
+        return bool(dlg is not None and dlg.state.discarded)
 
     def time_limit_request(self) -> float | None:
         """The time limit the user set in the progress dialog since the last call (seconds on the run's clock,
         0 = no limit), or None. The run flow polls it after every ``progress`` call. O(1)."""
         dlg = self._progress
-        if dlg is None or dlg.limit_request is None:
+        if dlg is None or dlg.state.limit_request is None:
             return None
-        req, dlg.limit_request = dlg.limit_request, None
+        req, dlg.state.limit_request = dlg.state.limit_request, None
         return req
 
     def preview(self, png: Path, report) -> bool:

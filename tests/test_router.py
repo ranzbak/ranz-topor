@@ -59,8 +59,9 @@ def test_fixture_vcc_stub_is_locked_and_touches_pad1(tmp_path):
 import json  # noqa: E402
 
 from harness import bench, progress  # noqa: E402
-from harness.drc import Violation  # noqa: E402
-from harness.router import drc_spots, route_router  # noqa: E402
+from toporlib.drc import Violation  # noqa: E402
+from harness.router import route_router  # noqa: E402
+from toporlib.drcloop import drc_spots  # noqa: E402
 
 MM_ = 1_000_000
 

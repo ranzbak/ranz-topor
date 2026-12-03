@@ -3,8 +3,9 @@ import json
 
 import pytest
 
+import pcbnew  # noqa: F401  (KiCad's Python, needed by the harness modules below; absent = skipped, tests/conftest.py)
 from harness import via_patterns as vp
-from harness.paths import kicad_cli
+from toporlib.kicad_cli import kicad_cli
 
 
 @pytest.fixture(scope="module")

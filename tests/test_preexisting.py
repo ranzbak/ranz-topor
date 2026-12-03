@@ -1,7 +1,7 @@
 """Pre-existing attribution: baseline = DRC of the ripped board, matched by (type, item uuids)."""
 from pathlib import Path
 
-from harness.drc import DrcReport, Violation, classify, new_routing, split_unconnected
+from toporlib.drc import DrcReport, Violation, classify, new_routing, split_unconnected
 
 
 def _v(typ, desc, *uuids):

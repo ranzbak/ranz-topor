@@ -5,7 +5,8 @@ import shutil
 import pcbnew
 import pytest
 
-from harness.drc import classify, run_drc, summarise
+from harness.kicad_env import run_drc
+from toporlib.drc import classify, summarise
 from harness.model import export_model, load_board
 from harness.rules import resolve_rules
 from harness.writer import save, write_items

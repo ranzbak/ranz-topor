@@ -188,13 +188,13 @@ def test_bench_reports_teardrops_removed(fixture_board, tmp_path, capsys):
 # ---- T9c: DRC loop (zone-fill necks and other copper the engine cannot see) ----
 
 def _viol(type_, *items):
-    from harness.drc import Violation
+    from toporlib.drc import Violation
     return Violation(type=type_, severity="error", description="",
                      items=[{"description": d, "pos": {"x": x, "y": y}, "uuid": u} for d, x, y, u in items])
 
 
 def test_drc_pins_direct_hit_and_zone_neck_proximity():
-    from harness.smoother import drc_pins
+    from toporlib.drcloop import drc_pins
     items = {
         "t1": {"wire": 0, "net": 5, "layer": 0, "prim": {"kind": "seg", "a": [0, 0], "b": [10 * MM, 0]}},
         "t2": {"wire": 1, "net": 6, "layer": 0, "prim": {"kind": "seg", "a": [0, 3 * MM], "b": [10 * MM, 3 * MM]}},
