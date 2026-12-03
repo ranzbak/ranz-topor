@@ -597,3 +597,44 @@ fn the_shortfall_counts_only_the_vias_without_a_site() {
     assert_eq!(cm.nosite(), 1);
     assert!((cm.nosite_depth(&lr.events) - rows[0].deficit / p).abs() < 1e-12, "the sited via's pair deficit is not counted");
 }
+
+/// graded-nosite-pick r2 (vfy F1, tw5_escape's inner_layer_room): a no-tracks rule area on B.Cu
+/// over the whole board. The site test (the count, main's) takes every triangle under it as no
+/// site; the shortfall measures the room at the candidate points and a rule area that allows
+/// vias holds no copper, so TXD's via under it has depth 0. With `no_vias` the area is a hard
+/// limit and the via's shortfall is the full via (deficit = d).
+#[test]
+fn a_rule_area_that_allows_vias_takes_no_room_from_a_via() {
+    use topor_engine::model::Keepout;
+    use topor_engine::topo::board::{self as tb, BuildOpts};
+    use topor_engine::topo::init::InitWeights;
+    use topor_engine::topo::layers::{self, LayerParams};
+    use topor_engine::topo::pack::Packer;
+    use topor_engine::topo::refine::CapModel;
+    use topor_engine::topo::state::State;
+    let measure = |no_vias: bool| -> (usize, f64, f64) {
+        let mut m = gap_with(&[("S", 1, 3.0, 5.0, 0.3, 0.3, 0), ("T1", 1, 9.0, 5.0, 0.3, 0.3, 2)]);
+        // y spans both signs: the area covers the board in either frame (pads are mirrored, rule areas not).
+        let k: Keepout = serde_json::from_str(&format!(r#"{{"layers": [2], "no_tracks": true, "no_vias": {no_vias}, "poly": [[0, -10000000], [12000000, -10000000], [12000000, 10000000], [0, 10000000]]}}"#)).expect("keepout");
+        m.keepouts.push(k);
+        let o = Options::default();
+        let b = tb::build(&m, &BuildOpts { keepouts: true, ..BuildOpts::default() }).unwrap();
+        let mut st = State::new(&b.proj);
+        for c in &b.connections(&m) {
+            st.route_conn(c, &InitWeights::default(), (c.w + c.s) / 400_000.0).expect("routes");
+        }
+        let packer = Packer::for_model(&m, &o, &b.proj);
+        let smd = |ob: usize| b.smd_layer(ob);
+        let lr = layers::assign_with(&st, &smd, &LayerParams::default(), Some(&packer));
+        let dirs = packer.taut_dirs(&st);
+        let cm = CapModel::new(&st, &packer, &dirs, &lr.events, 1, 1.0);
+        let rows: Vec<f64> = (0..st.wires.len()).flat_map(|w| cm.via_report(w, &lr.events[w])).filter(|r| r.nosite).map(|r| r.deficit).collect();
+        (cm.nosite(), rows.iter().sum::<f64>(), packer.via_d(1))
+    };
+    let (n_ok, def_ok, _) = measure(false);
+    let (n_no, def_no, d) = measure(true);
+    eprintln!("vias allowed: {n_ok} no-site, deficit {def_ok}; no_vias: {n_no} no-site, deficit {def_no}");
+    assert!(n_ok >= 1 && n_no >= 1, "the count (main's site test) says no site under the area either way");
+    assert_eq!(def_ok, 0.0, "a no-tracks area that allows vias holds no copper: no shortfall");
+    assert!((def_no - n_no as f64 * d).abs() < 1.0, "a no_vias area: the full via short ({def_no} vs {n_no} x {d})");
+}

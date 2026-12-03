@@ -1114,4 +1114,17 @@ mod tests {
         let flat = |c: Criteria| Criteria { nosite: 0.0, ..c };
         assert!(obj.better(&flat(r3_tip), &flat(r3_main)), "nosite_depth 0: the count alone, as on main");
     }
+
+    #[test]
+    fn the_champions_pool_is_the_fewest_errors_band() {
+        // graded-nosite-pick: the champions (kept from pruning, named in the table) come from the
+        // same band as the four bests: a plan less than one error deeper may still be "shortest",
+        // a whole error deeper may not.
+        let mk = |nosite: f64, length_mm: f64| Criteria { errors: 5, violations: 5, kinds: [0, 0, 5, 0, 0], nosite, length_mm, vias: 3, ..Criteria::default() };
+        let crits = [mk(0.1, 100.0), mk(0.5, 60.0), mk(1.3, 10.0)];
+        let a = Archive { items: crits.iter().enumerate().map(|(i, &crit)| Variant { label: format!("v{i}"), crit, payload: i }).collect(), cap: 8, offered: 3 };
+        assert!(a.champions(0).contains(&"fewest errors".to_string()));
+        assert!(a.champions(1).contains(&"shortest".to_string()), "0.4 deeper: in the band");
+        assert!(a.champions(2).is_empty(), "1.2 deeper: out of the band, no role");
+    }
 }

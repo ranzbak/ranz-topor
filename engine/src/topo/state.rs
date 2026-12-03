@@ -195,6 +195,10 @@ pub struct Projection {
     /// Keepouts that forbid vias (D6a), on any copper layer: a through via spans every layer,
     /// so none may touch one. Polygons (nm); set by `board::build`.
     pub no_via: Vec<Vec<Vec2>>,
+    /// graded-nosite-pick: per obstacle, whether it is a rule area (a no-tracks keepout), no copper:
+    /// a via may overlap it unless it is in [`Projection::no_via`] too. Set by `board::build`;
+    /// empty = none.
+    pub rule_area: Vec<bool>,
     /// Nets whose via is a coupled pair's two-via disc ([`crate::model::NetRule::pair_disc`]): every
     /// obstacle, its own net's too, is foreign to that disc ([`Projection::via_foreign`]). Set by
     /// `board::build`.
@@ -374,6 +378,7 @@ impl Projection {
             edge_regime: Vec::new(),
             edge_constraint,
             no_via: Vec::new(),
+            rule_area: Vec::new(),
             pair_nets: std::collections::BTreeSet::new(),
             holes: Vec::new(),
             outline: Vec::new(),

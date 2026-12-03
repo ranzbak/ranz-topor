@@ -2663,7 +2663,8 @@ impl<'a> CapModel<'a> {
                         fx.end_key(w, ev, i).map_or(0.0, |(_, a, b)| Packer::site_deficit(fx.end_site_lane(&self.a, w, a, b).1, d))
                     }
                     Some(t) if d > 0.0 && fx.packer.site_lanes => Packer::site_deficit(fx.packer.site_room(t, wi.net, wi.s).min(fx.lane_room_k(w, k.min(wi.tris.len() - 1))), d),
-                    Some(t) if d > 0.0 => Packer::site_deficit(fx.packer.site_room(t, wi.net, wi.s), d),
+                    // graded-nosite-pick: measured where an obstacle lies in the triangle too
+                    Some(t) if d > 0.0 => Packer::site_deficit(fx.packer.measured_room(t, wi.net, wi.s), d),
                     _ => 0.0,
                 };
                 // plan-via-overlap: and the depth by which another net's planned via overlaps it

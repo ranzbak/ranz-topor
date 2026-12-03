@@ -57,3 +57,15 @@ weights 1, every drawn row); with graded plans it keeps the plans within one err
 - Local judge = whole measure on the nosite part (the existing focus check pattern; `pair_room` partners outside the
   local model are a known limit -> `shortcut:` comment if the check shows a gap).
 - qm det s0 (+ esp only if qm moves): no-site vias, drawn DRC per connection vs main 9bc76989, no monotone gate.
+
+## r2: rule areas measure no room (verifier F1)
+
+- RCA (tw5_escape at k = 1): the fixture's whole-board no-tracks rule area is an obstacle in every triangle, so
+  `site_room` was -inf and every via's depth was the full diameter; the in-loop rounds then undid each escape move
+  because each one added a full-depth via. A no-tracks area that allows vias holds no copper.
+- Fix: the depth uses `Packer::measured_room` (same candidate points and edge / hole / no_via limits as the site test,
+  but rule-area obstacles take no room; `Projection::rule_area`). no_via keepouts stay hard (full diameter).
+  Test: topo_cm1_room `a_rule_area_that_allows_vias_takes_no_room_from_a_via`.
+- Known gap (count, not this branch): main's site test (`site_room_of`, the `nosite` count) still treats a via-allowed
+  no-tracks area as copper, so a via under one counts "no site" with depth 0 (it counts 1, not 1 + k x share).
+  Fixing the count moves every board's error count; it is its own plan item.
