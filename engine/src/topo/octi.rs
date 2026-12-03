@@ -600,8 +600,6 @@ thread_local! {
     /// Tests: nodes with successors done on this thread alone and on the crew (both read on the
     /// thread that called `octilinear`, the pool worker inside a `pool.install`).
     pub(super) static OCTI_NODE_SPLIT: std::cell::Cell<[usize; 2]> = const { std::cell::Cell::new([0, 0]) };
-    /// Tests (first-draw-45 P2): the own-crossing portals without their gates (no price).
-    pub(super) static OCTI_NO_OWN_GATES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Tests (fd45 r11): extra P2 bands for the DP, as if `open_strip` had returned them.
     pub(super) static OCTI_TEST_BANDS: std::cell::RefCell<Vec<Corridor>> = const { std::cell::RefCell::new(Vec::new()) };
 }
@@ -857,8 +855,6 @@ impl Drawer<'_> {
         let wi = &self.st.wires[w];
         let wp = Wp { wire: w, net: wi.net, w: wi.w, s: wi.s, layer, own: [wi.pa, wi.pb], neck, relax: 0.0, relax_on: None };
         let (mut strip, own_gates, bands) = self.open_strip(w, k0, k1, layer, &taut);
-        #[cfg(test)]
-        let own_gates = if OCTI_NO_OWN_GATES.with(|f| f.get()) { Vec::new() } else { own_gates };
         #[cfg(test)]
         let bands = {
             let mut b = bands;

@@ -3763,7 +3763,6 @@ pub fn attempt_label(a: isize) -> &'static str {
         ..0 => "erbs",
         0 => "attempt0",
         1 => "attempt1",
-        2 => "attempt2",
         3 => "attempt3",
         4 => "attempt4",
         5 => "attempt5",
@@ -4053,10 +4052,10 @@ pub fn pick_by_bound(lbs: &[ForcedKey], mut exact: impl FnMut(usize) -> ForcedKe
     best.map(|b| b.1)
 }
 
-/// One forced candidate of a run (never drop, M-B1): price, points, items, violations, pad neck,
+/// One forced candidate of a run (never drop, M-B1): price, points, items, violations,
 /// source, and (nd-perf F1) the checker report while it is not priced yet: then the violations
 /// hold only its graze violations and the price is NaN.
-pub(super) type ForcedCand = (f64, Vec<Vec2>, Vec<Item>, Vec<Viol>, Option<(f64, [f64; 2])>, &'static str, Option<CheckReport>);
+pub(super) type ForcedCand = (f64, Vec<Vec2>, Vec<Item>, Vec<Viol>, &'static str, Option<CheckReport>);
 
 pub(super) fn forced_key(vs: &[Viol], price: f64) -> ForcedKey {
     let k = viol_key(vs);
@@ -4073,7 +4072,7 @@ impl<'a> Drawer<'a> {
     /// Price a lazy forced candidate: its measured violations, then its graze ones (the order the
     /// eager pricing had), and their price. A priced candidate stays as it is.
     pub(super) fn price_cand(&self, c: &mut ForcedCand) {
-        if let Some(rep) = c.6.take() {
+        if let Some(rep) = c.5.take() {
             let mut vs = self.viols_of(&c.2, &rep);
             vs.append(&mut c.3);
             c.0 = vs.iter().map(Viol::amount).sum();
@@ -4084,7 +4083,7 @@ impl<'a> Drawer<'a> {
     /// The lower bound of a forced candidate's key ([`viols_measured`] without probes, plus its
     /// graze violations); a priced candidate's exact key.
     pub(super) fn cand_bound(&self, c: &ForcedCand) -> ForcedKey {
-        match &c.6 {
+        match &c.5 {
             None => forced_key(&c.3, c.0),
             Some(rep) => {
                 let mut v = viols_measured(self.model, self.opts, self.checker, &self.idx, &c.2, rep, false);
@@ -4115,7 +4114,7 @@ impl<'a> Drawer<'a> {
             let old = (0..all.len()).min_by(|&a, &b| forced_key_cmp(&keys[a], &keys[b]));
             let same = old == pick;
             let held = (0..all.len()).all(|j| forced_key_cmp(&lbs[j], &keys[j]).is_le());
-            eprintln!("FORCED CHECK wire {w}: {} candidates, {} priced, pick {pick:?} exhaustive {old:?}: {}, bounds {}", all.len(), cands.iter().filter(|c| c.6.is_none()).count(), if same { "same" } else { "MISMATCH" }, if held { "held" } else { "BROKEN" });
+            eprintln!("FORCED CHECK wire {w}: {} candidates, {} priced, pick {pick:?} exhaustive {old:?}: {}, bounds {}", all.len(), cands.iter().filter(|c| c.5.is_none()).count(), if same { "same" } else { "MISMATCH" }, if held { "held" } else { "BROKEN" });
         }
         pick
     }
@@ -4610,25 +4609,24 @@ impl<'a> Drawer<'a> {
             // M3 length factor: a legal ERBS priced past its band waits here while the ladder
             // draws a sequential run to compare (`erbs_vs_sequential`); the last step
             // (`ERBS_KEPT`) draws it when no sequential run was legal. Nothing is committed while
-            // it waits, so its check stands. (price, length, points, items, plan neck, pad neck)
+            // it waits, so its check stands. (price, length, points, items, plan neck)
             #[allow(clippy::type_complexity)]
-            let mut kept: Option<(f64, f64, Vec<Vec2>, Vec<Item>, Option<(f64, [f64; super::exact::NECK_ZONES])>, Option<(f64, [f64; 2])>)> = None;
+            let mut kept: Option<(f64, f64, Vec<Vec2>, Vec<Item>, Option<(f64, [f64; super::exact::NECK_ZONES])>)> = None;
             const ERBS_KEPT: isize = 6;
             let ladder: Vec<isize> = if self.opts.realise == "erbs" {
                 if band.is_none() {
                     self.stats.erbs_none += 1;
                 }
-                std::iter::once(-1).chain(0..6).chain(std::iter::once(ERBS_KEPT)).collect()
+                std::iter::once(-1).chain((0..6).filter(|&a| a != 2)).chain(std::iter::once(ERBS_KEPT)).collect()
             } else {
-                (0..6).collect()
+                (0..6).filter(|&a| a != 2).collect()
             };
             for attempt in ladder {
                 // -1 (`realise = "erbs"`): the run's ERBS;
                 // 0: the exact taut path at the nominal width; 1: the same with the plan's necked
                 // stretches (M-C; TopoR 6.3 manual p. 56: the minimum width only where no other
-                // path is available), only when the plan necks the wire; 2: none since M6 (the
-                // drawing's own pad-end necks of `neck_in_drawing`, before M-C, removed 2026-11-18);
-                // 3..5: S2a's funnel + repair attempts.
+                // path is available), only when the plan necks the wire; 2: not on the ladder (the
+                // drawing's own pad-end necks, removed 2026-11-18); 3..5: S2a's funnel + repair attempts.
                 let restored = attempt == ERBS_KEPT;
                 if attempt >= 0 && kept.is_none() {
                     // A reserved band that did not end the run at attempt -1 leaves with it.
@@ -4657,8 +4655,8 @@ impl<'a> Drawer<'a> {
                     }
                 } else if attempt == 0 && self.test_straight_seq && band.is_some() {
                     vec![s, e]
-                } else if attempt <= 2 {
-                    if attempt == 2 || (attempt == 1 && pneck.is_none()) {
+                } else if attempt <= 1 {
+                    if attempt == 1 && pneck.is_none() {
                         continue;
                     }
                     let base = self.base_polyline(w, k0, k1, s, e, 0);
@@ -4760,12 +4758,11 @@ impl<'a> Drawer<'a> {
                         }
                     }
                 }
-                let mut neck: Option<(f64, [f64; 2])> = if restored { kept.as_ref().and_then(|k| k.5) } else { None };
                 if rep.violations.is_empty() && !self.track_own_pad_ok(w, &items) {
                     last_reason = "drawing: a track grazes a pad or via of its own net (KiCad minimum connection width)".to_string();
                     if self.force {
                         let vs = self.graze_viols(w, &items);
-                        cands.push((vs.iter().map(Viol::amount).sum(), pts.clone(), items.clone(), vs, neck, attempt_label(attempt), None));
+                        cands.push((vs.iter().map(Viol::amount).sum(), pts.clone(), items.clone(), vs, attempt_label(attempt), None));
                     }
                     continue;
                 }
@@ -4776,11 +4773,11 @@ impl<'a> Drawer<'a> {
                     // Debug (`TOPO_ERBS_DEBUG`): the run before its octilinear form and pull.
                     let pre_octi = (band.is_some() && std::env::var_os("TOPO_ERBS_DEBUG").is_some()).then(|| pts.clone());
                     // first-draw-45 r9 forensics (`TOPO_RUNPROV`): the run's octilinear outcome.
-                    let mut otag: &str = if restored { "erbs-kept" } else if neck.is_some() { "neck" } else { "skip" };
-                    if self.octi.on && (neck.is_some() || restored) && std::env::var_os("TOPO_OCTIDBG").is_some() {
-                        eprintln!("OCTISKIP wire {w} net {} L{layer} neck {} restored {restored} from ({:.4},{:.4})", wi.net, neck.is_some(), pts[0].x / 1e6, -pts[0].y / 1e6);
+                    let mut otag: &str = if restored { "erbs-kept" } else { "skip" };
+                    if self.octi.on && restored && std::env::var_os("TOPO_OCTIDBG").is_some() {
+                        eprintln!("OCTISKIP wire {w} net {} L{layer} restored {restored} from ({:.4},{:.4})", wi.net, pts[0].x / 1e6, -pts[0].y / 1e6);
                     }
-                    if self.octi.on && neck.is_none() && pts.len() >= 2 && !restored {
+                    if self.octi.on && pts.len() >= 2 && !restored {
                         let t_o = std::time::Instant::now();
                         let wneck = if pneck_out.is_some() || attempt == 1 { pneck } else { None };
                         let exits = [if ps { self.pad_exit(w, 0, pts[1]) } else { None }, if pe { self.pad_exit(w, 1, pts[pts.len() - 2]) } else { None }];
@@ -4865,14 +4862,14 @@ impl<'a> Drawer<'a> {
                         if self.octi.any_forbidden && !super::octi::breaks(&pts).0.is_empty() {
                             last_reason = "drawing: no octilinear geometry for this run ([drawing] any_angle = \"forbidden\")".to_string();
                             if self.force {
-                                cands.push((0.0, pts.clone(), items.clone(), Vec::new(), None, attempt_label(attempt), None));
+                                cands.push((0.0, pts.clone(), items.clone(), Vec::new(), attempt_label(attempt), None));
                             }
                             continue;
                         }
                     }
                     // P6 (c): pulled taut in its corridor (no bumps, no spikes). An ERBS is taut
                     // by construction, and keeps the room of the wires not drawn yet.
-                    if self.opts.draw_pull_taut && neck.is_none() && attempt >= 0 && !restored {
+                    if self.opts.draw_pull_taut && attempt >= 0 && !restored {
                         if let Some((p2, its2, pn2)) = self.pull_taut(w, k0, k1, layer, lid, &pts, &pneck) {
                             if std::env::var_os("TOPO_OCTIDBG").is_some() {
                                 eprintln!("PULL wire {w} {:?} -> {:?}", pts.iter().map(|p| (p.x / 1e6, -p.y / 1e6)).collect::<Vec<_>>(), p2.iter().map(|p| (p.x / 1e6, -p.y / 1e6)).collect::<Vec<_>>());
@@ -4891,7 +4888,7 @@ impl<'a> Drawer<'a> {
                         let pe = erbs_length_price(le, band_len, self.opts.erbs_length_weight);
                         if erbs_vs_sequential(pe, band_len, self.opts.erbs_margin, None).is_some() {
                             self.stats.erbs_long += 1;
-                            kept = Some((pe, le, pts, items, pneck_out, neck));
+                            kept = Some((pe, le, pts, items, pneck_out));
                             continue;
                         }
                     } else if restored {
@@ -4929,7 +4926,7 @@ impl<'a> Drawer<'a> {
                                 self.uncommit(h);
                             }
                         } else {
-                            (pts, items, pneck_out, neck, src) = (k.2, k.3, k.4, k.5, -1);
+                            (pts, items, pneck_out, src) = (k.2, k.3, k.4, -1);
                             otag = "erbs-long-kept";
                         }
                     }
@@ -4961,14 +4958,6 @@ impl<'a> Drawer<'a> {
                         let base = self.run_src(w, "gap_kept", "band", "", "kept", r, false, pneck.is_some(), &items);
                         self.tag_viols(&mut gv, &base);
                         out.viol.extend(gv);
-                    }
-                    if let Some((wn, ls)) = neck {
-                        if ps {
-                            out.necks.push((pts[0], wn, ls[0]));
-                        }
-                        if pe {
-                            out.necks.push((pts[pts.len() - 1], wn, ls[1]));
-                        }
                     }
                     if let (Some((wn, ls)), Some(pn)) = (pneck_out, a1z.as_ref().or(pneck.as_ref())) {
                         if wn < wi.w {
@@ -5014,7 +5003,7 @@ impl<'a> Drawer<'a> {
                 }
                 if self.force {
                     let (price, vs, lazy) = self.lazy_cand(w, &items, &rep);
-                    cands.push((price, pts.clone(), items.clone(), vs, neck, attempt_label(attempt), lazy));
+                    cands.push((price, pts.clone(), items.clone(), vs, attempt_label(attempt), lazy));
                 }
                 let v = &rep.violations[0];
                 last_viol = Some(v.clone());
@@ -5060,7 +5049,7 @@ impl<'a> Drawer<'a> {
                     };
                     let rep = self.checker.check_against(&self.idx, &items, &[]);
                     let (price, vs, lazy) = self.lazy_cand(w, &items, &rep);
-                    cands.push((price, pts, items, vs, None, if local { "relaxed-local" } else { "relaxed" }, lazy));
+                    cands.push((price, pts, items, vs, if local { "relaxed-local" } else { "relaxed" }, lazy));
                     true
                 };
                 loop {
@@ -5098,18 +5087,18 @@ impl<'a> Drawer<'a> {
                     };
                     let rep = self.checker.check_against(&self.idx, &items, &[]);
                     let (price, vs, lazy) = self.lazy_cand(w, &items, &rep);
-                    cands.push((price, pts, items, vs, None, "funnel", lazy));
+                    cands.push((price, pts, items, vs, "funnel", lazy));
                 }
                 let pick = self.pick_forced(w, &mut cands);
                 if std::env::var("TOPO_FORCEDBG").is_ok() {
                     for c in &cands {
                         // A candidate the bound ruled out is not priced: "unpriced", graze violations only.
-                        eprintln!("FORCED wire {w} layer {layer} k {k0}..{k1}: {} price {}, {} pts, viols {:?}", c.5, if c.6.is_some() { "unpriced".to_string() } else { format!("{:.1}", c.0) }, c.1.len(), c.3.iter().map(|v| (v.kind, v.against.clone(), (v.depth_nm / 1e3).round(), (v.len_nm / 1e3).round())).collect::<Vec<_>>());
+                        eprintln!("FORCED wire {w} layer {layer} k {k0}..{k1}: {} price {}, {} pts, viols {:?}", c.4, if c.5.is_some() { "unpriced".to_string() } else { format!("{:.1}", c.0) }, c.1.len(), c.3.iter().map(|v| (v.kind, v.against.clone(), (v.depth_nm / 1e3).round(), (v.len_nm / 1e3).round())).collect::<Vec<_>>());
                     }
                 }
                 // Shorts first, then the total violation price (a funnel run through a via must
                 // not beat a relaxed run that only grazes clearances).
-                if let Some((_, pts, items, vs, neck, src, _)) = pick.and_then(|j| cands.into_iter().nth(j)) {
+                if let Some((_, pts, items, vs, src, _)) = pick.and_then(|j| cands.into_iter().nth(j)) {
                     // M-45, forced-draw (docs/dev/design/forced-draw.md): the forced run's
                     // octilinear forms by the first draw's DP, its clearance priced at the full
                     // rule, a short priced like a clearance unit and shorts first (two variants:
@@ -5118,7 +5107,7 @@ impl<'a> Drawer<'a> {
                     // length), measured by the checker.
                     let (mut pts, mut items, mut vs) = (pts, items, vs);
                     let mut ftag = "skip";
-                    if self.octi.on && neck.is_none() && pts.len() >= 2 {
+                    if self.octi.on && pts.len() >= 2 {
                         ftag = "none";
                         let t_o = std::time::Instant::now();
                         let (ps, pe) = (r == 0, r == plan.layers.len() - 1);
@@ -5169,7 +5158,7 @@ impl<'a> Drawer<'a> {
                         self.stats.octi_s += t_o.elapsed().as_secs_f64();
                     }
                     // P6 (c): the forced run pulled taut too, where its violation price does not rise.
-                    if self.opts.draw_pull_taut && neck.is_none() && pneck.is_none() {
+                    if self.opts.draw_pull_taut && pneck.is_none() {
                         if let Some(p2) = self.pull_pts(w, k0, k1, layer, &pts, Some(viol_key(&vs))) {
                             let its = self.run_items(w, layer, &p2);
                             let rep = self.checker.check_against(&self.idx, &its, &[]);
@@ -5208,7 +5197,7 @@ impl<'a> Drawer<'a> {
                     // describe it; TopoR 6.3 manual p. 56: the minimum width only where needed);
                     // the narrowed stretches are recorded either way (p. 72: shrinkages).
                     let mut fnecks: Vec<(Vec2, f64, f64)> = Vec::new();
-                    if let (Some(pn), None) = (&pneck, &neck) {
+                    if let Some(pn) = &pneck {
                         let narrow = items.iter().filter_map(|i| match i {
                             Item::Track(t) if (t.width as f64) < wi.w - 0.5 => Some(t.width as f64),
                             _ => None,
@@ -5274,7 +5263,6 @@ impl<'a> Drawer<'a> {
                             self.joint.a1_stubs += fix.stubs;
                         }
                     }
-                    let (ps, pe) = (r == 0, r == plan.layers.len() - 1);
                     let first = committed.len();
                     for it in &items {
                         let id = self.commit(it);
@@ -5283,14 +5271,6 @@ impl<'a> Drawer<'a> {
                     }
                     if let Some(&h) = committed.get(first) {
                         self.record_crossings(w, k0, k1, &pts, h);
-                    }
-                    if let Some((wn, ls)) = neck {
-                        if ps {
-                            out.necks.push((pts[0], wn, ls[0]));
-                        }
-                        if pe {
-                            out.necks.push((pts[pts.len() - 1], wn, ls[1]));
-                        }
                     }
                     out.necks.extend(fnecks);
                     run_prov("forced", w, wi.net, layer, src, ftag, &pts);
@@ -6801,8 +6781,8 @@ mod tests {
         assert_eq!(against_item("pad:U1:3"), None);
         assert_eq!(against_item("kept:abc"), None);
         assert_eq!(against_item("item:"), None);
-        let ls: Vec<&str> = (-1..=6).map(attempt_label).collect();
-        assert_eq!(ls, ["erbs", "attempt0", "attempt1", "attempt2", "attempt3", "attempt4", "attempt5", "erbs_kept"]);
+        let ls: Vec<&str> = (-1..=6).filter(|&a| a != 2).map(attempt_label).collect();
+        assert_eq!(ls, ["erbs", "attempt0", "attempt1", "attempt3", "attempt4", "attempt5", "erbs_kept"]);
         // Equality leaves the provenance out (it is a measurement).
         let v = Viol { kind: "clearance", at: Vec2 { x: 1.0, y: 2.0 }, layer: 0, depth_nm: 3.0, len_nm: 4.0, against: "x".into(), via: false, src: ViolSrc::default() };
         let mut w = v.clone();

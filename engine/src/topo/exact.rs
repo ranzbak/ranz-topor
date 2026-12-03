@@ -1369,13 +1369,13 @@ mod tests {
                     vs0.push(fake.clone());
                     graze.push(fake);
                 }
-                let mut c: crate::topo::draw::ForcedCand = (p0, Vec::new(), items.clone(), vs0, None, "test", lazy);
+                let mut c: crate::topo::draw::ForcedCand = (p0, Vec::new(), items.clone(), vs0, "test", lazy);
                 let bound = dr.cand_bound(&c);
                 dr.price_cand(&mut c);
                 let mut eager = dr.viols_of(&items, &rep);
                 eager.extend(graze);
                 let pe: f64 = eager.iter().map(Viol::amount).sum();
-                assert!(c.6.is_none());
+                assert!(c.5.is_none());
                 assert_eq!(c.3, eager);
                 assert_eq!(c.0.to_bits(), pe.to_bits());
                 let ke = crate::topo::draw::forced_key(&eager, pe);

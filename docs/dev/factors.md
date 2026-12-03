@@ -197,8 +197,6 @@ Two loops use the `overflow` and `congestion` factors (code: `topo/core.rs`, `to
    prices; the pass is kept when the board score gets better. Wires of a net tree with branch points keep
    their place.
 
-Set `TOPO_NOCAP=1` to switch the capacity refinement off (debug comparison only).
-
 ## P4 moves (`topo/moves.rs`, `topo/descent.rs`)
 
 After the negotiated rip-up (`optimize.moves`, off by default, at most `optimize.max_moves` evaluations per route) a
