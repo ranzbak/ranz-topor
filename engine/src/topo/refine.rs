@@ -1723,15 +1723,6 @@ impl<'a> Frame<'a> {
             super::demand::Item { net: xi.net, w: wd, s: xi.s }
         };
         let r = 0.5 * self.wire_d[w];
-        // Diagnosis hook, not a setting: `TOPO_PX_TERMS` (letters of the terms priced, default all
-        // three "abc") is read once per process and only here, so it matters only with
-        // `[capacity] pad_exits` on. Used by tools/tw4r2_job.sh for the term split (design note
-        // tw4-r2 (1)); remove it before pad_exits becomes a default.
-        static TERMS: std::sync::OnceLock<[bool; 3]> = std::sync::OnceLock::new();
-        let terms = TERMS.get_or_init(|| {
-            let v = std::env::var("TOPO_PX_TERMS").unwrap_or_else(|_| "abc".into());
-            [v.contains('a'), v.contains('b'), v.contains('c')]
-        });
         for g in geos.iter() {
             let at = (g.a + g.b) * 0.5;
             let pitch = (g.w_e + wi.s).max(1.0);
@@ -1741,13 +1732,13 @@ impl<'a> Frame<'a> {
                 continue;
             }
             // (a)
-            if let Some((fv, c)) = viacut::price(g.stat, pitch, ramp).filter(|_| terms[0] && self.packer.pad_exit_static) {
+            if let Some((fv, c)) = viacut::price(g.stat, pitch, ramp).filter(|_| self.packer.pad_exit_static) {
                 f(at, viacut::Over { count: c as usize, graded: fv });
             }
             // (b)
             let stub = super::demand::Item { net: wi.net, w: g.w_e, s: wi.s };
             let mut best = viacut::Over::default();
-            for p in [(g.a + g.b) * 0.5, g.b].into_iter().filter(|_| terms[1]) {
+            for p in [(g.a + g.b) * 0.5, g.b] {
                 let geo = self.geo(g.tri, wi.net, p, norm);
                 let on_l = |x: WireId, k: usize, l: usize| l == g.layer && on(x, k, l);
                 let o = viacut::over(&geo, stub, ramp, &on_l, &item);
@@ -1759,7 +1750,7 @@ impl<'a> Frame<'a> {
             // (c), one self-contained term. TW6 part A: with `[vias] site_price = "graded"` the
             // site price ([`Frame::site_over`], the same room measure) prices it, counted once.
             let vias: Vec<Vec2> = m.vpts(w).iter().flatten().map(|&(_, p)| p).collect();
-            if terms[2] && !self.packer.site_price {
+            if !self.packer.site_price {
                 f(at, super::padexit::exit_via_room(st, g, &vias, r, wi.s, ramp));
             }
         }

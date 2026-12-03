@@ -730,10 +730,6 @@ pub struct CutPrice<'a> {
     jhalf: Vec<JHalf>,
     /// Next part id.
     next_src: u32,
-    /// Shopping list 3.1: an edit reprices only the runs and vias that changed (true, the
-    /// default); false = the whole wire every time (the measurement's reference, debug
-    /// `TOPO_CUT_FULL=1`). Both give the same prices.
-    pub incremental: bool,
     /// Runs and vias whose items were computed / reused (report).
     pub parts: (usize, usize),
     /// Cuts priced since the last install (added to the process-wide meter once per install).
@@ -793,7 +789,6 @@ impl<'a> CutPrice<'a> {
             wires: vec![WireSt::default(); n_wires],
             jhalf: vec![BTreeMap::new(); nl],
             next_src: 1,
-            incremental: std::env::var("TOPO_CUT_FULL").is_err(),
             parts: (0, 0),
             priced: 0,
             skipped: 0,
@@ -1057,7 +1052,8 @@ impl<'a> CutPrice<'a> {
     /// fails adds nothing.
     pub fn set_wire(&mut self, w: WireId, runs: &mut [Stretch], vias: &[ViaItem]) -> f64 {
         let via_r = vias.iter().map(|v| v.r).fold(0.0, f64::max);
-        let mut old = if self.incremental { self.wires.get(w).cloned().unwrap_or_default() } else { WireSt::default() };
+        // Shopping list 3.1: an edit reprices only the runs and vias that changed.
+        let mut old = self.wires.get(w).cloned().unwrap_or_default();
         let mut ws = WireSt::default();
         for run in runs.iter_mut() {
             let key = RunKey::of(run, via_r);

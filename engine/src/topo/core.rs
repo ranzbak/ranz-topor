@@ -4301,7 +4301,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
         plane_mm: reg.price(&Event::PlaneLength { wire: 0, layer: b.n_signal, mm: 1.0 }, &WireCtx::default()),
         plane_cut: reg.price(&Event::PlaneCut { wire: 0, layer: b.n_signal }, &WireCtx::default()),
         cap_mm: reg.price(&Event::Overflow { wire: 0, edge: 0 }, &WireCtx::default()),
-        cap_vias: std::env::var("TOPO_CAPVIA").is_ok(),
+        cap_vias: false,
         via_between: opts.via_between,
         cap_reference: opts.refine_reference,
         omega: layers::Omega {
@@ -9506,9 +9506,8 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
     let t_red = Instant::now();
     // The result as drawn is a variant of its own (more vias, maybe shorter).
     let mut pre_snap: Option<Snapshot> = None;
-    // TOPO_NOREDUCE=1 (debug): leave the vias as drawn, to compare with the reduction.
     let mut vias_reduced = 0usize;
-    if opts.via_reduce && std::env::var("TOPO_NOREDUCE").is_err() {
+    if opts.via_reduce {
         pre_snap = Some((out.clone(), necking.clone()));
         // M2.TL soft limit: the via reduction belongs to the one drawing of the picked variant and
         // runs to its end (Cancel still ends it, anytime; verify-m2 F2: past the soft limit it got
@@ -9596,9 +9595,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
     // Test hook "fuse drops anchors": only the bookkeeping anchors go; the copper found on the
     // geometry still keeps the fuse off its cut part.
     let drop_anchor_skip = ctl.test_point("fuse drops anchors");
-    // Debug env TOPOR_FUSE_NO_FEET (ladder base arm, = the fuse before fuse-guard r1: bookkeeping
-    // anchors only): the geometric cut-part skip is off. Changes copper: never in a default arm.
-    let no_feet = std::env::var_os("TOPOR_FUSE_NO_FEET").is_some();
     if tree_free && opts.fuse_branches {
         let jw = reg.price(&Event::JunctionAngle { at: Vec2::default(), deg: 60.0, ws_mm: 1.0 / super::factors::junction_psi(60.0) }, &WireCtx::default());
         let js = tree::junctions(&st);
@@ -9683,7 +9679,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
                 let trunk_piece = super::netconn::Piece { runs: &uo.runs, vias: uo.vias.iter().map(|&(p, sz)| (p, sz.d as f64 / 2.0)).collect(), half_w: st.wires[u].w / 2.0 };
                 let mut skip = |gain: f64, i: usize, pts: &[Vec2]| -> bool {
                     let q = pts[0];
-                    if !no_anchor_skip && !no_feet {
+                    if !no_anchor_skip {
                         let cut_runs = [(layer, run[..=i].to_vec())];
                         let new_runs = [(layer, pts.to_vec())];
                         let cut = super::netconn::Piece { runs: &cut_runs, vias: Vec::new(), half_w: wi.w / 2.0 };
