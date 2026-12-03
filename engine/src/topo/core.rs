@@ -676,7 +676,7 @@ pub fn route_topo(model: &BoardModel, opts: &Options, ctl: &RunControl, post: &m
     best.limit = limit_report(ctl, opts, &mut best);
     // time-limit-fix: the result's own figures, not the classic engine's placeholders (1 and 1):
     // the engine's thread pool (the compute slots the runs share) and the picked run's cycles.
-    best.threads_used = rayon::current_num_threads().max(1);
+    best.threads_used = coord.gate.slots.st.lock().map_or(1, |g| g.n); // the gate's slots = route_threads() at its start
     best.iterations = u32::try_from(picked_cycles).unwrap_or(u32::MAX);
     best
 }
@@ -898,6 +898,7 @@ fn limit_report(ctl: &RunControl, opts: &Options, r: &mut RouteResult) -> Option
             draw_grace_hit,
             draw_grace_erbs,
             draw_cut: steps.contains(&CutStep::Drawing),
+            off_clock: ctl.limit.in_drawing() || opts.timeout_scope != "all",
             wait_s: wait_raw,
         };
         r.warnings.push(wait_line(&w));
@@ -929,6 +930,9 @@ pub(crate) struct WaitFacts {
     /// The limit, acting as hard, cut the drawing of the traces ([`CutStep::Drawing`]): not every
     /// wire was drawn, even after a drawing-bound hit.
     pub draw_cut: bool,
+    /// The final drawing is off the clock (`timeout_scope = "optimizing"`): its straightening, fuse and polish are bounded too;
+    /// on a drawing the limit counts only the via reduction and ERBS are.
+    pub off_clock: bool,
     /// The unrounded wait (s).
     pub wait_s: f64,
 }
@@ -962,9 +966,10 @@ pub(crate) fn wait_line(w: &WaitFacts) -> String {
     let draw_note = |lead: &str| -> String {
         match (w.draw_grace_hit, w.draw_grace_s) {
             (true, Some(g)) => format!(
-                "{lead}{}[run] drawing_grace_s = {} s ran out, so the drawing's optional passes stopped (the via reduction{}); raise drawing_grace_s to let them finish{}",
+                "{lead}{}[run] drawing_grace_s = {} s ran out, so the drawing's optional passes stopped ({}{}); raise drawing_grace_s to let them finish{}",
                 if w.draw_cut { "" } else { "every wire was drawn; " },
                 secs_text(g),
+                if w.off_clock { "the via reduction, straightening, fuse, octilinear polish" } else { "the via reduction" },
                 if w.draw_grace_erbs > 0 { format!("; {} wire(s) drawn the sequential way instead of by their ERBS", w.draw_grace_erbs) } else { String::new() },
                 if w.draw_cut { "; then the limit, acting as hard, cut the drawing of the traces (wires it had not drawn stay undrawn)" } else { "" }
             ),
@@ -1614,7 +1619,7 @@ enum RoundEnd<'s> {
 
 impl<'a> Coord<'a> {
     fn new(ctl: &'a RunControl, n: usize, obj: Objective, candidates: usize) -> Coord<'a> {
-        Coord { ctl, obj, st: std::sync::Mutex::new(vec![RunState::default(); n]), snap: std::sync::Mutex::new(None), gate: DrawGate::new(n, candidates, rayon::current_num_threads()), judge: std::sync::Mutex::new(None) }
+        Coord { ctl, obj, st: std::sync::Mutex::new(vec![RunState::default(); n]), snap: std::sync::Mutex::new(None), gate: DrawGate::new(n, candidates, crate::route::route_threads()), judge: std::sync::Mutex::new(None) }
     }
 
     /// TW3: the call's one variant table (`[optimize] loop = "topor"`). O(1).
@@ -2473,13 +2478,19 @@ fn run_all(model: &BoardModel, opts: &Options, ctl: &RunControl, coord: &Coord, 
     // gate's slots; a run waiting at the gate gives its slot back, and a loop run gives its slot at
     // each cycle boundary to a waiting run that is behind it, [`Slots::turn`]): the busy threads
     // stay as before.
-    let workers = if topor { n } else { n.min(rayon::current_num_threads()).max(1) };
+    let workers = if topor { n } else { n.min(crate::route::route_threads()).max(1) };
     if workers == 1 {
         worker();
     } else {
         std::thread::scope(|s| {
+            let rp = crate::route::route_pool();
             for _ in 0..workers {
-                s.spawn(worker);
+                let rp = rp.clone();
+                let worker = &worker;
+                s.spawn(move || {
+                    let _g = crate::route::set_route_pool(rp);
+                    worker()
+                });
             }
         });
     }
@@ -11971,7 +11982,9 @@ mod tests {
         let d = wait_line(&draw);
         assert!(d.contains("(part of the drawing)") && d.contains("every wire was drawn") && d.contains("within [run] drawing_grace_s = 60 s"), "{d}");
         let dh = wait_line(&WaitFacts { draw_grace_hit: true, draw_grace_erbs: 3, ..draw.clone() });
-        assert!(dh.contains("drawing_grace_s = 60 s ran out") && dh.contains("3 wire(s) drawn the sequential way"), "{dh}");
+        assert!(dh.contains("drawing_grace_s = 60 s ran out") && dh.contains("3 wire(s) drawn the sequential way") && dh.contains("(the via reduction;"), "{dh}");
+        let dof = wait_line(&WaitFacts { draw_grace_hit: true, off_clock: true, ..draw.clone() });
+        assert!(dof.contains("(the via reduction, straightening, fuse, octilinear polish)"), "{dof}");
         let du = wait_line(&WaitFacts { draw_grace_s: None, ..draw.clone() });
         assert!(du.contains("drawing_grace_s is unbounded"), "{du}");
         // a limit in the loop, then the drawing bound ran out in the drawing after it

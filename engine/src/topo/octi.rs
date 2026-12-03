@@ -123,6 +123,9 @@ pub struct OctiCfg {
     /// first-draw-45 r7 (`[drawing] short_leg_mm`): weight (nm) of the staircase price
     /// ([`bend_price_seq`], [`shortness`]).
     pub short_leg_nm: f64,
+    /// octi-tighten (`[drawing] via_turn_share`): price of a via leg's turn in the straightening,
+    /// as a share of `bend_nm` per 45 degrees.
+    pub via_turn: f64,
     /// `any_angle` factor weight (nm per stretch; plus 2/15 of it per mm).
     pub any_nm: f64,
     pub any_forbidden: bool,
@@ -318,6 +321,7 @@ impl OctiCfg {
             bend_nm: o.bend_mm.max(0.0) * MM,
             spacing_nm: o.bend_spacing_mm.max(0.0) * MM,
             short_leg_nm: o.short_leg_mm.max(0.0) * MM,
+            via_turn: o.via_turn_share.max(0.0),
             any_nm: reg.weight("any_angle").unwrap_or(15.0) * MM,
             any_forbidden: o.any_angle == "forbidden",
             acute_nm: reg.weight("acute_bend").unwrap_or(50.0) * MM,
@@ -337,7 +341,7 @@ impl OctiCfg {
 
 impl Default for OctiCfg {
     fn default() -> Self {
-        OctiCfg { on: false, bend_nm: 0.25 * MM, spacing_nm: 0.5 * MM, short_leg_nm: 0.0, any_nm: 15.0 * MM, any_forbidden: false, acute_nm: 50.0 * MM, acute_forbidden: false, pull: 0.3, pull_range: f64::INFINITY, room: 5.0, viol_nm: 1000.0 * MM, short_nm: 1000.0 * MM * SHORT_FIRST, grid: None, grid_mode: super::gridsnap::Mode::Off, grid_nm: 0.0, pad_off_nm: 0.0 }
+        OctiCfg { on: false, bend_nm: 0.25 * MM, spacing_nm: 0.5 * MM, short_leg_nm: 0.0, via_turn: 0.5, any_nm: 15.0 * MM, any_forbidden: false, acute_nm: 50.0 * MM, acute_forbidden: false, pull: 0.3, pull_range: f64::INFINITY, room: 5.0, viol_nm: 1000.0 * MM, short_nm: 1000.0 * MM * SHORT_FIRST, grid: None, grid_mode: super::gridsnap::Mode::Off, grid_nm: 0.0, pad_off_nm: 0.0 }
     }
 }
 
@@ -3361,8 +3365,9 @@ impl Drawer<'_> {
     /// (bends by angle, the jog penalty: a staircase of short steps pays most) - `bundle_pull` x
     /// the length running beside a drawn neighbour at its clearance (the DP's bundle following).
     /// Graded, no bend count. A stretch from the run's first vertex (or to its last) keeps the
-    /// direction of that end leg (the pad exit or via leg the DP chose) and at least its length or
-    /// the jog leg. The points in `keep` stay vertices. Returns the stretches replaced.
+    /// direction of that end leg (the pad exit the DP chose, a coupled pair's via leg) and at least
+    /// its length or the jog leg; any other via leg may turn at `[drawing] via_turn_share` of a
+    /// bend per 45 degrees (octi-tighten). The points in `keep` stay vertices. Returns the stretches replaced.
     /// Deterministic (vertex order; forms by price, then in order). O(vertices^2 x forms x checker
     /// query) per run.
     /// `stop` (draw-bound: an optional pass of the drawing) is read at every corner; once true the
@@ -3421,7 +3426,6 @@ impl Drawer<'_> {
             // so the pass ends. The span price alone is not enough: the style price is not a sum
             // over the spans (a jog's price reads both legs beside it), two overlapping spans can
             // each look cheaper than the other (seen on K5: an endless swap).
-            let full = |p: &[Vec2]| plen(p) + style_price(&cfg, pitch, p) - cfg.pull * follow(p);
             // fd45 r10 (pad-snap): at an end of the wire on its own pad (pad-snap's one predicate,
             // [`Drawer::own_pad_end`]), the end leg keeps leaving the pad: a shorter end leg whose
             // far joint `new` leaves a stub wholly inside the pad ([`stub_price`] at base 1, any
@@ -3433,6 +3437,27 @@ impl Drawer<'_> {
             let pads: [Option<(Vec<Vec2>, Vec2, f64)>; 2] = [0usize, 1].map(|end| self.own_pad_end(w, end, if end == 0 { r == 0 } else { r + 1 == n_runs }, false, ends[end]).map(|(poly, c, ext)| (poly.to_vec(), c, ext)));
             let padc = !fd45_off("padc");
             let pad_leave_lost = |end: usize, old: Vec2, new: Vec2| -> bool { padc && pads[end].as_ref().is_some_and(|(poly, c, ext)| stub_price(poly, *c, *ext, ww, new, 1.0, merr) > 0.0 && stub_price(poly, *c, *ext, ww, old, 1.0, merr) <= 0.0) };
+            // octi-tighten (user 2026-12-02, qfn_ep_via_stub_multi: S3's via leg twist): a via is
+            // round, so a run end on one of the wire's own vias (no own pad there) has no exit
+            // direction to keep. Turning its end leg away from the leg drawn before this pass costs
+            // `[drawing] via_turn_share` (default half) of a bend per 45 degrees (graded): below a
+            // bend, so a bend saved next to the via pays for the turn (at a full bend's price a
+            // one-bend swap is a tie and the extra bend stays: S2 there), above the tie floor, so
+            // the drawn leg wins where a turn would only tidy a leg the jog penalty prices lightly.
+            // A short leg pays `style_price`'s jog penalty. Pad exits and a coupled pair's envelope
+            // (`NetRule::pair_disc`) keep the hard end-leg rule below: the pair's two-via disc is
+            // realised square to the leg, a turned leg on one layer runs the other layer's half
+            // past its partner via below the pair gap (r2, esp USB_D-: 0.155 mm vs 0.25).
+            let via_end = [0usize, 1].map(|e| pads[e].is_none() && !self.model.rules.pair_disc(net) && wo.vias.iter().any(|&(c, _)| (c - ends[e]).len() < 1_000.0));
+            let legs0 = [cur[1] - cur[0], cur[cur.len() - 1] - cur[cur.len() - 2]];
+            let turn_nm = cfg.via_turn * cfg.bend_nm.max(tie_floor()) / 45.0;
+            let via_turn = |p: &[Vec2], first: bool, last: bool| -> f64 {
+                let n = p.len();
+                let t0 = if first && via_end[0] { turn_deg(legs0[0], p[1] - p[0]) } else { 0.0 };
+                let t1 = if last && via_end[1] { turn_deg(legs0[1], p[n - 1] - p[n - 2]) } else { 0.0 };
+                (t0 + t1) * turn_nm
+            };
+            let full = |p: &[Vec2]| plen(p) + style_price(&cfg, pitch, p) - cfg.pull * follow(p) + via_turn(p, true, true);
             let mut i = 0;
             while i + 2 < cur.len() {
                 crate::control::pause_point(); // pause-button: refit trials per corner
@@ -3452,7 +3477,7 @@ impl Drawer<'_> {
                         if j < last {
                             ext.push(cur[j + 1]);
                         }
-                        plen(mid) + style_price(&cfg, pitch, &ext) - cfg.pull * follow(mid)
+                        plen(mid) + style_price(&cfg, pitch, &ext) - cfg.pull * follow(mid) + via_turn(mid, i == 0, j == last)
                     };
                     let old = price(&cur[i..=j]);
                     let (a, b) = (cur[i], cur[j]);
@@ -3491,14 +3516,14 @@ impl Drawer<'_> {
                         .filter_map(|(fi, sh)| {
                             let mut mid = vec![a];
                             mid.extend(sh);
-                            // The run's end legs keep their direction and length (pad exit, via leg).
-                            if i == 0 {
+                            // A pad exit keeps its end leg's direction and length (via ends: `via_turn`).
+                            if i == 0 && !via_end[0] {
                                 let (o, q) = (cur[1] - cur[0], mid[1] - mid[0]);
                                 if octi_dir(q) != octi_dir(o) || q.len() + 1_000.0 < o.len().min(leff) || pad_leave_lost(0, cur[1], mid[1]) {
                                     return None;
                                 }
                             }
-                            if j == last {
+                            if j == last && !via_end[1] {
                                 let m = mid.len();
                                 let (o, q) = (cur[last] - cur[last - 1], mid[m - 1] - mid[m - 2]);
                                 if octi_dir(q) != octi_dir(o) || q.len() + 1_000.0 < o.len().min(leff) || pad_leave_lost(1, cur[last - 1], mid[m - 2]) {

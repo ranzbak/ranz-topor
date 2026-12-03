@@ -398,3 +398,11 @@ def test_build_report_carries_the_separate_times_and_the_share(tmp_path):
                in ln and "router time 2357.5 s, 8 threads" in ln for ln in lines)
     assert any("loop_time_share = 1 of the time left" in ln for ln in lines if ln.startswith("Warning: time budget"))
     assert len(lines) <= SUMMARY_MAX_LINES
+
+
+def test_draw_grace_text_names_only_the_bounded_passes_of_a_drawing_on_the_clock():
+    from topor.report import draw_grace_text
+    base = {"draw_grace_s": 60, "draw_grace_hit": True}
+    assert "straightening" in draw_grace_text({**base, "scope": "optimizing"})
+    t = draw_grace_text({**base, "scope": "all"})
+    assert "via reduction" in t and "straightening" not in t and "fuse" not in t

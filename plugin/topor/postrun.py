@@ -255,7 +255,7 @@ def route_findings(result: dict | None) -> list:
         out.append(_mk("TIME_DRAWING_CUT", dc[0].removeprefix("WARNING: ") + ".", dc))
     db = lines(DRAW_BOUND_LINE)
     if db:  # draw-bound: loud, names the passes skipped and what to change
-        out.append(_mk("DRAW_BOUND", db[0].removeprefix(DRAW_BOUND_LINE).strip().capitalize(), db))
+        out.append(_mk("DRAW_BOUND", db[0].removeprefix(DRAW_BOUND_LINE).strip(), db))
     return out
 
 

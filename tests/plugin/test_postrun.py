@@ -230,7 +230,7 @@ def test_a_drawing_bound_is_a_finding_naming_the_skipped_passes():
             "from then on; every wire is drawn. Raise drawing_grace_s (negative = no bound) to let them finish")
     fs = {f.code: f for f in postrun.route_findings({"connections": [_c("SIG", "routed")], "warnings": [line]})}
     f = fs["DRAW_BOUND"]
-    assert f.severity == "warning" and "straightening" in f.message and "fuse" in f.message and f.fix == MESSAGES["DRAW_BOUND"].fix
+    assert f.severity == "warning" and "straightening" in f.message and "fuse" in f.message and "ERBS" in f.message and "drawing_grace_s" in f.message and f.fix == MESSAGES["DRAW_BOUND"].fix
     assert "DRAW_BOUND" in postrun.POSTRUN_CODES and postrun.DRAW_BOUND_LINE == "drawing bound:"
     assert "DRAW_BOUND" not in {f.code for f in postrun.route_findings({"connections": [_c("SIG", "routed")], "warnings": []})}
 

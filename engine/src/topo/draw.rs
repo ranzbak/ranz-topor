@@ -8119,6 +8119,8 @@ mod tests {
         dr.octi = super::super::octi::OctiCfg { on: true, ..dr.octi };
         let run = vec![fp(3.0, 20.0), fp(4.0, 20.0), fp(6.0, 18.0), fp(8.0, 18.0), fp(10.0, 16.0), fp(13.0, 16.0)];
         let mut wo = fx_drawn(&mut dr, w, run.clone());
+        // octi-tighten: a via in pad A leaves A a pad exit (its leg stays hard, not a via's price)
+        wo.vias.push((fp(3.0, 20.0), ViaSize { d: 600_000, drill: 300_000 }));
         let k = dr.octi_straighten(&mut wo, &[], &mut |_, _| true, &|| false);
         let got = super::super::octi::drop_collinear(&wo.runs[0].1);
         assert!(k >= 1 && got.len() < run.len(), "straightened: {k} {got:?}");
@@ -8149,6 +8151,83 @@ mod tests {
         assert!(k >= 1 && got.len() < run.len(), "part 2 straightened: {k} {got:?}");
         assert!(east(got[0], got[1]) && (got[1] - got[0]).len() + 1e3 >= 0.3 * FMM, "part 2: A's exit leg turned or cut: {got:?}");
         assert!(octilinear(&got), "{got:?}");
+    }
+
+    /// octi-tighten (user 2026-12-02, drc pattern qfn_ep_via_stub_multi S3): at a via the end
+    /// leg's direction is a graded price (half a bend per 45 degrees of turn against the drawn
+    /// leg), not kept. Part 1, S3's twist: from pad A (7.9, 25) north, then NE, N, and a 0.37 mm
+    /// leg west into the via V (8, 20). The elbow (north, then 45 degrees into V) turns V's leg and
+    /// is taken: two bends fewer; run backwards (V first) the twist goes too. Part 2: the same run
+    /// whose end is no via (and no pad) keeps its end leg (the hard rule stays for every end but a
+    /// via). Part 3, the price is graded: a run between two vias with a short jog; of its two
+    /// equally long elbows the one that keeps the drawn via legs is taken although only the other
+    /// avoids a short leg's jog penalty. Part 4: a 45 degree turn of a via leg that saves one 45
+    /// degree bend is taken at the default `via_turn_share` 0.5, not at 1. Part 5: not on a coupled
+    /// pair's envelope (`pair_disc`): its via legs stay hard.
+    #[test]
+    fn straightening_turns_a_via_leg_at_a_graded_price() {
+        let m = fx_model(&[(1, 7.9, 25.0), (1, 30.0, 5.0)]);
+        let b = super::super::board::build(&m, &super::super::board::BuildOpts::default()).unwrap();
+        let o = Options::default();
+        let ck = Checker::new(&m, &o);
+        let mut st = State::new(&b.proj);
+        let obs = |x: f64, y: f64| (0..b.proj.obstacles.len()).find(|&i| (b.proj.obstacles[i].center - fp(x, y)).len() < 1e3).unwrap();
+        let w = fx_wire(&mut st, &b, obs(7.9, 25.0), obs(30.0, 5.0));
+        let via = ViaSize { d: 600_000, drill: 300_000 };
+        let run_share = |vias: &[Vec2], pts: &[Vec2], share: f64| -> (Vec<Vec2>, usize) {
+            let mut o = o.clone();
+            o.via_turn_share = share;
+            let mut dr = Drawer::new(&m, &o, &b, &st, &ck);
+            dr.octi = super::super::octi::OctiCfg { on: true, ..dr.octi };
+            let mut wo = fx_drawn(&mut dr, w, pts.to_vec());
+            wo.vias = vias.iter().map(|&p| (p, via)).collect();
+            let k = dr.octi_straighten(&mut wo, &[], &mut |_, _| true, &|| false);
+            (super::super::octi::drop_collinear(&wo.runs[0].1), k)
+        };
+        let run_of = |vias: &[Vec2], pts: &[Vec2]| run_share(vias, pts, Options::default().via_turn_share);
+        let dir = |a: Vec2, b: Vec2| super::super::octi::octi_dir(b - a);
+        let (n, ne, w_) = (Some(2), Some(1), Some(4));
+        let v = fp(8.0, 20.0);
+        let twist = [fp(7.9, 25.0), fp(7.9, 20.58), fp(8.37, 20.11), fp(8.37, 20.0), v];
+        let (got, k) = run_of(&[v], &twist);
+        let l = got.len();
+        assert!(k >= 1 && l == 3, "part 1: the twist at the via stays: {k} {got:?}");
+        assert_eq!((dir(got[0], got[1]), dir(got[1], got[2])), (n, ne), "part 1: north out of A, 45 degrees into V: {got:?}");
+        let back: Vec<Vec2> = twist.iter().rev().copied().collect();
+        let (got, k) = run_of(&[v], &back);
+        assert!(k >= 1 && got.len() == 3, "part 1, V first: the twist at the via stays: {k} {got:?}");
+        let (got, _) = run_of(&[], &twist);
+        assert_eq!(dir(got[got.len() - 2], got[got.len() - 1]), w_, "part 2: an end that is no via kept its leg: {got:?}");
+        // part 3: U (12.9, 25) -> V (13.2, 20) (off pad A): NE 0.28 mm, a 0.1 mm jog east, north into V. The
+        // elbow that keeps the drawn legs (NE 0.42 mm, then north) pays the jog penalty of its short
+        // first leg (11 um); the other (north, then NE) none, but it turns both via legs by 45
+        // degrees (2 x half a bend): the drawn legs are kept.
+        let (u, v) = (fp(12.9, 25.0), fp(13.2, 20.0));
+        let jog = [u, fp(13.1, 24.8), fp(13.2, 24.8), v];
+        let (got, k) = run_of(&[u, v], &jog);
+        assert!(k >= 1 && got.len() == 3, "part 3: {got:?}");
+        assert_eq!((dir(got[0], got[1]), dir(got[1], got[2])), (ne, n), "part 3: the drawn via legs kept: {got:?}");
+        // part 4 (S2 there): from via U (8.142, 2.27) SW 0.57 mm, south, SW to the end E (5.874, 7):
+        // south out of U, then SW to E is as long with one bend fewer. It turns U's leg by 45
+        // degrees: at half a bend's price it is taken (at a full bend's price it would be a tie).
+        let (u, e) = (fp(8.142, 2.27), fp(5.874, 7.0));
+        let (got, k) = run_of(&[u], &[u, fp(7.741, 2.671), fp(7.741, 5.133), e]);
+        assert!(k >= 1 && got.len() == 3, "part 4: the extra bend at the via stays: {k} {got:?}");
+        assert_eq!(dir(got[0], got[1]), Some(6), "part 4: south out of U: {got:?}");
+        // `[drawing] via_turn_share` = 1 (a full bend): the swap is a tie, the drawn leg stays
+        let (got, _) = run_share(&[u], &[u, fp(7.741, 2.671), fp(7.741, 5.133), e], 1.0);
+        assert_eq!((got.len(), dir(got[0], got[1])), (4, Some(5)), "part 4, share 1: {got:?}");
+        // part 5 (r2, esp USB_D+/D-): the same run on a coupled pair's envelope (`pair_disc`) keeps
+        // its via leg hard: the pair's via disc stays square to the drawn legs on both layers
+        let mut mp = m.clone();
+        mp.rules.per_net.insert(1, crate::model::NetRule { pair_disc: true, ..Default::default() });
+        let mut dr = Drawer::new(&mp, &o, &b, &st, &ck);
+        dr.octi = super::super::octi::OctiCfg { on: true, ..dr.octi };
+        let mut wo = fx_drawn(&mut dr, w, vec![u, fp(7.741, 2.671), fp(7.741, 5.133), e]);
+        wo.vias = vec![(u, via)];
+        dr.octi_straighten(&mut wo, &[], &mut |_, _| true, &|| false);
+        let got = super::super::octi::drop_collinear(&wo.runs[0].1);
+        assert_eq!(dir(got[0], got[1]), Some(5), "part 5: a pair's via leg turned: {got:?}");
     }
 
 

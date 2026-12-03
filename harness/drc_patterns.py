@@ -111,6 +111,7 @@ class Pat:
     corner_r: float = 0.0  # board outline: radius of the bottom-left corner (0 = square)
     classes: list[dict] = field(default_factory=list)  # extra net classes ({"name", "track_width", ...}) besides Default
     class_patterns: list[dict] = field(default_factory=list)  # netclass_patterns ({"netclass", "pattern"})
+    planes: list[tuple[str, str]] = field(default_factory=list)  # (net, layer): a 4-layer board, full-board pours on these (power layers)
 
 
 def _r(x: float) -> float:
@@ -320,7 +321,24 @@ def build_board(pat: Pat, *, copper: bool) -> pcbnew.BOARD:
 def write_board(pat: Pat, path: Path, *, copper: bool) -> Path:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    pcbnew.SaveBoard(str(path), build_board(pat, copper=copper))
+    b = build_board(pat, copper=copper)
+    if pat.planes:
+        b.SetCopperLayerCount(4)
+        for net, layer in pat.planes:
+            lid = b.GetLayerID(layer)
+            b.SetLayerType(lid, pcbnew.LT_POWER)
+            z = pcbnew.ZONE(b)
+            z.SetLayer(lid)
+            z.SetNet(b.FindNet(net))
+            ol = pcbnew.SHAPE_LINE_CHAIN()
+            for x, y in ((0.1, 0.1), (pat.size[0] - 0.1, 0.1), (pat.size[0] - 0.1, pat.size[1] - 0.1), (0.1, pat.size[1] - 0.1)):
+                ol.Append(_v(x, y))
+            ol.SetClosed(True)
+            z.AddPolygon(ol)
+            z.SetMinThickness(int(0.15 * MM))
+            b.Add(z)
+        pcbnew.ZONE_FILLER(b).Fill(b.Zones())
+    pcbnew.SaveBoard(str(path), b)
     write_project_file(path, rules=dict(RULES), classes=[dict(DEFAULT_CLASS)] + [{**DEFAULT_CLASS, "priority": 0, **c} for c in pat.classes],
                        patterns=pat.class_patterns)
     return path
@@ -1123,6 +1141,111 @@ def pad_end_centre() -> Pat:
         marks=[{"xy": [xs[2], tip], "text": "pad tip"}])
 
 
+# ------------------------------------------------------------------------------------------------ 3-PX qfn_ep_via_stub
+def qfn_ep_via_stub() -> Pat:
+    """pad-exit-stub (docs/dev/design/pad-exit-stub.md, shopping list 3-PX), the qmtech U7 / U9 shape: a 4-layer board
+    (In1.Cu GND / In2.Cu P3V3 planes) with one side of a 0.5 mm pitch QFN (0.25 x 0.8 mm pads, F.Cu) 0.4 mm below its
+    exposed pad, and a row of 0402-size passives 0.65 mm below the pin tips. No via fits in the row, in the 0.4 mm gap,
+    under the exposed pad's edge or between the passives; the 0.65 mm lane between the tips and the passives fits a wire."""
+    Wd, Hd = 10.0, 9.0
+    yr, pitch, pw, pl = 6.0, 0.5, 0.25, 0.8
+    xs = [_r(3.0 + pitch * i) for i in range(6)]
+    row = Fp("U1", [Pad(str(i + 1), "SIG" if i == 2 else None, (x, yr), (pw, pl)) for i, x in enumerate(xs)]
+             + [Pad("29", "GND", (4.25, 3.9), (3.0, 2.6))],
+             "Package_DFN_QFN:QFN-28-1EP_5x5mm_P0.5mm (one side: pad size, pitch, 0.4 mm tip to exposed pad)")
+    caps = [Fp(f"C{i + 1}", [Pad("1", None, (_r(2.6 + 0.9 * i), 7.3), (0.5, 0.5)), Pad("2", None, (_r(2.6 + 0.9 * i), 8.3), (0.5, 0.5))],
+               "0402-size pads (vertical), no net") for i in range(5)]
+    tgt = Fp("T1", [Pad("1", "SIG", (8.5, 1.0), (1.0, 1.0), layer="B.Cu")])
+    tip = _r(yr + pl / 2)
+    # the answer from the user's review (2026-12-02, the branch's copper): 45 deg bends only, the stub out of the pin tip
+    # into the lane at the tips' clearance, 45 deg up the open east side, the via in open space, B.Cu 45 deg and up
+    lane = _r(tip + CL + W / 2)  # 6.65
+    vv = (7.63, 2.75)
+    ref = [Trk("SIG", "F.Cu", W, [(xs[2], yr), (xs[2], 6.38), (4.27, lane), (5.73, lane), (7.63, 4.75), vv]),
+           Trk("SIG", "B.Cu", W, [vv, (8.5, 1.88), (8.5, 1.0)])]
+    return Pat(
+        name="qfn_ep_via_stub", cluster="3-PX", title="A QFN pin boxed in by its exposed pad and passives: F.Cu stub to the first via site",
+        purpose="4 layers (In1.Cu GND and In2.Cu P3V3 planes). One side of a 0.5 mm pitch QFN (six 0.25 x 0.8 mm pads on F.Cu, "
+                "tips 0.4 mm below a 3.0 x 2.6 mm GND exposed pad) with five 0402-size passives 0.65 mm below the tips; pin 3 "
+                "(net S) goes to a B.Cu pad up and right, beyond the exposed pad. A via (0.6 mm, clearance 0.15) fits nowhere "
+                "in the row, the gap, between the passives or under the exposed pad's edge.",
+        answer=f"1 signal via in open space, no 90 deg corner: SIG leaves pin 3 by its outer tip on F.Cu, 45 deg into the "
+               f"lane y {lane} between the tips and the passives, 45 deg up the open east side, drops to B.Cu at e.g. "
+               f"{list(vv)}, 45 deg and up on B.Cu to the pad. No via in or against a pad, 0 DRC (the exposed pad's GND via "
+               f"is not this test).",
+        why="qmtech U7 (QFN-28) / U9: the path search saw the plane layers open under the pin row and the exposed pad, so "
+            "it priced the layer change at the pin as if a via site were back in open space; P3 then had to put it in the "
+            "pin's own triangles and the drawing forced it into the 0.5 mm pad (drc-context C1). Base (main): via in "
+            "pin 3's pad, 4 DRC.",
+        size=(Wd, Hd), nets=["SIG", "GND", "P3V3"], fps=[tgt, row] + caps, connections=[("SIG", "T1.1", "U1.3")],
+        ref_tracks=ref, ref_vias=[Via("SIG", vv)], expect={"vias": 1, "via_off_pads": True, "max_turn_deg": 45, "drc": 0},
+        marks=[{"xy": [xs[2], tip], "text": "outer pin tip: the stub leaves here"}],
+        planes=[("GND", "In1.Cu"), ("P3V3", "In2.Cu")])
+
+
+def qfn_ep_via_stub_multi() -> Pat:
+    """pad-exit-stub (3-PX), several pins (user 2026-12-02 via the lead): the qfn_ep_via_stub QFN row on a 4-layer board,
+    pins 3-6 (S1-S4) each to its own B.Cu pad at the top right, beyond the exposed pad. The stubs share the room out of
+    the row: nested exits (memory rule "SMD fan-out staircase": straight out, 45 deg, pins going the same way nest with
+    growing strokes), vias staggered in open space, 45 deg only, no via in or against a pad."""
+    Wd, Hd = 11.0, 9.0
+    yr, pitch, pw, pl = 6.0, 0.5, 0.25, 0.8
+    xs = [_r(3.0 + pitch * i) for i in range(6)]
+    nets = ["S1", "S2", "S3", "S4"]  # pins 3..6
+    row = Fp("U1", [Pad(str(i + 1), nets[i - 2] if 2 <= i <= 5 else None, (x, yr), (pw, pl)) for i, x in enumerate(xs)]
+             + [Pad("29", "GND", (4.25, 3.9), (3.0, 2.6))],
+             "Package_DFN_QFN:QFN-28-1EP_5x5mm_P0.5mm (one side: pad size, pitch, 0.4 mm tip to exposed pad)")
+    tx = [6.6, 7.6, 8.6, 9.6]  # B.Cu targets, left to right: S4, S3, S2, S1 (no crossing)
+    tgts = [Fp(f"T{k + 1}", [Pad("1", n, (tx[3 - k], 0.8), (0.6, 0.6), layer="B.Cu")]) for k, n in enumerate(nets)]
+    tip = _r(yr + pl / 2)
+    sp = _r(W + CL)  # wire pitch 0.35
+    # via staircase: a column step that keeps every via clear of the next wire's column and diagonal, a row step
+    # that leaves the pour a path between neighbouring vias (centre distance >= VIA_D + 2 CL + 0.15 zone minimum = 1.05,
+    # user 2026-12-02: no via fence)
+    vstep, vrise = 0.65, 0.9
+    ref, vias = [], []
+    for k, n in enumerate(nets):  # k 0 = S1 (pin 3, outermost) .. 3 = S4 (pin 6, innermost)
+        j = 3 - k  # nesting depth from the inside
+        x0 = xs[2 + k]
+        lane = _r(tip + CL + W / 2 + j * sp)
+        xv = _r(6.6 + j * vstep)  # vertical / via column
+        yv = _r(5.0 - j * vrise)  # via height, staggered up
+        t = 0.27  # the 45 deg exit bend
+        yd = _r(lane - (xv - (6.2 + j * 0.2)))  # top of the 45 deg climb
+        pts = [(x0, yr), (x0, _r(lane - t)), (_r(x0 + t), lane), (_r(6.2 + j * 0.2), lane), (xv, yd), (xv, yv)]
+        ref.append(Trk(n, "F.Cu", W, pts))
+        xt = tx[j]
+        bpts = [(xv, yv)]
+        if xt > xv:  # up its column, 45 deg over to the target's column near the top (no crossing on B.Cu)
+            yb = _r(1.4 + (xt - xv))
+            bpts += [(xv, yb), (xt, _r(yb - (xt - xv)))] if yb < yv else [(xt, _r(yv - (xt - xv)))]
+        bpts.append((xt, 0.8))
+        ref.append(Trk(n, "B.Cu", W, bpts))
+        vias.append(Via(n, (xv, yv)))
+    # the exposed pad's GND plane via at the pad's edge (user 2026-12-02: the pad is wider than the via, so no stub
+    # sticking out); not part of the signal answer
+    gnd_via = Via("GND", (5.75, 3.9))
+    return Pat(
+        name="qfn_ep_via_stub_multi", cluster="3-PX", title="Four QFN pins under their exposed pad: nested stubs, staggered vias in open space",
+        purpose="4 layers (In1.Cu GND, In2.Cu P3V3 planes). One side of a 0.5 mm pitch QFN (six 0.25 x 0.8 mm pads on F.Cu, "
+                "tips 0.4 mm below a 3.0 x 2.6 mm GND exposed pad); pins 3-6 (S1-S4) go to four B.Cu pads up and right, "
+                "beyond the exposed pad. No via fits in the row or the 0.4 mm gap; the four stubs share the room below and "
+                "right of the row.",
+        answer="4 signal vias, staggered in open space right of the row, none in or against a pad, 45 deg only: each pin "
+               "leaves by its outer tip on F.Cu, 45 deg into its own lane (the inner pin 6 nearest the row, pin 3 lowest: "
+               "nested, growing strokes), 45 deg up the open east side in its own column, one via each on a staircase, "
+               "B.Cu up to its pad without crossings. 0 DRC (the exposed pad's GND via is not this test).",
+        why="qmtech U7 (QFN-28): MAX_LRCLK / MAX_SCLK / MAX_I2S0 leave three neighbouring pins towards the same side; main "
+            "and the first search term put their vias into or against the pads (drc-context C1/C2). Several pins make the "
+            "stubs share the room out of the row.",
+        size=(Wd, Hd), nets=nets + ["GND", "P3V3"], fps=tgts + [row], connections=[(n, f"T{k + 1}.1", f"U1.{k + 3}") for k, n in enumerate(nets)],
+        ref_tracks=ref, ref_vias=vias + [gnd_via],
+        expect={"vias": 5, "gnd_via_at_pad_edge": True, "bends": {"S1": 6, "S2": 7, "S3": 7, "S4": 5}, "via_off_pads": True, "max_turn_deg": 45, "drc": 0, "via_tol_mm": 0.75,
+                "via_at": {v.net: list(v.pos) for v in vias}},
+        marks=[{"xy": [xs[2], tip], "text": "pins 3-6: stubs leave by the outer tips"}],
+        planes=[("GND", "In1.Cu"), ("P3V3", "In2.Cu")])
+
+
 # ------------------------------------------------------------------------------------------------ GRID-SNAP grid_snap_bends
 def grid_snap_bends() -> Pat:
     """grid-snap (docs/dev/design/grid-snap.md): the user's 0.254 mm (10 mil) grid, origin (0, 0); route with
@@ -1185,7 +1308,7 @@ def grid_snap_bends() -> Pat:
 PATTERNS = {f.__name__: f for f in (usbc_pair_esd, fpc_exit_fanout, via_pair_cross, via_grid_10, kept_wide_gnd_arc,
                                     jst_fanout_45, jst_fanout_45_close, pth_wrap_pin, via_in_fanin, via_before_crossing,
                                     cc_lines_esd, through_other_copper, narrow_passage_pair, own_net_neck, pad_end_centre,
-                                    grid_snap_bends)}
+                                    grid_snap_bends, qfn_ep_via_stub, qfn_ep_via_stub_multi)}
 # parked / regression set: no repro left on the board, no further work (user, round 3)
 PARKED = {f.__name__: f for f in (roundrect_corner_pass, via_slot_30, via_slot_60, pair_crossing_layered)}
 # what changed in the latest review round per pattern (round 3 = user review of the round 2 PNGs)
@@ -1194,7 +1317,7 @@ ROUND = {"kept_wide_gnd_arc": "round 3: changed", "jst_fanout_45": "round 3: cha
          "via_before_crossing": "round 3b: new (K8 rebuilt, edge closed)", "cc_lines_esd": "round 3: new", "through_other_copper": "round 3b: new (edge closed)",
          "narrow_passage_pair": "round 3b: new (B.Cu closed)", "own_net_neck": "round 3: new", "via_in_fanin": "round 3: approved (e2e test)",
          "pad_end_centre": "A1b: new (pad-snap), PROPOSED: D1 awaits user approval",
-         "grid_snap_bends": "GRID-SNAP: APPROVED by user 2026-11-21", "usbc_pair_esd": "round 2: changed", "fpc_exit_fanout": "round 2: changed", "via_grid_10": "round 2: new",
+         "grid_snap_bends": "GRID-SNAP: APPROVED by user 2026-11-21", "qfn_ep_via_stub_multi": "3-PX: PROPOSED; user approval of the expected sketch relayed by the lead 2026-12-02, both topor results rejected (status flip by lead)", "qfn_ep_via_stub": "3-PX: PROPOSED; user review relayed by the lead 2026-12-02: branch shape = answer (status flip by lead)", "usbc_pair_esd": "round 2: changed", "fpc_exit_fanout": "round 2: changed", "via_grid_10": "round 2: new",
          "roundrect_corner_pass": "parked", "via_slot_30": "parked", "via_slot_60": "parked",
          "pair_crossing_layered": "parked (K8 rebuilt as via_before_crossing)"}
 

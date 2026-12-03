@@ -57,6 +57,15 @@ _ENGINE_AUTO = {"via_relocate": _taut, "via_between": _taut, "drawing_feedback":
 
 # ---------------------------------------------------------------- value handling
 
+def auto_threads() -> int:
+    """[run] threads = "auto": RAYON_NUM_THREADS when set and > 0 (harness), else logical cores - 2, at least 1."""
+    try:
+        n = int(os.environ["RAYON_NUM_THREADS"])
+    except (KeyError, ValueError):
+        n = 0
+    return n if n > 0 else max(1, (os.cpu_count() or 3) - 2)  # 0 = unset (rayon reads 0 as all cores)
+
+
 def _is_num(v):
     return isinstance(v, (int, float)) and not isinstance(v, bool)
 
@@ -76,10 +85,10 @@ def coerce(s: Setting, raw):
         if raw.strip().lower() == "auto":
             return "auto", None
         return s.default, 'must be a grid step in mm (0.001 .. 10) or "auto"'
-    if s.key in ("refine_lanes", "draw_lanes") and isinstance(raw, str):  # par-refine / par-draw: "auto" (the default) or a lane count
+    if s.key in ("refine_lanes", "draw_lanes", "threads") and isinstance(raw, str):  # par-refine / par-draw: "auto" (the default) or a lane count
         if raw.strip().lower() == "auto":
             return "auto", None
-        return s.default, 'must be a lane count (1 .. 256) or "auto"'
+        return s.default, 'must be a count (1 .. 256) or "auto"'
     if s.type == "bool":
         if not isinstance(raw, bool):
             err = "must be true or false"
@@ -217,6 +226,8 @@ class Config:
             f = s.engine_field
             if f in ("refine_lanes", "draw_lanes") and v == "auto":
                 v = 0  # the engine's "auto"
+            if f == "threads" and v == "auto":
+                v = auto_threads()
             if f in _ENGINE_AUTO:
                 v = v if isinstance(v, bool) else _ENGINE_AUTO[f](self.values) if v == "auto" else v == "on"
             if f in _ENGINE_SCALE and isinstance(v, (list, tuple)):
