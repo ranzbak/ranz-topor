@@ -7,6 +7,7 @@ engine-internal router-report fields.
 import hashlib
 import json
 
+import pcbnew  # noqa: F401  (KiCad's Python, needed by the harness modules below; absent = skipped, tests/conftest.py)
 from harness import bench
 from tests.test_smoother import _thin_router
 

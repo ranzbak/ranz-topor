@@ -909,8 +909,8 @@ def write_pat(pat: BPat, sol: Sol | None, path: Path, *, dru: bool = True) -> Pa
 
 
 def drc_of(path: Path) -> dict:
-    from harness.drc import run_drc
-    from harness.paths import kicad_cli
+    from harness.kicad_env import run_drc
+    from toporlib.kicad_cli import kicad_cli
 
     if not kicad_cli().exists():
         return {"available": False}

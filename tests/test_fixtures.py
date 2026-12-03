@@ -5,7 +5,7 @@ import pcbnew
 import pytest
 
 from harness.fixtures import make_fixture_board
-from harness.paths import kicad_cli
+from toporlib.kicad_cli import kicad_cli
 
 
 def test_fixture_board_counts(fixture_board):

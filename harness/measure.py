@@ -15,7 +15,8 @@ from collections import Counter
 from pathlib import Path
 
 from harness.copy import assert_unchanged, copy_project
-from harness.drc import ROUTING_TYPES, run_drc
+from harness.kicad_env import run_drc
+from toporlib.drc import ROUTING_TYPES
 from harness.model import export_model, load_board, write_model_json
 from harness.paths import BENCH_BOARDS, MM
 from harness.rip import record_widths

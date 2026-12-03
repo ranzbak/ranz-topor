@@ -1,4 +1,5 @@
 import pathlib
+import re
 
 import pytest
 
@@ -33,16 +34,31 @@ def fixture_board(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Optional external resources.  A test module that needs KiCad's Python (pcbnew),
-# wxPython or the SWIG-only tooling imports them at module level; where they are
-# absent (CI runners, plain pip venvs) the whole module is reported as SKIPPED with
-# the reason instead of a collection ERROR.  With the resources present nothing
-# changes: the import succeeds and the report is untouched.
+# Optional external resources.  A test module that needs KiCad's Python (pcbnew) or
+# wxPython imports it itself at module level (`import pcbnew` / `import wx`, before
+# the project modules that need it); where it is absent (CI runners, plain pip venvs)
+# the whole module is reported as SKIPPED with the reason instead of a collection
+# ERROR.  PY-16: only that import of the test file itself is a skip; a project module
+# that imports wx / pcbnew (a plugin module importing wx at top level) stays an ERROR.
 # ---------------------------------------------------------------------------
 _OPTIONAL_MODULES = {
     "pcbnew": "KiCad's Python bindings (pcbnew) are not installed",
     "wx": "wxPython is not installed",
 }
+_FRAME = re.compile(r"^(\S+):\d+: in ", re.M)
+_MISSING = re.compile(r"^E\s+ModuleNotFoundError: No module named '([\w.]+)'", re.M)
+
+
+def own_optional_import(text: str, test_path: pathlib.Path, cwd: pathlib.Path) -> str | None:
+    """The skip reason when a collection error is the test file's own import of an absent optional module (the
+    innermost traceback frame is the test file), else None. `text` = pytest's "ImportError while importing test
+    module" report. O(len(text))."""
+    missing, frames = _MISSING.search(text), _FRAME.findall(text)
+    if missing is None or not frames or missing.group(1).split(".")[0] not in _OPTIONAL_MODULES:
+        return None
+    if (cwd / frames[-1]).resolve() != test_path.resolve():
+        return None
+    return _OPTIONAL_MODULES[missing.group(1).split(".")[0]]
 
 
 @pytest.hookimpl(hookwrapper=True)
@@ -51,12 +67,10 @@ def pytest_make_collect_report(collector):
     report = outcome.get_result()
     if not report.failed:
         return
-    text = str(report.longrepr)
-    for mod, why in _OPTIONAL_MODULES.items():
-        if f"No module named '{mod}'" in text:
-            report.outcome = "skipped"
-            report.longrepr = (str(collector.path), 0, f"Skipped: {why}")
-            return
+    why = own_optional_import(str(report.longrepr), collector.path, collector.config.invocation_params.dir)
+    if why:
+        report.outcome = "skipped"
+        report.longrepr = (str(collector.path), 0, f"Skipped: {why}")
 
 
 # Resources that are only discovered inside a test (function-level `import pcbnew`, board

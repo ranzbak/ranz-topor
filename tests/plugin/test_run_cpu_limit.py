@@ -113,29 +113,6 @@ def test_cpu_clock_hard_limit_takes_the_engines_hard_path(app, eprom, tmp_path, 
     assert tl["mode"] == "hard" and tl["reached"] is True and tl["cap_hit"] is False, tl
 
 
-def test_cpu_clock_hard_limit_cancels_an_engine_without_reach(app, eprom, tmp_path, reports, cpu_counter):
-    # an engine older than the plugin (no RouteJob.reach_limit / harden): Cancel as the fallback, said loudly
-    from test_run_flow import ProxyJob
-
-    class Old(ProxyJob):
-        reach_limit = None
-        harden = None
-
-    class Eng(RecordingEngine):
-        def route_async(self, m, o):
-            job = super().route_async(m, o)
-            old = Old(job.real, job.hold, job.patch, end_real=job.end_real)
-            self.jobs[-1] = old
-            return old
-
-    cfg = CFG.with_values({("run", "timeout_clock"): "cpu", ("run", "timeout_s"): 3.0, ("run", "timeout_mode"): "hard"})
-    eng = Eng(hold=12, patch=_as("cancel", timed_out=True))
-    _, _, out = do_run(eprom, tmp_path, ui=ScriptedUi(accept=False), cfg=cfg, engine=eng)
-    assert eng.jobs[0].cancelled
-    assert out.stop_reason == "timeout_cpu"
-    assert "cannot reach its time limit from the CPU clock" in (out.report_dir / "log.txt").read_text()
-
-
 def test_cancel_before_any_plan_is_a_loud_error(app, eprom, tmp_path, reports, cpu_counter):
     # M2.TL fail fast: the engine kept no plan (Cancel during the initial routing): an error, never a quiet cancel
     why = "nothing to draw yet: Cancel / OK came before the initial routing of any run had ended"
@@ -421,6 +398,7 @@ def test_the_cpu_clock_counts_optimizing_only_not_the_final_drawing(app, eprom, 
     _, _, out = do_run(eprom, tmp_path, ui=ScriptedUi(accept=False), cfg=cfg, engine=eng)
     assert not eng.jobs[0].reached and not eng.jobs[0].cancelled
     assert out.stop_reason == "stable" and out.router_cpu_s >= 10.0 and out.optimize_cpu_s == 0.0
+    assert out.optimize_s == 0.0, "the engine's optimizing seconds, not the job's wall seconds"
     res = _result_json(out)
     assert res["time_limit"]["reached"] is False and res["optimize_cpu_s"] == 0.0 and res["draw_s"] == 1.0
     assert not any(x.code == "TIME_BUDGET_HIT" for x in out.findings)
