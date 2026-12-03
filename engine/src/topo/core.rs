@@ -9510,7 +9510,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
     // 16, 33). Keep points: the other wires' ends and vias of the net on it ([`super::netconn::feet_on`]);
     // the split guard as for the fuse and the polish.
     free_snap("draw", &drawn, &st);
-    if octi_on && opts.octi_straighten && !super::octi::fd45_off("p4s") {
+    if octi_on && opts.octi_straighten {
         let t_str = Instant::now();
         let (mut n_str, mut str_nm, mut str_refused) = (0usize, 0.0, 0usize);
         let mut str_pieces: BTreeMap<i32, super::netconn::Conn> = BTreeMap::new();
@@ -9525,10 +9525,9 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
         // violations (never drop) were forced against their
         // neighbours' first drafts; once the straightening has moved those, each is drawn again
         // against the copper as it is ([`draw::Drawer::refit_forced`], kept when it has fewer
-        // violations), then the straightening runs again (one re-fit round; debug arm
-        // `TOPO_FD45_OFF=refit`). TopoR 6.3 manual p. 237: the minimal clearance only in the
+        // violations), then the straightening runs again (one re-fit round). TopoR 6.3 manual p. 237: the minimal clearance only in the
         // narrowest spots, so a run squeezed where room has become free is fitted again.
-        let mut refit_round_done = !opts.refit_forced || !opts.allow_violations || super::octi::fd45_off("refit");
+        let mut refit_round_done = !opts.refit_forced || !opts.allow_violations;
         let (mut refit_tried, mut refit_kept) = (0usize, 0usize);
         // The re-fit is an optional pass of the drawing: it stops at Cancel, at `[run]
         // drawing_grace_s` (soft limit) or at the time limit (hard); every wire stays drawn.
@@ -9871,7 +9870,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
                     }
                     nm / MM
                 };
-                let end_mm: draw::EndPrice = (ocfg.pad_off_nm > 0.0 && !super::octi::fd45_off("padoff")).then_some(&pad_off);
+                let end_mm: draw::EndPrice = (ocfg.pad_off_nm > 0.0).then_some(&pad_off);
                 if let Some((gain, len_gain, i, pts)) = dr.fuse_best_legal(wo, r, &run, end == 1, &tr, ws_mm, jw, draw::fuse_style(octi_on, &ocfg, wi.w + wi.s), end_mm, &mut skip) {
                     if fdbg {
                         eprintln!("FUSE trunk wire {w} end {end} onto {u}: best legal gain {gain:.2} i {i}");

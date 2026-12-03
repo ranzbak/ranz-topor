@@ -596,8 +596,7 @@ impl<'a> Drawer<'a> {
     ///
     /// Moves a vertex only inside the full width's copper (a disc of radius w/2 round it): the
     /// result lies inside the envelope of the same run at full width, so it hits nothing new (the
-    /// callers still check it). Debug arm (`TOPO_FD45_OFF`): `dab_stub`. O(tracks + end pads of
-    /// the net).
+    /// callers still check it). O(tracks + end pads of the net).
     pub(super) fn a1_finish(&self, w: WireId, items: Vec<Item>) -> (Vec<Item>, A1Fix) {
         let wi = &self.st.wires[w];
         let mut fix = A1Fix::default();
@@ -605,11 +604,9 @@ impl<'a> Drawer<'a> {
             return (items, fix);
         }
         let mut items = merge_collinear(items);
-        if !super::octi::fd45_off("dab_stub") {
-            let pads: Vec<usize> = (0..self.model.pads.len()).filter(|&i| self.model.pads[i].net == wi.net && wi.net != 0).collect();
-            let in_pad = |a: crate::geom::quant::IVec2, b: crate::geom::quant::IVec2, width: f64, layer: u32| pads.iter().any(|&pi| super::tidy::track_in_pad(self.model, pi, layer, a, b, width));
-            fix.stubs = stub_out_of_pad(&mut items, wi.w, &in_pad);
-        }
+        let pads: Vec<usize> = (0..self.model.pads.len()).filter(|&i| self.model.pads[i].net == wi.net && wi.net != 0).collect();
+        let in_pad = |a: crate::geom::quant::IVec2, b: crate::geom::quant::IVec2, width: f64, layer: u32| pads.iter().any(|&pi| super::tidy::track_in_pad(self.model, pi, layer, a, b, width));
+        fix.stubs = stub_out_of_pad(&mut items, wi.w, &in_pad);
         (items, fix)
     }
 

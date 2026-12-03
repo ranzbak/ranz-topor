@@ -4799,11 +4799,7 @@ impl<'a> Drawer<'a> {
                                 }
                                 // r2 (a1b_octi_crop): a necked form that breaks a rule falls back
                                 // to main's realise of the same form (legal or None), so the
-                                // band never loses its octilinear form to the neck. Debug arm
-                                // (`TOPO_FD45_OFF=dab_ofb`): r1's reject.
-                                if super::octi::fd45_off("dab_ofb") {
-                                    return None;
-                                }
+                                // band never loses its octilinear form to the neck.
                                 let main = self.realise(w, layer, lid, o_pts, &pneck);
                                 if std::env::var_os("TOPO_ABSORBDBG").is_some() {
                                     eprintln!("ABSORBDBG a1z octi fail wire {w} net {} run {r}: main realise {}", wi.net, if main.is_some() { "ok" } else { "none" });
@@ -5032,8 +5028,8 @@ impl<'a> Drawer<'a> {
                 // bundle-turn (2): the clearance is relaxed only to the bottleneck's objects
                 // ([`Drawer::exact_fix_local`]; TopoR 6.3 manual p. 237: the minimal clearance only in
                 // the narrowest spots); the run-wide relaxation (all objects) only when no local
-                // one gives a path at any amount. Debug arm `TOPO_FD45_OFF=relaxloc`: run-wide only.
-                let mut local = !super::octi::fd45_off("relaxloc");
+                // one gives a path at any amount.
+                let mut local = true;
                 let mut set = super::exact::RelaxSet::default();
                 let mut try_relax = |f: f64, local: bool, cands: &mut Vec<_>| -> bool {
                     let t_ex = std::time::Instant::now();
@@ -5700,21 +5696,13 @@ impl<'a> Drawer<'a> {
             let mut i = 1;
             while i + 1 < cur.len() {
                 let (a, b, c) = (cur[i - 1], cur[i], cur[i + 1]);
-                let p5 = !super::octi::fd45_off("p5");
-                // A corner next to an octilinear leg whose shortcut is free angle (P5); before P5
-                // only one between two octilinear legs.
-                let octi_corner = octi
-                    && super::octi::octi_dir(c - a).is_none()
-                    && if p5 {
-                        super::octi::octi_dir(b - a).is_some() || super::octi::octi_dir(c - b).is_some()
-                    } else {
-                        super::octi::octi_dir(b - a).is_some() && super::octi::octi_dir(c - b).is_some()
-                    };
+                // A corner next to an octilinear leg whose shortcut is free angle (P5).
+                let octi_corner = octi && super::octi::octi_dir(c - a).is_none() && (super::octi::octi_dir(b - a).is_some() || super::octi::octi_dir(c - b).is_some());
                 // r4 (qmtech PS2_DAT1 RCA): in a forced run the corner is judged below on the forced
                 // run's own scale, its violations included (`forced_form_key`): the style price
                 // alone kept four short legs across a VIN5V track the base pull had merged into one
                 // crossing (KiCad: one crossing became a crossing and three shorting items).
-                let keep_octi = octi_corner && (!p5 || (forced.is_none() && style(&[a, c]) >= style(&[a, b, c])));
+                let keep_octi = octi_corner && forced.is_none() && style(&[a, c]) >= style(&[a, b, c]);
                 if keep_octi || (c - a).len2() < 1.0 || guards.iter().any(|g| cross(&[a, b, c], g) != cross(&[a, c], g)) || (forced.is_none() && room_price(&[a, c]) > room_price(&[a, b, c]) + 1.0) {
                     i += 1;
                     continue;
@@ -5732,7 +5720,7 @@ impl<'a> Drawer<'a> {
                         // P5 in a forced run: a corner next to an octilinear leg goes when the
                         // shortcut is cheaper on the forced scale (shorts first, then `violation`
                         // x amount + length + `any_angle` price, `forced_form_key`'s weights).
-                        let pays = !(octi_corner && p5) || k2.0 < price.0 - 1e-9 || self.octi.viol_nm * k2.1 + style(&cand) < self.octi.viol_nm * price.1 + style(&cur) - 1e-9;
+                        let pays = !octi_corner || k2.0 < price.0 - 1e-9 || self.octi.viol_nm * k2.1 + style(&cand) < self.octi.viol_nm * price.1 + style(&cur) - 1e-9;
                         if pays && key_le(k2, price) {
                             forced = Some(k2);
                             true
@@ -5859,10 +5847,9 @@ impl<'a> Drawer<'a> {
         // own width `+-p/2` off the centre line (`diffpair::realise`). Necking the whole envelope
         // drew the centre line at the narrow envelope's clearance, and the offset tracks then lay
         // over the next pad (qmtech ADV_TXC-: out of pad 32 diagonally across ADV_TXC+'s pad 33,
-        // 22 violations, KiCad's Cleanup deleting both tracks). Debug arm `nrg_pairjoin`: join
-        // pair envelopes too (r4).
-        let pair = self.model.rules.pair_disc(wi.net) && !super::octi::fd45_off("nrg_pairjoin");
-        if na == n || (na > 0 && nb > 0 && !pair && !super::octi::fd45_off("nrg_join")) {
+        // 22 violations, KiCad's Cleanup deleting both tracks).
+        let pair = self.model.rules.pair_disc(wi.net);
+        if na == n || (na > 0 && nb > 0 && !pair) {
             let c = pr.pos[wi.a];
             ends[0] = Some((c, f64::INFINITY));
             return Some(super::exact::Neck { min_w, ends });
@@ -5941,34 +5928,26 @@ impl<'a> Drawer<'a> {
             }
         }
         // End zones: the prefix (zone 0) / suffix (zone 1) of the pieces inside the circle, for a
-        // run that starts (ends) at the wire's own end; the old rule (every piece inside) with
-        // the debug arm `TOPO_FD45_OFF=nrg_contig`.
-        let contig = !super::octi::fd45_off("nrg_contig");
+        // run that starts (ends) at the wire's own end.
         let near = |p: Vec2, end: usize| (p - self.run_end(w, end)).len() <= 1000.0 || (p - self.b.proj.pos[if end == 0 { wi.a } else { wi.b }]).len() <= 1000.0;
         let inside = |x: &(Vec2, Vec2), i: usize| neck.ends[i].is_some_and(|(cc, r)| ((x.0 + x.1) * 0.5 - cc).len() <= r);
         let np = pieces.len();
         // A whole-wire zone (unbounded) and the zones in between (only without `neck_from_pad`).
         let mut zone_of: Vec<Option<usize>> = pieces.iter().map(|x| (0..super::exact::NECK_ZONES).find(|&i| inside(x, i) && (i >= super::exact::MID_ZONE || neck.ends[i].is_some_and(|z| !z.1.is_finite())))).collect();
-        if contig {
-            if pts.first().is_some_and(|&p| near(p, 0)) {
-                for (k, x) in pieces.iter().enumerate() {
-                    if !inside(x, 0) {
-                        break;
-                    }
-                    zone_of[k] = zone_of[k].or(Some(0));
-                }
-            }
-            if pts.last().is_some_and(|&p| near(p, 1)) {
-                for k in (0..np).rev() {
-                    if !inside(&pieces[k], 1) {
-                        break;
-                    }
-                    zone_of[k] = zone_of[k].or(Some(1));
-                }
-            }
-        } else {
+        if pts.first().is_some_and(|&p| near(p, 0)) {
             for (k, x) in pieces.iter().enumerate() {
-                zone_of[k] = (0..super::exact::NECK_ZONES).find(|&i| inside(x, i));
+                if !inside(x, 0) {
+                    break;
+                }
+                zone_of[k] = zone_of[k].or(Some(0));
+            }
+        }
+        if pts.last().is_some_and(|&p| near(p, 1)) {
+            for k in (0..np).rev() {
+                if !inside(&pieces[k], 1) {
+                    break;
+                }
+                zone_of[k] = zone_of[k].or(Some(1));
             }
         }
         for (k, &(u, v)) in pieces.iter().enumerate() {
@@ -5995,10 +5974,10 @@ impl<'a> Drawer<'a> {
     /// the whole-supply warning sees it; a narrowed stretch nobody recorded gets its entry).
     /// Not for a coupled pair's envelope (its end necks are the fan-out zones), per-segment
     /// widths (`Drawer::widths`), or `neck_from_pad = false` (necks in the middle are wanted
-    /// there). Debug arm `TOPO_FD45_OFF=nrg_mono`: off. O(tracks).
+    /// there). O(tracks).
     fn monotone_necks(&mut self, w: WireId, out: &mut WireOut, committed: &[usize]) {
         let wi = &self.st.wires[w];
-        if !self.opts.neck_from_pad || self.widths.is_some() || self.model.rules.pair_disc(wi.net) || super::octi::fd45_off("nrg_mono") {
+        if !self.opts.neck_from_pad || self.widths.is_some() || self.model.rules.pair_disc(wi.net) {
             return;
         }
         let n = out.items.len();
@@ -6032,10 +6011,9 @@ impl<'a> Drawer<'a> {
             // pad (tidy 2a) is moved out of that delete (`joint::stub_out_of_pad`, A1 r2 finding
             // 2b), so the trace keeps its pad-centre end. Only a stub that was at full width: its
             // neighbour then has the stub's width (the running minimum), so the moved copper lies
-            // in the full-width disc round the old joint and hits nothing new. Debug arm
-            // `TOPO_FD45_OFF=mono_stub`: off.
+            // in the full-width disc round the old joint and hits nothing new.
             let mut stubs = 0;
-            if n >= 2 && !super::octi::fd45_off("mono_stub") {
+            if n >= 2 {
                 let end_ok = |k: usize| ws[k] >= wi.w - 0.5 && nw[k] < ws[k] - 0.5;
                 let ends = [(narrowed[0].clone(), end_ok(0), true), (narrowed[n - 1].clone(), end_ok(n - 1), false)];
                 let ends: Vec<(IVec2, bool)> = ends.iter().filter_map(|(it, ok, first)| match it {
@@ -6120,7 +6098,7 @@ impl<'a> Drawer<'a> {
         // neck-regrow r6 (verifier r5 finding 1): the caller takes these items as legal, so the
         // fitted zones are checked; where they break a rule the plan's zones (which passed at
         // `wn` above) are drawn instead. Never a violation without a report.
-        if nk.ends != neck.ends && !super::octi::fd45_off("nrg_fitcheck") && !self.checker.check_against(&self.idx, &items, &[]).violations.is_empty() {
+        if nk.ends != neck.ends && !self.checker.check_against(&self.idx, &items, &[]).violations.is_empty() {
             if std::env::var("TOPO_NECKDBG").is_ok() {
                 eprintln!("NECKFITBAD wire {w} wn {wn:.0}: the fitted zones break a rule, the plan's zones are drawn");
             }
@@ -6297,7 +6275,7 @@ impl<'a> Drawer<'a> {
             for (k, c) in [(0usize, pr.pos[wi.a]), (1, pr.pos[wi.b])] {
                 let mut n = *neck;
                 n.ends[i] = None;
-                n.ends[if super::octi::fd45_off("nrg_fitslot") { i } else { k }] = Some((c, ext(c)));
+                n.ends[k] = Some((c, ext(c)));
                 let t = self.trim_neck(w, lid, pts, &n, wn);
                 let (v, l) = (nv(&t), len_of(&t));
                 if best.as_ref().is_none_or(|b| v < b.0 || (v == b.0 && l < b.1 - 1.0)) {
@@ -6321,10 +6299,6 @@ impl<'a> Drawer<'a> {
             let Some((_, r0)) = nk.ends[i] else { continue };
             let r1 = if r1.is_finite() { r1 } else { ext(c) };
             if room <= 0.0 || r1 <= r0 + 1.0 {
-                continue;
-            }
-            // Debug arm `TOPO_FD45_OFF=dvn_growth` (proposed pattern neck_between_signals): trim only.
-            if super::octi::fd45_off("dvn_growth") {
                 continue;
             }
             // Samples of the run between the trimmed and the plan's circle (50 um apart).
@@ -6409,13 +6383,12 @@ impl<'a> Drawer<'a> {
     /// [`Drawer::neck_out_of_pads`]), with their items and necked lengths. neck-regrow r6: when
     /// the trimmed zones break a rule (a whole-wire zone on a run that touches neither end of the
     /// wire narrows nothing once it is a circle round end `a`), `neck` itself: the caller takes
-    /// the copper as legal, never silently otherwise. Debug arm `TOPO_FD45_OFF=nrg_trimcheck`:
-    /// unchecked (r5). O(zones x 13 checks of the run).
+    /// the copper as legal, never silently otherwise. O(zones x 13 checks of the run).
     #[allow(clippy::type_complexity)]
     fn trim_checked(&self, w: WireId, lid: u32, pts: &[Vec2], neck: &super::exact::Neck, wn: f64) -> (super::exact::Neck, Vec<Item>, [f64; super::exact::NECK_ZONES]) {
         let tz = self.neck_out_of_pads(w, lid, pts, self.trim_neck(w, lid, pts, neck, wn));
         let (its, ls) = self.neck_items(w, lid, pts, &tz, wn);
-        if tz.ends != neck.ends && !super::octi::fd45_off("nrg_trimcheck") && !self.checker.check_against(&self.idx, &its, &[]).violations.is_empty() {
+        if tz.ends != neck.ends && !self.checker.check_against(&self.idx, &its, &[]).violations.is_empty() {
             let (its, ls) = self.neck_items(w, lid, pts, neck, wn);
             return (*neck, its, ls);
         }
@@ -6427,7 +6400,7 @@ impl<'a> Drawer<'a> {
     /// r7 (verifier r6 F6): only at a pad on the run's layer (a middle run from a via inside an
     /// SMD end pad's outline on the other layer has no pad there). O(zones x run).
     fn neck_out_of_pads(&self, w: WireId, lid: u32, pts: &[Vec2], mut nk: super::exact::Neck) -> super::exact::Neck {
-        if !self.opts.neck_trim || super::octi::fd45_off("dvn_pad_out") {
+        if !self.opts.neck_trim {
             return nk;
         }
         let wi = &self.st.wires[w];
@@ -8321,7 +8294,7 @@ mod tests {
     /// at B. `fit_neck` trims the zone from B as a suffix of the run (zone 1): legal copper,
     /// narrow only near B. r5 put the candidate from B in zone 0 (a prefix from A, which this run
     /// does not touch): nothing narrowed, the zone dropped, the run drawn at full width with its
-    /// violations and no neck recorded. Kills `TOPO_FD45_OFF=nrg_fitslot` (then the plan's whole
+    /// violations and no neck recorded. Kills the mutant `nrg_fitslot` (then the plan's whole
     /// run is necked, the fit check's fallback) and, with it, `nrg_fitcheck` (silent violations).
     #[test]
     fn a_whole_wire_neck_on_the_last_run_of_a_via_wire_is_trimmed_from_its_end() {
@@ -8344,7 +8317,7 @@ mod tests {
     /// touches neither end), so the fitted zones would draw it at full width through the
     /// bottleneck. `plan_neck_run` checks the fitted copper and draws the plan's zones instead:
     /// the whole run necked, legal; so does `trim_checked` (the forced path's trim). Kills
-    /// `TOPO_FD45_OFF=nrg_fitcheck` and `nrg_trimcheck`.
+    /// mutants `nrg_fitcheck` and `nrg_trimcheck`.
     #[test]
     fn a_fitted_neck_that_breaks_a_rule_falls_back_to_the_plan_zones() {
         let m = fx_model(&[(1, 5.0, 15.0), (1, 35.0, 15.0)]);
@@ -8445,7 +8418,7 @@ mod tests {
     /// stub that `monotone_necks` narrows (a mid-run neck reached on to the cheaper end A) and that
     /// would then lie wholly inside its 1 mm pad (KiCad's Cleanup deletes such a track, tidy 2a)
     /// has its joint moved out by half the width difference; the trace keeps its pad-centre end.
-    /// Mutant `TOPO_FD45_OFF=mono_stub` fails it (the joint stays at x 5.4, inside the pad).
+    /// Mutant `mono_stub` (no stub joint move) fails it (the joint stays at x 5.4, inside the pad).
     #[test]
     fn monotone_necks_moves_a_narrowed_pad_stub_out_of_the_pad() {
         let m = fx_model(&[(1, 5.0, 15.0), (1, 35.0, 15.0)]);
@@ -8498,7 +8471,7 @@ mod tests {
     /// single track (option a), but not for a coupled pair's envelope (`NetRule::pair_disc`): its
     /// end necks are the pair's fan-out zones (qmtech ADV_TXC+/-: the whole envelope necked put
     /// ADV_TXC- over ADV_TXC+'s pad 33, KiCad's Cleanup deleted both tracks). Kills
-    /// `TOPO_FD45_OFF=nrg_pairjoin` (and `nrg_join`).
+    /// the mutants `nrg_pairjoin` (and `nrg_join`).
     #[test]
     fn plan_neck_joins_both_end_necks_of_a_single_track_but_not_of_a_pair_envelope() {
         let path = format!("{}/tests/fixtures/neckrg/model-neck_both_ends.json", env!("CARGO_MANIFEST_DIR"));

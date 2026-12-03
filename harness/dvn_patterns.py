@@ -376,7 +376,7 @@ def neck_between_signals() -> Pattern:
         ref_tracks=tracks + sig, ref_vias=[], witness={"PWR": ("F.Cu", [(xp, yr), jp])},
         extra={"dvn": {"ref_len": _r(sum(_len(t.pts) for t in tracks + sig)), "vias": 0, "neck_width": w_neck,
                        "neck_to_y": y_full, "neck_len_past_tip": _r(y_full - tip), "row_tip_y": tip, "static_room_mm": static_room,
-                       "mutant": "B2 (fit_neck room growth off; debug arm TOPO_FD45_OFF=dvn_growth)",
+                       "mutant": "B2 (fit_neck room growth off; the retired debug arm dvn_growth)",
                        "literature": "TopoR 6.3 manual p. 56 (the minimum width only where needed); user rule 2026-11-05 (a "
                                      "neck may run further back when it frees room for others)"}})
 
