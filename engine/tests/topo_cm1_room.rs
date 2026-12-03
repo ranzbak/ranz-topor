@@ -563,3 +563,37 @@ fn the_loop_measure_carries_the_nosite_shortfall_and_the_local_judge_agrees() {
         assert!(jl.contains("kept alike (100.0 %)") && jl.contains("graded violations 0.0000"), "k {k}: local and whole-board judges differ: {jl}");
     }
 }
+
+/// graded-nosite-pick: only the vias WITHOUT a site carry their shortfall. TXD dives under a
+/// full-height RXD pad (F.Cu): its first via sits in a channel too narrow for it (no site), its
+/// second in the open but within hole_to_hole (3 mm here) of RST's planned via, so via_report
+/// gives that sited via a pair deficit too; the shortfall part counts the first alone.
+#[test]
+fn the_shortfall_counts_only_the_vias_without_a_site() {
+    use topor_engine::topo::board::{self as tb, BuildOpts};
+    use topor_engine::topo::init::InitWeights;
+    use topor_engine::topo::layers::{self, LayerParams};
+    use topor_engine::topo::pack::Packer;
+    use topor_engine::topo::refine::CapModel;
+    use topor_engine::topo::state::State;
+    let mut m = gap_with(&[("X1", 3, 3.25, 4.0, 5.5, 1.0, 0), ("U21", 3, 3.25, 5.9, 5.5, 1.0, 0), ("BL", 3, 7.0, 5.0, 0.6, 9.4, 0), ("S", 1, 1.5, 5.0, 0.3, 0.3, 0), ("E", 1, 10.5, 5.0, 0.3, 0.3, 0), ("R1", 2, 9.0, 6.1, 0.3, 0.3, 0), ("R2", 2, 9.0, 7.3, 0.3, 0.3, 2)]);
+    m.rules.hole_to_hole = 3_000_000;
+    let o = Options::default();
+    let b = tb::build(&m, &BuildOpts::default()).unwrap();
+    let mut st = State::new(&b.proj);
+    for c in &b.connections(&m) {
+        st.route_conn(c, &InitWeights::default(), (c.w + c.s) / 400_000.0).expect("routes");
+    }
+    let packer = Packer::for_model(&m, &o, &b.proj);
+    let smd = |ob: usize| b.smd_layer(ob);
+    let lr = layers::assign_with(&st, &smd, &LayerParams::default(), Some(&packer));
+    let dirs = packer.taut_dirs(&st);
+    let cm = CapModel::new(&st, &packer, &dirs, &lr.events, 1, 1.0);
+    let txd = (0..st.wires.len()).find(|&w| st.wires[w].net == 1).expect("TXD");
+    let rows = cm.via_report(txd, &lr.events[txd]);
+    assert_eq!(rows.iter().map(|r| r.nosite).collect::<Vec<_>>(), vec![true, false], "{rows:?}");
+    assert!(rows[0].deficit > 0.0 && rows[1].deficit > 0.0, "both short of room (the second by the pair): {rows:?}");
+    let p = packer.via_d(1) + st.wires[txd].s;
+    assert_eq!(cm.nosite(), 1);
+    assert!((cm.nosite_depth(&lr.events) - rows[0].deficit / p).abs() < 1e-12, "the sited via's pair deficit is not counted");
+}
