@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+import pcbnew  # noqa: F401  (KiCad's Python, needed by the harness modules below; absent = skipped, tests/conftest.py)
 from harness.bench import run_bench
 from harness.copy import assert_unchanged, sha256_tree
 from harness.kicad_env import run_drc

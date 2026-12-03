@@ -9,6 +9,7 @@ import re
 
 import pytest
 
+import pcbnew  # noqa: F401  (KiCad's Python, needed by the harness modules below; absent = skipped, tests/conftest.py)
 from harness.bench import run_bench
 from harness.copy import assert_unchanged, copy_project, sha256_tree
 from harness.measure import copper_facts, wire_count

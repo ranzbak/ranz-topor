@@ -1,6 +1,7 @@
 """Via-pair patterns (harness/pair_patterns.py: pair_move = the 5.8 suite pattern (approved 2026-11-13), pair_swap 5.2 kept beside it): hand numbers hold, KiCad DRC passes."""
 import pytest
 
+import pcbnew  # noqa: F401  (KiCad's Python, needed by the harness modules below; absent = skipped, tests/conftest.py)
 from harness import pair_patterns as pp
 from harness import via_patterns as vp
 from toporlib.kicad_cli import kicad_cli

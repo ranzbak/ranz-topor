@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+import pcbnew  # noqa: F401  (KiCad's Python, needed by the harness modules below; absent = skipped, tests/conftest.py)
 from harness.copy import assert_unchanged, copy_project
 from harness.fixtures import make_fixture_board, write_project_file
 from harness.paths import BENCH_BOARDS
