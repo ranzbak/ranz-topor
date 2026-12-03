@@ -76,7 +76,7 @@ impl Drop for ModeGuard {
 /// Debug runs whose output must stay in unit order (`TOPO_ERBS_TIME`, `TOPO_ERBS_SLEEVE`): one lane.
 fn serial_debug() -> bool {
     static S: OnceLock<bool> = OnceLock::new();
-    *S.get_or_init(|| std::env::var_os("TOPO_ERBS_TIME").is_some() || std::env::var_os("TOPO_ERBS_SLEEVE").is_some())
+    *S.get_or_init(|| crate::dbg::on("TOPO_ERBS_TIME") || crate::dbg::on("TOPO_ERBS_SLEEVE"))
 }
 
 /// Test hook (`Options::draw_test_reverse`, or `TOPO_PAR_REVERSE` set): in every 16th call on
@@ -86,7 +86,7 @@ fn serial_debug() -> bool {
 /// the timing changes, never a result.
 fn reverse_on() -> bool {
     static E: OnceLock<bool> = OnceLock::new();
-    REVERSE.with(|c| c.get()) || *E.get_or_init(|| std::env::var_os("TOPO_PAR_REVERSE").is_some())
+    REVERSE.with(|c| c.get()) || *E.get_or_init(|| crate::dbg::on("TOPO_PAR_REVERSE"))
 }
 
 /// `f(i, &items[i])` for every unit, the results in index order. With one lane (no drawing mode,
@@ -229,7 +229,7 @@ const CREW_SPIN: u32 = 0;
 /// Scheduling only: the copper is the same for every value. O(1) after the first call.
 fn crew_spin() -> u32 {
     static S: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    *S.get_or_init(|| std::env::var("TOPO_CREW_SPIN").ok().and_then(|v| v.parse().ok()).unwrap_or(CREW_SPIN))
+    *S.get_or_init(|| crate::dbg::val("TOPO_CREW_SPIN").and_then(|v| v.parse().ok()).unwrap_or(CREW_SPIN))
 }
 
 fn crew_work<J, U>(sh: &CrewShared<J, U>, unit: &(dyn Fn(&J, usize) -> U + Sync)) {
@@ -417,7 +417,7 @@ pub mod meter {
     pub static M: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
     pub fn on() -> bool {
         static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *ON.get_or_init(|| std::env::var_os("TOPO_TIMES").is_some())
+        *ON.get_or_init(|| crate::dbg::on("TOPO_TIMES"))
     }
     pub fn time(i: usize, t: std::time::Instant) {
         if on() {

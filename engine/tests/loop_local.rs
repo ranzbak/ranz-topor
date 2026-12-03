@@ -576,6 +576,7 @@ fn neighbourhood_is_the_free_wires_and_their_edge_mates() {
 fn local_judge_keeps_every_partner_link_with_trees() {
     // SAFETY: the variable only switches on a debug count; tests reading it all want it on.
     unsafe { std::env::set_var("TOPO_LOCALCHECK", "1") };
+    topor_engine::dbg::reread();
     for n_layers in [2, 4] {
         let mut pads = fan_pads();
         pads.push(("F3", 6, 26.0, 4.0, 1.0, 1.0, 0));
@@ -620,6 +621,7 @@ fn local_judge_falls_back_to_global_under_cuts() {
 fn local_depth_two_frees_more_and_stays_exact() {
     // SAFETY: the variable only switches on a debug count; tests reading it all want it on.
     unsafe { std::env::set_var("TOPO_LOCALCHECK", "1") };
+    topor_engine::dbg::reread();
     let mean_free = |l: &str| -> f64 {
         let i = l.find(" wires laid again").unwrap_or_else(|| panic!("mean in {l}"));
         l[..i].trim_end().rsplit(' ').next().unwrap().parse().unwrap()

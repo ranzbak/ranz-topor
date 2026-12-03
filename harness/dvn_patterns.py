@@ -376,7 +376,7 @@ def neck_between_signals() -> Pattern:
         ref_tracks=tracks + sig, ref_vias=[], witness={"PWR": ("F.Cu", [(xp, yr), jp])},
         extra={"dvn": {"ref_len": _r(sum(_len(t.pts) for t in tracks + sig)), "vias": 0, "neck_width": w_neck,
                        "neck_to_y": y_full, "neck_len_past_tip": _r(y_full - tip), "row_tip_y": tip, "static_room_mm": static_room,
-                       "mutant": "B2 (fit_neck room growth off; debug arm TOPO_FD45_OFF=dvn_growth)",
+                       "mutant": "B2 (fit_neck room growth off; the retired debug arm dvn_growth)",
                        "literature": "TopoR 6.3 manual p. 56 (the minimum width only where needed); user rule 2026-11-05 (a "
                                      "neck may run further back when it frees room for others)"}})
 
@@ -384,7 +384,7 @@ def neck_between_signals() -> Pattern:
 def via_outside_full_interval() -> Pattern:
     """A4 (r3, PROPOSED): V's via interval is full: it lies between N's crossing (N on B.Cu: V must be on F.Cu there) and a
     strip where F.Cu is closed (a rule area: V must be on B.Cu there); the interval keeps exactly one tight via site. Past
-    the strip the board is free, within `via_shift_mm` of the interval. A site there is free room for the via, but V's
+    the strip the board is free, within the reach of the retired `via_shift_mm` (removed 2026-12-03). A site there is free room for the via, but V's
     F.Cu run would then cross the strip: the plan's layer event bounds the interval. Expected: the via stays in the
     interval. r4 (lead 2026-11-24): the drawing no longer offers sites outside the interval (r3's traversal extension of
     `via_shift_sites`, mutant A4, removed with it); a guard only."""

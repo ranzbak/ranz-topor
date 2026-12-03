@@ -6,7 +6,7 @@ use topor_engine::control::RunControl;
 use topor_engine::geom::quant::TrackPrim;
 use topor_engine::model::{BoardModel, Item, Options};
 use topor_engine::topo::board::{self, BuildOpts};
-use topor_engine::topo::core::{refit_line, straighten_line};
+use topor_engine::topo::core::straighten_line;
 use topor_engine::topo::pack::{PackItem, Packer};
 
 const MM: f64 = 1e6;
@@ -103,13 +103,7 @@ fn oblique_overage_is_a_price_and_over_full_only_when_it_does_not_fit_square() {
 }
 
 #[test]
-fn refit_and_straighten_lines_report_convergence() {
-    assert_eq!(
-        refit_line(3, 2, 1, false, 0),
-        "never drop, re-fit after the straightening: 3 wires drawn with violations drawn again against the straightened neighbours; 2 kept (fewer violations, or shorter at equal violations), 1 of them now without violations"
-    );
-    assert!(refit_line(1, 0, 0, false, 4).ends_with("; 4 not drawn again (no violation partner and no wire on their planned edges moved)"));
-    assert!(refit_line(3, 2, 1, true, 0).ends_with("stopped at Cancel or the time limit ([run] drawing_grace_s) before the rest (they keep their copper)"));
+fn straighten_line_reports_convergence() {
     assert!(straighten_line(2, 0.3, 0, 7, 7, false, 0.1).contains("stopped at the bound of 7 passes with changes in the last ([drawing] straighten_passes)"));
     assert!(straighten_line(2, 0.3, 0, 3, 7, true, 0.1).contains("3 passes, the last without a change"));
 }
@@ -179,7 +173,7 @@ fn route_pattern(p: &str, oblique: f64) -> (Vec<NetShape>, Vec<(String, usize)>,
 /// turn_fork_corner, the parts items 4 and 1 fix: N3 keeps the corridor (P4 no longer rips it out
 /// over the oblique factor; before: 7.99 mm round the wall), no violation, every wire within 1 % of
 /// the reference length (5.2718 / 6.1115 / 6.7243 mm), and N2, drawn before N1 turns off, keeps
-/// N1's fork room: its reference 3 bends (item 1 off, `TOPO_FD45_OFF=fork`: 4, N2 bends into the
+/// N1's fork room: its reference 3 bends (item 1 off, the retired arm `fork`: 4, N2 bends into the
 /// room N1 needs after the fork and steps back). Item 4 is opt-in (user 2026-11-28), so the test
 /// sets it on: N3 keeping the corridor is what item 4 fixes (the reach_none mutant fails here).
 #[test]

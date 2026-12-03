@@ -1023,13 +1023,6 @@ pub struct Options {
     /// the two traces locally in the other order (Luzin & Popov 2012; Polubasov 2010), kept when
     /// the plan gets better.
     pub crossing_rules: bool,
-    /// bundle-turn r2 (`[optimize] crossing_split`): a crossing-rules pass the plan's score
-    /// refuses as a whole is split in two and each half is tried again (the first half kept or
-    /// not before the second), down to this many levels (at most 2^levels groups, each one
-    /// layering and one score more). 0 (default, opt-in since bundle-turn r2: at 3 it re-planned
-    /// qmtech's JS_CS / JS_MOSI / FPGA_SD_CLK detours away but drew 44 more DRC errors on qm and
-    /// 11 on wiccon) = the whole pass or nothing.
-    pub crossing_split: usize,
     /// TW7 part B (`[optimize] pattern_moves`, docs/dev/design/tw7-moves.md): the pattern kinds
     /// that, in every cycle of the TopoR loop, become one targeted move each instead of the batch
     /// crossing pass: per found pattern its wires are laid again in the rule's order and the move
@@ -1181,18 +1174,10 @@ pub struct Options {
     /// before M0) = between evenly spaced points on each crossed edge, a poor estimate on long
     /// edges (the projection without the Steiner grid).
     pub search_length: String,
-    /// Topological core (shopping list 4.3, `topor.toml [optimize] initial`): `"once"` = the
-    /// initial routing runs once per run (first cycle): every wire placed (never "no topological
-    /// path": a wire without a legal path goes through at the `violation` price), double crossings
-    /// removed after every wire, a crossing that no layer assignment separates priced as a
-    /// violation; later cycles start from the previous cycle's plan and improve it.
-    /// Default since M0 (Polubasov 2010: the initial routing once, then the optimisation of that
-    /// topology). `"per_cycle"` (the default before M0) = every cycle routes from scratch.
-    pub initial: String,
     /// Topological core (shopping list 5.1, `topor.toml [optimize] loop`): how a run iterates.
     /// `"cycles"` (the default before M0) = whole-route cycles, each planned and drawn, the drawing
     /// feeding back into the next plan (before 5.1). `"topor"` (default since M0) = TopoR's loop (Polubasov 2010 «Оптимизация
-    /// разводки»): the initial routing once (as `initial = "once"`), then cycles on the topology
+    /// разводки»): the initial routing once, then cycles on the topology
     /// only: single-wire rip-up and reroute with per-wire oscillating coefficients, the layer
     /// re-optimisation with a random choice among equal layerings, the wires whose vias rose laid
     /// again, floating up (the label moves) and the crossing rules; every cycle's plan is judged by
@@ -1375,6 +1360,10 @@ pub struct Options {
     /// Tests (engine only): the drawing's first units start late ([`crate::topo::par`] reverse
     /// hook), so with several lanes they finish last; the copper must not change.
     pub draw_test_reverse: bool,
+    /// Tests (engine only, was the env hook `TOPO_TW3_DRAWONLY`): every row of the variant table a
+    /// run gets is drawn in a draw-only round (TW3), so that path is compared with the in-round
+    /// drawing of the same row.
+    pub draw_test_drawonly: bool,
     /// `[optimize] loop_crossing` (5.2, `loop = "topor"`): the share of the `crossing` factor's
     /// weight the loop's layer-aware reroute keeps for a crossing itself. The loop prices the via
     /// a crossing implies against the crossed stretch's present layer as a via (Polubasov 2010
@@ -1647,14 +1636,6 @@ pub struct Options {
     /// vertex goes where the straight leg keeps every rule and the side of every wire not drawn
     /// yet; `draw::Drawer::pull_taut`).
     pub draw_pull_taut: bool,
-    /// draw-via-neck A (`[drawing] via_shift_mm`): how far (mm) the drawing may move a via from the
-    /// plan's site into free room inside the plan's via interval (every traversal of the interval,
-    /// and a ring round the interval's taut chord up to this far; never outside the interval, lead
-    /// 2026-11-24), priced by the shift (`room x dv x 0.5 (x + x^2)`, x = shift / via diameter)
-    /// against the planned room of the wires not drawn yet; 0 = the first traversal with a legal
-    /// site, no ring. Default 0 since r6 (user 2026-11-26: opt-in, the via placement gets its own
-    /// design; the open problems of the branch all sit in this shift). TopoR 6.3 manual p. 179.
-    pub via_shift_mm: f64,
     /// draw-via-neck B (`[drawing] neck_trim`): every run the plan necks is necked only where the
     /// room ends: each neck zone shrinks to the stretch the checker needs, and grows back only
     /// where the full width would take a wire's planned room (graded price); where no width is
@@ -1700,15 +1681,8 @@ pub struct Options {
     pub octi_straighten: bool,
     /// bundle-turn (`[drawing] straighten_passes`): most passes of the straightening over the draw
     /// order (a work bound; a pass that changes nothing ends it earlier, at its fixpoint; the
-    /// warning line says which). After a wire drawn with violations was drawn again into the room
-    /// the straightening freed (`Drawer::refit_forced`), the straightening runs again, with the
-    /// same bound. Default 4 (qmtech reached the bound still changing: the line says so).
+    /// warning line says which). Default 4 (qmtech reached the bound still changing: the line says so).
     pub straighten_passes: usize,
-    /// bundle-turn item 3 (`[drawing] refit_forced`): after the straightening, draw every wire
-    /// with violations (never drop) again against the straightened copper, kept when it has fewer
-    /// violations, then straighten again. Off by default: on qmtech (det s0, 2026-11-27) it took
-    /// ~75 s cpu for 1 fewer DRC error (15 redraws, 3 kept, 0 legal).
-    pub refit_forced: bool,
     /// TW2 (`[drawing] erbs_gap_keep_max_mm`): with realise = "erbs", two bands the joint check
     /// finds too close by a model gap of the ERBS (`RunBand::gap`, no over-full cut predicts it)
     /// are both kept when the overlap is at most this: the gap stays as a clearance violation of
@@ -1838,8 +1812,7 @@ pub struct Options {
     /// layer assignment (P3), the P4 label moves and the P4 pick of the best round. `"edges"`
     /// (default; user 2026-11-13, interim until the cut prices are fast enough for a large board
     /// within the time limit and an early limit draws the initial plan): the per-edge packer of the shared projection
-    /// (`topo::refine::CapModel`), its over-full edge-layers priced as [`Options::edges_test`]
-    /// says (default `"price"`). `"cuts"` (the method's capacity price, default in M0 before 2026-11-13): the per-layer cut test (`topo::cutmodel`, the critical cuts of each layer's sheet
+    /// (`topo::refine::CapModel`), its over-full edge-layers priced. `"cuts"` (the method's capacity price, default in M0 before 2026-11-13): the per-layer cut test (`topo::cutmodel`, the critical cuts of each layer's sheet
     /// in the planning norm) with the graded over-full price `overflow x phi` per cut; P2's
     /// per-edge room of an edge with an end that is no copper on a layer then comes from that
     /// layer's sheet (`topo::cutmodel::sheet_room`, shopping list 2.3), and P4 is priced by the
@@ -1858,23 +1831,13 @@ pub struct Options {
     /// traced plan vs drawing without a re-route. On by default; measurement only (its time,
     /// well under a second on qmtech, counts as router time), never changes the routing.
     pub plan_report: bool,
-    /// M0 (`[capacity] edges_test`, `capacity_model = "edges"` only): how the per-edge model's
-    /// over-full edge-layers enter P4. `"price"` (default) = as the method prices everything
-    /// (Polubasov 2010 «Оптимизация разводки»: one price S = sum k_i x_i): a topology move pays
-    /// the `overflow` weight per over-room or unsafe pass, a label move is kept on its price alone
-    /// (the over-full price of the edge-layers + vias) and the pick of the best P4 round is the
-    /// objective plus the graded over-full price, as with `"cuts"`. `"refuse"` = the hard test
-    /// before M0 (a move with more over-room passes, or a label move that makes an edge-layer more
-    /// over-full or leaves a via without a site, is refused whatever its price; the rounds are
-    /// picked by the over-full count first, the objective second). The cut model is always priced.
-    pub edges_test: String,
     /// `[capacity] overflow_softness` (model = "cuts"): the softness `tau` of the graded over-full
     /// price, in track pitches: the price of a cut rises smoothly from almost 0 at a slack of a few
     /// `tau` pitches through about 0.57 x `overflow` at zero slack to `overflow x (1 + overflow in
     /// pitches)` (`topo::cutmodel::phi`).
     pub overflow_softness: f64,
-    /// `[capacity] cut_vias`: the layer refinement (model = "cuts") and the P4 label moves (model =
-    /// "cuts", and since M0 model = "edges" with edges_test = "price") may add vias where they
+    /// `[capacity] cut_vias`: the layer refinement (model = "cuts") and the P4 label moves (both
+    /// models since M0) may add vias where they
     /// remove more over-full price than the vias cost (false: only moves that keep the via price).
     pub cut_vias: bool,
     /// CM1 (`[capacity] via_cuts`): a planned via is a feature of the capacity test in both
@@ -2095,7 +2058,6 @@ impl Default for Options {
             history_fade: 0.5,
             soft_cuts: true,
             crossing_rules: true,
-            crossing_split: 0,
             pattern_moves: Vec::new(),
             pattern_share: 0.25,
             pattern_stuck: 1.0,
@@ -2123,7 +2085,6 @@ impl Default for Options {
             net_tree: "free".into(),
             steiner: false,
             search_length: "taut".into(),
-            initial: "once".into(),
             opt_loop: "topor".into(),
             loop_restart: 2,
             restart: "hybrid".into(),
@@ -2165,6 +2126,7 @@ impl Default for Options {
             loop_p4_test_fail: false,
             draw_lanes: 0,
             draw_test_reverse: false,
+            draw_test_drawonly: false,
             loop_crossing: 0.25,
             crossing_vias: "crossing".into(),
             junction_pad_mm: 0.0,
@@ -2215,7 +2177,6 @@ impl Default for Options {
             via_turn_share: 0.5,
             octi_room: true,
             draw_pull_taut: true,
-            via_shift_mm: 0.0,
             neck_trim: true,
             pad_tip_anchor: true,
             realise: "erbs".into(),
@@ -2224,7 +2185,6 @@ impl Default for Options {
             octi_own_portals: true,
             octi_straighten: true,
             straighten_passes: 4,
-            refit_forced: false,
             erbs_gap_keep_max_mm: 0.15,
             forced_shrink: true,
             keep_failed_vias: true,
@@ -2256,7 +2216,6 @@ impl Default for Options {
             capacity_model: "edges".into(),
             compass_cut_check: false,
             plan_report: true,
-            edges_test: "price".into(),
             overflow_softness: 0.1,
             cut_vias: true,
             via_cuts: true,
@@ -2434,8 +2393,8 @@ mod tests {
     fn m0_defaults_are_the_topor_method() {
         let o = Options::default();
         assert_eq!(
-            (o.opt_loop.as_str(), o.initial.as_str(), o.search_length.as_str(), o.capacity_model.as_str(), o.edges_test.as_str()),
-            ("topor", "once", "taut", "edges", "price")
+            (o.opt_loop.as_str(), o.search_length.as_str(), o.capacity_model.as_str()),
+            ("topor", "taut", "edges")
         );
         assert!(!o.drawing_feedback);
         assert!(o.via_relocate && o.via_between);

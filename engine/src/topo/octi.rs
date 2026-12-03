@@ -178,7 +178,7 @@ pub fn pad_off_amount(off: f64, pitch: f64) -> f64 {
 /// stub price as before, bit for bit. O(outline).
 #[allow(clippy::too_many_arguments)]
 pub fn end_stub_price(poly: &[Vec2], c: Vec2, ext: f64, ctr: Vec2, w: f64, pitch: f64, j: Vec2, stub_nm: f64, pad_off_nm: f64, cap: f64, err: f64) -> f64 {
-    if pad_off_nm <= 0.0 || fd45_off("padoff") {
+    if pad_off_nm <= 0.0 {
         return stub_price(poly, c, ext, w, j, stub_nm, err);
     }
     let s1 = stub_price(poly, c, ext, w, j, 1.0, err);
@@ -309,7 +309,7 @@ impl OctiCfg {
     /// pad (tidy deletes the stub, the end sits off the centre; topo_pad_snap side_exit, exposed by
     /// the P4 chord nodes). The default (`4 x 0.25 mm` = 1 mm) is above every usual pitch.
     pub fn stub_nm(&self, pitch: f64) -> f64 {
-        (4.0 * self.bend_nm).max(if fd45_off("padc") { 0.0 } else { pitch }).min(STUB_VIOL_SHARE * self.viol_nm)
+        (4.0 * self.bend_nm).max(pitch).min(STUB_VIOL_SHARE * self.viol_nm)
     }
 
     /// From the engine options: `[drawing]` and the `any_angle` / `acute_bend` weights of
@@ -356,26 +356,10 @@ pub struct OctiOut {
     pub asis_below: usize,
 }
 
-/// Debug (`TOPO_FD45_OFF=p1,p2,p5`, first-draw-45 ladder arms): the named part of the change
-/// off, the behaviour of base 5571d1bd for it. Read once per process.
-pub fn fd45_off(part: &str) -> bool {
-    static OFF: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    OFF.get_or_init(|| std::env::var("TOPO_FD45_OFF").unwrap_or_default()).split(',').any(|x| x == part)
-}
-
-/// Debug (`TOPO_FD45_ON=slack`): the r3 measurement arm of P2 that lets an own portal take the
-/// undrawn wire's packed slack (its wall at the far end of its interval less the spacing, the
-/// room between priced by the graded gate). Off by default: esp r3 (USB_D+ forced, 0 -> 14
-/// violations, drc_new 49 -> 83) against 49 -> 46 with the walls at the planned crossing.
-pub fn fd45_on(part: &str) -> bool {
-    static ON: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    ON.get_or_init(|| std::env::var("TOPO_FD45_ON").unwrap_or_default()).split(',').any(|x| x == part)
-}
-
 /// Debug (`TOPO_OCTINODES=<wire>[,<wire>...]`): dump the DP's nodes, chain and gates of these wires.
 fn octi_nodes_dbg(w: WireId) -> bool {
     static W: std::sync::OnceLock<Vec<usize>> = std::sync::OnceLock::new();
-    W.get_or_init(|| std::env::var("TOPO_OCTINODES").unwrap_or_default().split(',').filter_map(|x| x.trim().parse().ok()).collect()).contains(&w)
+    W.get_or_init(|| crate::dbg::val("TOPO_OCTINODES").unwrap_or_default().split(',').filter_map(|x| x.trim().parse().ok()).collect()).contains(&w)
 }
 
 /// Unit vector of octilinear direction `k` (k x 45 degrees, math frame).
@@ -419,12 +403,6 @@ pub fn any_price(pts: &[Vec2]) -> f64 {
 /// fd45 r10: the least price of a 45 degree bend, nm ([`bend_price`]): a tie-break, not a price.
 pub const BEND_TIE_NM: f64 = 1_000.0;
 
-/// [`BEND_TIE_NM`], or 0 with the debug arm `TOPO_FD45_OFF=tie` (read once: [`bend_price`] is hot).
-fn tie_floor() -> f64 {
-    static T: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
-    *T.get_or_init(|| if fd45_off("tie") { 0.0 } else { BEND_TIE_NM })
-}
-
 /// The leg length under which a bend pays the jog penalty: `L_min = min(L_pref, 2 (w + s))`
 /// (`pitch` = w + s, nm; at least 1 nm). The octilinear DP's and [`style_price`]'s.
 pub fn jog_leg(cfg: &OctiCfg, pitch: f64) -> f64 {
@@ -453,7 +431,7 @@ pub fn bend_price(cfg: &OctiCfg, leff: f64, u: Vec2, l_in: f64, v: Vec2) -> f64 
     // length the copper can tell) breaks that tie towards fewer bends instead of the node order
     // (the P4 chord nodes drew length-equal staircases that cost later wires their room:
     // topo_pad_snap side_exit).
-    let mut p = cfg.bend_nm.max(tie_floor()) * t / 45.0;
+    let mut p = cfg.bend_nm.max(BEND_TIE_NM) * t / 45.0;
     if t > 90.5 {
         if cfg.acute_forbidden {
             return f64::INFINITY;
@@ -466,7 +444,7 @@ pub fn bend_price(cfg: &OctiCfg, leff: f64, u: Vec2, l_in: f64, v: Vec2) -> f64 
     // [`bend_price_seq`] adds only after two short legs, so a lone short leg (eprom A0: 45
     // degrees, 0.17 mm, 45 degrees, the shortest form) pays no more than this tie-break there).
     if l_in < leff {
-        p += 2.0 * cfg.bend_nm.max(tie_floor()) * (1.0 - l_in / leff).powi(2);
+        p += 2.0 * cfg.bend_nm.max(BEND_TIE_NM) * (1.0 - l_in / leff).powi(2);
     }
     p
 }
@@ -684,7 +662,7 @@ impl Drawer<'_> {
             return None;
         }
         let poly: &[Vec2] = &self.b.proj.obstacles[ob].poly;
-        if self.end_at.get(&(w, end)).is_some_and(|&q| fd45_off("dvn_branch_stub") || poly.len() < 3 || !point_in_poly(q, poly)) {
+        if self.end_at.get(&(w, end)).is_some_and(|&q| poly.len() < 3 || !point_in_poly(q, poly)) {
             return None;
         }
         if poly.len() < 3 || !point_in_poly(c, poly) {
@@ -748,7 +726,7 @@ impl Drawer<'_> {
             _ => self.octilinear_dp(w, k0, k1, layer, pts, neck, exits, forced, false, &mut [0.0; 3]),
         };
         // first-draw-45 r9 debug (`TOPO_REDUCEDBG`, copper-neutral): an octilinear call over 0.5 s.
-        if std::env::var_os("TOPO_REDUCEDBG").is_some() && t.elapsed().as_secs_f64() > 0.5 {
+        if crate::dbg::on("TOPO_REDUCEDBG") && t.elapsed().as_secs_f64() > 0.5 {
             eprintln!("OCTISLOW w{w} L{layer} passes {k0}..{k1} taut pts {} forced {} -> {}: {:.2} s", pts.len(), forced.is_some(), r.as_ref().map_or(0, |o| o.pts.len()), t.elapsed().as_secs_f64());
         }
         super::par::meter::time(super::par::meter::OCTI, t);
@@ -888,13 +866,11 @@ impl Drawer<'_> {
         // P6 (b): per crossed edge (first end, unit direction, length, span lo, span hi): the
         // lane slot outside `lo..hi` is priced (see below).
         let mut gates: Vec<(Vec2, Vec2, f64, f64, f64)> = own_gates;
-        let lane_walls = if fd45_off("lane") { Vec::new() } else { self.lane_order_walls(w, k0, k1, &taut) };
+        let lane_walls = self.lane_order_walls(w, k0, k1, &taut);
         {
             let (st, pr) = (self.st, &self.b.proj);
             let mut guard: Vec<(usize, [Option<Vec2>; 2])> = Vec::new();
-            let dbg = std::env::var("TOPO_LANEDBG").is_ok();
-            // bundle-turn (1): the fork zones (debug arm `TOPO_FD45_OFF=fork`).
-            let fork_room = !fd45_off("fork");
+            let dbg = crate::dbg::on("TOPO_LANEDBG");
             for k in k0..k1 {
                 let pid = wi.passes[k];
                 let [p, q] = pr.edges[st.passes[pid].edge];
@@ -968,45 +944,43 @@ impl Drawer<'_> {
                 // unbounded in depth: a leg of the same run 2.6 mm away, past the neighbour itself,
                 // paid (d / pitch)^2 per mm, and the DP bent the run's pad end leg 30 um off the
                 // pad axis to pay less (qmtech crop Q3, ADV_AVDD at x 137.22: a hook into the pad).
-                if fork_room {
-                    for (after, g) in [(false, g_lo), (true, g_hi)] {
-                        let Some(a) = g else { continue };
-                        let sign = if p_left != after { 1.0 } else { -1.0 };
-                        for fwd in [true, false] {
-                            let Some((ce, cq)) = self.neighbour_fork(w, k, after, fwd) else { continue };
-                            let (toward, d) = (a - ce, cq - ce);
-                            let gap = toward.len();
-                            let Some(mut nrm) = d.perp().unit() else { continue };
-                            if gap < 1.0 {
-                                continue;
+                for (after, g) in [(false, g_lo), (true, g_hi)] {
+                    let Some(a) = g else { continue };
+                    let sign = if p_left != after { 1.0 } else { -1.0 };
+                    for fwd in [true, false] {
+                        let Some((ce, cq)) = self.neighbour_fork(w, k, after, fwd) else { continue };
+                        let (toward, d) = (a - ce, cq - ce);
+                        let gap = toward.len();
+                        let Some(mut nrm) = d.perp().unit() else { continue };
+                        if gap < 1.0 {
+                            continue;
+                        }
+                        if nrm.dot(toward) < 0.0 {
+                            nrm = -nrm;
+                        }
+                        let b = cq + nrm * gap;
+                        // A zone over the run's own end (its pad or via) is room the run
+                        // cannot keep: its end is fixed there, closer to the neighbour than
+                        // the lane spacing, and the two neck down to each other at their
+                        // pads (`neck`). Pricing it bends the approach away from the end
+                        // (judge pattern distant_radius: W1 0.5 % longer than its ERBS).
+                        let (za, zb) = if fwd { (a, b) } else { (b, a) };
+                        let covers = |p: Vec2| {
+                            let zl = (zb - za).len();
+                            let zu = (zb - za) * (1.0 / zl.max(1.0));
+                            let (d, t) = (sign * zu.cross(p - za), (p - za).dot(zu));
+                            d > 0.0 && d < 2.0 * gap && (0.0..=zl).contains(&t)
+                        };
+                        if covers(taut[0]) || covers(taut[taut.len() - 1]) {
+                            if dbg {
+                                eprintln!("LANEFORK wire {w} k {k} after {after} fwd {fwd}: zone over the run's end, dropped");
                             }
-                            if nrm.dot(toward) < 0.0 {
-                                nrm = -nrm;
-                            }
-                            let b = cq + nrm * gap;
-                            // A zone over the run's own end (its pad or via) is room the run
-                            // cannot keep: its end is fixed there, closer to the neighbour than
-                            // the lane spacing, and the two neck down to each other at their
-                            // pads (`neck`). Pricing it bends the approach away from the end
-                            // (judge pattern distant_radius: W1 0.5 % longer than its ERBS).
-                            let (za, zb) = if fwd { (a, b) } else { (b, a) };
-                            let covers = |p: Vec2| {
-                                let zl = (zb - za).len();
-                                let zu = (zb - za) * (1.0 / zl.max(1.0));
-                                let (d, t) = (sign * zu.cross(p - za), (p - za).dot(zu));
-                                d > 0.0 && d < 2.0 * gap && (0.0..=zl).contains(&t)
-                            };
-                            if covers(taut[0]) || covers(taut[taut.len() - 1]) {
-                                if dbg {
-                                    eprintln!("LANEFORK wire {w} k {k} after {after} fwd {fwd}: zone over the run's end, dropped");
-                                }
-                                continue;
-                            }
-                            if (b - a).len2() >= 1.0 {
-                                zones.push(if fwd { (a, b, sign, 2.0 * gap) } else { (b, a, sign, 2.0 * gap) });
-                                if dbg {
-                                    eprintln!("LANEFORK wire {w} k {k} after {after} fwd {fwd} zone ({:.3},{:.3})-({:.3},{:.3}) sign {sign} depth {:.3}", a.x / 1e6, -a.y / 1e6, b.x / 1e6, -b.y / 1e6, 2.0 * gap / 1e6);
-                                }
+                            continue;
+                        }
+                        if (b - a).len2() >= 1.0 {
+                            zones.push(if fwd { (a, b, sign, 2.0 * gap) } else { (b, a, sign, 2.0 * gap) });
+                            if dbg {
+                                eprintln!("LANEFORK wire {w} k {k} after {after} fwd {fwd} zone ({:.3},{:.3})-({:.3},{:.3}) sign {sign} depth {:.3}", a.x / 1e6, -a.y / 1e6, b.x / 1e6, -b.y / 1e6, 2.0 * gap / 1e6);
                             }
                         }
                     }
@@ -1030,7 +1004,7 @@ impl Drawer<'_> {
         strip.walls.extend(lane_walls);
         let pitch = wi.w + wi.s;
         let region: Aabb = bbox_of(&taut).grow(2.0 * MM + 4.0 * pitch);
-        let mut cors = if fd45_off("loser") { Vec::new() } else { self.loser_corridors(w, layer, &taut, &region) };
+        let mut cors = self.loser_corridors(w, layer, &taut, &region);
         // fd45 r11: the P2 bands (room + crossing price); a band that is a loser corridor too
         // gets the crossing price on that corridor (its room is priced once).
         merge_bands(&mut cors, bands);
@@ -1098,34 +1072,32 @@ impl Drawer<'_> {
         // chord nodes, one-sided where the neighbours leave room on one side only, as long as the
         // bend and jog prices allow (a longer step is cheaper wherever it is legal). Nodes on the
         // taut path: a piece between two of them may stay as drawn (P1).
-        if !fd45_off("p4") {
-            for (i, sg) in taut.windows(2).enumerate() {
-                let d = sg[1] - sg[0];
-                let l = d.len();
-                if octi_dir(d).is_some() || l < 2.0 * pitch_of(wi) {
+        for (i, sg) in taut.windows(2).enumerate() {
+            let d = sg[1] - sg[0];
+            let l = d.len();
+            if octi_dir(d).is_some() || l < 2.0 * pitch_of(wi) {
+                continue;
+            }
+            // r7: at least the jog leg apart (a step between neighbouring chord nodes then
+            // need not be a sub-jog leg; a thick wire keeps its pitch).
+            let step = pitch_of(wi).max(jog_leg(&cfg, pitch_of(wi))).max(l / CHORD_NODES as f64);
+            let m = (l / step).floor() as usize;
+            for j in 1..m {
+                let f = j as f64 * step / l;
+                if f >= 1.0 - 1e-9 {
+                    break;
+                }
+                // fd45 r10 (pad-snap): no chord node where a stub from the own pad's centre
+                // would lie wholly inside the pad (pad-snap's one predicate, `own_pad_end` +
+                // `stub_price`, at base 1: whatever the bend price). The run leaves its pad
+                // by the leave shapes (`leave8`); a chord node there gave the DP an in-pad
+                // joint that tidy and KiCad's Cleanup delete, an end off its centre (bend_mm
+                // 0 prices the stub at 0; topo_pad_snap side_exit).
+                let q = sg[0] + d * f;
+                if own_pad.iter().flatten().any(|&(poly, c, ext)| stub_price(poly, c, ext, wi.w, q, 1.0, merr) > 0.0) {
                     continue;
                 }
-                // r7: at least the jog leg apart (a step between neighbouring chord nodes then
-                // need not be a sub-jog leg; a thick wire keeps its pitch).
-                let step = pitch_of(wi).max(jog_leg(&cfg, pitch_of(wi))).max(l / CHORD_NODES as f64);
-                let m = (l / step).floor() as usize;
-                for j in 1..m {
-                    let f = j as f64 * step / l;
-                    if f >= 1.0 - 1e-9 {
-                        break;
-                    }
-                    // fd45 r10 (pad-snap): no chord node where a stub from the own pad's centre
-                    // would lie wholly inside the pad (pad-snap's one predicate, `own_pad_end` +
-                    // `stub_price`, at base 1: whatever the bend price). The run leaves its pad
-                    // by the leave shapes (`leave8`); a chord node there gave the DP an in-pad
-                    // joint that tidy and KiCad's Cleanup delete, an end off its centre (bend_mm
-                    // 0 prices the stub at 0; topo_pad_snap side_exit).
-                    let q = sg[0] + d * f;
-                    if !fd45_off("padc") && own_pad.iter().flatten().any(|&(poly, c, ext)| stub_price(poly, c, ext, wi.w, q, 1.0, merr) > 0.0) {
-                        continue;
-                    }
-                    nodes.push((q, cum[i] + f * l, None, true));
-                }
+                nodes.push((q, cum[i] + f * l, None, true));
             }
         }
         // An octagon node matters where the taut path wraps its corner (within a fraction of the
@@ -1374,9 +1346,8 @@ impl Drawer<'_> {
         // forced DP's scale. Costly, not failed: a legal connector wins wherever there is one,
         // the piece stays where there is none, counted (`OctiOut::asis`). In a forced run every
         // leg already pays `viol_x`.
-        let p1 = !fd45_off("p1");
         let asis_x = |a: Vec2, b: Vec2| -> f64 {
-            if forced || !p1 {
+            if forced {
                 return 0.0;
             }
             let [c, sh] = self.seg_deficit_parts_near(&nr, a, b);
@@ -1384,7 +1355,7 @@ impl Drawer<'_> {
         };
         // bundle-turn RCA (`TOPO_OCTIPROBE=<wire>:x,y;x,y;...`, KiCad mm, copper-neutral): the leg
         // tests and prices of a given polyline in this call of the DP.
-        if let Ok(v) = std::env::var("TOPO_OCTIPROBE") {
+        if let Some(v) = crate::dbg::val("TOPO_OCTIPROBE") {
             for spec in v.split('|') {
                 let Some((ws, pl)) = spec.split_once(':') else { continue };
                 if ws.trim().parse::<usize>().ok() != Some(w) {
@@ -1544,7 +1515,7 @@ impl Drawer<'_> {
                         exit_shapes(&mut shapes, i, j, p, q, 3);
                         // first-draw-45 P1: an octilinear piece of the taut path as drawn too.
                         let oct_from = shapes.len();
-                        if p1 && next_on[i] == Some(j) && octi_dir(q - p).is_some() {
+                        if next_on[i] == Some(j) && octi_dir(q - p).is_some() {
                             shapes.push(vec![(q, octi_dir(q - p))]);
                         }
                         for (si, s) in shapes.into_iter().enumerate() {
@@ -1650,7 +1621,7 @@ impl Drawer<'_> {
                 // first-draw-45 P1: an octilinear piece of the taut path as drawn too (legal as
                 // drawn like the any-angle one, priced by `asis_x`).
                 let oct_from = shapes.len();
-                if p1 && next_on[i] == Some(j) && octi_dir(q - p).is_some() {
+                if next_on[i] == Some(j) && octi_dir(q - p).is_some() {
                     shapes.push(vec![(q, octi_dir(q - p))]);
                 }
                 let mut shapes: Vec<Shape> = shapes
@@ -1840,7 +1811,7 @@ impl Drawer<'_> {
         }
         // Debug (`TOPO_OCTIWHYF`, forced-draw): a forced run's (relax > 0) octilinear legs the
         // legality refused, by the first test that failed (read only).
-        if forced && std::env::var_os("TOPO_OCTIWHYF").is_some() {
+        if forced && crate::dbg::on("TOPO_OCTIWHYF") {
             let nr0 = self.near(ents.clone(), &wp);
             let mut c = [0usize; 6];
             for (k, &ok) in &memo.legal {
@@ -1950,7 +1921,7 @@ impl Drawer<'_> {
         }
         // first-draw-45 r9 forensics (`TOPO_FREEDBG`, copper-neutral): every free-angle leg the chain
         // takes, with the octilinear connectors between its ends whose legs all pass the leg test.
-        if std::env::var_os("TOPO_FREEDBG").is_some() {
+        if crate::dbg::on("TOPO_FREEDBG") {
             let mut from = taut[0];
             for s in &chain {
                 for &(e, dk) in s {
@@ -1993,7 +1964,7 @@ impl Drawer<'_> {
         }
         // fd45 r11 debug (`TOPO_BANDDBG`, copper-neutral): a form that crosses a P2 band, with the
         // undrawn wire, the draw kind (first / forced) and the run's ends.
-        if std::env::var_os("TOPO_BANDDBG").is_some() {
+        if crate::dbg::on("TOPO_BANDDBG") {
             for (ow, nx) in band_crossings(&cors, &out) {
                 eprintln!("BANDX w{w} net {} L{layer} {} crosses w{ow} net {} x{nx} from ({:.3},{:.3}) to ({:.3},{:.3})", wi.net, if forced { "forced" } else { "first" }, self.st.wires[ow].net, out[0].x / MM, -out[0].y / MM, out[out.len() - 1].x / MM, -out[out.len() - 1].y / MM);
             }
@@ -2010,7 +1981,7 @@ impl Drawer<'_> {
     /// (MAX_SCLK drawn between MAX_I2S0's vias, MAX_I2S0 then forced across it). The slot up to
     /// that crossing stays the graded lane-slot price (P6 b, M6); from the crossing outwards the
     /// edge is a wall, as for P2's own edges (`open_strip`). The taut run's own crossing stays open:
-    /// a neighbour planned on the other side of it adds no wall. Debug arm `TOPO_FD45_OFF=lane`.
+    /// a neighbour planned on the other side of it adds no wall.
     /// O(passes x lane).
     pub(super) fn lane_order_walls(&self, w: WireId, k0: usize, k1: usize, taut: &[Vec2]) -> Vec<(Vec2, Vec2)> {
         let (st, pr) = (self.st, &self.b.proj);
@@ -2103,7 +2074,7 @@ impl Drawer<'_> {
         let mut gates: Vec<(Vec2, Vec2, f64, f64, f64)> = Vec::new();
         // fd45 r10: the undrawn wires on the opened edges (their planned paths become walls below).
         let mut opened_for: std::collections::BTreeSet<WireId> = std::collections::BTreeSet::new();
-        if self.opts.octi_own_portals && !fd45_off("p2") {
+        if self.opts.octi_own_portals {
             let mut seen: crate::fxhash::FxHashSet<usize> = crate::fxhash::FxHashSet::default();
             for &t in &region {
                 for &e in &pr.tri_edges[t] {
@@ -2137,10 +2108,9 @@ impl Drawer<'_> {
                         continue;
                     }
                     let (xlo, xhi) = xs.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |m, &x| (m.0.min(x), m.1.max(x)));
-                    // (planned crossing along the edge, spacing of the two wires' centres, the far
-                    // end of the undrawn wire's packed interval: its slack on the edge)
-                    let mut below: Option<(f64, f64, f64)> = None;
-                    let mut above: Option<(f64, f64, f64)> = None;
+                    // (planned crossing along the edge, spacing of the two wires' centres)
+                    let mut below: Option<(f64, f64)> = None;
+                    let mut above: Option<(f64, f64)> = None;
                     let mut mixed = false;
                     for &q in st.edge_order[e].iter().filter(|&&q| blocker(q)) {
                         let oi = &st.wires[st.passes[q].wire];
@@ -2159,17 +2129,13 @@ impl Drawer<'_> {
                             .and_then(|v| v.iter().filter(|b| b.layer == layer).filter_map(|b| super::draw::crossing(&b.path, pp, pq, nom)).min_by(|a, b| (a - nom).abs().total_cmp(&(b - nom).abs())))
                             .unwrap_or(nom);
                         let sp = 0.5 * wi.w + wi.s.max(oi.s) + 0.5 * oi.w;
-                        // the undrawn wire keeps its slack (debug arm `TOPO_FD45_ON=slack` lends it)
-                        let slack = fd45_on("slack");
-                        let lo_q = self.iv.lo.get(q).copied().filter(|x| x.is_finite() && slack).map_or(tq, |x| (x * len).min(tq));
-                        let hi_q = self.iv.hi.get(q).copied().filter(|x| x.is_finite() && slack).map_or(tq, |x| (x * len).max(tq));
                         if tq < xlo {
                             if below.is_none_or(|b| tq > b.0) {
-                                below = Some((tq, sp, lo_q));
+                                below = Some((tq, sp));
                             }
                         } else if tq > xhi {
                             if above.is_none_or(|b| tq < b.0) {
-                                above = Some((tq, sp, hi_q));
+                                above = Some((tq, sp));
                             }
                         } else {
                             mixed = true;
@@ -2191,14 +2157,14 @@ impl Drawer<'_> {
                     // no free room either: it holds the wire's lane over its other edges (the
                     // `slack` arm, measured: esp drc_new 83 vs 46). The taut path's own crossings
                     // stay open.
-                    if let Some((_, sp, lo_q)) = below {
-                        part_walls.push((pp, pp + u * (lo_q + sp).min(xlo - 1.0).max(0.0)));
+                    if let Some((tq, sp)) = below {
+                        part_walls.push((pp, pp + u * (tq + sp).min(xlo - 1.0).max(0.0)));
                     }
-                    if let Some((_, sp, hi_q)) = above {
-                        part_walls.push((pp + u * (hi_q - sp).max(xhi + 1.0).min(len), pq));
+                    if let Some((tq, sp)) = above {
+                        part_walls.push((pp + u * (tq - sp).max(xhi + 1.0).min(len), pq));
                     }
-                    let lo = below.map_or(f64::NEG_INFINITY, |(tq, sp, _)| (tq + sp).min(xlo - 1.0));
-                    let hi = above.map_or(f64::INFINITY, |(tq, sp, _)| (tq - sp).max(xhi + 1.0));
+                    let lo = below.map_or(f64::NEG_INFINITY, |(tq, sp)| (tq + sp).min(xlo - 1.0));
+                    let hi = above.map_or(f64::INFINITY, |(tq, sp)| (tq - sp).max(xhi + 1.0));
                     gates.push((pp, u, len, lo, hi));
                 }
             }
@@ -2237,10 +2203,9 @@ impl Drawer<'_> {
         // get there, `violation` x [`violation_amount`](super::factors::violation_amount)
         // (reach, crossed length) ([`corridor_cross`]). The first draw's taut run stays legal and
         // far cheaper, so a crossing wins only in a forced run, where it costs far less than a
-        // short. Debug arms: `TOPO_FD45_OFF=p2w` (no band price), `TOPO_FD45_ON=p2wall` (the
-        // r10 hard walls). O(opened wires x band points x taut points).
+        // short. O(opened wires x band points x taut points).
         let mut bands: Vec<Corridor> = Vec::new();
-        if self.opts.realise == "erbs" && !fd45_off("p2w") {
+        if self.opts.realise == "erbs" {
             let wi = &st.wires[w];
             for &ow in &opened_for {
                 let oi = &st.wires[ow];
@@ -2250,11 +2215,7 @@ impl Drawer<'_> {
                     if crosses {
                         continue;
                     }
-                    if fd45_on("p2wall") {
-                        walls.extend(b.path.windows(2).filter(|x| (x[1] - x[0]).len2() >= 1.0).map(|x| (x[0], x[1])));
-                    } else {
-                        bands.push(Corridor { path: b.path.clone(), reach, pitch: (oi.w + oi.s.max(wi.s)).max(1.0), bb: bbox_of(&b.path).grow(reach), viol_nm: self.octi.viol_nm, wire: ow });
-                    }
+                    bands.push(Corridor { path: b.path.clone(), reach, pitch: (oi.w + oi.s.max(wi.s)).max(1.0), bb: bbox_of(&b.path).grow(reach), viol_nm: self.octi.viol_nm, wire: ow });
                 }
             }
         }
@@ -3377,7 +3338,7 @@ impl Drawer<'_> {
         let leff = jog_leg(&cfg, pitch);
         let tol = 0.05 * pitch + 1_000.0;
         let plen = |p: &[Vec2]| p.windows(2).map(|x| (x[1] - x[0]).len()).sum::<f64>();
-        let dbg = std::env::var_os("TOPO_STRDBG").is_some();
+        let dbg = crate::dbg::on("TOPO_STRDBG");
         let mut n = 0;
         for r in 0..wo.runs.len() {
             crate::control::pause_point(); // pause-button: refit trials per corner, no stop test
@@ -3431,8 +3392,7 @@ impl Drawer<'_> {
             let n_runs = wo.runs.len();
             let ends = [cur[0], cur[cur.len() - 1]];
             let pads: [Option<(Vec<Vec2>, Vec2, f64)>; 2] = [0usize, 1].map(|end| self.own_pad_end(w, end, if end == 0 { r == 0 } else { r + 1 == n_runs }, false, ends[end]).map(|(poly, c, ext)| (poly.to_vec(), c, ext)));
-            let padc = !fd45_off("padc");
-            let pad_leave_lost = |end: usize, old: Vec2, new: Vec2| -> bool { padc && pads[end].as_ref().is_some_and(|(poly, c, ext)| stub_price(poly, *c, *ext, ww, new, 1.0, merr) > 0.0 && stub_price(poly, *c, *ext, ww, old, 1.0, merr) <= 0.0) };
+            let pad_leave_lost = |end: usize, old: Vec2, new: Vec2| -> bool { pads[end].as_ref().is_some_and(|(poly, c, ext)| stub_price(poly, *c, *ext, ww, new, 1.0, merr) > 0.0 && stub_price(poly, *c, *ext, ww, old, 1.0, merr) <= 0.0) };
             // octi-tighten (user 2026-12-02, qfn_ep_via_stub_multi: S3's via leg twist): a via is
             // round, so a run end on one of the wire's own vias (no own pad there) has no exit
             // direction to keep. Turning its end leg away from the leg drawn before this pass costs
@@ -3446,7 +3406,7 @@ impl Drawer<'_> {
             // past its partner via below the pair gap (r2, esp USB_D-: 0.155 mm vs 0.25).
             let via_end = [0usize, 1].map(|e| pads[e].is_none() && !self.model.rules.pair_disc(net) && wo.vias.iter().any(|&(c, _)| (c - ends[e]).len() < 1_000.0));
             let legs0 = [cur[1] - cur[0], cur[cur.len() - 1] - cur[cur.len() - 2]];
-            let turn_nm = cfg.via_turn * cfg.bend_nm.max(tie_floor()) / 45.0;
+            let turn_nm = cfg.via_turn * cfg.bend_nm.max(BEND_TIE_NM) / 45.0;
             let via_turn = |p: &[Vec2], first: bool, last: bool| -> f64 {
                 let n = p.len();
                 let t0 = if first && via_end[0] { turn_deg(legs0[0], p[1] - p[0]) } else { 0.0 };

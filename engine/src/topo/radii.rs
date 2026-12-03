@@ -1520,7 +1520,7 @@ mod tests {
                 assert!(d >= rho - 1.0 && d <= rho / half.cos() + 1.0, "{norm:?} stretch {}: {d} vs {rho}", e.stretch);
             }
             let vs = check_layer(&sh, &sts, &o, &es);
-            if std::env::var_os("TOPO_TEST_DUMP").is_some() {
+            if crate::dbg::on("TOPO_TEST_DUMP") {
                 for e in &es {
                     eprintln!("{norm:?} st {} band {:?} path {:?}", e.stretch, sts[e.stretch].band.iter().map(|p| (p.x / 1e6, p.y / 1e6)).collect::<Vec<_>>(), e.path.iter().map(|p| ((p.x / 1e3).round() / 1e3, (p.y / 1e3).round() / 1e3)).collect::<Vec<_>>());
                 }
@@ -2148,7 +2148,7 @@ mod tests {
         let le = crate::topo::erbs::erbs_layer_with(&sh, &sts, &[0], &o, &ErbsOpts::default());
         assert!(le.failed.is_empty(), "{:?}", le.failed);
         let e = &le.es[0];
-        if std::env::var_os("TOPO_TEST_DUMP").is_some() {
+        if crate::dbg::on("TOPO_TEST_DUMP") {
             eprintln!("band {:?}\ngates {:?}", sts[0].band, e.gate_list.iter().map(|g| (g.a, g.b, g.p_left, g.src)).collect::<Vec<_>>());
         }
         let ys: Vec<f64> = e.path.iter().map(|p| p.y).collect();

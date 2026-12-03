@@ -341,10 +341,8 @@ fn thick_dive_grouping_one_side_move() {
 /// in one traversal) is measured on the taut tracks; it has no room there (predicted), so the
 /// TopoR loop reroutes P (its via 3 moves above the crossers' ends of room): 1 drawn clearance
 /// item (B2 against P, 0.05 mm) instead of main's 6 (2 shorts). Without the option and with the
-/// draw-via-neck keys off (main's drawing): main's 6. draw-via-neck r5 (verifier F5): the
-/// drawing's via shift (`via_shift_mm`, default 1 until r6, opt-in since) also takes the off arm's vias out of the
-/// crossers (1 item left, a B2 short), so the control arm pins the keys off; the on arm keeps
-/// the defaults and stays free of shorts.
+/// draw-via-neck keys off (main's drawing): main's 6. The control arm pins the
+/// draw-via-neck keys off; the on arm keeps the defaults and stays free of shorts.
 #[test]
 fn thick_dive_grouping_end_sites_only() {
     let m = thick_dive_grouping();
@@ -352,7 +350,7 @@ fn thick_dive_grouping_end_sites_only() {
     // since 2026-11-27): with A1 the control arm shrinks P's forced runs (3 items, 3 shorts).
     // draw-loss-shorts r2 (rule 14c): and the via-band-side keys off (B+C `via_band_side`, D
     // `keep_failed_vias`, E `via_relocate_cost`, `via_size_room`, default on since r1/r2).
-    let dvn_off = [("via_shift_mm", serde_json::json!(0.0)), ("neck_trim", serde_json::json!(false)), ("pad_tip_anchor", serde_json::json!(false)), ("forced_shrink", serde_json::json!(false)), ("via_band_side", serde_json::json!(false)), ("keep_failed_vias", serde_json::json!(false)), ("via_relocate_cost", serde_json::json!("maximin")), ("via_size_room", serde_json::json!(false))];
+    let dvn_off = [("neck_trim", serde_json::json!(false)), ("pad_tip_anchor", serde_json::json!(false)), ("forced_shrink", serde_json::json!(false)), ("via_band_side", serde_json::json!(false)), ("keep_failed_vias", serde_json::json!(false)), ("via_relocate_cost", serde_json::json!("maximin")), ("via_size_room", serde_json::json!(false))];
     let o = |on: bool, main_draw: bool| {
         let mut v = vec![main_cap(), ("via_priority_weight", serde_json::json!([0.0, 0.0])), ("via_site_planned", serde_json::json!(on)), ("via_site_slack", serde_json::json!(0.0))];
         if main_draw {

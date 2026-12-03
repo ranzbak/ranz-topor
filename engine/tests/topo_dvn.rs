@@ -1,5 +1,5 @@
 //! draw-via-neck (docs/dev/design/draw-via-neck.md): the drawing step's via shift (A, `[drawing]
-//! via_shift_mm`), neck only where the room ends (B, `neck_trim`) and pad entry along the pad's axis
+//! via_shift_mm`, removed 2026-12-03), neck only where the room ends (B, `neck_trim`) and pad entry along the pad's axis
 //! (C, `pad_tip_anchor`), on the user-approved patterns (2026-11-24; harness/dvn_patterns.py) and
 //! the public qmtech crops of the user's Q2/Q3 spots (harness.abstract_crop). Each mechanism's test
 //! also routes with its option off: the pattern then shows the old failure (the mutant the test
@@ -189,30 +189,6 @@ fn crop_q2_cts_necks_only_at_the_choke() {
     assert!(l < 2.0, "CTS necked {l} mm");
 }
 
-/// A: the plan's via interval is a sliver pocket beside a pad column; the via goes into the free
-/// room below the column next to the expected site (9.0, 7.2), not 1 mm further along the wire
-/// (the first traversal with a legal site, today's pick without `via_shift_mm`), and never past
-/// X (an offset site labelled with the interval's last traversal but lying beyond X's crossing:
-/// X then detoured round V's F.Cu stub, 20.19 mm total; `Drawer::via_side_ok_` tests the
-/// neighbouring triangles' chords for a site outside its own triangle).
-#[test]
-fn via_interval_sliver_shifts_into_the_pocket() {
-    let d = |r: &Routed| r.vias.iter().map(|v| ((v.1 - 9.0).powi(2) + (v.2 - 7.2).powi(2)).sqrt()).fold(f64::INFINITY, f64::min);
-    // r6: the shift is opt-in (default 0, user 2026-11-26), so the on arm sets it.
-    // draw-loss-shorts r2 (rule 14c): with the graded relocation (E, default since r1) V's
-    // planned site moves along its track first, (9.600,6.650) -> (9.858,6.553), gap -0.300 ->
-    // -0.203 mm; the pocket is then 1.07 mm away, out of the 1 mm shift (E moves on the taut
-    // track only and never sees the pocket beside it: an open finding of
-    // reports/draw-loss-shorts-*-r2). The on arm pins E's predecessor (maximin). r3: with the
-    // short ramp E moves V along the track to (9.435, 8.122) (a push into X, no fixed deficit);
-    // pockets beside the track were tried and not kept: the pocket lies in the column's sliver
-    // triangles, outside V's corridor (design note 7.4).
-    let r = route("via_interval_sliver", &[("via_shift_mm", serde_json::json!(1.0)), ("via_relocate_cost", serde_json::json!("maximin"))]);
-    assert!(d(&r) < 0.5, "via {:?}", r.vias);
-    let r0 = route("via_interval_sliver", &[]);
-    assert!(d(&r0) > 0.8, "via_shift_mm 0 (the default): the interval's first legal site ({:?})", r0.vias);
-}
-
 /// Guards (today's answers, kept): the via patterns place one via, nothing necked, no violation,
 /// within 5 % of the expected length; the pad patterns leave along the axis, nothing necked.
 #[test]
@@ -246,8 +222,7 @@ fn neck_edge_terminal_keeps_the_widest_width() {
 
 /// draw-via-neck r7 (user's test 2026-11-26: "if the track is gone after the cleanup, it was not
 /// good"; lead: the criterion is survival of KiCad's Cleanup, the centre distance only a hint).
-/// On every dvn pattern and crop, with the defaults, the via shift on and main's drawing (all
-/// three keys off): no routed track lies in a pad of its net the way KiCad's Cleanup deletes
+/// On every dvn pattern and crop, with the defaults and main's drawing (both keys off): no routed track lies in a pad of its net the way KiCad's Cleanup deletes
 /// (`TRACKS_CLEANER::deleteTracksInPads`, `geom::kicad::track_inside` at the board's maximum
 /// error), so the cleanup-safe tidy left nothing KiCad would remove there. Off-centre ends and T
 /// joins (`tidy::pad_end_breaches`, `centre_misses`) are printed as hints only: KiCad keeps them
@@ -256,9 +231,8 @@ fn neck_edge_terminal_keeps_the_widest_width() {
 fn no_track_survives_that_kicad_deletes_in_its_pad() {
     let pats = ["neck_in_pad_row", "neck_shared_channel", "neck_edge_terminal", "dvn_crop_q2", "dvn_crop_q3", "pad_axis_entry", "pad_side_approach", "via_interval_sliver", "via_jam_shift"];
     let f = |b: bool| serde_json::json!(b);
-    let arms: [(&str, Vec<(&str, serde_json::Value)>); 3] = [
+    let arms: [(&str, Vec<(&str, serde_json::Value)>); 2] = [
         ("defaults", vec![]),
-        ("shift on", vec![("via_shift_mm", serde_json::json!(1.0))]),
         ("main drawing", vec![("neck_trim", f(false)), ("pad_tip_anchor", f(false))]),
     ];
     let mut bad: Vec<String> = Vec::new();

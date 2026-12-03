@@ -787,11 +787,6 @@ pub struct DrawStats {
     /// bundle-turn (2): of `forced_relaxed`, the runs relaxed only at the bottleneck's objects
     /// ([`Drawer::exact_fix_local`]).
     pub forced_relax_local: usize,
-    /// bundle-turn (3): wires with violations drawn again after the straightening
-    /// ([`Drawer::refit_forced`]), the new drawings kept, and of those the legal ones.
-    pub refit_tried: usize,
-    pub refit_kept: usize,
-    pub refit_legal: usize,
     /// bundle-turn r3 (cpu): the forms the straightening ([`Drawer::octi_straighten`]) handed to
     /// [`Drawer::refit_run`]; a run the re-fit refuses whatever the form is skipped, no trial.
     pub straighten_trials: usize,
@@ -1450,7 +1445,7 @@ impl<'a> Drawer<'a> {
         let packer = Packer::for_model(model, opts, &b.proj);
         let (eps, edge_clear, outline) = (packer.eps(), packer.edge_clear(), super::board::outline_segments(model));
         let dirs = packer.taut_dirs(st);
-        if let Ok(v) = std::env::var("TOPO_TAUTDBG") {
+        if let Some(v) = crate::dbg::val("TOPO_TAUTDBG") {
             // Debug: the taut path of the listed wires (crossing point, direction, edge, infl).
             for w in v.split(',').filter_map(|x| x.parse::<usize>().ok()).filter(|&w| w < st.wires.len() && st.wires[w].alive) {
                 let t = packer.taut(st, w);
@@ -2311,25 +2306,6 @@ impl<'a> Drawer<'a> {
         self.via_plan_price_in(w, &tris, p, d)
     }
 
-    /// draw-via-neck A (r4, `[drawing] via_shift_mm` > 0): [`Drawer::via_plan_price`] over the
-    /// interval's triangles and every triangle sharing a vertex with the site's own (traversal
-    /// `k`): a site near its triangle's side reaches into the corridors of wires that pass the
-    /// next triangles, outside the interval (qmtech: SDRAM_A2's via shifted 1 mm onto
-    /// SDRAM_A1's corridor next to its interval; the price saw nothing). O((interval + ring
-    /// triangles) x traversals).
-    fn via_plan_price_near(&self, w: WireId, k0: usize, k1: usize, k: usize, p: Vec2, d: f64) -> f64 {
-        let pr = &self.b.proj;
-        let wi = &self.st.wires[w];
-        let n = wi.tris.len();
-        let mut tris: Vec<TriId> = (k0..=k1.min(n.saturating_sub(1))).map(|j| wi.tris[j]).collect();
-        if let Some(&t) = wi.tris.get(k) {
-            tris.extend(pr.tris[t].iter().flat_map(|&v| pr.vert_tris[v].iter().copied()));
-        }
-        tris.sort_unstable();
-        tris.dedup();
-        self.via_plan_price_in(w, &tris, p, d)
-    }
-
     fn via_plan_price_in(&self, w: WireId, tris: &[TriId], p: Vec2, d: f64) -> f64 {
         let room = self.octi.room;
         if room <= 0.0 {
@@ -2338,13 +2314,8 @@ impl<'a> Drawer<'a> {
         let st = self.st;
         let wi = &st.wires[w];
         let mut seen: Vec<(WireId, usize)> = Vec::new();
-        // draw-via-neck r5 (esp RCA: +3V3's via moved onto IO8_SCL's pinned pad exit because
-        // IO6's corridor, crossing 9 small triangles, was counted 9 times): with the shift on, a
-        // neighbour's corridor counts once, at its deepest intrusion, so the price does not
-        // depend on the triangulation's density ([`neighbour_room_price`]). Off: per traversal,
-        // as before.
-        let per_wire = self.opts.via_shift_mm > 0.0;
-        let mut hits: Vec<RoomHit> = Vec::new();
+        // every traversal at its depth: `pitch x (x + x^2)`, `x = depth / pitch`
+        let mut parts: Vec<f64> = Vec::new();
         for &t in tris {
             for &(o, ok) in &st.tri_trav[t] {
                 let oi = &st.wires[o];
@@ -2361,113 +2332,15 @@ impl<'a> Drawer<'a> {
                 let pitch = (oi.w + s).max(1.0);
                 let depth = 0.5 * d + s + 0.5 * oi.w - dist;
                 if depth > 0.0 {
-                    // How freely the neighbour can give way there (lead r5): its packed slack
-                    // away from the via (only read with the shift on).
-                    let slack = if per_wire { self.pass_slack_away(o, ok, p) } else { 0.0 };
-                    if std::env::var_os("TOPO_VIAPLANDBG").is_some() {
-                        eprintln!("VIAPLANP wire {w} at ({:.3},{:.3}) other {o} net {} ok {ok} dist {:.3} depth {:.3} slack {:.3} pitch {:.3}", p.x / 1e6, -p.y / 1e6, oi.net, dist / 1e6, depth / 1e6, slack / 1e6, pitch / 1e6);
+                    if crate::dbg::on("TOPO_VIAPLANDBG") {
+                        eprintln!("VIAPLANP wire {w} at ({:.3},{:.3}) other {o} net {} ok {ok} dist {:.3} depth {:.3} pitch {:.3}", p.x / 1e6, -p.y / 1e6, oi.net, dist / 1e6, depth / 1e6, pitch / 1e6);
                     }
-                    hits.push(RoomHit { wire: o, depth, slack, pitch });
+                    let x = depth / pitch;
+                    parts.push(pitch * (x + x * x));
                 }
             }
         }
-        room * neighbour_room_price(&hits, per_wire)
-    }
-
-    /// draw-via-neck r5 (lead 2026-11-26, esp RCA): how far wire `o` can give way from a via at
-    /// `p` in its traversal `ok`: on the pass of that traversal nearest to `p` (its entry or exit
-    /// edge), the packed interval's room ([`Drawer::iv`], `lo..hi` along the edge) on the side
-    /// away from the via, nm. 0 where the pass is not packed or the traversal has no pass (a
-    /// wire between two terminals in one triangle: pinned). O(1).
-    fn pass_slack_away(&self, o: WireId, ok: usize, p: Vec2) -> f64 {
-        let (st, pr) = (self.st, &self.b.proj);
-        let ps = &st.wires[o].passes;
-        let mut best: Option<(f64, f64)> = None; // (distance to the lane point, slack)
-        for j in [ok.checked_sub(1), Some(ok)].into_iter().flatten().filter(|&j| j < ps.len()) {
-            let pid = ps[j];
-            let (Some(&lo), Some(&hi), Some(&nom)) = (self.iv.lo.get(pid), self.iv.hi.get(pid), self.iv.nom.get(pid)) else { continue };
-            if !(lo.is_finite() && hi.is_finite() && nom.is_finite()) {
-                continue;
-            }
-            let [a, b] = pr.edges[st.passes[pid].edge];
-            let (a, b) = (pr.pos[a], pr.pos[b]);
-            let len = (b - a).len();
-            if len < 1.0 {
-                continue;
-            }
-            let lane = a + (b - a) * nom;
-            let toward_b = (p - lane).dot(b - a) > 0.0;
-            let slack = if toward_b { (nom - lo) * len } else { (hi - nom) * len };
-            let d = (p - lane).len();
-            if best.is_none_or(|x| d < x.0) {
-                best = Some((d, slack));
-            }
-        }
-        best.map_or(0.0, |x| x.1)
-    }
-
-    /// draw-via-neck r5: [`Drawer::via_room`] against copper only (the neighbours' planned
-    /// chords are priced with their slack in [`Drawer::via_plan_price`] when the shift is on, so
-    /// the squeeze does not count them a second time). O(nearby copper).
-    fn via_room_copper(&self, w: WireId, p: Vec2, d: f64) -> f64 {
-        let wi = &self.st.wires[w];
-        let own = self.model.rules.net_rule(wi.net).clearance as f64;
-        let mut room = f64::INFINITY;
-        let mut ids = self.grid.query(bbox_of(&[p]).grow(2.0e6 + d));
-        ids.sort_unstable();
-        ids.dedup();
-        for id in ids {
-            let e = &self.ents[id];
-            if !e.live || e.net == Some(wi.net) {
-                continue;
-            }
-            let dist = match &e.core {
-                Core::Poly(q) => poly_dist(p, q),
-                Core::Seg(a, b) => seg_dist(p, *a, *b),
-                Core::Pt(q) => (p - *q).len(),
-            };
-            let need = if e.fixed { e.clear } else { e.clear.max(own) };
-            room = room.min(dist - e.grow - 0.5 * d - need);
-        }
-        room
-    }
-
-    /// draw-via-neck A (r4, `[drawing] via_shift_mm` > 0): price of a via of wire `w` (reach
-    /// diameter `d`) at `p` for the planned via sites (`via_site`) of the other nets' wires not
-    /// drawn yet: per site, the depth by which the two reach discs plus the clearance overlap,
-    /// priced like [`Drawer::via_plan_price`] (`room x pitch x (x + x^2)`, `x = depth / pitch`,
-    /// `pitch` = the other via's reach diameter plus the clearance): graded, no wall. Why: a via
-    /// shifted 0.14 mm took the planned site of the next wire's via (qmtech ADV_SDA / ADV_SCL at
-    /// U7: ADV_SCL's via then had no legal site), and `via_plan_price` sees only the corridors.
-    /// O(planned via sites).
-    fn via_site_price(&self, w: WireId, p: Vec2, d: f64) -> f64 {
-        let room = self.octi.room;
-        if room <= 0.0 {
-            return 0.0;
-        }
-        let st = self.st;
-        let wi = &st.wires[w];
-        let mut tot = 0.0;
-        for (&(o, _), &(_, q)) in &self.via_site {
-            let oi = &st.wires[o];
-            if o == w || !oi.alive || oi.net == wi.net || self.drawn_once[o] {
-                continue;
-            }
-            let s = oi.s.max(wi.s);
-            let dist = (p - q).len();
-            if dist >= 0.5 * d + s + 2.0e6 {
-                continue;
-            }
-            let Some(&sz) = via_sizes(&self.model.rules, oi.net, self.opts).first() else { continue };
-            let dor = 2.0 * crate::vias::via_reach(&self.model.rules, oi.net, sz);
-            let depth = 0.5 * d + s + 0.5 * dor - dist;
-            if depth > 0.0 {
-                let pitch = (dor + s).max(1.0);
-                let x = depth / pitch;
-                tot += pitch * (x + x * x);
-            }
-        }
-        room * tot
+        room * parts.iter().sum::<f64>()
     }
 
     /// P6: price of the room a via pair keeps for the wires the plan crosses between its two
@@ -2543,47 +2416,6 @@ impl<'a> Drawer<'a> {
             room = room.min(dist - e.grow - 0.5 * d - need);
         }
         room
-    }
-
-    /// draw-via-neck A (`[drawing] via_shift_mm`; TopoR 6.3 manual p. 179: vias shifted into free
-    /// room; Dayan & Dai 1991 UCSC-CRL-91-40 pp. 2-6): extra via sites for via `i` of wire `w`
-    /// inside its interval `ka..=kb`: a ring of 12 directions at 0.5, 1, 1.5 and 2 via diameters
-    /// (up to the shift distance) round the middle of the interval's taut chord, each in the
-    /// interval's traversal whose triangle holds it. Never outside the interval (lead 2026-11-24):
-    /// the interval runs between two layer events of the plan (`layers.rs`: a crossing, an SMD
-    /// pad, a one-layer triangle, a gap that fits one layer), so a site past it puts the run on the
-    /// wrong layer at the bounding event; widening the interval is the plan's job.
-    /// O(48 x interval traversals).
-    fn via_shift_sites(&self, w: WireId, ka: usize, kb: usize, dv: f64) -> Vec<(usize, Vec2)> {
-        let (st, pr) = (self.st, &self.b.proj);
-        let wi = &st.wires[w];
-        let n = wi.tris.len();
-        if n == 0 {
-            return Vec::new();
-        }
-        let lim = self.opts.via_shift_mm * 1e6;
-        let kb = kb.min(n - 1);
-        let chord: Vec<Vec2> = (ka..=kb).flat_map(|k| self.taut_chord(w, k)).collect();
-        if chord.is_empty() {
-            return Vec::new();
-        }
-        let mid = chord[chord.len() / 2];
-        let tri_of = |p: Vec2| (ka..=kb).find(|&k| super::state::point_in_poly(p, &pr.tris[wi.tris[k]].map(|v| pr.pos[v])));
-        let mut out: Vec<(usize, Vec2)> = Vec::new();
-        for r in [0.5, 1.0, 1.5, 2.0] {
-            let rr = r * dv;
-            if rr > lim {
-                break;
-            }
-            for j in 0..12 {
-                let a = j as f64 * std::f64::consts::PI / 6.0;
-                let p = mid + Vec2 { x: rr * a.cos(), y: rr * a.sin() };
-                if let Some(k) = tri_of(p) {
-                    out.push((k, p));
-                }
-            }
-        }
-        out
     }
 
     /// Place the vias of wire `w` (ids of the indexed items in `ids`), or the reason it cannot be.
@@ -2702,7 +2534,7 @@ impl<'a> Drawer<'a> {
                     continue;
                 }
                 self.stats.planned_sites_missed += 1;
-                if std::env::var("TOPO_VIADBG").is_ok() {
+                if crate::dbg::on("TOPO_VIADBG") {
                     // Diagnosis only: which test refused the planned site (first size).
                     let sz = sizes[0];
                     let item = via_item(net, p, sz, Some(w));
@@ -2767,12 +2599,6 @@ impl<'a> Drawer<'a> {
                     let (far, close): (Vec<_>, Vec<_>) = sites.into_iter().partition(|&(_, p)| !near(p));
                     sites = far.into_iter().chain(close).collect();
                 }
-                // draw-via-neck A (`[drawing] via_shift_mm`): a ring of sites round the interval's
-                // taut chord, inside the interval (never past it: that breaks the plan's layer
-                // event); each priced by its shift below. They come after the interval's own sites.
-                if self.opts.via_shift_mm > 0.0 {
-                    sites.extend(self.via_shift_sites(w, ka, kb.max(ka), sz.d as f64));
-                }
                 // Of the valid sites (side test, clearance) in the first triangle that has one
                 // (the planned one first: the plan fixed which crossings lie on which side of
                 // the via, and its packing kept the disc's room there), the one that takes the
@@ -2785,26 +2611,14 @@ impl<'a> Drawer<'a> {
                 // the first triangle it is 47.
                 let mut best: Option<(f64, usize, Vec2)> = None;
                 let mut best_price = f64::INFINITY;
-                let mut best_jam = 0.0f64;
-                let dbg = std::env::var("TOPO_VIADBG").is_ok();
+                let dbg = crate::dbg::on("TOPO_VIADBG");
                 let (mut n_side, mut n_check) = (0usize, 0usize);
                 // In a traversal where the wire turns at a junction, only the junction itself:
                 // elsewhere in it the via could stand on the wrong side of the tee (D6b).
                 let turn_at = |k: usize| self.st.wires[w].turns.iter().find(|x| x.0 == k).map(|x| self.b.proj.pos[x.1]);
-                // draw-via-neck A: the first traversal's first legal site (the shift price's
-                // origin).
-                let mut first_pick: Option<(usize, Vec2)> = None;
-                // draw-via-neck A: the plan's site (free, missed or tight), where it lies in the
-                // interval: the shift's origin.
-                let plan_site = self.via_site.get(&(w, i)).filter(|s| (ka..=kb.max(ka)).contains(&s.0)).map(|s| s.1);
                 for (k, p) in sites {
-                    // The first traversal with a legal site decides, unless that site takes
-                    // planned room (price > 0) and a shift may find a cheaper one (draw-via-neck A).
-                    // r3: the search does not go on to later traversals while its best site takes
-                    // planned room (measured: esp IO8_SCL's via then took a legal site in the
-                    // interval's other end triangle and the USB pair, drawn later, crossed its run;
-                    // the room and class tests see the via's own triangle and drawn copper only).
-                    if best.is_some_and(|b| b.1 != k) && (self.opts.via_shift_mm <= 0.0 || best_jam <= 1.0) {
+                    // The first traversal with a legal site decides.
+                    if best.is_some_and(|b| b.1 != k) {
                         break;
                     }
                     if turn_at(k).is_some_and(|q| (q - p).len() > 1.0) {
@@ -2813,7 +2627,7 @@ impl<'a> Drawer<'a> {
                     if dbg {
                         // RCA aid: TOPO_VIAREJAT="x,y;x,y" (KiCad mm): every test of the sites within
                         // 0.06 mm of that point, with the blocking item's net.
-                        let pts: Vec<(f64, f64)> = std::env::var("TOPO_VIAREJAT").unwrap_or_default().split(';').filter_map(|v| v.split_once(',').and_then(|(a, b)| Some((a.parse::<f64>().ok()?, b.parse::<f64>().ok()?)))).collect();
+                        let pts: Vec<(f64, f64)> = crate::dbg::val("TOPO_VIAREJAT").unwrap_or_default().split(';').filter_map(|v| v.split_once(',').and_then(|(a, b)| Some((a.parse::<f64>().ok()?, b.parse::<f64>().ok()?)))).collect();
                         {
                             if pts.iter().any(|&(qx, qy)| (p.x / 1e6 - qx).hypot(-p.y / 1e6 - qy) < 0.06) {
                                 let item = via_item(net, p, sz, Some(w));
@@ -2825,7 +2639,7 @@ impl<'a> Drawer<'a> {
                     }
                     if !self.via_side_ok(w, k, p, plan.layers[i], plan.layers[i + 1]) {
                         n_side += usize::from(Some(k) == at);
-                        if dbg && Some(k) == at && std::env::var("TOPO_VIASIDE").is_ok() {
+                        if dbg && Some(k) == at && crate::dbg::on("TOPO_VIASIDE") {
                             eprintln!("VIASIDE wire {w} via {i} k {k} at ({:.3},{:.3}) la {} lb {} entry ({:.3},{:.3}) exit ({:.3},{:.3})", p.x / 1e6, -p.y / 1e6, plan.layers[i], plan.layers[i + 1], self.chord_pt(w, k).x / 1e6, -self.chord_pt(w, k).y / 1e6, self.chord_pt(w, k + 1).x / 1e6, -self.chord_pt(w, k + 1).y / 1e6);
                         }
                         continue;
@@ -2845,47 +2659,20 @@ impl<'a> Drawer<'a> {
                         // planned corridors does not win when it squeezes the via against other
                         // copper; where nothing is planned this orders the sites by room as before.
                         let dv = (sz.d as f64).max(1.0);
-                        let room_sq = if self.opts.via_shift_mm > 0.0 { self.via_room_copper(w, p, sz.d as f64) } else { room };
-                        let xq = (dv - room_sq).max(0.0) / dv;
+                        let xq = (dv - room).max(0.0) / dv;
                         let squeeze = self.octi.room * dv * (xq + xq * xq);
                         // P6 (d): away from a planned site that was not free, graded.
                         let xm = missed.map_or(0.0, |p0| (p - p0).len() / dv);
                         let squeeze = squeeze + self.octi.room * dv * (xm + xm * xm);
                         // 5.4 task 1: the via as its reach disc (the hole rule included).
                         let dr = 2.0 * crate::vias::via_reach(&self.model.rules, net, sz);
-                        let plan_p = if self.opts.via_shift_mm > 0.0 { self.via_plan_price_near(w, ka, kb.max(ka), k, p, dr) + self.via_site_price(w, p, dr) } else { self.via_plan_price(w, ka, kb.max(ka), p, dr) };
-                        // draw-via-neck A: what the site takes from its neighbours (their planned
-                        // room, its own squeeze): while the best site takes some, later traversals
-                        // and shifted sites still compete.
-                        let jam = plan_p + squeeze;
+                        let plan_p = self.via_plan_price(w, ka, kb.max(ka), p, dr);
                         let price = plan_p + self.via_pair_price(w, out.last().copied(), &xs, k, p, sz) + squeeze;
                         // In the plan's class only; the reach's violations priced like the squeeze
                         // (one via diameter of squeeze per violation unit, graded).
                         let (in_class, reach, reach_short) = self.via_reach_short(w, k, p, plan.layers[i], plan.layers[i + 1], &crossed);
                         // `[vias] reach_price` (default off): the reach's violations priced too.
                         let price = price + self.reach_cost(reach, self.octi.room * dv);
-                        // draw-via-neck A: a site past the first traversal with a legal site is
-                        // never more than `via_shift_mm` from the plan's site (free, missed or
-                        // tight; without one, that first legal site, today's pick), and pays its
-                        // distance from it, graded (half the squeeze price per via diameter; from
-                        // a missed planned site the P6 (d) price above already does): it wins
-                        // only by the room it gives back. r4: priced by the distance from the
-                        // plan's taut path, a site far along the path was free (qmtech JS1_9 and
-                        // SDRAM_A2 moved 1.4-1.5 mm into their neighbours' room).
-                        let price = match first_pick {
-                            Some((k1, p1)) if self.opts.via_shift_mm > 0.0 && k != k1 => {
-                                let sh = (p - plan_site.unwrap_or(p1)).len();
-                                if sh > self.opts.via_shift_mm * 1e6 {
-                                    if dbg {
-                                        eprintln!("VIAFAR wire {w} via {i} k {k} at ({:.3},{:.3}) shift {:.3} mm", p.x / 1e6, -p.y / 1e6, sh / 1e6);
-                                    }
-                                    continue;
-                                }
-                                let xs_ = if missed.is_some() { 0.0 } else { sh / dv };
-                                price + 0.5 * self.octi.room * dv * (xs_ + xs_ * xs_)
-                            }
-                            _ => price,
-                        };
                         // r3 (`via_search_room`): a site taking another wire's planned room is a
                         // forced wire (its run then crosses or shorts the via): the short price,
                         // ramped in the room's deficit ([`search_short_price`]).
@@ -2909,10 +2696,6 @@ impl<'a> Drawer<'a> {
                         if best.is_none_or(|b| price < best_price - 1.0 || (price <= best_price + 1.0 && room > b.0 + 1.0)) {
                             best = Some((room, k, p));
                             best_price = price;
-                            best_jam = jam;
-                            if first_pick.is_none_or(|f| f.0 == k) {
-                                first_pick = Some((k, p));
-                            }
                         }
                     }
                 }
@@ -2975,13 +2758,13 @@ impl<'a> Drawer<'a> {
             // that puts it out of the class ([`way_cross_short`]); it beats a shorting class site
             // only when that is the smaller short.
             let oob_wins = |o: &(f64, f64, usize, Vec2, ViaSize, f64)| short_in.as_ref().is_none_or(|s| class_short_gives_way(s.4, Some([way_cross_short(self.way_depth(w, o.2, o.3, plan.layers[i], plan.layers[i + 1], prev, next), wi.w), 0.0, 0.0])));
-            if let (Some(o), Some(sh), true) = (oob.as_ref(), short_in.as_ref(), std::env::var_os("TOPO_VIADBG").is_some()) {
+            if let (Some(o), Some(sh), true) = (oob.as_ref(), short_in.as_ref(), crate::dbg::on("TOPO_VIADBG")) {
                 // r10 RCA (copper-neutral): the out-of-class site's chord reach vs its way from the anchors
                 eprintln!("VIAWAY wire {w} via {i} oob ({:.3},{:.3}) reach_short {:.0} way {:.0} short_in {:?}", o.3.x / 1e6, -o.3.y / 1e6, o.5, self.way_depth(w, o.2, o.3, plan.layers[i], plan.layers[i + 1], prev, next), sh.4);
             }
             if !done && forced_in.is_none() && oob.as_ref().is_some_and(oob_wins) {
                 if let Some((_, room, k, p, sz, _)) = oob {
-                    if std::env::var("TOPO_VIADBG").is_ok() {
+                    if crate::dbg::on("TOPO_VIADBG") {
                         eprintln!("VIAPICK wire {w} net {net} via {i} out of class at ({:.3},{:.3}) room {room:.0} size {}", p.x / 1e6, -p.y / 1e6, sz.d);
                     }
                     let id = self.commit(&via_item(net, p, sz, Some(w)));
@@ -3031,7 +2814,7 @@ impl<'a> Drawer<'a> {
                 }
             }
             if !done {
-                if std::env::var("TOPO_VIADBG").is_ok() {
+                if crate::dbg::on("TOPO_VIADBG") {
                     let wi = &self.st.wires[w];
                     let pr = &self.b.proj;
                     let need_r = 0.5 * sizes[0].d as f64 + self.model.rules.net_rule(net).clearance as f64;
@@ -3132,10 +2915,10 @@ impl<'a> Drawer<'a> {
         #[allow(clippy::type_complexity)]
         let mut best: Option<([f64; 3], f64, usize, Vec2, ViaSize, Vec<Viol>)> = None;
         // pad-snap r2b debug (`TOPO_VIADBG`): every forced candidate site with its price
-        let fdbg = std::env::var_os("TOPO_VIADBG").is_some();
+        let fdbg = crate::dbg::on("TOPO_VIADBG");
         let mut cands: Vec<(f64, usize, Vec2, i64, String)> = Vec::new();
         // TOPO_VIADBG (copper-neutral): every priced site as (price, short amount, k, site, size).
-        let dbg = std::env::var_os("TOPO_VIADBG").is_some();
+        let dbg = crate::dbg::on("TOPO_VIADBG");
         let mut seen: Vec<(f64, f64, usize, Vec2, i64)> = Vec::new();
         // r8: the trace width the power via rule prices a smaller drill against (0 = rule off)
         let carry_w = if self.opts.via_size_room || self.opts.via_search_room { wi.w } else { 0.0 };
@@ -3200,7 +2983,7 @@ impl<'a> Drawer<'a> {
     /// r8 RCA (`TOPO_VIAFINAL`, copper-neutral): a via just placed, how (`origin`), and its
     /// violations against the copper indexed now.
     fn via_place_dbg(&self, w: WireId, i: usize, p: Vec2, sz: ViaSize, origin: &str) {
-        if std::env::var_os("TOPO_VIAFINAL").is_some() {
+        if crate::dbg::on("TOPO_VIAFINAL") {
             let v = self.via_site_viols(w, p, sz);
             eprintln!("VIAPLACE wire {w} via {i} {origin} at ({:.4},{:.4}) d {} viols [{}]", p.x / 1e6, -p.y / 1e6, sz.d, v.iter().map(|x| format!("{} {} {:.0}", x.kind, x.against, x.depth_nm)).collect::<Vec<_>>().join("; "));
         }
@@ -3551,22 +3334,6 @@ impl<'a> Drawer<'a> {
         let st = self.st;
         let wi = &st.wires[w];
         let t = wi.tris[k];
-        // draw-via-neck A: a site outside its traversal's triangle (an offset or shifted site
-        // labelled with the nearest traversal) leaves its runs through the neighbouring
-        // triangles: the chords there are tested too (the via never lands past a crossing the
-        // plan put after it, so the layer change keeps the class). A site inside is tested in
-        // its own triangle alone, as before. Only with `via_shift_mm` > 0 (r5, verifier F5: the
-        // test ran ungated and changed main's copper on topo_thick_layer's thick_dive_grouping).
-        let pr = &self.b.proj;
-        let tris: Vec<super::state::TriId> = if self.opts.via_shift_mm <= 0.0 || super::state::point_in_poly(p, &pr.tris[t].map(|v| pr.pos[v])) {
-            vec![t]
-        } else {
-            let n = wi.tris.len();
-            let mut v: Vec<super::state::TriId> = (k.saturating_sub(2)..=(k + 2).min(n - 1)).map(|j| wi.tris[j]).collect();
-            v.sort_unstable();
-            v.dedup();
-            v
-        };
         let chord_layer = |o: WireId, ok: usize| -> i32 {
             let ps = &st.wires[o].passes;
             let a = if ok > 0 { self.prov_layer[ps[ok - 1]] } else { -2 };
@@ -3577,7 +3344,7 @@ impl<'a> Drawer<'a> {
                 _ => -1,
             }
         };
-        for &(o, ok) in tris.iter().flat_map(|&t| st.tri_trav[t].iter()) {
+        for &(o, ok) in &st.tri_trav[t] {
             let oi = &st.wires[o];
             if o == w || !oi.alive || oi.net == wi.net || self.polys[o].is_empty() {
                 continue;
@@ -3697,7 +3464,7 @@ impl<'a> Drawer<'a> {
 
     /// draw-absorb A0: the packed room (nm) of wire `o` on the side away from `p`, at its pass
     /// whose packed lane point (`iv.nom`) lies nearest to `p` (the room a re-taut of `o` inside its
-    /// sleeve could give, [`Drawer::pass_slack_away`] over all its passes); `None` when no pass of
+    /// sleeve could give); `None` when no pass of
     /// `o` is packed. O(passes of `o`).
     fn slack_away_near(&self, o: WireId, p: Vec2) -> Option<f64> {
         let (st, pr) = (self.st, &self.b.proj);
@@ -3890,7 +3657,7 @@ pub fn viols_measured(model: &BoardModel, _opts: &Options, checker: &Checker, id
 /// writer (`ladder` = the first-draw ladder, `forced` = never drop), its source, the forced run's
 /// octilinear outcome, its free-angle stretches and its points (mm, KiCad frame). Read only.
 fn run_prov(kind: &str, w: WireId, net: i32, layer: usize, src: impl std::fmt::Display, tag: &str, pts: &[Vec2]) {
-    if std::env::var_os("TOPO_RUNPROV").is_none() {
+    if !crate::dbg::on("TOPO_RUNPROV") {
         return;
     }
     let any = super::octi::breaks(pts).0;
@@ -4009,7 +3776,7 @@ fn search_size_pick<T>(carry: SizePick<T>, best: SizePick<T>, last: bool) -> (Si
 /// nd-perf F2: `via_reach` prices its reach segments only when the price is read: `[vias]
 /// reach_price` on (`reach_cost` is 0 while it is off), or the `TOPO_VIADBG` line that prints it.
 pub fn reach_priced(opts: &Options) -> bool {
-    opts.via_reach_price || std::env::var_os("TOPO_VIADBG").is_some()
+    opts.via_reach_price || crate::dbg::on("TOPO_VIADBG")
 }
 
 /// The key a forced candidate is chosen by: `(short amount, total amount, price)` ([`viol_key`]).
@@ -4106,7 +3873,7 @@ impl<'a> Drawer<'a> {
             forced_key(&cands[j].3, cands[j].0)
         });
         debug_assert!(pick.is_none_or(|j| forced_key_cmp(&lbs[j], &forced_key(&cands[j].3, cands[j].0)).is_le()), "nd-perf F1: a forced candidate's bound above its price");
-        if std::env::var_os("TOPO_FORCED_CHECK").is_some() {
+        if crate::dbg::on("TOPO_FORCED_CHECK") {
             let mut all: Vec<ForcedCand> = cands.to_vec();
             for c in all.iter_mut() {
                 self.price_cand(c);
@@ -4235,7 +4002,7 @@ impl<'a> Drawer<'a> {
     /// Diagnosis (`TOPO_PAIRVIADBG`): how via `i` of a pair wire was placed. O(1).
     fn pair_via_dbg(&self, w: WireId, i: usize, how: &str, p: Vec2, sz: ViaSize, viols: usize) {
         let net = self.st.wires[w].net;
-        if self.model.rules.pair_disc(net) && std::env::var("TOPO_PAIRVIADBG").is_ok() {
+        if self.model.rules.pair_disc(net) && crate::dbg::on("TOPO_PAIRVIADBG") {
             let planned = self.via_site.get(&(w, i)).map(|s| format!("({:.3},{:.3})", s.1.x / 1e6, -s.1.y / 1e6)).unwrap_or_else(|| "none".into());
             eprintln!("PAIRVIA wire {w} net {net} via {i} {how} at ({:.3},{:.3}) d {} planned site {planned} violations {viols}", p.x / 1e6, -p.y / 1e6, sz.d);
         }
@@ -4710,7 +4477,7 @@ impl<'a> Drawer<'a> {
                     erbs_octi = x.octi;
                     adopt = Some(x.handles);
                 }
-                if pneck.is_some() && !full.violations.is_empty() && std::env::var("TOPO_NECKDBG").is_ok() {
+                if pneck.is_some() && !full.violations.is_empty() && crate::dbg::on("TOPO_NECKDBG") {
                     let nm = self.model.nets.iter().find(|n| n.code == wi.net).map_or("?", |n| n.name.as_str());
                     let vs: Vec<String> = full.violations.iter().map(|v| {
                         let it = &items[v.item.min(items.len().saturating_sub(1))];
@@ -4772,10 +4539,10 @@ impl<'a> Drawer<'a> {
                     // (`super::octi`); else the taut run stays (its any-angle stretches priced).
                     let (mut pts, mut items, mut pneck_out) = (pts, items, pneck_out);
                     // Debug (`TOPO_ERBS_DEBUG`): the run before its octilinear form and pull.
-                    let pre_octi = (band.is_some() && std::env::var_os("TOPO_ERBS_DEBUG").is_some()).then(|| pts.clone());
+                    let pre_octi = (band.is_some() && crate::dbg::on("TOPO_ERBS_DEBUG")).then(|| pts.clone());
                     // first-draw-45 r9 forensics (`TOPO_RUNPROV`): the run's octilinear outcome.
                     let mut otag: &str = if restored { "erbs-kept" } else { "skip" };
-                    if self.octi.on && restored && std::env::var_os("TOPO_OCTIDBG").is_some() {
+                    if self.octi.on && restored && crate::dbg::on("TOPO_OCTIDBG") {
                         eprintln!("OCTISKIP wire {w} net {} L{layer} restored {restored} from ({:.4},{:.4})", wi.net, pts[0].x / 1e6, -pts[0].y / 1e6);
                     }
                     if self.octi.on && pts.len() >= 2 && !restored {
@@ -4783,7 +4550,7 @@ impl<'a> Drawer<'a> {
                         let wneck = if pneck_out.is_some() || attempt == 1 { pneck } else { None };
                         let exits = [if ps { self.pad_exit(w, 0, pts[1]) } else { None }, if pe { self.pad_exit(w, 1, pts[pts.len() - 2]) } else { None }];
                         let got = self.octilinear(w, k0, k1, layer, &pts, wneck, exits, None);
-                        let dbg = std::env::var("TOPO_OCTIDBG").is_ok();
+                        let dbg = crate::dbg::on("TOPO_OCTIDBG");
                         // draw-absorb A1: an adopted band necked against a gap partner takes its
                         // octilinear form at its neck (zones and width), never wider.
                         let real = |o_pts: &[Vec2]| match &a1z {
@@ -4799,13 +4566,9 @@ impl<'a> Drawer<'a> {
                                 }
                                 // r2 (a1b_octi_crop): a necked form that breaks a rule falls back
                                 // to main's realise of the same form (legal or None), so the
-                                // band never loses its octilinear form to the neck. Debug arm
-                                // (`TOPO_FD45_OFF=dab_ofb`): r1's reject.
-                                if super::octi::fd45_off("dab_ofb") {
-                                    return None;
-                                }
+                                // band never loses its octilinear form to the neck.
                                 let main = self.realise(w, layer, lid, o_pts, &pneck);
-                                if std::env::var_os("TOPO_ABSORBDBG").is_some() {
+                                if crate::dbg::on("TOPO_ABSORBDBG") {
                                     eprintln!("ABSORBDBG a1z octi fail wire {w} net {} run {r}: main realise {}", wi.net, if main.is_some() { "ok" } else { "none" });
                                 }
                                 main
@@ -4872,7 +4635,7 @@ impl<'a> Drawer<'a> {
                     // by construction, and keeps the room of the wires not drawn yet.
                     if self.opts.draw_pull_taut && attempt >= 0 && !restored {
                         if let Some((p2, its2, pn2)) = self.pull_taut(w, k0, k1, layer, lid, &pts, &pneck) {
-                            if std::env::var_os("TOPO_OCTIDBG").is_some() {
+                            if crate::dbg::on("TOPO_OCTIDBG") {
                                 eprintln!("PULL wire {w} {:?} -> {:?}", pts.iter().map(|p| (p.x / 1e6, -p.y / 1e6)).collect::<Vec<_>>(), p2.iter().map(|p| (p.x / 1e6, -p.y / 1e6)).collect::<Vec<_>>());
                             }
                             self.stats.pulled += pts.len() - p2.len();
@@ -4909,11 +4672,11 @@ impl<'a> Drawer<'a> {
                             let keep = |o: WireId| class_test_wire(w, wi.net, o, st.wires[o].alive, st.wires[o].net, drawn[o]);
                             let cr = self.class_ref.as_ref().expect("built");
                             let (xs, xe) = (cr.crossings(&pts, layer, &keep), cr.crossings(&k.2, layer, &keep));
-                            if std::env::var_os("TOPO_ERBS_DEBUG").is_some() {
+                            if crate::dbg::on("TOPO_ERBS_DEBUG") {
                                 eprintln!("ERBS class check wire {w} L{layer}: competitor {xs:?}, the ERBS {xe:?}");
                             }
                             if !competitor_keeps_class(&xs, &xe) {
-                                if std::env::var_os("TOPO_ERBS_DEBUG").is_some() {
+                                if crate::dbg::on("TOPO_ERBS_DEBUG") {
                                     eprintln!("ERBS class kept wire {w} net {} L{layer}: competitor {:.3} mm crosses {xs:?}, the ERBS {xe:?}; pre {:?}", wi.net, ls / 1e6, pre_octi.as_ref().map(|v| v.len()));
                                 }
                                 replaced = false;
@@ -4970,7 +4733,7 @@ impl<'a> Drawer<'a> {
                         }
                     }
                     // Debug (`TOPO_ERBS_DEBUG`): how each run of the ERBS drawing was drawn.
-                    if band.is_some() && std::env::var_os("TOPO_ERBS_DEBUG").is_some() {
+                    if band.is_some() && crate::dbg::on("TOPO_ERBS_DEBUG") {
                         eprintln!("ERBS draw wire {w} net {} L{layer} k {k0}..{k1}: src {src} len {:.3} band {:.3} replaced {replaced}", wi.net, poly_len(&pts) / 1e6, band_len / 1e6);
                         let mm = |v: &[Vec2]| v.iter().map(|p| ((p.x / 1e3).round() / 1e3, (-p.y / 1e3).round() / 1e3)).collect::<Vec<_>>();
                         eprintln!("  pre {:?}\n  drawn {:?}", pre_octi.as_deref().map(mm), mm(&pts));
@@ -5008,7 +4771,7 @@ impl<'a> Drawer<'a> {
                 }
                 let v = &rep.violations[0];
                 last_viol = Some(v.clone());
-                if std::env::var("TOPO_DEBUG").is_ok() {
+                if crate::dbg::on("TOPO_DEBUG") {
                     eprintln!("wire {w} net {} layer {layer} attempt {attempt} k {k0}..{k1}: viol {} gap {} req {} pts {:?}", wi.net, v.against, v.gap, v.required, pts.iter().map(|p| (p.x.round() as i64 / 1000, -p.y.round() as i64 / 1000)).collect::<Vec<_>>());
                 }
                 last_reason = format!(
@@ -5032,8 +4795,8 @@ impl<'a> Drawer<'a> {
                 // bundle-turn (2): the clearance is relaxed only to the bottleneck's objects
                 // ([`Drawer::exact_fix_local`]; TopoR 6.3 manual p. 237: the minimal clearance only in
                 // the narrowest spots); the run-wide relaxation (all objects) only when no local
-                // one gives a path at any amount. Debug arm `TOPO_FD45_OFF=relaxloc`: run-wide only.
-                let mut local = !super::octi::fd45_off("relaxloc");
+                // one gives a path at any amount.
+                let mut local = true;
                 let mut set = super::exact::RelaxSet::default();
                 let mut try_relax = |f: f64, local: bool, cands: &mut Vec<_>| -> bool {
                     let t_ex = std::time::Instant::now();
@@ -5091,7 +4854,7 @@ impl<'a> Drawer<'a> {
                     cands.push((price, pts, items, vs, "funnel", lazy));
                 }
                 let pick = self.pick_forced(w, &mut cands);
-                if std::env::var("TOPO_FORCEDBG").is_ok() {
+                if crate::dbg::on("TOPO_FORCEDBG") {
                     for c in &cands {
                         // A candidate the bound ruled out is not priced: "unpriced", graze violations only.
                         eprintln!("FORCED wire {w} layer {layer} k {k0}..{k1}: {} price {}, {} pts, viols {:?}", c.4, if c.5.is_some() { "unpriced".to_string() } else { format!("{:.1}", c.0) }, c.1.len(), c.3.iter().map(|v| (v.kind, v.against.clone(), (v.depth_nm / 1e3).round(), (v.len_nm / 1e3).round())).collect::<Vec<_>>());
@@ -5113,7 +4876,7 @@ impl<'a> Drawer<'a> {
                         let t_o = std::time::Instant::now();
                         let (ps, pe) = (r == 0, r == plan.layers.len() - 1);
                         let exits = [if ps { self.pad_exit(w, 0, pts[1]) } else { None }, if pe { self.pad_exit(w, 1, pts[pts.len() - 2]) } else { None }];
-                        let dbg = std::env::var_os("TOPO_OCTIDBG").is_some();
+                        let dbg = crate::dbg::on("TOPO_OCTIDBG");
                         let mut forms: Vec<(Vec<Vec2>, Vec<Item>, Vec<Viol>)> = Vec::new();
                         for short_nm in [self.octi.viol_nm, self.octi.short_nm] {
                             let Some(o) = self.octilinear(w, k0, k1, layer, &pts, pneck, exits, Some(short_nm)) else { continue };
@@ -5243,7 +5006,7 @@ impl<'a> Drawer<'a> {
                             // defaults-flip-a1 forensics (`TOPO_ABSORBDBG`, copper-neutral): one line
                             // per forced shrink: the neck and the violations it removed, each with
                             // the wire it hit (the A1 neck list of the flip report).
-                            if std::env::var_os("TOPO_ABSORBDBG").is_some() {
+                            if crate::dbg::on("TOPO_ABSORBDBG") {
                                 let nm = |n: i32| self.model.nets.iter().find(|x| x.code == n).map_or("?".to_string(), |x| x.name.clone());
                                 let hit = |v: &Viol| against_item(&v.against).and_then(|id| self.wire_of_item(id)).map_or(v.against.clone(), |(hw, _)| format!("w{hw} {}", nm(self.st.wires[hw].net)));
                                 let q = |p: Vec2| ((p.x / 1e3).round() / 1e3, (-p.y / 1e3).round() / 1e3);
@@ -5309,7 +5072,7 @@ impl<'a> Drawer<'a> {
                     let pts = pts.clone();
                     self.diagnose(w, layer, k0, k1, s, e, v, &pts);
                 }
-                if std::env::var("TOPO_DUMP").is_ok() {
+                if crate::dbg::on("TOPO_DUMP") {
                     self.fails.push((w, layer, tried, last_reason.clone()));
                 }
                 for id in committed {
@@ -5421,49 +5184,6 @@ impl<'a> Drawer<'a> {
         wo.runs[r].1 = pts;
         wo.length_nm = wo.runs.iter().map(|(_, p)| p.windows(2).map(|x| (x[1] - x[0]).len()).sum::<f64>()).sum();
         true
-    }
-
-    /// bundle-turn (3): draw the wire `old` (drawn with violations, never drop) again by force
-    /// against the copper as it is now (the straightening after the drawing moves its neighbours
-    /// and can free the room it lacked when it was forced), with its `plan` and placed `vias` (they
-    /// stay). The new copper is drawn beside the old (the same net: no obstacle to it) and kept
-    /// when its violation key ([`viol_key`]: shorts first, then the violation amount) is lower, or
-    /// equal and the wire more than 1 um shorter; then the old tracks go and `Some(new)` is
-    /// returned. Else the new tracks go and everything (crossings, counters) is as before: `None`.
-    /// The counters of the drawing stay those of the first drawing; [`DrawStats::refit_tried`] /
-    /// `refit_kept` / `refit_legal` count the re-fits. O(one forced drawing).
-    pub fn refit_forced(&mut self, plan: &Plan, vias: &[(usize, Vec2, ViaSize)], old: &WireOut) -> Option<WireOut> {
-        let w = old.wire;
-        let saved_x: Vec<Option<(f64, usize)>> = self.st.wires[w].passes.iter().map(|&p| self.drawn_x[p]).collect();
-        let stats0 = self.stats;
-        let force0 = std::mem::replace(&mut self.force, true);
-        let mut ids: Vec<usize> = Vec::new();
-        let new = self.draw_wire(w, plan, vias, &mut ids);
-        self.force = force0;
-        let (ko, kn) = (viol_key(&old.viol), viol_key(&new.viol));
-        let better = new.ok && (!key_le(ko, kn) || (key_le(kn, ko) && new.length_nm < old.length_nm - 1_000.0));
-        if std::env::var_os("TOPO_FORCEDBG").is_some() {
-            eprintln!("REFIT wire {w}: ok {} old key {ko:?} len {:.3} new key {kn:?} len {:.3}: {}", new.ok, old.length_nm / 1e6, new.length_nm / 1e6, if better { "kept" } else { "old stays" });
-        }
-        self.stats = stats0;
-        self.stats.refit_tried += 1;
-        if !better {
-            for &h in ids.iter().chain(&new.handles) {
-                self.uncommit(h);
-            }
-            for (&p, x) in self.st.wires[w].passes.iter().zip(saved_x) {
-                self.drawn_x[p] = x;
-            }
-            return None;
-        }
-        for &h in &old.handles {
-            self.uncommit(h);
-        }
-        self.stats.refit_kept += 1;
-        if new.viol.is_empty() {
-            self.stats.refit_legal += 1;
-        }
-        Some(new)
     }
 
     /// Whether [`Drawer::refit_run`]`(wo, r, pts)` would be accepted, changing nothing (fuse-octi r4,
@@ -5700,21 +5420,13 @@ impl<'a> Drawer<'a> {
             let mut i = 1;
             while i + 1 < cur.len() {
                 let (a, b, c) = (cur[i - 1], cur[i], cur[i + 1]);
-                let p5 = !super::octi::fd45_off("p5");
-                // A corner next to an octilinear leg whose shortcut is free angle (P5); before P5
-                // only one between two octilinear legs.
-                let octi_corner = octi
-                    && super::octi::octi_dir(c - a).is_none()
-                    && if p5 {
-                        super::octi::octi_dir(b - a).is_some() || super::octi::octi_dir(c - b).is_some()
-                    } else {
-                        super::octi::octi_dir(b - a).is_some() && super::octi::octi_dir(c - b).is_some()
-                    };
+                // A corner next to an octilinear leg whose shortcut is free angle (P5).
+                let octi_corner = octi && super::octi::octi_dir(c - a).is_none() && (super::octi::octi_dir(b - a).is_some() || super::octi::octi_dir(c - b).is_some());
                 // r4 (qmtech PS2_DAT1 RCA): in a forced run the corner is judged below on the forced
                 // run's own scale, its violations included (`forced_form_key`): the style price
                 // alone kept four short legs across a VIN5V track the base pull had merged into one
                 // crossing (KiCad: one crossing became a crossing and three shorting items).
-                let keep_octi = octi_corner && (!p5 || (forced.is_none() && style(&[a, c]) >= style(&[a, b, c])));
+                let keep_octi = octi_corner && forced.is_none() && style(&[a, c]) >= style(&[a, b, c]);
                 if keep_octi || (c - a).len2() < 1.0 || guards.iter().any(|g| cross(&[a, b, c], g) != cross(&[a, c], g)) || (forced.is_none() && room_price(&[a, c]) > room_price(&[a, b, c]) + 1.0) {
                     i += 1;
                     continue;
@@ -5732,7 +5444,7 @@ impl<'a> Drawer<'a> {
                         // P5 in a forced run: a corner next to an octilinear leg goes when the
                         // shortcut is cheaper on the forced scale (shorts first, then `violation`
                         // x amount + length + `any_angle` price, `forced_form_key`'s weights).
-                        let pays = !(octi_corner && p5) || k2.0 < price.0 - 1e-9 || self.octi.viol_nm * k2.1 + style(&cand) < self.octi.viol_nm * price.1 + style(&cur) - 1e-9;
+                        let pays = !octi_corner || k2.0 < price.0 - 1e-9 || self.octi.viol_nm * k2.1 + style(&cand) < self.octi.viol_nm * price.1 + style(&cur) - 1e-9;
                         if pays && key_le(k2, price) {
                             forced = Some(k2);
                             true
@@ -5834,7 +5546,7 @@ impl<'a> Drawer<'a> {
         let st = self.st;
         let wi = &st.wires[w];
         let (na, nb, mid) = st.neck_runs(w);
-        if std::env::var("TOPO_NECKDBG").is_ok() {
+        if crate::dbg::on("TOPO_NECKDBG") {
             let nm = self.model.nets.iter().find(|n| n.code == wi.net).map_or("?", |n| n.name.as_str());
             eprintln!("PLANNECK wire {w} net {nm} a ({:.3},{:.3}) b ({:.3},{:.3}) n {} na {na} nb {nb} mid {mid:?} widths {:?}", self.b.proj.pos[wi.a].x / 1e6, -self.b.proj.pos[wi.a].y / 1e6, self.b.proj.pos[wi.b].x / 1e6, -self.b.proj.pos[wi.b].y / 1e6, wi.passes.len(), wi.passes.iter().map(|&p| st.pass_w[p]).collect::<Vec<_>>());
         }
@@ -5859,10 +5571,9 @@ impl<'a> Drawer<'a> {
         // own width `+-p/2` off the centre line (`diffpair::realise`). Necking the whole envelope
         // drew the centre line at the narrow envelope's clearance, and the offset tracks then lay
         // over the next pad (qmtech ADV_TXC-: out of pad 32 diagonally across ADV_TXC+'s pad 33,
-        // 22 violations, KiCad's Cleanup deleting both tracks). Debug arm `nrg_pairjoin`: join
-        // pair envelopes too (r4).
-        let pair = self.model.rules.pair_disc(wi.net) && !super::octi::fd45_off("nrg_pairjoin");
-        if na == n || (na > 0 && nb > 0 && !pair && !super::octi::fd45_off("nrg_join")) {
+        // 22 violations, KiCad's Cleanup deleting both tracks).
+        let pair = self.model.rules.pair_disc(wi.net);
+        if na == n || (na > 0 && nb > 0 && !pair) {
             let c = pr.pos[wi.a];
             ends[0] = Some((c, f64::INFINITY));
             return Some(super::exact::Neck { min_w, ends });
@@ -5941,34 +5652,26 @@ impl<'a> Drawer<'a> {
             }
         }
         // End zones: the prefix (zone 0) / suffix (zone 1) of the pieces inside the circle, for a
-        // run that starts (ends) at the wire's own end; the old rule (every piece inside) with
-        // the debug arm `TOPO_FD45_OFF=nrg_contig`.
-        let contig = !super::octi::fd45_off("nrg_contig");
+        // run that starts (ends) at the wire's own end.
         let near = |p: Vec2, end: usize| (p - self.run_end(w, end)).len() <= 1000.0 || (p - self.b.proj.pos[if end == 0 { wi.a } else { wi.b }]).len() <= 1000.0;
         let inside = |x: &(Vec2, Vec2), i: usize| neck.ends[i].is_some_and(|(cc, r)| ((x.0 + x.1) * 0.5 - cc).len() <= r);
         let np = pieces.len();
         // A whole-wire zone (unbounded) and the zones in between (only without `neck_from_pad`).
         let mut zone_of: Vec<Option<usize>> = pieces.iter().map(|x| (0..super::exact::NECK_ZONES).find(|&i| inside(x, i) && (i >= super::exact::MID_ZONE || neck.ends[i].is_some_and(|z| !z.1.is_finite())))).collect();
-        if contig {
-            if pts.first().is_some_and(|&p| near(p, 0)) {
-                for (k, x) in pieces.iter().enumerate() {
-                    if !inside(x, 0) {
-                        break;
-                    }
-                    zone_of[k] = zone_of[k].or(Some(0));
-                }
-            }
-            if pts.last().is_some_and(|&p| near(p, 1)) {
-                for k in (0..np).rev() {
-                    if !inside(&pieces[k], 1) {
-                        break;
-                    }
-                    zone_of[k] = zone_of[k].or(Some(1));
-                }
-            }
-        } else {
+        if pts.first().is_some_and(|&p| near(p, 0)) {
             for (k, x) in pieces.iter().enumerate() {
-                zone_of[k] = (0..super::exact::NECK_ZONES).find(|&i| inside(x, i));
+                if !inside(x, 0) {
+                    break;
+                }
+                zone_of[k] = zone_of[k].or(Some(0));
+            }
+        }
+        if pts.last().is_some_and(|&p| near(p, 1)) {
+            for k in (0..np).rev() {
+                if !inside(&pieces[k], 1) {
+                    break;
+                }
+                zone_of[k] = zone_of[k].or(Some(1));
             }
         }
         for (k, &(u, v)) in pieces.iter().enumerate() {
@@ -5995,10 +5698,10 @@ impl<'a> Drawer<'a> {
     /// the whole-supply warning sees it; a narrowed stretch nobody recorded gets its entry).
     /// Not for a coupled pair's envelope (its end necks are the fan-out zones), per-segment
     /// widths (`Drawer::widths`), or `neck_from_pad = false` (necks in the middle are wanted
-    /// there). Debug arm `TOPO_FD45_OFF=nrg_mono`: off. O(tracks).
+    /// there). O(tracks).
     fn monotone_necks(&mut self, w: WireId, out: &mut WireOut, committed: &[usize]) {
         let wi = &self.st.wires[w];
-        if !self.opts.neck_from_pad || self.widths.is_some() || self.model.rules.pair_disc(wi.net) || super::octi::fd45_off("nrg_mono") {
+        if !self.opts.neck_from_pad || self.widths.is_some() || self.model.rules.pair_disc(wi.net) {
             return;
         }
         let n = out.items.len();
@@ -6032,10 +5735,9 @@ impl<'a> Drawer<'a> {
             // pad (tidy 2a) is moved out of that delete (`joint::stub_out_of_pad`, A1 r2 finding
             // 2b), so the trace keeps its pad-centre end. Only a stub that was at full width: its
             // neighbour then has the stub's width (the running minimum), so the moved copper lies
-            // in the full-width disc round the old joint and hits nothing new. Debug arm
-            // `TOPO_FD45_OFF=mono_stub`: off.
+            // in the full-width disc round the old joint and hits nothing new.
             let mut stubs = 0;
-            if n >= 2 && !super::octi::fd45_off("mono_stub") {
+            if n >= 2 {
                 let end_ok = |k: usize| ws[k] >= wi.w - 0.5 && nw[k] < ws[k] - 0.5;
                 let ends = [(narrowed[0].clone(), end_ok(0), true), (narrowed[n - 1].clone(), end_ok(n - 1), false)];
                 let ends: Vec<(IVec2, bool)> = ends.iter().filter_map(|(it, ok, first)| match it {
@@ -6064,7 +5766,7 @@ impl<'a> Drawer<'a> {
             }
             self.stats.mono_stubs += stubs;
             self.stats.mono_wires += 1;
-            if std::env::var("TOPO_NECKDBG").is_ok() {
+            if crate::dbg::on("TOPO_NECKDBG") {
                 eprintln!("NECKMONO wire {w} narrowed to a monotone profile: {:?}", ws.iter().map(|x| (x / 1e3).round()).collect::<Vec<_>>());
             }
         }
@@ -6120,8 +5822,8 @@ impl<'a> Drawer<'a> {
         // neck-regrow r6 (verifier r5 finding 1): the caller takes these items as legal, so the
         // fitted zones are checked; where they break a rule the plan's zones (which passed at
         // `wn` above) are drawn instead. Never a violation without a report.
-        if nk.ends != neck.ends && !super::octi::fd45_off("nrg_fitcheck") && !self.checker.check_against(&self.idx, &items, &[]).violations.is_empty() {
-            if std::env::var("TOPO_NECKDBG").is_ok() {
+        if nk.ends != neck.ends && !self.checker.check_against(&self.idx, &items, &[]).violations.is_empty() {
+            if crate::dbg::on("TOPO_NECKDBG") {
                 eprintln!("NECKFITBAD wire {w} wn {wn:.0}: the fitted zones break a rule, the plan's zones are drawn");
             }
             let (items, lens) = self.neck_items(w, lid, pts, neck, wn);
@@ -6262,7 +5964,7 @@ impl<'a> Drawer<'a> {
                 hi = mid;
             }
         }
-        if std::env::var("TOPO_NECKDBG").is_ok() {
+        if crate::dbg::on("TOPO_NECKDBG") {
             eprintln!("NECKWIDEST wire {w} floor {:.0} -> {:.0} (violated objects {})", neck.min_w, lo.floor(), floor.len());
         }
         lo.floor().max(neck.min_w)
@@ -6297,7 +5999,7 @@ impl<'a> Drawer<'a> {
             for (k, c) in [(0usize, pr.pos[wi.a]), (1, pr.pos[wi.b])] {
                 let mut n = *neck;
                 n.ends[i] = None;
-                n.ends[if super::octi::fd45_off("nrg_fitslot") { i } else { k }] = Some((c, ext(c)));
+                n.ends[k] = Some((c, ext(c)));
                 let t = self.trim_neck(w, lid, pts, &n, wn);
                 let (v, l) = (nv(&t), len_of(&t));
                 if best.as_ref().is_none_or(|b| v < b.0 || (v == b.0 && l < b.1 - 1.0)) {
@@ -6321,10 +6023,6 @@ impl<'a> Drawer<'a> {
             let Some((_, r0)) = nk.ends[i] else { continue };
             let r1 = if r1.is_finite() { r1 } else { ext(c) };
             if room <= 0.0 || r1 <= r0 + 1.0 {
-                continue;
-            }
-            // Debug arm `TOPO_FD45_OFF=dvn_growth` (proposed pattern neck_between_signals): trim only.
-            if super::octi::fd45_off("dvn_growth") {
                 continue;
             }
             // Samples of the run between the trimmed and the plan's circle (50 um apart).
@@ -6364,7 +6062,7 @@ impl<'a> Drawer<'a> {
             }
         }
         let nk = self.neck_out_of_pads(w, lid, pts, nk);
-        if std::env::var("TOPO_NECKDBG").is_ok() {
+        if crate::dbg::on("TOPO_NECKDBG") {
             eprintln!("NECKFIT wire {w} wn {wn:.0} plan {:?} trim {:?} fit {:?}", neck.ends.iter().flatten().map(|z| z.1.round()).collect::<Vec<_>>(), trimmed_dbg.ends.iter().flatten().map(|z| z.1.round()).collect::<Vec<_>>(), nk.ends.iter().flatten().map(|z| z.1.round()).collect::<Vec<_>>());
         }
         nk
@@ -6409,13 +6107,12 @@ impl<'a> Drawer<'a> {
     /// [`Drawer::neck_out_of_pads`]), with their items and necked lengths. neck-regrow r6: when
     /// the trimmed zones break a rule (a whole-wire zone on a run that touches neither end of the
     /// wire narrows nothing once it is a circle round end `a`), `neck` itself: the caller takes
-    /// the copper as legal, never silently otherwise. Debug arm `TOPO_FD45_OFF=nrg_trimcheck`:
-    /// unchecked (r5). O(zones x 13 checks of the run).
+    /// the copper as legal, never silently otherwise. O(zones x 13 checks of the run).
     #[allow(clippy::type_complexity)]
     fn trim_checked(&self, w: WireId, lid: u32, pts: &[Vec2], neck: &super::exact::Neck, wn: f64) -> (super::exact::Neck, Vec<Item>, [f64; super::exact::NECK_ZONES]) {
         let tz = self.neck_out_of_pads(w, lid, pts, self.trim_neck(w, lid, pts, neck, wn));
         let (its, ls) = self.neck_items(w, lid, pts, &tz, wn);
-        if tz.ends != neck.ends && !super::octi::fd45_off("nrg_trimcheck") && !self.checker.check_against(&self.idx, &its, &[]).violations.is_empty() {
+        if tz.ends != neck.ends && !self.checker.check_against(&self.idx, &its, &[]).violations.is_empty() {
             let (its, ls) = self.neck_items(w, lid, pts, neck, wn);
             return (*neck, its, ls);
         }
@@ -6427,7 +6124,7 @@ impl<'a> Drawer<'a> {
     /// r7 (verifier r6 F6): only at a pad on the run's layer (a middle run from a via inside an
     /// SMD end pad's outline on the other layer has no pad there). O(zones x run).
     fn neck_out_of_pads(&self, w: WireId, lid: u32, pts: &[Vec2], mut nk: super::exact::Neck) -> super::exact::Neck {
-        if !self.opts.neck_trim || super::octi::fd45_off("dvn_pad_out") {
+        if !self.opts.neck_trim {
             return nk;
         }
         let wi = &self.st.wires[w];
@@ -6566,11 +6263,11 @@ impl<'a> Drawer<'a> {
             "chord"
         };
         let bumps = last_pts.len().saturating_sub(pre0.len());
-        let deep = std::env::var("TOPO_DIAG_DEEP").is_ok();
+        let deep = crate::dbg::on("TOPO_DIAG_DEEP");
         self.only_static.store(deep, std::sync::atomic::Ordering::Relaxed);
         let static_infeasible = deep && self.exact_fix(w, k0, k1, layer, pre0.clone(), neck).is_none();
         self.only_static.store(false, std::sync::atomic::Ordering::Relaxed);
-        if std::env::var("TOPO_DEBUG").is_ok() {
+        if crate::dbg::on("TOPO_DEBUG") {
             // Diagnosis (D1): per pass of the run, the room its packed lane promised (`lmin ..
             // rmax`) and what the neighbours drawn so far left of it (`tight_span`).
             let pr = &self.b.proj;
@@ -6722,51 +6419,6 @@ impl<'a> Drawer<'a> {
     }
 }
 
-/// draw-via-neck r5: one traversal of a neighbour's planned corridor that a via site reaches into
-/// ([`Drawer::via_plan_price_in`]): the wire, how deep (nm), its packed slack away from the via
-/// (nm, [`Drawer::pass_slack_away`]) and its pitch (width + clearance, nm).
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct RoomHit {
-    pub wire: WireId,
-    pub depth: f64,
-    pub slack: f64,
-    pub pitch: f64,
-}
-
-/// draw-via-neck r5 (lead 2026-11-26): how much more an intrusion into a pinned neighbour (no
-/// packed slack away from the via: a pad exit, a full passage) costs than one into a free
-/// neighbour, as a factor on the depth: `depth x (1 + PINNED_DEPTH x depth / (depth + slack))`.
-/// A free neighbour (slack >> depth) pays its depth (it moves that far: its detour); a pinned
-/// one pays 3x the depth (it cannot move: the room comes out of the next wire or the
-/// clearance). Graded, no cutoff. Measured on the pocket pattern (via_interval_sliver: X's
-/// pinned traversal, depth 0.39 mm, slack 0.014: the per-wire depth alone, factor 0, keeps the
-/// via 1 mm along the wire; 1-3 put it into the pocket) and on esp's one-cycle via sites (re-priced
-/// from the debug lines: 1 and 2 keep every pick, 3 moves IO8_SCL's via 0): 2.
-pub(crate) const PINNED_DEPTH: f64 = 2.0;
-
-/// The planned-room price (nm, before the `room` weight) of a via site's [`RoomHit`]s,
-/// `pitch x (x + x^2)` with `x = depth / pitch`. `per_wire` (the shift on): each neighbour
-/// once, at its deepest slack-weighted intrusion (`PINNED_DEPTH`): independent of how many
-/// triangles its corridor crosses near the site. Off: every traversal at its depth (main).
-pub(crate) fn neighbour_room_price(hits: &[RoomHit], per_wire: bool) -> f64 {
-    let f = |e: f64, pitch: f64| {
-        let x = e / pitch;
-        pitch * (x + x * x)
-    };
-    if !per_wire {
-        return hits.iter().filter(|h| h.depth > 0.0).map(|h| f(h.depth, h.pitch)).sum();
-    }
-    let mut deepest: Vec<(WireId, f64, f64)> = Vec::new();
-    for h in hits.iter().filter(|h| h.depth > 0.0) {
-        let e = h.depth * (1.0 + PINNED_DEPTH * h.depth / (h.depth + h.slack.max(0.0)));
-        match deepest.iter_mut().find(|x| x.0 == h.wire) {
-            Some(x) => x.1 = x.1.max(e),
-            None => deepest.push((h.wire, e, h.pitch)),
-        }
-    }
-    deepest.iter().map(|&(_, e, p)| f(e, p)).sum()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -6822,34 +6474,6 @@ mod tests {
         let mut apart = nk([Some((v(1_500_000.0, 0.0), 100_000.0)), None, None]);
         neck_out_of_pad(&mut apart, &[v(0.0, 0.0), v(300_000.0, 0.0)], &pad);
         assert_eq!(r(&apart, 0), 100_000.0, "a zone off a run inside the pad stays");
-    }
-
-    /// draw-via-neck r5 (lead 2026-11-26): the per-wire planned-room price does not depend on
-    /// the triangulation: a neighbour's corridor split over 1, 3 or 9 triangles near the site
-    /// (the same depth and slack in each) prices the same; per traversal (shift off, main) it
-    /// grows with the split. A pinned neighbour (slack 0) costs more than a free one (slack
-    /// 10 mm) at the same depth, and a deeper intrusion more than a shallower one (graded).
-    #[test]
-    fn neighbour_room_price_is_split_invariant_and_graded_by_slack() {
-        let mm = 1e6;
-        let hit = |wire: WireId, depth: f64, slack: f64| RoomHit { wire, depth: depth * mm, slack: slack * mm, pitch: 0.45 * mm };
-        let split = |n: usize| (0..n).map(|_| hit(3, 0.3, 0.5)).chain(std::iter::once(hit(4, 0.1, 0.0))).collect::<Vec<_>>();
-        let one = neighbour_room_price(&split(1), true);
-        for n in [3, 9] {
-            assert!((neighbour_room_price(&split(n), true) - one).abs() < 1e-6, "split {n}");
-            assert!(neighbour_room_price(&split(n), false) > neighbour_room_price(&split(1), false) * 1.5, "per traversal grows with the split {n}");
-        }
-        // the deepest traversal of a wire counts, not their sum
-        let two = [hit(3, 0.3, 0.5), hit(3, 0.1, 0.5)];
-        assert!((neighbour_room_price(&two, true) - neighbour_room_price(&two[..1], true)).abs() < 1e-6);
-        // pinned costs much more than free at the same depth; free pays at least its depth's price
-        let (pinned, free) = (neighbour_room_price(&[hit(3, 0.2, 0.0)], true), neighbour_room_price(&[hit(3, 0.2, 10.0)], true));
-        assert!(pinned > 3.0 * free, "pinned {pinned} free {free}");
-        assert!((free - neighbour_room_price(&[hit(3, 0.2, 0.0)], false)) / free < 0.1, "free ~ its depth: {free}");
-        // graded: more slack, cheaper; deeper, dearer; nothing without depth
-        let at = |d: f64, s: f64| neighbour_room_price(&[hit(3, d, s)], true);
-        assert!(at(0.2, 0.0) > at(0.2, 0.1) && at(0.2, 0.1) > at(0.2, 1.0) && at(0.3, 0.5) > at(0.2, 0.5));
-        assert_eq!(at(-0.1, 0.0), 0.0);
     }
 
     fn v(x: f64, y: f64) -> Vec2 {
@@ -7090,7 +6714,7 @@ mod tests {
     /// nd-perf F2: `via_reach` prices its reach exactly when `[vias] reach_price` reads the price.
     #[test]
     fn via_reach_is_priced_only_when_the_price_is_read() {
-        if std::env::var_os("TOPO_VIADBG").is_some() {
+        if crate::dbg::on("TOPO_VIADBG") {
             return;
         }
         let mut o = Options::default();
@@ -8321,7 +7945,7 @@ mod tests {
     /// at B. `fit_neck` trims the zone from B as a suffix of the run (zone 1): legal copper,
     /// narrow only near B. r5 put the candidate from B in zone 0 (a prefix from A, which this run
     /// does not touch): nothing narrowed, the zone dropped, the run drawn at full width with its
-    /// violations and no neck recorded. Kills `TOPO_FD45_OFF=nrg_fitslot` (then the plan's whole
+    /// violations and no neck recorded. Kills the mutant `nrg_fitslot` (then the plan's whole
     /// run is necked, the fit check's fallback) and, with it, `nrg_fitcheck` (silent violations).
     #[test]
     fn a_whole_wire_neck_on_the_last_run_of_a_via_wire_is_trimmed_from_its_end() {
@@ -8344,7 +7968,7 @@ mod tests {
     /// touches neither end), so the fitted zones would draw it at full width through the
     /// bottleneck. `plan_neck_run` checks the fitted copper and draws the plan's zones instead:
     /// the whole run necked, legal; so does `trim_checked` (the forced path's trim). Kills
-    /// `TOPO_FD45_OFF=nrg_fitcheck` and `nrg_trimcheck`.
+    /// mutants `nrg_fitcheck` and `nrg_trimcheck`.
     #[test]
     fn a_fitted_neck_that_breaks_a_rule_falls_back_to_the_plan_zones() {
         let m = fx_model(&[(1, 5.0, 15.0), (1, 35.0, 15.0)]);
@@ -8445,7 +8069,7 @@ mod tests {
     /// stub that `monotone_necks` narrows (a mid-run neck reached on to the cheaper end A) and that
     /// would then lie wholly inside its 1 mm pad (KiCad's Cleanup deletes such a track, tidy 2a)
     /// has its joint moved out by half the width difference; the trace keeps its pad-centre end.
-    /// Mutant `TOPO_FD45_OFF=mono_stub` fails it (the joint stays at x 5.4, inside the pad).
+    /// Mutant `mono_stub` (no stub joint move) fails it (the joint stays at x 5.4, inside the pad).
     #[test]
     fn monotone_necks_moves_a_narrowed_pad_stub_out_of_the_pad() {
         let m = fx_model(&[(1, 5.0, 15.0), (1, 35.0, 15.0)]);
@@ -8498,7 +8122,7 @@ mod tests {
     /// single track (option a), but not for a coupled pair's envelope (`NetRule::pair_disc`): its
     /// end necks are the pair's fan-out zones (qmtech ADV_TXC+/-: the whole envelope necked put
     /// ADV_TXC- over ADV_TXC+'s pad 33, KiCad's Cleanup deleted both tracks). Kills
-    /// `TOPO_FD45_OFF=nrg_pairjoin` (and `nrg_join`).
+    /// the mutants `nrg_pairjoin` (and `nrg_join`).
     #[test]
     fn plan_neck_joins_both_end_necks_of_a_single_track_but_not_of_a_pair_envelope() {
         let path = format!("{}/tests/fixtures/neckrg/model-neck_both_ends.json", env!("CARGO_MANIFEST_DIR"));

@@ -116,6 +116,7 @@ fn run_seeds(seeds: &[u64]) {
     // SAFETY: a debug switch the engine reads; every test of this binary wants it on.
     unsafe {
         std::env::set_var("TOPO_LOCALCHECK", "1");
+        topor_engine::dbg::reread();
     }
     let mut bad = Vec::new();
     for &s in seeds {

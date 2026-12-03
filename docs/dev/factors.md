@@ -161,8 +161,8 @@ Two loops use the `overflow` and `congestion` factors (code: `topo/core.rs`, `to
 
 1. **Inside a route** (after P2 and P3, `search.reroute_rounds` rounds at most). The layer assignment is
    first refined against capacity (`refine.rs`: a crossing flip or relabel that lowers layer changes plus
-   the `overflow` price of the over-full edge-layers; it never adds a via unless `TOPO_CAPVIA=1` is set for
-   an experiment). What is still over-full by the drawing's packer (`pack.rs`, the same numbers
+   the `overflow` price of the over-full edge-layers; it never adds a via there; the layering escapes may,
+   `[capacity] cut_vias`). What is still over-full by the drawing's packer (`pack.rs`, the same numbers
    `Drawer::pack` uses) is ripped up and routed again with a history (`congestion`, per round an edge was
    over-full) added to the edges that were over-full; P3 runs again. Per over-full edge-layer the wires are
    taken out least-moved first (the `reroute` factor's price of their reroute count), then routed-last
@@ -246,7 +246,7 @@ wire is drawn again in its own sleeve (`Drawer::relayer` gives the passes their 
 changed edge-layers again, `draw_wire` draws it); the checker decides, and a rejected try puts the old
 tracks and vias back. At most 6 tries per wire and sweep, 3 sweeps; the clock is polled between wires only for the emergency stop.
 The run report has a `via reduction after drawing` line with the vias by cause before and after.
-`TOPO_NOREDUCE=1` switches it off for a comparison. The topological (pre-drawing) variant and the clinch
+`[vias] reduce_after_drawing = false` switches it off for a comparison. The topological (pre-drawing) variant and the clinch
 fixes of the plan are not implemented.
 
 ## Learning weights from hand routings (S3b)

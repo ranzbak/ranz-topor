@@ -243,7 +243,7 @@ fn via_both_ends_model() -> BoardModel {
 /// run is necked on its own (P1's run from P1, P2's run from P2, the B.Cu run at full width), so
 /// r5 drew it narrow | full | narrow across its vias. The whole wire is one neck (never wider
 /// again after a neck), the whole-supply warning names it (PWR 0.5 mm > the default 0.25), and
-/// the copper keeps every clearance (narrowing only). Kills `TOPO_FD45_OFF=nrg_mono`.
+/// the copper keeps every clearance (narrowing only). Kills the mutant `nrg_mono` (no monotone necks).
 #[test]
 fn a_via_wire_necked_at_both_ends_is_one_neck_across_its_vias() {
     let m = via_both_ends_model();

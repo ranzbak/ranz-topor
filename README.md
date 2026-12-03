@@ -338,16 +338,15 @@ table. eprom and wiccon have no pairs; their higher CPU seconds (11 vs 7, 142 vs
 ### Defaults = the TopoR method (M0)
 
 The TopoR pipeline (Polubasov 2010; TopoR 6.3 manual pp. 65, 72–73) is now what a run does by default, step by step:
-the fixed board is triangulated once; every connection is laid once, widest first, never dropped (`[optimize] initial = "once"`), its length priced as the shortest path that keeps the clearances (`[search] length = "taut"`);
-layers are assigned by via minimisation with the per-edge room as the capacity price (`[capacity] model = "edges"`, `edges_test = "price"`; the method's per-layer cut test, `model = "cuts"`, is an option for now: on a
+the fixed board is triangulated once; every connection is laid once, widest first, never dropped, its length priced as the shortest path that keeps the clearances (`[search] length = "taut"`);
+layers are assigned by via minimisation with the per-edge room as the capacity price (`[capacity] model = "edges"`; the method's per-layer cut test, `model = "cuts"`, is an option for now: on a
 large board its prices take the whole time limit before TopoR's loop starts, user decision 2026-11-13); TopoR's loop then works on the topology only (`[optimize] loop = "topor"`: single-wire rip-up and reroute
 with oscillating weights, layer re-optimisation, vias relocated between their crossings, crossing rules, an archive
 of variants with restarts); the picked variant is drawn once, without drawing feedback (`[search] drawing_feedback`
 only acts with `loop = "cycles"` since M6, 2026-11-18). Every judgement is one price (S = Σ weight × amount): an over-full passage, a crossing on one layer or a
-trace through foreign copper is costly, never a refusal (the per-edge model's hard move tests and its lexicographic
-P4 pick are `[capacity] edges_test = "refuse"`, an option). The routing before M0 is still there, value for value:
-`loop = "cycles"`, `initial = "per_cycle"`, `length = "even"`, `[capacity] model = "edges"`, `edges_test = "refuse"`
-(`drawing_feedback = "auto"` is on with the cycles loop).
+trace through foreign copper is costly, never a refusal (the per-edge model's hard move tests and the lexicographic
+P4 pick of before M0 were removed in 2026-12). The whole-route cycles of before M0 are still there: `loop = "cycles"`,
+`length = "even"` (`drawing_feedback = "auto"` is on with the cycles loop).
 
 The drawing is still sequential (each wire an obstacle for the next) until the draw-once stages land; the stage
 order from here (method first, then symptoms): M1 predicted-vs-drawn report → M2 draw once → M3 radii, spokes and

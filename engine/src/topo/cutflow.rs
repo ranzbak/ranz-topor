@@ -1007,7 +1007,7 @@ impl Recorder {
             self.stages.push(s);
             let mut f = m.full(&nm);
             // M3 step a debug: the topological order of the cut items and the stacks (report only).
-            if std::env::var_os("TOPO_RADII").is_some() {
+            if crate::dbg::on("TOPO_RADII") {
                 let ords = super::radii::from_measure(&m, &|p| st.proj.regime_at(p));
                 let mut r = super::radii::summary(&m, &ords, &nm);
                 // M3 step c: the ERBS of every stretch and their check (report only).
@@ -1015,7 +1015,7 @@ impl Recorder {
                     let le = super::erbs::erbs_layer_with(&lf.sheet, &m.stretches, &lf.stretches, o, &super::erbs::ErbsOpts { margin: m.opts.margin, ..super::erbs::ErbsOpts::default() });
                     let vs = super::erbs::check_layer(&lf.sheet, &m.stretches, o, &le.es);
                     r[i]["erbs"] = super::erbs::summary(&super::erbs::report(&le, &vs), &vs, &m.stretches);
-                    if let Some(d) = std::env::var_os("TOPO_ERBS_DUMP") {
+                    if let Some(d) = crate::dbg::val("TOPO_ERBS_DUMP") {
                         let path = std::path::Path::new(&d).join(format!("erbs-{}.json", nm(lf.sheet.l)));
                         let _ = std::fs::write(path, super::erbs::dump(&lf.sheet, &m.stretches, &le, &vs).to_string());
                     }

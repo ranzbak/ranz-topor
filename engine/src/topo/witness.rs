@@ -1609,7 +1609,7 @@ pub fn crossings_report(
                     let touching = geo[i].is_empty() || geo[j].is_empty() || geo[i].iter().any(|&(p, q, _)| {
                         geo[j].iter().any(|&(r, u, _)| seg_point_dist(r, p, q).min(seg_point_dist(u, p, q)).min(seg_point_dist(p, r, u)).min(seg_point_dist(q, r, u)) < 1.0)
                     });
-                    if !near && !touching && std::env::var("R0_DEBUG").is_ok() {
+                    if !near && !touching && crate::dbg::on("R0_DEBUG") {
                         let f = |g: &Pieces| g.iter().map(|s| format!("({:.4},{:.4})->({:.4},{:.4})L{}", s.0.x / MM, -s.0.y / MM, s.1.x / MM, -s.1.y / MM, s.2)).collect::<Vec<_>>().join(" ");
                         let cs = pr.tris[t].map(|v| format!("({:.4},{:.4})", pr.pos[v].x / MM, -pr.pos[v].y / MM)).join(" ");
                         eprintln!("  tri corners {cs}; chords A {cha:?} B {chb:?}; turns A {:?} B {:?}; wire a/b {:?}/{:?} k {ka}/{kb} of {}/{}", st.wires[wa].turns, st.wires[wb].turns, (st.wires[wa].a, st.wires[wa].b), (st.wires[wb].a, st.wires[wb].b), st.wires[wa].passes.len(), st.wires[wb].passes.len());
@@ -1885,32 +1885,3 @@ pub fn run(hand: &BoardModel, g0: Option<&G0In>, spots: &Spots, o: &WitnessOpts)
     Ok(Witness { summary: s, violations, chains: chs, walked, wire_of, wire_crossings: pw, g0_violations, edge_needs, board: b })
 }
 
-/// Projection edges and cuts for the S1 pictures (KiCad frame, nm): every edge, and every edge
-/// with a finite room (a cut) with its room per layer, the hand's need per layer, and whether it
-/// is a constraint joining two obstacles (an LCT cut).
-pub fn s1_export(w: &Witness) -> serde_json::Value {
-    let pr = &w.board.proj;
-    let k = |p: Vec2| [p.x, -p.y];
-    let edges: Vec<[f64; 4]> = pr.edges.iter().map(|&[p, q]| [pr.pos[p].x, -pr.pos[p].y, pr.pos[q].x, -pr.pos[q].y]).collect();
-    let mut need: BTreeMap<EdgeId, Vec<Option<f64>>> = BTreeMap::new();
-    for &(e, l, n) in &w.edge_needs {
-        need.entry(e).or_insert_with(|| vec![None; pr.n_layers])[l] = Some(n);
-    }
-    let cuts: Vec<serde_json::Value> = (0..pr.edges.len())
-        .filter(|&e| pr.room[e].iter().any(|r| r.is_finite()))
-        .map(|e| {
-            let [p, q] = pr.edges[e];
-            let owner = |v: usize| match pr.vkind[v] {
-                super::state::VertKind::Outline(o) | super::state::VertKind::Centre(o) => Some(o),
-                _ => None,
-            };
-            serde_json::json!({
-                "a": k(pr.pos[p]), "b": k(pr.pos[q]),
-                "room": pr.room[e].iter().map(|r| r.is_finite().then_some(*r)).collect::<Vec<_>>(),
-                "need": need.get(&e),
-                "lct": pr.edge_constraint[e] && owner(p).is_some() && owner(q).is_some() && owner(p) != owner(q),
-            })
-        })
-        .collect();
-    serde_json::json!({ "edges": edges, "cuts": cuts })
-}

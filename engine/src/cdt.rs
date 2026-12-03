@@ -126,7 +126,7 @@ pub struct CdtReport {
 /// (the noded path on every input), `never` skips the noded path (the behaviour before it, e.g.
 /// to see the plugin's fail-fast dialog on a board that needs it). Unset: both, in order.
 fn noding_env() -> Option<String> {
-    std::env::var("TOPOR_CDT_NODING").ok()
+    crate::dbg::val("TOPOR_CDT_NODING").map(str::to_string)
 }
 
 fn panic_text(e: Box<dyn std::any::Any + Send>) -> String {

@@ -319,7 +319,7 @@ fn draw_all(m: &BoardModel, hand: &BoardModel, opts: &Options, b: &Board, st: &S
                 } else {
                     let rep = dr.checker.check_against(&dr.idx, std::slice::from_ref(&item), &[]);
                     let ag = rep.violations.first().map_or("hole".to_string(), |x| kind_of(&x.against).to_string());
-                    if std::env::var("TOPO_D0DBG").is_ok() {
+                    if crate::dbg::on("TOPO_D0DBG") {
                         eprintln!("D0 via wire {w} net {net} at ({:.3},{:.3}) d {} drill {}: {:?}", p.x / 1e6, -p.y / 1e6, sz.d, sz.drill, rep.violations.first());
                     }
                     err = Some(format!("via {} of {}: hand via rejected against {ag}", i + 1, hand_vias[&w].len()));
@@ -358,7 +358,7 @@ fn draw_all(m: &BoardModel, hand: &BoardModel, opts: &Options, b: &Board, st: &S
         }
     }
     dr.compute_intervals();
-    if std::env::var("TOPO_D0DBG").is_ok() {
+    if crate::dbg::on("TOPO_D0DBG") {
         over_debug(&dr, walked, chain_of);
     }
     let mut drawn: BTreeMap<WireId, WireOut> = BTreeMap::new();
@@ -389,7 +389,7 @@ fn draw_all(m: &BoardModel, hand: &BoardModel, opts: &Options, b: &Board, st: &S
                 "via/no site".to_string()
             }
         } else if let Some(d) = dr.diag.iter().rev().find(|d| d.wire == w) {
-            if std::env::var("TOPO_D0DBG").is_ok() {
+            if crate::dbg::on("TOPO_D0DBG") {
                 eprintln!(
                     "D0 reject wire {w} net {} L{} k {}..{} of {} {} against {} gap {:.3} req {:.3} short {} nm at ({:.3},{:.3}) static_infeasible {} pre_bad {:?} bumps {}",
                     d.net, d.layer, d.k0, d.k1, st.wires[w].passes.len(), d.class, d.against, d.gap_nm as f64 / 1e6, d.req_nm as f64 / 1e6, d.req_nm - d.gap_nm, d.at.x / 1e6, -d.at.y / 1e6, d.static_infeasible, d.pre_bad, d.bumps
@@ -593,7 +593,7 @@ fn infl_stats(dr: &Drawer, walked: &[Walked], chain_of: &[usize]) -> (Vec<(f64, 
             let b: Vec<PackItem> = items.iter().zip(&hand).map(|(&p, &f)| item(p, f)).collect();
             if !dr.packer.bounds(e, l, &a).fits() {
                 over += 1;
-                if std::env::var("TOPO_D1DBG").is_ok() && dr.packer.bounds(e, l, &b).fits() {
+                if crate::dbg::on("TOPO_D1DBG") && dr.packer.bounds(e, l, &b).fits() {
                     let [p, q] = pr.edges[e];
                     let len = (pr.pos[q] - pr.pos[p]).len();
                     let u = |x: Vec2| ((x - pr.pos[p]).dot(pr.pos[q] - pr.pos[p]) / len / 1e6 * 1e3).round() / 1e3;

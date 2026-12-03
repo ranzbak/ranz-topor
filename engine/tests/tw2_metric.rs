@@ -138,8 +138,8 @@ fn forced_runs_are_counted() {
 /// Pinned to `octi_order = "bends"` (fd45 r10, lead decision; shopping list TW2-SWEEP): under the
 /// sweep order the joint loser X2 draws after its kept neighbours X3 (a 25-bend staircase hugging
 /// its any-angle band, STAIRCASE-HUG) and X1 (a 45 degree end into the pad row), which leave it
-/// no legal form: cut back and forced, (1, 1, 1). Drawing joint losers first fixes it
-/// (`TOPO_FD45_ON=loserfirst`) but adds 15 DRC items on esp. Under bends the P2 walls (3a) keep
+/// no legal form: cut back and forced, (1, 1, 1). Drawing joint losers first fixed it but added
+/// 15 DRC items on esp (measured, not kept). Under bends the P2 walls (3a) keep
 /// Y4's octilinear rescue out of Y1's band.
 #[test]
 fn a_band_that_misses_any_angle_keeps_its_octilinear_form() {

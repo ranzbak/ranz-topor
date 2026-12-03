@@ -960,7 +960,7 @@ impl<'p> State<'p> {
                 *nk = true;
                 dk[k] = ((need - room) / (wn - ws)).clamp(0.0, 1.0);
             }
-            if std::env::var("TOPO_NECKDBG").is_ok() {
+            if crate::dbg::on("TOPO_NECKDBG") {
                 eprintln!("NECKDBG wire {w} k {k} e {e} mask {m:b} held {:b}/{:b} both {both:b} room {room:.0} need {:.0}", held[k], held[k + 1], self.edge_need_at(e, false, None));
             }
         }
@@ -1069,15 +1069,11 @@ impl<'p> State<'p> {
         let other = pr.pos[if end == 0 { wi.b } else { wi.a }];
         let mine = |k: usize| {
             let q = self.pass_point(wi.passes[k]);
-            super::octi::fd45_off("nrg_near") || (q - pr.pos[v]).len() <= (q - other).len()
+            (q - pr.pos[v]).len() <= (q - other).len()
         };
-        // `[search] exit_taut` false (the default) or debug arm `nrg_exit`: main's test (the
-        // first two passes' even points only).
-        let legacy = !self.exit_taut || super::octi::fd45_off("nrg_exit");
-        // Debug arms `nrg_ownpad` (passes inside the own pad count again), `nrg_taut` (the cheap
-        // pass-point test decides, no taut path), `nrg_axis` (no pad-axis exit check).
-        let ownpad = super::octi::fd45_off("nrg_ownpad");
-        let ks: Vec<usize> = order.into_iter().filter(|&k| legacy || ((ownpad || !inside(k)) && mine(k))).take(2).collect();
+        // `[search] exit_taut` false (the default): main's test (the first two passes' even points only).
+        let legacy = !self.exit_taut;
+        let ks: Vec<usize> = order.into_iter().filter(|&k| legacy || (!inside(k) && mine(k))).take(2).collect();
         if ks.is_empty() {
             return false;
         }
@@ -1118,7 +1114,7 @@ impl<'p> State<'p> {
             let m = ob.poly.len();
             walls.extend((0..m).map(|i| (ob.poly[i], ob.poly[(i + 1) % m], need(o), o)));
         }
-        if !super::octi::fd45_off("nrg_edge") && !legacy {
+        if !legacy {
             let mut seen: Vec<EdgeId> = Vec::new();
             for &u in &verts {
                 for &t in &pr.vert_tris[u] {
@@ -1145,7 +1141,7 @@ impl<'p> State<'p> {
         };
         let too_close = |stretch: &[Vec2]| too_close_by(stretch, 0.0);
         let Some((o, d)) = too_close(&pts) else { return false };
-        if legacy || super::octi::fd45_off("nrg_taut") {
+        if legacy {
             return true;
         }
         // The even pass points are no path: the wire's taut path at its nominal width through the
@@ -1157,40 +1153,38 @@ impl<'p> State<'p> {
         // round the clearance discs); the exit is tight only when the bent path still is (it
         // was pushed into other copper: no room for the nominal width).
         let mut taut = self.taut_prefix(w, end, *ks.last().unwrap());
-        if !super::octi::fd45_off("nrg_relax") {
-            for _ in 0..6 {
-                let mut out = vec![taut[0]];
-                let mut bent = false;
-                for sgm in taut.windows(2) {
-                    let (p, q) = (sgm[0], sgm[1]);
-                    let mut best: Option<(f64, Vec2, Vec2, f64)> = None;
-                    for &(a, b, nd, _) in &walls {
-                        let (d, x, y) = seg_seg_closest(p, q, a, b);
-                        let r = nd + 1.0;
-                        if d < r - 1.0 && best.is_none_or(|bb| d - r < bb.0 - bb.3) {
-                            best = Some((d, x, y, r));
+        for _ in 0..6 {
+            let mut out = vec![taut[0]];
+            let mut bent = false;
+            for sgm in taut.windows(2) {
+                let (p, q) = (sgm[0], sgm[1]);
+                let mut best: Option<(f64, Vec2, Vec2, f64)> = None;
+                for &(a, b, nd, _) in &walls {
+                    let (d, x, y) = seg_seg_closest(p, q, a, b);
+                    let r = nd + 1.0;
+                    if d < r - 1.0 && best.is_none_or(|bb| d - r < bb.0 - bb.3) {
+                        best = Some((d, x, y, r));
+                    }
+                }
+                if let Some((d, x, y, r)) = best {
+                    if let Some(u) = (x - y).unit().filter(|_| d > 1.0) {
+                        let z = y + u * r;
+                        if (z - p).len() > 1.0 && (z - q).len() > 1.0 {
+                            out.push(z);
+                            bent = true;
                         }
                     }
-                    if let Some((d, x, y, r)) = best {
-                        if let Some(u) = (x - y).unit().filter(|_| d > 1.0) {
-                            let z = y + u * r;
-                            if (z - p).len() > 1.0 && (z - q).len() > 1.0 {
-                                out.push(z);
-                                bent = true;
-                            }
-                        }
-                    }
-                    out.push(q);
                 }
-                taut = out;
-                if !bent {
-                    break;
-                }
+                out.push(q);
+            }
+            taut = out;
+            if !bent {
+                break;
             }
         }
         // (1 um slack: the relaxed band is a polyline round the discs, a few nm inside them)
         let tc = too_close_by(&taut, 1_000.0);
-        if std::env::var("TOPO_NECKDBG").is_ok() {
+        if crate::dbg::on("TOPO_NECKDBG") {
             let p: Vec<String> = taut.iter().map(|q| format!("({:.3},{:.3})", q.x / 1e6, -q.y / 1e6)).collect();
             eprintln!("EXITTAUT wire {w} end {end} ks {ks:?} turns {:?} taut [{}] close {tc:?}", wi.turns, p.join(", "));
         }
@@ -1198,14 +1192,14 @@ impl<'p> State<'p> {
             return false;
         }
         // The drawing's axis exit of an elongated pad (`octi::pad_exit`).
-        if let Some((u, ext)) = pad_axis(&me.poly, me.center, pts[1] - pts[0]).filter(|_| !super::octi::fd45_off("nrg_axis")) {
+        if let Some((u, ext)) = pad_axis(&me.poly, me.center, pts[1] - pts[0]) {
             let c = pr.pos[v];
             let reach = ext + (c - me.center).dot(-u) + wi.s + 0.5 * wi.w;
             if too_close(&[c, c + u * reach]).is_none() {
                 return false;
             }
         }
-        if std::env::var("TOPO_NECKDBG").is_ok() {
+        if crate::dbg::on("TOPO_NECKDBG") {
             match pr.obstacles.get(o) {
                 Some(ob) => eprintln!("EXITTIGHT wire {w} end {end} obstacle {o} net {:?} centre ({:.3},{:.3}) dist {d:.0} need {:.0}", ob.net, ob.center.x / 1e6, -ob.center.y / 1e6, need(o)),
                 None => eprintln!("EXITTIGHT wire {w} end {end} the board outline dist {d:.0} need {:.0}", 0.5 * wi.w + pr.edge_clear),
@@ -1365,7 +1359,7 @@ impl<'p> State<'p> {
     /// Write the widths of [`State::cut_neck_widths`] into the pass widths (narrower only).
     pub fn apply_neck_widths(&mut self, m: &BTreeMap<PassId, f64>) {
         for (&p, &wn) in m {
-            if std::env::var("TOPO_NECKDBG").is_ok() {
+            if crate::dbg::on("TOPO_NECKDBG") {
                 eprintln!("CUTNECK wire {} pass {p} edge {} -> {wn:.0}", self.passes[p].wire, self.passes[p].edge);
             }
             self.pass_w[p] = self.pass_w[p].min(wn);

@@ -256,18 +256,14 @@ def test_m0_defaults_are_the_topor_method(tmp_path):
     (engine/src/model.rs m0_defaults_are_the_topor_method). The values before M0 stay available, and drawing_feedback
     "auto" is on with the cycles loop (the behaviour before M0)."""
     d = Config.defaults()
-    assert (d.get("optimize", "loop"), d.get("optimize", "initial"), d.get("search", "length"),
-            d.get("capacity", "model"), d.get("capacity", "edges_test"), d.get("search", "drawing_feedback")) == \
-        ("topor", "once", "taut", "edges", "price", "auto")
+    assert (d.get("optimize", "loop"), d.get("search", "length"), d.get("capacity", "model"),
+            d.get("search", "drawing_feedback")) == ("topor", "taut", "edges", "auto")
     e = d.engine_options()
-    assert (e["opt_loop"], e["initial"], e["search_length"], e["capacity_model"], e["edges_test"],
-            e["drawing_feedback"]) == ("topor", "once", "taut", "edges", "price", False)
-    old = d.with_values({("optimize", "loop"): "cycles", ("optimize", "initial"): "per_cycle",
-                         ("search", "length"): "even", ("capacity", "model"): "edges",
-                         ("capacity", "edges_test"): "refuse"})
+    assert (e["opt_loop"], e["search_length"], e["capacity_model"], e["drawing_feedback"]) == ("topor", "taut", "edges", False)
+    old = d.with_values({("optimize", "loop"): "cycles", ("search", "length"): "even", ("capacity", "model"): "edges"})
     o = old.engine_options()
-    assert (o["opt_loop"], o["initial"], o["search_length"], o["capacity_model"], o["edges_test"], o["drawing_feedback"],
-            o["via_relocate"], o["via_between"]) == ("cycles", "per_cycle", "even", "edges", "refuse", True, False, False)
+    assert (o["opt_loop"], o["search_length"], o["capacity_model"], o["drawing_feedback"],
+            o["via_relocate"], o["via_between"]) == ("cycles", "even", "edges", True, False, False)
     assert d.with_values({("search", "drawing_feedback"): "on"}).engine_options()["drawing_feedback"] is True
     assert old.with_values({("search", "drawing_feedback"): "off"}).engine_options()["drawing_feedback"] is False
     (tmp_path / "topor.toml").write_text("version = 1\n[search]\ndrawing_feedback = true\n")
