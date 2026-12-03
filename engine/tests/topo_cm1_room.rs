@@ -614,7 +614,7 @@ fn a_rule_area_that_allows_vias_takes_no_room_from_a_via() {
     use topor_engine::topo::state::State;
     let measure = |no_vias: bool| -> (usize, f64, f64) {
         let mut m = gap_with(&[("S", 1, 3.0, 5.0, 0.3, 0.3, 0), ("T1", 1, 9.0, 5.0, 0.3, 0.3, 2)]);
-        // y spans both signs: the area covers the board in either frame (pads are mirrored, rule areas not).
+        // pushed after from_json (math frame, y negated): the area spans both y signs to cover the board.
         let k: Keepout = serde_json::from_str(&format!(r#"{{"layers": [2], "no_tracks": true, "no_vias": {no_vias}, "poly": [[0, -10000000], [12000000, -10000000], [12000000, 10000000], [0, 10000000]]}}"#)).expect("keepout");
         m.keepouts.push(k);
         let o = Options::default();
