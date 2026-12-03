@@ -155,7 +155,7 @@ fn a_limit_in_the_drawing_counts_the_whole_drawing_and_is_not_called_a_loop_wait
     assert!((l.wait_s - l.overrun_s).abs() < 0.005, "the drawing ran to the result: wait {} vs overrun {}", l.wait_s, l.overrun_s);
     let w = r.warnings.iter().find(|w| w.starts_with("time limit wait:")).unwrap_or_else(|| panic!("{:?}", r.warnings));
     assert!(!w.contains("TopoR loop on") && w.contains("(part of the drawing)") && w.contains("every wire was drawn") && !w.contains("finished within [run] limit_grace_s"), "{w}");
-    assert!(w.contains("drawing_grace_s = 60 s"), "{w}");
+    assert!(w.contains("drawing_grace_s = 300 s"), "{w}");
 }
 
 /// Hook points: the limit is reached the first time `at` is seen (Cancel too when `cancel`), the

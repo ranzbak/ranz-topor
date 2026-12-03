@@ -916,7 +916,8 @@ pub struct Options {
     /// `"optimizing"` (default): the optimizing phase only, the initial routing and the TopoR loop
     /// of every run (drawing rounds inside the loop count); the final drawing of the picked
     /// variants after the loop is not counted and the limit no longer applies to it (nothing cut,
-    /// `drawing_grace_s` and `timeout_overrun_s` do not act there). `"all"`: the limit also counts
+    /// `timeout_overrun_s` does not act there; `drawing_grace_s` bounds only its optional passes, at
+    /// the run's start + the limit + the grace, draw-bound 2026-12-02). `"all"`: the limit also counts
     /// the final drawing, as before 2026-11-22 (the hard limit, the overrun cap and
     /// `drawing_grace_s` act there). With `opt_loop = "cycles"` every cycle draws, so all counts.
     pub timeout_scope: String,
@@ -940,7 +941,9 @@ pub struct Options {
     /// of the limit and its own start before its optional passes (the via reduction; ERBS, whose
     /// stretches then draw the sequential way) stop. Every wire is drawn whatever the value (never
     /// drop); the pour stitching is never cut by it. `0` = they stop at their first check past the
-    /// limit; negative = no bound. Read only once the limit has passed.
+    /// limit; negative = no bound. Read only once the limit has passed, or (draw-bound, user
+    /// 2026-12-02) in the final drawing off the clock (`timeout_scope = "optimizing"`), where its
+    /// optional passes stop at the run's start + the limit + this. Default 300 s.
     pub drawing_grace_s: f64,
     /// An accepted path longer than this factor times its slot-free ghost counts as an absurd
     /// detour and triggers rip-up of the blockers.
@@ -2079,7 +2082,7 @@ impl Default for Options {
             timeout_scope: "optimizing".into(),
             timeout_overrun_s: OVERRUN_AUTO,
             limit_grace_s: 30.0,
-            drawing_grace_s: 60.0,
+            drawing_grace_s: 300.0,
             detour_factor: 2.0,
             factors: Default::default(),
             drc_loop_cap: 5,
@@ -2461,8 +2464,8 @@ mod tests {
         assert_eq!(Options::from_json(r#"{"limit_grace_s": -1}"#).map(|o| o.limit_grace_s), Ok(-1.0));
         assert_eq!(Options::from_json("{}").map(|o| o.limit_grace_s), Ok(30.0));
         assert_eq!(Options::from_json(r#"{"limit_grace_s": -5}"#).map(|o| o.limit_grace_s), Ok(-5.0));
-        assert_eq!(o.drawing_grace_s, 60.0);
-        assert_eq!(Options::from_json("{}").map(|o| o.drawing_grace_s), Ok(60.0));
+        assert_eq!(o.drawing_grace_s, 300.0);
+        assert_eq!(Options::from_json("{}").map(|o| o.drawing_grace_s), Ok(300.0));
         assert_eq!(Options::from_json(r#"{"drawing_grace_s": -5}"#).map(|o| o.drawing_grace_s), Ok(-5.0));
         assert_eq!(Options::from_json(r#"{"drawing_grace_s": 0}"#).map(|o| o.drawing_grace_s), Ok(0.0));
     }

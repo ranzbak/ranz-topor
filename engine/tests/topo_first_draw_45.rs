@@ -234,6 +234,43 @@ fn straightening_reaches_its_fixpoint() {
     assert!(cut.contains("(draw order, 4 passes, stopped at the bound of 4 passes with changes in the last ([drawing] straighten_passes)): 9 stretches") && cut.contains("1.0 mm saved in length; 2 refused by the split guard"), "{cut}");
 }
 
+/// draw-bound r2: the straightening is an optional pass of the final drawing off the clock: a hook sleeps at "never drop" (before
+/// the straightening) past `timeout_s` + `drawing_grace_s` (0): nothing is straightened, every wire stays drawn and the warning says
+/// so; with no bound the same run straightens (same fixture as the fixpoint test).
+#[test]
+fn the_straightening_stops_at_the_drawing_bound() {
+    let path = format!("{}/tests/fixtures/qmtech-usb-crop.json", env!("CARGO_MANIFEST_DIR"));
+    let m = BoardModel::from_json(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let arm = |grace: f64| {
+        let mut val = serde_json::to_value(Options::default()).unwrap();
+        val["runs"] = serde_json::json!(1);
+        val["topo_rounds"] = serde_json::json!(1);
+        val["octi_order"] = serde_json::json!("bends");
+        val["wall_clock_s"] = serde_json::json!(8.0);
+        val["timeout_overrun_s"] = serde_json::json!("none");
+        val["drawing_grace_s"] = serde_json::json!(grace);
+        let o: Options = serde_json::from_value(val).unwrap();
+        let mut ctl = RunControl::new();
+        ctl.limit.init(o.wall_clock_s);
+        let once = std::sync::atomic::AtomicBool::new(false);
+        ctl.set_test_hook(move |p| {
+            if p == "never drop" && !once.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                std::thread::sleep(std::time::Duration::from_secs(9));
+            }
+            false
+        });
+        topor_engine::route::route_with(&m, &o, &ctl)
+    };
+    let n = |r: &topor_engine::route::RouteResult| -> usize {
+        let l = r.warnings.iter().find(|w| w.starts_with("octilinear straightening after drawing")).map(|w| w.as_str()).unwrap_or("");
+        l.split("): ").nth(1).and_then(|x| x.split(' ').next()).and_then(|x| x.parse().ok()).unwrap_or(0)
+    };
+    let (free, cut) = (arm(-1.0), arm(0.0));
+    assert!(n(&free) > 0 && !free.warnings.iter().any(|w| w.starts_with("drawing bound:")), "{:?}", free.warnings);
+    assert_eq!(n(&cut), 0, "{:?}", cut.warnings);
+    assert!(cut.warnings.iter().any(|w| w.starts_with("drawing bound:")) && cut.routed == free.routed);
+}
+
 /// first-draw-45 r7 (`[drawing] bundle_pull_range_mm`, user 2026-11-21: the depth tie broken by
 /// the bundle hug, with a configurable pull range): U6 in the sweep order. With no range (the
 /// default, `u6_pinrow_long_bundle_is_one_octilinear_bundle`) S7 and S5 move about 2.5 mm up to

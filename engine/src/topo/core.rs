@@ -878,8 +878,9 @@ fn limit_report(ctl: &RunControl, opts: &Options, r: &mut RouteResult) -> Option
     let grace_hit = mode == "soft" && ctl.limit.grace_hit();
     let cycle_dropped = reached && ctl.limit.cycle_dropped();
     let draw_grace_s = ctl.limit.draw_grace_s().map(|g| (g * 1e3).round() / 1e3);
-    let draw_grace_hit = reached && ctl.limit.draw_grace_hit();
-    let draw_grace_erbs = if reached { ctl.limit.draw_grace_erbs() } else { 0 };
+    // draw-bound: the final drawing off the clock has its bound whether or not the limit was reached
+    let draw_grace_hit = (reached || ctl.limit.in_drawing()) && ctl.limit.draw_grace_hit();
+    let draw_grace_erbs = if reached || ctl.limit.in_drawing() { ctl.limit.draw_grace_erbs() } else { 0 };
     let wait_raw = if !reached { 0.0 } else if ctl.limit.step_end_noted() || ctl.limit.wait_s() > 0.0 { ctl.limit.wait_s() } else { (runtime_s - limit_s).max(0.0) };
     let wait_s = (wait_raw * 1e3).round() / 1e3;
     if wait_line_due(reached, wait_raw, cycle_dropped) {
@@ -897,6 +898,7 @@ fn limit_report(ctl: &RunControl, opts: &Options, r: &mut RouteResult) -> Option
             draw_grace_hit,
             draw_grace_erbs,
             draw_cut: steps.contains(&CutStep::Drawing),
+            off_clock: ctl.limit.in_drawing() || opts.timeout_scope != "all",
             wait_s: wait_raw,
         };
         r.warnings.push(wait_line(&w));
@@ -928,6 +930,9 @@ pub(crate) struct WaitFacts {
     /// The limit, acting as hard, cut the drawing of the traces ([`CutStep::Drawing`]): not every
     /// wire was drawn, even after a drawing-bound hit.
     pub draw_cut: bool,
+    /// The final drawing is off the clock (`timeout_scope = "optimizing"`): its straightening, fuse and polish are bounded too;
+    /// on a drawing the limit counts only the via reduction and ERBS are.
+    pub off_clock: bool,
     /// The unrounded wait (s).
     pub wait_s: f64,
 }
@@ -961,9 +966,10 @@ pub(crate) fn wait_line(w: &WaitFacts) -> String {
     let draw_note = |lead: &str| -> String {
         match (w.draw_grace_hit, w.draw_grace_s) {
             (true, Some(g)) => format!(
-                "{lead}{}[run] drawing_grace_s = {} s ran out, so the drawing's optional passes stopped (the via reduction{}); raise drawing_grace_s to let them finish{}",
+                "{lead}{}[run] drawing_grace_s = {} s ran out, so the drawing's optional passes stopped ({}{}); raise drawing_grace_s to let them finish{}",
                 if w.draw_cut { "" } else { "every wire was drawn; " },
                 secs_text(g),
+                if w.off_clock { "the via reduction, straightening, fuse, octilinear polish" } else { "the via reduction" },
                 if w.draw_grace_erbs > 0 { format!("; {} wire(s) drawn the sequential way instead of by their ERBS", w.draw_grace_erbs) } else { String::new() },
                 if w.draw_cut { "; then the limit, acting as hard, cut the drawing of the traces (wires it had not drawn stay undrawn)" } else { "" }
             ),
@@ -2677,6 +2683,19 @@ impl RoundOut {
 /// price (bends, jogs, `any_angle`; octi-bundle r2) (price gain minus length gain; a price: it
 /// grows without bound for a branch that leaves its trunk tangentially, so it is never added to a
 /// length). O(fuses).
+/// draw-bound: the warning when the bound of the final drawing (off the clock) stopped its optional
+/// passes: run start + `timeout_s` (`limit_s`) + `drawing_grace_s` (`grace_s`), at `wall_s` on the run's clock. O(1).
+pub fn draw_bound_line(limit_s: f64, grace_s: f64, wall_s: f64, draw_s: f64) -> String {
+    format!(
+        "{DRAW_BOUND_LINE} [run] timeout_s = {} s + [run] drawing_grace_s = {} s passed during the final drawing ({wall_s:.0} s into the run, {draw_s:.0} s into the drawing): its optional passes (via reduction, straightening, ERBS, fuse, octilinear polish) were skipped from then on; every wire is drawn. Raise drawing_grace_s (negative = no bound) to let them finish",
+        secs_text(limit_s),
+        secs_text(grace_s)
+    )
+}
+
+/// The start of [`draw_bound_line`].
+pub const DRAW_BOUND_LINE: &str = "drawing bound:";
+
 pub fn fuse_line(fused: &[(f64, f64)]) -> String {
     let n_fused = fused.len();
     let len_gain_mm: f64 = fused.iter().map(|f| f.1).sum();
@@ -3745,10 +3764,16 @@ fn route_round(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &[(u
 fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &[(usize, usize, f64)], mem: &Memory, round: usize, stubs: &PlaneStubs, fx: &Fixed, fluct0: f64, gate: (usize, &DrawGate, &Objective, &dyn Fn(&LiveLoop)), draw_row: Option<&Assigned>) -> (RoundOut, Hints, Memory) {
     // TOPO_TIMES=1 (debug): phase times on stderr; never part of the result.
     let times = std::env::var_os("TOPO_TIMES").is_some();
+    // draw-bound (bornhack 2026-12-02: 29 min after the loop without a log line): from the drawing
+    // on, every phase mark is also a run log line.
+    let draw_log = std::cell::Cell::new(false);
     let tlog = |what: &str, t: Instant| {
         super::prof::mark(what);
         if times {
             eprintln!("[topo round {round}] {what}: {:.2} s", t.elapsed().as_secs_f64());
+        }
+        if draw_log.get() {
+            ctl.cycle_line(format!("drawing: {what} done in {:.1} s", t.elapsed().as_secs_f64()));
         }
     };
     let hist0: &[f64] = &mem.edge;
@@ -8015,8 +8040,14 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
     }
     let lr = lr;
     let t_draw = Instant::now();
+    draw_log.set(true);
+    let dline = |what: String| ctl.cycle_line(format!("drawing: {what}, {:.1} s into the drawing", t_draw.elapsed().as_secs_f64()));
     // pause-button: the drawing's start on the run's clock (the drawing bound, `drawing_grace_s`)
     let t_draw_c = ctl.limit.now();
+    // draw-bound (user 2026-12-02): the stop test of the optional passes that had none (straightening,
+    // fuse, octilinear polish): the drawing bound of the final drawing off the clock only, so a
+    // drawing the limit counts (timeout_scope = "all") runs them as before
+    let off_clock_stop = || ctl.limit.in_drawing() && ctl.limit.draw_grace_over(t_draw_c);
     // par-draw phase A: the drawing's order-free units run on `[drawing] draw_lanes` lanes (results
     // folded in unit order: the copper does not depend on the lanes), until this round returns.
     let _par = super::par::set_mode(Some(super::refine_par::lanes::mode_of(opts.draw_lanes)), opts.draw_test_reverse);
@@ -8849,7 +8880,11 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
     // wire whose drawing failed in the main pass, still committed until never drop redraws it.
     let mut kept_vias: BTreeMap<WireId, (Vec<(usize, Vec2, crate::vias::ViaSize)>, Vec<usize>)> = BTreeMap::new();
     let mut kept_yielded = 0usize;
-    for &w in &live {
+    dline(format!("drawing {} wires", live.len()));
+    for (i, &w) in live.iter().enumerate() {
+        if i > 0 && i % 25 == 0 {
+            dline(format!("{i} of {} wires drawn ({} copper objects)", live.len(), dr.ents.len()));
+        }
         if expired() {
             timed_out = true;
             dr.release_bands(w);
@@ -9087,6 +9122,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
     if opts.allow_violations {
         dr.force = true;
         ctl.test_point("never drop");
+        dline(format!("never drop: {} wires without copper", live.iter().filter(|w| !drawn.contains_key(w)).count()));
         for &w in &live {
             if drawn.contains_key(&w) {
                 continue;
@@ -9635,6 +9671,11 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
             passes += 1;
             phase += 1;
             for &w in &order {
+                // draw-bound: the straightening is an optional pass too (the drawing bound; its
+                // warning names it)
+                if off_clock_stop() {
+                    break;
+                }
                 let mut wo = drawn.remove(&w).expect("drawn wire");
                 let (len0, net) = (wo.length_nm, st.wires[w].net);
                 let mut joined = |pre: &WireOut, now: &WireOut| -> bool {
@@ -9654,7 +9695,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
                     let others: Vec<super::netconn::Piece> = net_wires.get(&net).map_or(&[][..], |v| v.as_slice()).iter().filter(|&&x| x != w).filter_map(|&x| drawn.get(&x).map(|o| piece(o, st.wires[x].w / 2.0))).collect();
                     super::netconn::feet_on(&piece(&wo, st.wires[w].w / 2.0), &others)
                 };
-                let k = dr.octi_straighten(&mut wo, &keep, &mut joined);
+                let k = dr.octi_straighten(&mut wo, &keep, &mut joined, &off_clock_stop);
                 if k > 0 {
                     pass_changed = true;
                     moved.insert(w);
@@ -9722,6 +9763,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
     }
     free_snap("straighten", &drawn, &st);
     ctl.stage(rnd, rnds, "via reduction and fuse");
+    dline(format!("via reduction and fuse ({} copper objects; straightening trials {})", dr.ents.len(), dr.stats.straighten_trials));
     let t_red = Instant::now();
     // The result as drawn is a variant of its own (more vias, maybe shorter).
     let mut pre_snap: Option<Snapshot> = None;
@@ -9987,6 +10029,9 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
         }
         let mut version = 0usize;
         loop {
+            if off_clock_stop() {
+                break; // draw-bound: an optional pass, past the drawing bound the fuses so far stay
+            }
             let k = match draw::lazy_next(&pool, version) {
                 draw::LazyStep::Done => break,
                 draw::LazyStep::Reeval(k) => {
@@ -10077,6 +10122,9 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
         // feet); the other copper's feet found on the geometry (r6, `netconn::feet_on`) stay.
         let drop_anchors = ctl.test_point("polish drops anchors");
         for w in ids {
+            if off_clock_stop() {
+                break; // draw-bound: an optional pass, past the drawing bound the wires polished so far stay
+            }
             let mut wo = drawn.remove(&w).expect("drawn wire");
             let len0 = wo.length_nm;
             let ci = conn_of[wire_conn[w]];
@@ -10359,6 +10407,10 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
         for e in over_edges {
             hist_out[e] += 1.0;
         }
+    }
+    if ctl.limit.in_drawing() && ctl.limit.draw_grace_hit() {
+        // draw-bound (user 2026-12-02): loud, the final drawing off the clock had its optional passes cut
+        warnings.push(draw_bound_line(ctl.limit.seconds().unwrap_or(0.0), ctl.limit.draw_grace_s().unwrap_or(0.0), ctl.limit.wall_s(), t_draw.elapsed().as_secs_f64()));
     }
     tlog("via reduction", t_red);
     if let Ok(path) = std::env::var("TOPO_DUMP") {
@@ -11930,7 +11982,9 @@ mod tests {
         let d = wait_line(&draw);
         assert!(d.contains("(part of the drawing)") && d.contains("every wire was drawn") && d.contains("within [run] drawing_grace_s = 60 s"), "{d}");
         let dh = wait_line(&WaitFacts { draw_grace_hit: true, draw_grace_erbs: 3, ..draw.clone() });
-        assert!(dh.contains("drawing_grace_s = 60 s ran out") && dh.contains("3 wire(s) drawn the sequential way"), "{dh}");
+        assert!(dh.contains("drawing_grace_s = 60 s ran out") && dh.contains("3 wire(s) drawn the sequential way") && dh.contains("(the via reduction;"), "{dh}");
+        let dof = wait_line(&WaitFacts { draw_grace_hit: true, off_clock: true, ..draw.clone() });
+        assert!(dof.contains("(the via reduction, straightening, fuse, octilinear polish)"), "{dof}");
         let du = wait_line(&WaitFacts { draw_grace_s: None, ..draw.clone() });
         assert!(du.contains("drawing_grace_s is unbounded"), "{du}");
         // a limit in the loop, then the drawing bound ran out in the drawing after it

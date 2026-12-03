@@ -950,18 +950,24 @@ impl TimeLimit {
     }
 
     /// The instant the optional passes of a drawing that began at `draw_start` stop (soft limit):
-    /// the later of the limit and the drawing's start, plus `drawing_grace_s`; `None` = no limit or
-    /// no bound. A snapshot: a later change of the limit does not move it. O(1).
+    /// the later of the limit and the drawing's start, plus `drawing_grace_s`; in the final drawing
+    /// off the clock ([`TimeLimit::enter_drawing`]) the run's start + the limit + `drawing_grace_s`;
+    /// `None` = no limit or no bound. A snapshot: a later change of the limit does not move it. O(1).
     pub fn draw_bound(&self, draw_start: Instant) -> Option<Instant> {
-        let d = self.deadline()?;
         let g = self.draw_grace_s()?;
+        if self.in_drawing() {
+            // draw-bound (user 2026-12-02): the final drawing off the clock still bounds its optional
+            // passes, at the run's start + the limit + `drawing_grace_s` on the run's clock
+            return Some(self.start + Duration::from_secs_f64(self.seconds()? + g));
+        }
+        let d = self.deadline()?;
         Some(d.max(draw_start) + Duration::from_secs_f64(g))
     }
 
     /// The stop test of an optional pass of the drawing: the limit passed and the drawing bound
     /// ([`TimeLimit::draw_bound`]) with it; noted for the report when true. O(1).
     pub fn draw_grace_over(&self, draw_start: Instant) -> bool {
-        let over = self.passed() && self.draw_bound(draw_start).is_some_and(|b| self.now() >= b);
+        let over = (self.passed() || self.in_drawing()) && self.draw_bound(draw_start).is_some_and(|b| self.now() >= b);
         if over {
             self.draw_grace_hit.store(true, Ordering::Relaxed);
         }
@@ -2219,6 +2225,32 @@ mod tests {
         late.stage(1, 1, "drawing the traces");
         late.limit.note_cut_in(CutStep::Drawing); // a later step's cut (the cap fired in the drawing)
         assert!(!late.limit.cut_in_wait());
+    }
+
+    /// draw-bound (user 2026-12-02): the final drawing off the clock (`enter_drawing`) still bounds
+    /// its optional passes, at the run's start + the limit + `drawing_grace_s`; no bound without a
+    /// limit or with a negative grace.
+    #[test]
+    fn the_drawing_off_the_clock_bounds_its_optional_passes_at_start_plus_limit_plus_grace() {
+        let ctl = RunControl::new();
+        ctl.limit.init(0.05);
+        ctl.limit.set_draw_grace(0.1);
+        let t = Instant::now();
+        ctl.limit.enter_drawing(); // the loop ended before the limit: the clock stops here
+        assert!(ctl.limit.in_drawing() && ctl.limit.deadline().is_none());
+        assert!(!ctl.limit.draw_grace_over(t), "inside start + limit + grace");
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!ctl.limit.draw_grace_over(t), "past the limit, not past limit + grace");
+        std::thread::sleep(Duration::from_millis(80));
+        assert!(ctl.limit.draw_grace_over(t) && ctl.limit.draw_grace_hit(), "start + 0.05 + 0.1 s passed");
+        for (limit, grace) in [(0.0, 0.0), (0.01, -1.0)] {
+            let c = RunControl::new();
+            c.limit.init(limit);
+            c.limit.set_draw_grace(grace);
+            c.limit.enter_drawing();
+            std::thread::sleep(Duration::from_millis(20));
+            assert!(!c.limit.draw_grace_over(t) && c.limit.draw_bound(t).is_none(), "limit {limit} grace {grace}: no bound");
+        }
     }
 
     #[test]

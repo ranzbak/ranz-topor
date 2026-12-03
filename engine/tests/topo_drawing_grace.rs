@@ -190,3 +190,60 @@ fn an_overrun_cap_that_fires_during_erbs_stops_it() {
     let et = r.warnings.iter().find(|w| w.starts_with("erbs_timeout:")).unwrap_or_else(|| panic!("{:?}", r.warnings));
     assert!(et.contains("overrun cap"), "{et}");
 }
+
+/// draw-bound r2: the final drawing off the clock (the default `timeout_scope = "optimizing"`) has its optional passes
+/// bounded at the run's start + `timeout_s` + `drawing_grace_s`; options with a 1 ms limit that the drawing always passes.
+fn off_clock(grace: f64) -> Options {
+    Options::from_json(&format!(
+        r#"{{"wall_clock_s": 0.001, "timeout_overrun_s": "none", "opt_loop": "topor", "initial": "once", "runs": 1, "topo_rounds": 1, "drawing_grace_s": {grace}, "via_reduce": true, "realise": "sequential"}}"#
+    ))
+    .expect("options parse")
+}
+
+fn bound_lines(r: &RouteResult) -> Vec<&String> {
+    r.warnings.iter().filter(|w| w.starts_with("drawing bound:")).collect()
+}
+
+/// The 'drawing bound:' warning, the limit report and the never-drop guarantees of an off-the-clock drawing that ran into its bound.
+#[test]
+fn an_off_clock_drawing_past_its_bound_warns_names_the_passes_and_still_draws_everything() {
+    let r = run(&off_clock(0.0), None);
+    let l = r.limit.as_ref().expect("limit report");
+    assert!(l.draw_grace_hit && l.draw_grace_s == Some(0.0), "{l:?}");
+    let b = bound_lines(&r);
+    assert_eq!(b.len(), 1, "{:?}", r.warnings);
+    for pass in ["via reduction", "straightening", "ERBS", "fuse", "octilinear polish", "timeout_s = 0.001 s", "drawing_grace_s = 0 s"] {
+        assert!(b[0].contains(pass), "{pass}: {}", b[0]);
+    }
+    assert_eq!(r.routed, r.connections_total, "never drop: every wire drawn");
+    assert!(!stitch_line(&r).is_empty(), "the stitching is never cut");
+    // a bound with room (or none) is silent and not reported as hit
+    for g in [-1.0, 600.0] {
+        let q = run(&off_clock(g), None);
+        assert!(bound_lines(&q).is_empty() && q.limit.as_ref().is_none_or(|l| !l.draw_grace_hit), "{g}: {:?}", q.warnings);
+        assert_eq!(q.routed, q.connections_total);
+    }
+}
+
+/// The limit never reached while optimizing, the final drawing (a hook sleeps before its via reduction) passes timeout_s +
+/// drawing_grace_s: the bound is hit and reported (not only when the limit was reached: kills `reached && hit` in limit_report).
+#[test]
+fn a_drawing_bound_is_reported_although_the_optimizing_never_reached_the_limit() {
+    let o = Options::from_json(
+        r#"{"wall_clock_s": 1.5, "timeout_overrun_s": "none", "opt_loop": "topor", "initial": "once", "runs": 1, "topo_rounds": 1, "drawing_grace_s": 0.0, "via_reduce": true, "realise": "sequential"}"#,
+    )
+    .expect("options parse");
+    let mut ctl = RunControl::new();
+    ctl.limit.init(o.wall_clock_s);
+    ctl.set_test_hook(|p| {
+        if p == "via reduction begin" {
+            std::thread::sleep(std::time::Duration::from_millis(1700));
+        }
+        false
+    });
+    let r = route_with(&board(), &o, &ctl);
+    let l = r.limit.as_ref().expect("limit report");
+    assert!(l.draw_grace_hit && !l.reached, "{l:?}");
+    assert_eq!(bound_lines(&r).len(), 1, "{:?}", r.warnings);
+    assert_eq!(r.routed, r.connections_total);
+}

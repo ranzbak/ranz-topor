@@ -362,7 +362,7 @@ def test_any_negative_grace_is_accepted_as_no_bound(tmp_path):
     finding and reach the engine options as given; the defaults are 30 s and 60 s."""
     from topor.schema import SETTINGS
     by = {(s.section, s.key): s for s in SETTINGS}
-    assert by[("run", "limit_grace_s")].default == 30 and by[("run", "drawing_grace_s")].default == 60
+    assert by[("run", "limit_grace_s")].default == 30 and by[("run", "drawing_grace_s")].default == 300
     for v in (-1, -5):
         (tmp_path / "topor.toml").write_text(f"version = 1\n[run]\nlimit_grace_s = {v}\ndrawing_grace_s = {v}\n")
         cfg, findings = load_config(tmp_path)

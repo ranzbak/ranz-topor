@@ -27,6 +27,7 @@ Codes (catalogued in messages.py, one section each in docs/user/troubleshoot.md)
     TIME_LIMIT_WAIT     how long the step the limit fell in ran past it and why (soft: run.limit_grace_s bounds the TopoR loop, run.drawing_grace_s the drawing's optional passes; hard: the step was cut)
     TIME_OVERRUN_CAP    the soft time limit went past run.timeout_overrun_s and acted as the hard one (F3)
     TIME_DRAWING_CUT    the time limit, acting as hard, cut a step of the drawing (part of the board not drawn)
+    DRAW_BOUND          the final drawing (off the clock) passed timeout_s + drawing_grace_s: its optional passes were skipped (every wire drawn)
     DRC_NEW_VIOLATIONS  KiCad's DRC of the routed copy finds new violations (counts by type, the first places);
                         a warning: the result can still be accepted ("costly, not failed")
     DRC_WITHOUT_PROJECT error: KiCad's DRC copy did not carry the board's project file, so its numbers (built-in
@@ -51,9 +52,10 @@ from .messages import MESSAGES
 
 #: every code route_findings can emit (the preview summary names those present)
 POSTRUN_CODES = ("DIFF_PAIRS", "DIFF_PAIRS_SKIPPED", "POUR_UNJOINED", "UNROUTED", "CONNECTION_WIDTH", "POUR_ISLANDS", "POUR_STITCHED", "STITCH_VIAS", "STITCH_OFF_GRID", "STITCH_VIAS_SHORT", "PLANE_PAD_SIGNAL",
-                 "PLANE_VIA_OUTSIDE_POUR", "VIA_SQUEEZE", "NECKED", "IGNORED_RULE", "VIOLATIONS", "TIME_BUDGET_HIT", "TIME_LIMIT_WAIT", "TIME_OVERRUN_CAP", "TIME_DRAWING_CUT", "DRC_NEW_VIOLATIONS", "RULES_MISMATCH", "DRC_WITHOUT_PROJECT",
+                 "PLANE_VIA_OUTSIDE_POUR", "VIA_SQUEEZE", "NECKED", "IGNORED_RULE", "VIOLATIONS", "TIME_BUDGET_HIT", "TIME_LIMIT_WAIT", "TIME_OVERRUN_CAP", "TIME_DRAWING_CUT", "DRAW_BOUND", "DRC_NEW_VIOLATIONS", "RULES_MISMATCH", "DRC_WITHOUT_PROJECT",
                  "ERBS_FALLBACK", "ERBS_TIMEOUT", "ERBS_LONG")
 DIFF_PAIR_REASON = "diff pair: not in the rough version"  # engine/src/topo/core.rs DIFF_PAIR
+DRAW_BOUND_LINE = "drawing bound:"  # engine/src/topo/core.rs DRAW_BOUND_LINE
 DRAWING_CUT_LINE = "WARNING: the drawing was cut by the hard time limit"  # engine/src/topo/core.rs DRAWING_CUT_LINE
 _ITEMS = 40  # items kept per finding (the report lists them; result.json keeps all engine lines)
 
@@ -251,6 +253,9 @@ def route_findings(result: dict | None) -> list:
     dc = lines(DRAWING_CUT_LINE)
     if dc:  # verify-m2c 3: loud, with what to change for a complete board
         out.append(_mk("TIME_DRAWING_CUT", dc[0].removeprefix("WARNING: ") + ".", dc))
+    db = lines(DRAW_BOUND_LINE)
+    if db:  # draw-bound: loud, names the passes skipped and what to change
+        out.append(_mk("DRAW_BOUND", db[0].removeprefix(DRAW_BOUND_LINE).strip(), db))
     return out
 
 

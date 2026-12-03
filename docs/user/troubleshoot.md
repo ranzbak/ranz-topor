@@ -380,6 +380,14 @@ bug](../dev/debug.md#filing-a-bug). `[output] plan_report = false` stops writing
 
 **Fix.** Check the pattern spelling in nets.do_not_touch against the net names (KiCad → View → Panels → Net Inspector lists them).
 
+### DRAW_BOUND
+
+*Severity: warning.*
+
+**Cause.** The final drawing (which the time limit does not count, run.timeout_scope = optimizing) ran past run.timeout_s + run.drawing_grace_s (timeout_mode = soft), measured from the start of the run. From then on its optional passes were skipped: the via reduction, the straightening, ERBS (the wires not yet banded are drawn the sequential way), the fuse and the octilinear polish. Every wire is still drawn and the pour stitching always finishes (never drop), so the board is complete and legal, but it has more vias and bends and less fusing than a longer bound gives.
+
+**Fix.** Raise run.drawing_grace_s (default 300 s; a negative value = no bound) and route again, or accept the result as it is; a faster machine or fewer connections need no change.
+
 ### DRC_NEW_VIOLATIONS
 
 *Severity: warning.*
@@ -456,7 +464,7 @@ bug](../dev/debug.md#filing-a-bug). `[output] plan_report = false` stops writing
 
 *Severity: warning.*
 
-**Cause.** [drawing] realise = "erbs" ran out of time: before every trace had its extended rubber band the run's time limit passed (timeout_mode = hard), or with the soft limit run.drawing_grace_s past it (default 60 s) or the overrun cap run.timeout_overrun_s, or you pressed Cancel; the rest were drawn the sequential way. The bands cost time on large boards (several seconds to minutes per layer).
+**Cause.** [drawing] realise = "erbs" ran out of time: before every trace had its extended rubber band the run's time limit passed (timeout_mode = hard), or with the soft limit run.drawing_grace_s past it (default 300 s) or the overrun cap run.timeout_overrun_s, or you pressed Cancel; the rest were drawn the sequential way. The bands cost time on large boards (several seconds to minutes per layer).
 
 **Fix.** Raise run.drawing_grace_s (soft limit; negative = no bound) or run.timeout_s and route again, or use drawing.realise = "sequential" (topor.toml [drawing] realise) on large boards.
 
@@ -792,7 +800,7 @@ bug](../dev/debug.md#filing-a-bug). `[output] plan_report = false` stops writing
 
 *Severity: warning.*
 
-**Cause.** The time limit (run.timeout_s) was reached during a step, and the finding says how long that step ran past it and why. The step is the whole step the limit lets finish, not one progress stage: the initial routing (plane stubs, projection, topological search, layer assignment and rip-up), the TopoR loop, or, with run.timeout_scope = all (the default counts optimizing time only, the final drawing is off the clock), the drawing (the traces, the via reduction, the pour stitching); with [optimize] loop = "cycles" the whole-route cycle. With timeout_mode = soft (the default) the run waited for it: the TopoR loop is bounded by run.limit_grace_s (default 30 s; when it ran out the loop stopped at its next check, between rerouted connections, layer re-optimisations, label moves or crossing passes, the cycle it was in was dropped and the best variant kept so far was drawn), the drawing's optional passes by run.drawing_grace_s (default 60 s; the via reduction and, with ERBS, the rubber bands stop, every wire is still drawn and the pour stitching finishes), the initial routing runs to its end. With timeout_mode = hard (or the soft limit past its overrun cap run.timeout_overrun_s) the finding says the step was cut at its next check (TIME_DRAWING_CUT when it was the drawing), or that it had no stop check left. When the step finished within its bound, nothing was lost.
+**Cause.** The time limit (run.timeout_s) was reached during a step, and the finding says how long that step ran past it and why. The step is the whole step the limit lets finish, not one progress stage: the initial routing (plane stubs, projection, topological search, layer assignment and rip-up), the TopoR loop, or, with run.timeout_scope = all (the default counts optimizing time only, the final drawing is off the clock), the drawing (the traces, the via reduction, the pour stitching); with [optimize] loop = "cycles" the whole-route cycle. With timeout_mode = soft (the default) the run waited for it: the TopoR loop is bounded by run.limit_grace_s (default 30 s; when it ran out the loop stopped at its next check, between rerouted connections, layer re-optimisations, label moves or crossing passes, the cycle it was in was dropped and the best variant kept so far was drawn), the drawing's optional passes by run.drawing_grace_s (default 300 s; the via reduction and, with ERBS, the rubber bands stop, every wire is still drawn and the pour stitching finishes), the initial routing runs to its end. With timeout_mode = hard (or the soft limit past its overrun cap run.timeout_overrun_s) the finding says the step was cut at its next check (TIME_DRAWING_CUT when it was the drawing), or that it had no stop check left. When the step finished within its bound, nothing was lost.
 
 **Fix.** Raise run.limit_grace_s to let a longer TopoR loop cycle finish, or run.drawing_grace_s to let the via reduction finish (any negative value = no bound), or run.timeout_s so the limit falls after the step; lower them for a shorter wait (0 = stop at the next check); in the KiCad dialog Cancel stops at once.
 

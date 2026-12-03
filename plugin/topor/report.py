@@ -74,8 +74,9 @@ def draw_grace_text(tl: dict) -> str:
     n = int(_num(tl.get("draw_grace_erbs")))
     steps = tl.get("cut_steps")
     traces_cut = "drawing" in steps if isinstance(steps, (list, tuple)) and steps else tl.get("cut") == "drawing"
+    passes = "via reduction" if tl.get("scope") == "all" else "via reduction, straightening, fuse, octilinear polish"  # all: the drawing is on the clock, only via reduction and ERBS are bounded
     return (f"{grace_text(tl.get('draw_grace_s'), 'drawing_grace_s')} ran out: the drawing's optional passes stopped "
-            f"(the via reduction{f'; {n} ERBS stretch(es) drawn the sequential way' if n else ''}), "
+            f"({passes}{f'; {n} ERBS stretch(es) drawn the sequential way' if n else ''}), "
             + ("then the limit, acting as hard, cut the drawing of the traces (wires it had not drawn stay unrouted)"
                if traces_cut else "every wire was drawn"))
 
@@ -107,12 +108,14 @@ def time_limit_text(tl: dict | None) -> str:
     if tl.get("reached"):  # M2.TL: where the limit was reached and how far the run went past it
         txt += (f", reached during {tl.get('step') or 'the run'} ({tl.get('mode', 'soft')}), "
                 f"{float(tl.get('overrun_s') or 0.0):.1f} s past it")
-    if tl.get("wait_s") or tl.get("cycle_dropped") or tl.get("draw_grace_hit"):  # the soft step the limit fell in ran on past it
+    if tl.get("wait_s") or tl.get("cycle_dropped") or (tl.get("draw_grace_hit") and tl.get("reached")):  # the soft step the limit fell in ran on past it
         txt += f", that step ran {_num(tl.get('wait_s')):.3g} s past it"
         if tl.get("cycle_dropped"):
             txt += f" (a TopoR loop cycle was dropped: {wait_cause(tl)})"
         if tl.get("draw_grace_hit"):
             txt += f" ({draw_grace_text(tl)})"
+    elif tl.get("draw_grace_hit"):  # draw-bound: the limit was not reached, the final drawing off the clock ran into its bound
+        txt += f", {draw_grace_text(tl)}"
     if tl.get("cap_hit"):  # F3: the overrun cap fired, the soft limit then acted as the hard one
         txt += (f", WARNING: overrun cap of {limit_text(tl.get('cap_s') or 0.0)} reached (as with the hard limit: "
                 f"{CUT_TEXT.get(tl.get('cut') or 'plan', CUT_TEXT['plan'])})")
