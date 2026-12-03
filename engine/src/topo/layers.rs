@@ -402,116 +402,7 @@ impl DomainGraph {
 }
 
 impl DomainGraph {
-    /// TW5 (b), the layering escape (docs/dev/design/tw5-escape.md): a seeded walk over the
-    /// layerings with the same number of vias as `o` (Polubasov 2010 «Оптимизация расслоения»,
-    /// figs. 8-10: "layerings with the same number of vias are unexpectedly many"; of 12 optimal
-    /// ones only 2 lead out of the local minimum, so the layering "should be chosen at random";
-    /// the gain comes "from a radical change of the topological situation", also with 0 vias).
-    /// Call it on the graph as built (before [`DomainGraph::solve_ties`] reduces it), with `o` an
-    /// orientation of it (at least `adj.len()` long, `o[0] = 0`). First every connected part of
-    /// the graph that does not reach node 0 (no SMD pad, no one-layer triangle fixes it) is
-    /// flipped as a whole with probability 1/2: every stretch of its wires on the other layer, the
-    /// vias the same (Polubasov 2001 p. 4: only the parity along a wire counts). Then `tries`
-    /// cluster moves: a random domain, grown to a random size m (log-uniform in 1..=n) across the edges that carry no via under `o` with
-    /// probability 1/2 each and across the via edges with 1/4 (node 0 never; any other optimum
-    /// differs from `o` by connected parts with change 0 each, so every optimum stays reachable),
-    /// is flipped when that adds no via (the cut value
-    /// of its boundary does not rise: the vias move to other stretches of the same wires, or fall
-    /// when `o` was no optimum). The cut value never rises, so an optimum stays an optimum.
-    /// Returns the domains flipped (a domain may count more than once). Deterministic per `seed`.
-    /// O(nodes + edges) for the parts plus O(tries x cluster boundary).
-    pub fn plateau_walk(&self, o: &mut [u8], tries: usize, seed: u64) -> usize {
-        let n = self.adj.len();
-        if n <= 1 || o.len() < n {
-            return 0;
-        }
-        let mut rng = ChaCha8Rng::seed_from_u64(seed ^ 0x7E5C_A9E5_0000_0001);
-        let mut flipped = 0usize;
-        // Whole parts without node 0.
-        let mut part = vec![usize::MAX; n];
-        let mut free_nodes: Vec<usize> = Vec::new();
-        for s in 1..n {
-            if part[s] != usize::MAX {
-                continue;
-            }
-            let mut stack = vec![s];
-            let mut members = Vec::new();
-            let mut reaches0 = false;
-            part[s] = s;
-            while let Some(v) = stack.pop() {
-                members.push(v);
-                for &u in self.adj[v].keys() {
-                    if u == 0 {
-                        reaches0 = true;
-                    } else if part[u] == usize::MAX {
-                        part[u] = s;
-                        stack.push(u);
-                    }
-                }
-            }
-            if !reaches0 && rng.gen_range(0..2u8) == 1 {
-                for &v in &members {
-                    o[v] ^= 1;
-                }
-                flipped += members.len();
-            }
-            free_nodes.extend(members);
-        }
-        free_nodes.sort_unstable();
-        if free_nodes.is_empty() {
-            return flipped;
-        }
-        let cost = |o: &[u8], u: usize, v: usize, w: f64, flip_u: bool| edge_cost(w, (o[u] ^ flip_u as u8) != o[v]);
-        let mut in_s = vec![false; n];
-        for _ in 0..tries {
-            let v = free_nodes[rng.gen_range(0..free_nodes.len())];
-            // The cluster's size m, log-uniform in 1..=n (every scale equally likely: single domains as
-            // often as whole groups; any size possible). A fixed growth probability per edge alone is
-            // supercritical on a board's graph (degree about 4): every cluster swells to a whole part,
-            // whose flip almost always adds vias; small sizes only (2^-m, tw5r3) miss the large flips
-            // of equal vias (wiccon: 0.0 % of the positions changed).
-            let m = ((n as f64).powf(rng.gen::<f64>()).floor() as usize).clamp(1, n);
-            let mut s = vec![v];
-            in_s[v] = true;
-            let mut i = 0;
-            while i < s.len() && s.len() < m {
-                let x = s[i];
-                i += 1;
-                for (&u, &w) in &self.adj[x] {
-                    // A satisfied edge joins with probability 1/2, a via edge with 1/4: a via inside the
-                    // cluster stays a via, so it does not help the flip, but without it the other optima
-                    // whose difference holds a via inside are out of reach (any optimum differs from `o` by
-                    // connected parts with change 0 each).
-                    let p4 = if cost(o, x, u, w, false) == 0.0 { 2 } else { 1 };
-                    if s.len() < m && u != 0 && !in_s[u] && rng.gen_range(0..4u8) < p4 {
-                        in_s[u] = true;
-                        s.push(u);
-                    }
-                }
-            }
-            // The change of the cut value on the boundary of `s` when it is flipped.
-            let mut delta = 0.0;
-            for &x in &s {
-                for (&u, &w) in &self.adj[x] {
-                    if !in_s[u] {
-                        delta += cost(o, x, u, w, true) - cost(o, x, u, w, false);
-                    }
-                }
-            }
-            if delta <= EPS {
-                for &x in &s {
-                    o[x] ^= 1;
-                }
-                flipped += s.len();
-            }
-            for &x in &s {
-                in_s[x] = false;
-            }
-        }
-        flipped
-    }
-
-    /// The cut value of orientation `o` on the graph as built (tests, the escape's check). O(edges).
+    /// The cut value of orientation `o` on the graph as built (tests). O(edges).
     pub fn value(&self, o: &[u8]) -> f64 {
         let mut f = 0.0;
         for (u, m) in self.adj.iter().enumerate() {
@@ -558,8 +449,6 @@ pub struct Event {
 #[derive(Clone, Debug, Default)]
 pub struct LayerReport {
     pub domains: usize,
-    /// TW5 (b): domains the layering escape's plateau walk flipped (0 without a walk).
-    pub walked: usize,
     pub before: GraphSize,
     pub after: GraphSize,
     pub vias: usize,
@@ -670,10 +559,6 @@ pub struct LayerParams {
     /// the TopoR loop's layer re-optimisation, shopping list 5.2); 0 = the first optimum, as
     /// before.
     pub ties: u64,
-    /// TW5 (b) `[optimize] escape_walk`: the layering escape's plateau walk, tries per domain
-    /// ([`DomainGraph::plateau_walk`], with `ties` as its seed); 0 = off (every layering but the
-    /// loop's escapes).
-    pub walk: usize,
     /// 5.4 `[vias] between_crossings`: a via sits strictly between its two events
     /// ([`super::refine::via_ranges`]); an interval without a traversal there has no site.
     pub via_between: bool,
@@ -700,7 +585,6 @@ impl Default for LayerParams {
             cap_evals: 200_000,
             cap_vias: false,
             ties: 0,
-            walk: 0,
             via_between: false,
             cap_reference: false,
             omega: Omega::default(),
@@ -1459,22 +1343,11 @@ fn assign_two(st: &State, smd_layer: &dyn Fn(usize) -> Option<usize>, p: &LayerP
             g.add_edge(x[0].node, x[1].node, if x[0].pi == x[1].pi { m } else { -m });
         }
     }
-    // thick-layer S3: a held stretch's events off its layer pay the release price (`State::layer_hold`;
-    // node 0 is the fixed orientation 0, so an event of parity `pi` is on layer `pi` with its node at 0).
-    for &(w, t, h) in &st.layer_hold {
-        for e in events.get(w).into_iter().flatten().filter(|e| e.node != 0) {
-            g.add_edge(e.node, 0, if e.pi as i32 == t { h } else { -h });
-        }
-    }
     rep.before = g.size();
     let mut reduced = g.clone();
     reduced.reduce();
     rep.after = reduced.size();
-    let g0 = (p.walk > 0 && p.ties != 0 && held.is_none()).then(|| g.clone());
-    let mut o = g.solve_ties(p.exact_max, p.restarts, p.seed, p.ties);
-    if let Some(g0) = g0 {
-        rep.walked = g0.plateau_walk(&mut o, p.walk.saturating_mul(rep.domains.max(1)), p.ties);
-    }
+    let o = g.solve_ties(p.exact_max, p.restarts, p.seed, p.ties);
     if crate::dbg::on("TOPO_TEEDBG") {
         for &(bw, end, tw, k, v) in &tees {
             eprintln!("TEEDBG tee branch {bw} end {end} trunk {tw} k {k} v ({:.3},{:.3}) node {}", pr.pos[v].x / 1e6, -pr.pos[v].y / 1e6, tee_branch[&(bw, end)]);
@@ -1625,9 +1498,6 @@ struct Costs {
     share: Vec<f64>,
     /// thick-layer M1: per event, ω of its wire ([`Omega`]; empty: 1).
     om: Vec<f64>,
-    /// thick-layer S3: per event, the held layer and its release price (`State::layer_hold`;
-    /// empty: none).
-    hold: Vec<(u8, f64)>,
 }
 
 impl Costs {
@@ -1660,8 +1530,7 @@ impl Costs {
     }
 
     fn unary(&self, e: usize, l: usize) -> f64 {
-        let held = self.hold.get(e).filter(|h| h.1 > 0.0 && h.0 as usize != l).map_or(0.0, |h| h.1);
-        held + if self.plane(l) { self.plane_mm * self.share[e] } else { 0.0 }
+        if self.plane(l) { self.plane_mm * self.share[e] } else { 0.0 }
     }
 }
 
@@ -1828,19 +1697,10 @@ pub fn assign_n(st: &State, smd_layer: &dyn Fn(usize) -> Option<usize>, p: &Laye
             }
         }
     }
-    let mut hold = Vec::new();
-    for &(w, t, h) in &st.layer_hold {
-        if hold.is_empty() {
-            hold = vec![(0u8, 0.0); ev.len()];
-        }
-        for &e in wev.get(w).into_iter().flatten() {
-            hold[e] = (t.clamp(0, 63) as u8, h);
-        }
-    }
     if tt {
         eprintln!("[layers n] events {} of {} wires, {} layers: {:.2} s", ev.len(), st.wires.iter().filter(|w| w.alive).count(), nl, t_an.elapsed().as_secs_f64());
     }
-    let costs = Costs { site, via: p.via_mm, plane_from: if p.n_signal == 0 { nl } else { p.n_signal }, plane_mm: p.plane_mm, cut: p.plane_cut, share, om, hold };
+    let costs = Costs { site, via: p.via_mm, plane_from: if p.n_signal == 0 { nl } else { p.n_signal }, plane_mm: p.plane_mm, cut: p.plane_cut, share, om };
     // 1. Greedy colouring in wire order.
     const NONE: u8 = u8::MAX;
     let mut lab = vec![NONE; ev.len()];
@@ -1889,9 +1749,8 @@ pub fn assign_n(st: &State, smd_layer: &dyn Fn(usize) -> Option<usize>, p: &Laye
         eprintln!("[layers n] greedy colouring: {:.2} s", t_an.elapsed().as_secs_f64());
     }
     // 2./3. Alpha-beta swaps. `solve_pair` re-solves the events labelled a or b exactly (the
-    // others fixed); with `walk` > 0 the result is moved by the plateau walk (TW5 b) to a random
-    // labelling of the same cost.
-    let solve_pair = |lab: &[u8], a: usize, b: usize, walk: usize, wseed: u64| -> (Vec<u8>, f64) {
+    // others fixed).
+    let solve_pair = |lab: &[u8], a: usize, b: usize| -> (Vec<u8>, f64) {
         let ab = (1u64 << a) | (1u64 << b);
         let active = |e: usize| lab[e] as usize == a || lab[e] as usize == b;
         let mut g_nodes = 1usize;
@@ -1953,11 +1812,7 @@ pub fn assign_n(st: &State, smd_layer: &dyn Fn(usize) -> Option<usize>, p: &Laye
                 }
             }
         }
-        let g0 = (walk > 0).then(|| g.clone());
-        let mut o = g.solve_ties(p.exact_max, p.restarts, p.seed, if p.ties == 0 { 0 } else { p.ties ^ ((a as u64) << 8 | b as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) });
-        if let Some(g0) = g0 {
-            g0.plateau_walk(&mut o, walk.saturating_mul(g_nodes), wseed);
-        }
+        let o = g.solve_ties(p.exact_max, p.restarts, p.seed, if p.ties == 0 { 0 } else { p.ties ^ ((a as u64) << 8 | b as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) });
         let mut cand = lab.to_vec();
         for e in 0..ev.len() {
             if let Some((nd, pi)) = np[e] {
@@ -1967,38 +1822,21 @@ pub fn assign_n(st: &State, smd_layer: &dyn Fn(usize) -> Option<usize>, p: &Laye
         let c = n_cost(&wev, &ev, &cand, &costs);
         (cand, c)
     };
-    let escape = p.walk > 0 && p.ties != 0 && held.is_none();
     let mut best = n_cost(&wev, &ev, &lab, &costs);
     for _round in 0..20 {
         let mut improved = false;
         for a in 0..nl {
             for b in a + 1..nl {
-                let (cand, c) = solve_pair(&lab, a, b, 0, 0);
+                let (cand, c) = solve_pair(&lab, a, b);
                 if c < best - EPS {
                     best = c;
                     lab = cand;
                     improved = true;
-                } else if escape && c <= best + EPS && cand != lab {
-                    // TW5 (Appendix F 7): an equal-cost swap is taken too (random among equals).
-                    lab = cand;
                 }
             }
         }
         if !improved {
             break;
-        }
-    }
-    // TW5 (b) the layering escape on N layers: one random pair of layers (any two, not only
-    // neighbours) re-solved and moved by the plateau walk to a random labelling of the same cost.
-    if escape && nl >= 2 {
-        let mut rng = ChaCha8Rng::seed_from_u64(p.ties ^ 0x9A12_5EED);
-        let a = rng.gen_range(0..nl);
-        let b = (a + 1 + rng.gen_range(0..nl - 1)) % nl;
-        let (a, b) = (a.min(b), a.max(b));
-        let (cand, c) = solve_pair(&lab, a, b, p.walk, p.ties);
-        if c <= best + EPS {
-            rep.walked = cand.iter().zip(&lab).filter(|(x, y)| x != y).count();
-            lab = cand;
         }
     }
     // Capacity-aware refinement of the labelling.
@@ -2115,87 +1953,4 @@ pub fn assign_n(st: &State, smd_layer: &dyn Fn(usize) -> Option<usize>, p: &Laye
         eprintln!("[layers n] stretches and vias ({} vias): {:.2} s", rep.vias, t_an.elapsed().as_secs_f64());
     }
     rep
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Every orientation (o[0] = 0) of `n` nodes with its cut value.
-    fn all_values(g: &DomainGraph, n: usize) -> Vec<(u64, f64)> {
-        (0..(1u64 << (n - 1)))
-            .map(|m| {
-                let o: Vec<u8> = (0..n).map(|i| if i == 0 { 0 } else { ((m >> (i - 1)) & 1) as u8 }).collect();
-                (m, g.value(&o))
-            })
-            .collect()
-    }
-
-    #[test]
-    fn the_plateau_walk_keeps_the_optimum_and_reaches_other_optima() {
-        let mut rng = ChaCha8Rng::seed_from_u64(11);
-        let (mut multi, mut reached_other) = (0, 0);
-        for case in 0..300 {
-            let n = rng.gen_range(3..=10);
-            let m = rng.gen_range(1..=2 * n);
-            let mut g = DomainGraph::new(n);
-            for _ in 0..m {
-                let w = if rng.gen_bool(0.5) { 25.0 } else { -25.0 };
-                g.add_edge(rng.gen_range(0..n), rng.gen_range(0..n), w);
-            }
-            let vals = all_values(&g, n);
-            let best = vals.iter().map(|v| v.1).fold(f64::INFINITY, f64::min);
-            let optima = vals.iter().filter(|v| (v.1 - best).abs() < 1e-6).count();
-            let g0 = g.clone();
-            let mut o = g.clone().solve_ties(16, 4, 1, 0);
-            o.truncate(n);
-            assert!((g0.value(&o) - best).abs() < 1e-6, "case {case}: the solver's optimum");
-            let start = o.clone();
-            let mut seen_other = false;
-            for seed in 1..=20u64 {
-                let mut w = start.clone();
-                g0.plateau_walk(&mut w, 4 * n, seed);
-                assert_eq!(w[0], 0, "node 0 is fixed");
-                assert!((g0.value(&w) - best).abs() < 1e-6, "case {case} seed {seed}: the walk left the optimum ({} vs {best})", g0.value(&w));
-                seen_other |= w != start;
-                let mut again = start.clone();
-                g0.plateau_walk(&mut again, 4 * n, seed);
-                assert_eq!(again, w, "deterministic per seed");
-            }
-            if optima > 1 {
-                multi += 1;
-                reached_other += usize::from(seen_other);
-            }
-        }
-        assert!(multi > 50, "{multi} cases with several optima");
-        assert!(reached_other * 10 >= multi * 9, "the walk reached another optimum in {reached_other} of {multi}");
-    }
-
-    #[test]
-    fn the_plateau_walk_never_raises_a_non_optimum() {
-        let mut rng = ChaCha8Rng::seed_from_u64(5);
-        for _ in 0..200 {
-            let n = rng.gen_range(3..=9);
-            let mut g = DomainGraph::new(n);
-            for _ in 0..rng.gen_range(1..=3 * n) {
-                g.add_edge(rng.gen_range(0..n), rng.gen_range(0..n), 25.0 * rng.gen_range(1..=2) as f64 * if rng.gen_bool(0.5) { 1.0 } else { -1.0 });
-            }
-            let mut o: Vec<u8> = (0..n).map(|i| if i == 0 { 0 } else { rng.gen_range(0..2) }).collect();
-            let v0 = g.value(&o);
-            g.plateau_walk(&mut o, 5 * n, rng.gen());
-            assert!(g.value(&o) <= v0 + 1e-6);
-        }
-        // A part without node 0 flips as a whole at random: same vias, every domain moved.
-        let mut g = DomainGraph::new(4);
-        g.add_edge(1, 2, 25.0);
-        g.add_edge(2, 3, -25.0);
-        let mut flips = 0;
-        for seed in 0..40 {
-            let mut o = vec![0u8, 0, 0, 1];
-            g.plateau_walk(&mut o, 0, seed);
-            assert_eq!(g.value(&o), 0.0);
-            flips += usize::from(o == vec![0, 1, 1, 0]);
-        }
-        assert!((8..=32).contains(&flips), "about half the seeds flip the part: {flips}");
-    }
 }

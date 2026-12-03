@@ -169,28 +169,6 @@ impl Track {
     }
 }
 
-/// Length (nm) of wire `w`'s plan polyline ([`State::polyline`]) from event `i` to event `j` of
-/// `ev` (`(traversal, fraction, label)`). O(passes).
-pub fn stretch_len(st: &State, w: WireId, ev: &[(usize, f64, i32)], i: usize, j: usize) -> f64 {
-    let pts = st.polyline(w);
-    if pts.len() < 2 || i >= ev.len() || j >= ev.len() {
-        return 0.0;
-    }
-    let at = |k: usize, s: f64| {
-        let k = k.min(pts.len() - 2);
-        pts[k] + (pts[k + 1] - pts[k]) * s
-    };
-    let ((ka, sa), (kb, sb)) = ((ev[i].0, ev[i].1), (ev[j].0, ev[j].1));
-    if ka == kb {
-        return (at(kb, sb) - at(ka, sa)).len();
-    }
-    let mut l = (pts[(ka + 1).min(pts.len() - 1)] - at(ka, sa)).len();
-    for k in ka + 1..kb.min(pts.len() - 1) {
-        l += (pts[k + 1] - pts[k]).len();
-    }
-    l + (at(kb, sb) - pts[kb.min(pts.len() - 1)]).len()
-}
-
 /// Length (nm) of wire `w`'s stretch from event `i` to event `j` (`i <= j`) measured where it
 /// really meets the wires it crosses (5.8), on the plan's taut paths ([`Track`]): an event with a
 /// crossing partner (`partner[k] = (w2, k2)`, `events` of every wire as
@@ -198,7 +176,7 @@ pub fn stretch_len(st: &State, w: WireId, ev: &[(usize, f64, i32)], i: usize, j:
 /// partner's that lies nearest the event's own arc position ([`Track::sigma`]); an event without
 /// a partner, or paths that do not meet, sit at that arc position. Neither the event fraction nor
 /// the pass-point polyline is a position: in a large triangle (no Steiner grid) two crossings
-/// 1.2 mm apart measured 18 mm with [`stretch_len`]. O(corners of `w` x corners of the partners).
+/// 1.2 mm apart measured 18 mm along the pass-point polyline. O(corners of `w` x corners of the partners).
 pub fn crossing_stretch_len(st: &State, w: WireId, events: &[Vec<(usize, f64, i32)>], partner: &[Option<(WireId, usize)>], i: usize, j: usize) -> f64 {
     let ev = &events[w];
     if i > j || j >= ev.len() {
@@ -233,76 +211,6 @@ pub fn crossing_stretch_len(st: &State, w: WireId, events: &[Vec<(usize, f64, i3
         best.unwrap_or(s0)
     };
     (pos(j) - pos(i)).abs()
-}
-
-/// TW6 part E (`[optimize] site_move`): the via intervals of wire `w` under its layering events
-/// `ev` that have no site by the packer's static room ([`super::pack::Packer::site_room`], part
-/// A's one measure; intervals as [`super::refine::via_ranges`], strict with `[vias]
-/// between_crossings`): per interval (events `i`, `i + 1` change layer) its traversals `lo..=hi`
-/// and graded site amount (> 0, [`super::pack::Packer::site_amount`]); largest amount first, then
-/// event order. Empty for a dead or empty wire. O(events + interval traversals), cached rooms.
-pub fn siteless_intervals(st: &State, pk: &super::pack::Packer, w: WireId, ev: &[(usize, f64, i32)]) -> Vec<(usize, usize, usize, f64)> {
-    let mut out = Vec::new();
-    let Some(wi) = st.wires.get(w) else { return out };
-    let n = wi.tris.len();
-    if !wi.alive || n == 0 {
-        return out;
-    }
-    let d = pk.via_d(wi.net);
-    let (iv, _) = super::refine::via_ranges(ev, pk.via_between);
-    let idx = ev.windows(2).enumerate().filter(|(_, x)| x[0].2 != x[1].2).map(|(i, _)| i);
-    for (i, &(lo, hi)) in idx.zip(&iv) {
-        let (lo, hi) = (lo.min(n - 1), hi.min(n - 1));
-        let (lo, hi) = (lo.min(hi), hi.max(lo));
-        let room = (lo..=hi).map(|k| pk.site_room(wi.tris[k], wi.net, wi.s)).fold(f64::NEG_INFINITY, f64::max);
-        let a = super::pack::Packer::site_amount(room, d, wi.s);
-        if a > 0.0 {
-            out.push((i, lo, hi, a));
-        }
-    }
-    out.sort_by(|x, y| y.3.total_cmp(&x.3).then(x.0.cmp(&y.0)));
-    out
-}
-
-/// TW6 part E: the other nets' wires whose crossings are the events `i` and `i + 1` of wire `w`
-/// (`partner`: its events' crossing partners; they close its via interval in), alive and with a
-/// connection (`has_conn`), ascending.
-pub fn bounding_wires(st: &State, w: WireId, partner: &[Option<(WireId, usize)>], i: usize, has_conn: &dyn Fn(WireId) -> bool) -> Vec<WireId> {
-    let net = st.wires[w].net;
-    let mut v: Vec<WireId> = [i, i + 1]
-        .iter()
-        .filter_map(|&j| partner.get(j).copied().flatten())
-        .map(|(o, _)| o)
-        .filter(|&o| o != w && st.wires.get(o).is_some_and(|x| x.alive && x.net != net) && has_conn(o))
-        .collect();
-    v.sort_unstable();
-    v.dedup();
-    v
-}
-
-/// TW6 part E (`[optimize] branch_move`): the branch arms of the junctions of the via interval
-/// between events `i` and `i + 1` of wire `w` (`ev` = its layering events `(traversal, fraction,
-/// layer)`; `junctions` = [`super::tree::junctions`]: `(branch, end, trunk, traversal, vertex)`):
-/// branches ending on a turn of `w` whose tee event (its traversal at fraction 0.5,
-/// [`super::layers`] tee rule, Polubasov 2001 §5 p. 9) lies from event `i` to event `i + 1`
-/// inclusive, and `w` itself when the interval starts at its junction end 0 (first event at
-/// traversal 0, fraction 0) or ends at its junction end 1 (last traversal, fraction 1). The tee
-/// rule puts an event at every junction, so a junction never lies strictly inside an interval: it
-/// bounds the interval its tee via sits in (r4: the bounds count, else no branch move is ever
-/// tried). With a connection, ascending. O(junctions).
-pub fn tee_arms(st: &State, junctions: &[(WireId, usize, WireId, usize, super::state::VertId)], w: WireId, ev: &[(usize, f64, i32)], i: usize, has_conn: &dyn Fn(WireId) -> bool) -> Vec<WireId> {
-    let (Some(&(ka, sa, _)), Some(&(kb, sb, _))) = (ev.get(i), ev.get(i + 1)) else { return Vec::new() };
-    let n = st.wires[w].tris.len();
-    let le = |a: (usize, f64), b: (usize, f64)| a.0 < b.0 || (a.0 == b.0 && a.1 <= b.1);
-    let mut v: Vec<WireId> = junctions
-        .iter()
-        .filter(|&&(b, end, t, k, _)| (t == w && le((ka, sa), (k, 0.5)) && le((k, 0.5), (kb, sb))) || (b == w && ((end == 0 && ka == 0 && sa <= 0.0) || (end == 1 && sb >= 1.0 && kb + 1 >= n))))
-        .map(|&(b, ..)| b)
-        .filter(|&b| has_conn(b))
-        .collect();
-    v.sort_unstable();
-    v.dedup();
-    v
 }
 
 /// 5.8 (`[vias] pair_move`): the graded price (mm) of moving the wires that cross a via pair's

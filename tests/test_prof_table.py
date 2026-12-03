@@ -19,7 +19,7 @@ def _profile(loop_s=40.0, cycles=8):
     st = lambda stage, wall, k=None: {"stage": stage, "labels": [stage], "wall_s": wall, "mono0": 0.0, "mono1": 0.0, "keys": k or {}}
     return {"version": 1, "engine_s": 0.0, "python": {"before_s": 10.0, "job_s": 100.0, "after_s": 20.0, "total_s": 130.0},
             "stages": [st("stubs", 5.0), st("projection", 1.0), st("p2_p4", 10.0), st("loop", loop_s, keys), st("drawing", 30.0), st("via_reduction", 10.0), st("tail", 3.0)],
-            "cycles": [{"n": i, "wall_s": loop_s / cycles, "tried": 40, "kept": 7, "relaid": 2, "pair_moved": 0, "pair_relaid": 0, "archived": True} for i in range(cycles)]}
+            "cycles": [{"n": i, "wall_s": loop_s / cycles, "tried": 40, "kept": 7, "relaid": 2, "pair_moved": 0, "archived": True} for i in range(cycles)]}
 
 
 def test_rows_partition_the_run_and_the_loop_split_adds_up():

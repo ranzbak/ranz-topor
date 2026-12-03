@@ -32,11 +32,7 @@ the python split from `log.txt` (baseline DRC, DRC after, refill, commit). The c
 `assign_with`, `refine`, `search_tree`, ...) are inclusive and summed over all threads: they overlap each other and can
 exceed the wall time inside the refine lanes. Per 600 s of loop time: cycles and re-lays (`reroute` calls = Sp::reroute).
 
-The profile JSON also holds `work`: one row per layering escape and per sweep re-lay of the TopoR loop (wall seconds and
-the counts the loop's cost counter reads: refine evaluations, local wires, whole-board measures, alive wires, passes,
-the counter's cost), and `notes` (e.g. `point_free_memo`: the packer's memo size). `tools/escape_cost_fit.py` refits
-the cost counter's weights from such profiles (`--check`: the escape-vs-re-lay real/predicted ratio of the weights in
-the engine; `--loo`: the same ratio for each board left out of the fit, `BOARD:file` arguments name the boards; docs/dev/design/site-price-cost.md). Without a Python run: `cargo run --release --example topo_route --
+The profile JSON also holds `notes` (e.g. `point_free_memo`: the packer's memo size). Without a Python run: `cargo run --release --example topo_route --
 model.json --options options.json --prof prof.json` with `TOPO_PROF=1`.
 
 ## Flame graphs
@@ -59,7 +55,3 @@ then `let _pg = super::prof::g(super::prof::K::MyKey);` at the top of the functi
 names (`prof::mark("label")`; the label to stage map is `stage_of`, covered by a unit test). Keep call sites one line;
 nothing in the hooks may read or change routing state. `engine/tests/topo_prof.rs` checks that counters on give the same
 copper and that the windows cover the run.
-
-TW5 adds three inclusive keys inside the sweep lap (`st_sweep`) and the cycle: `escape` (one layering escape, `Sp::escape`),
-`float_wire` (one floating up of a wire, `Sp::float_up`) and `loop_p4` (one in-loop P4 rip-up round, `Sp::loop_p4`). The escape
-time share of the loop is `escape` / `cycle`.

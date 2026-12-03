@@ -65,7 +65,6 @@ fn opts54(steiner: bool) -> Options {
     Options {
         via_size: "board_min".into(),
         via_relocate: true,
-        via_pair_min: true,
         branch_relocate: true,
         search_length: "taut".into(),
         steiner,

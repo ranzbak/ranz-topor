@@ -238,15 +238,6 @@ def test_via_disc_height_follows_the_graded_site_price(tmp_path, monkeypatch):
     assert h(cfg) is True and not [f for f in findings if f.code == "CFG_VALUE"]
 
 
-def test_site_move_detour_reaches_the_engine(monkeypatch):
-    """TW6 r4: [optimize] site_move_detour (excess-ratio scale of E's detour price, default 0.5, 0 = none) goes to the
-    engine as opt_site_move_detour, a float."""
-    monkeypatch.setenv("TOPOR_UNRELEASED_SETTINGS", "1")
-    d = Config.defaults()
-    assert d.engine_options()["opt_site_move_detour"] == 0.5
-    assert d.with_values({("optimize", "site_move_detour"): 0}).engine_options()["opt_site_move_detour"] == 0.0
-
-
 def test_m0_defaults_are_the_topor_method(tmp_path):
     """M0 (user 2026-11-12, "change the options to match TopoR"): the defaults are TopoR's method (Polubasov 2010):
     the TopoR loop on the topology, the initial routing once, taut lengths, the per-edge capacity model priced (user

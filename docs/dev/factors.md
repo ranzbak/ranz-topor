@@ -179,7 +179,7 @@ Two loops use the `overflow` and `congestion` factors (code: `topo/core.rs`, `to
    counts the crossings that cannot be layered as predicted violations next to the over-full edge-layers.
 2. **Across routes**: removed with the whole-route cycles (`loop = "cycles"`, FF-1c cleanup 2026-12-03): the
    local fading history, the lowered rooms and `optimize.history_fade` / `soft_cuts` are gone; a run routes once
-   and the TopoR loop keeps its own history inside the loop (`optimize.loop_history`).
+   and the TopoR loop keeps no history between its cycles (the opt-in `optimize.loop_history` went with FF-1c).
 3. **Crossing rules** (`topo/xrules.rs`, `optimize.crossing_rules`), before and after loop 1: the patterns
    that force a crossing near a terminal or twice — a wire of another net in the ring of a terminal pad that
    crosses the terminal's wire or its straight line (a clinch at a terminal, Luzin & Popov 2012 sign 1,

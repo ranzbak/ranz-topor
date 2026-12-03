@@ -357,20 +357,11 @@ struct LoopCtr {
     /// `TOPO_LOCALCHECK`: the held events whose crossing partner the move killed
     /// ([`layers::stale_held_events`]; 0 when the judge is exact).
     local_stale: std::cell::Cell<usize>,
-    /// site-price-cost: the candidate evaluations of every layering's capacity refinement
-    /// (`RefineStats::evals`: equal for any lane count), and the deterministic cost counter of the
-    /// loop's steps ([`super::escape::cost`]; `[optimize] escape_budget = "cost"`).
-    evals: std::cell::Cell<usize>,
-    cost: std::cell::Cell<f64>,
 }
 
 impl LoopCtr {
     fn add(c: &std::cell::Cell<usize>, n: usize) {
         c.set(c.get() + n);
-    }
-    /// site-price-cost: `x` more on the cost counter.
-    fn spend(&self, x: f64) {
-        self.cost.set(self.cost.get() + x);
     }
 }
 
@@ -1131,10 +1122,6 @@ impl super::optimise::Shared<LoopVar> for Port<'_> {
         let row = super::table::Row { var: std::sync::Arc::new(var), run: self.k, cycle, gen, fp, compat: self.compat };
         self.table.offer(self.k, cycle, label, crit, row, check);
     }
-    fn offer_mid(&self, cycle: usize, label: String, gen: usize, crit: Criteria, var: LoopVar, fp: u64) {
-        let row = super::table::Row { var: std::sync::Arc::new(var), run: self.k, cycle, gen, fp, compat: self.compat };
-        self.table.offer_mid(self.k, cycle, label, crit, row);
-    }
     fn sync(&self, cycle: usize, stop: &mut dyn FnMut() -> bool) -> Option<super::table::View<LoopVar>> {
         // the wait gives the slot back; it goes on at its place in the fair order (cycles finished)
         self.table.sync(self.k, cycle, stop, &|| self.slots.release(), &|| self.slots.acquire_as(1, cycle.saturating_sub(1), self.k))
@@ -1742,12 +1729,10 @@ impl<'a> Coord<'a> {
 }
 
 /// last-preview: what a run's loop remembers for the progress dialog's sketches: its pick at the
-/// last cycle's end (a change = its new best) and the mid states of the cycle running now that
-/// may become its pick ([`Space::after_cycle`]).
+/// last cycle's end (a change = its new best; [`Space::after_cycle`]).
 #[derive(Default)]
 struct SketchBook {
     pick: Option<Criteria>,
-    mid: Vec<(Criteria, crate::control::Sketch)>,
 }
 
 /// last-preview: the judged variant's criteria, copper and violation places.
@@ -1851,15 +1836,15 @@ struct Run {
     rows_drawn: Vec<(Assigned, Criteria, RouteResult)>,
     /// last-preview: the run's drawn pick after its last judged round (a change = its new best).
     drawn_pick: Option<Criteria>,
-    /// TW3-R5: the loop's own counters lines of this run's first round ("TopoR loop judge", "TopoR
-    /// loop escapes (TW5)"). A draw-only round runs no loop, so its result would carry empty counts;
+    /// TW3-R5: the loop's own counters line of this run's first round ("TopoR loop judge"). A
+    /// draw-only round runs no loop, so its result would carry empty counts;
     /// its drawn rows take these lines (the counts of this run's loop) instead.
     loop_lines: Vec<String>,
 }
 
 /// TW3-R5: the warnings that hold a loop's work counters.
 fn is_loop_counts(w: &str) -> bool {
-    w.starts_with("TopoR loop judge (") || w.starts_with("TopoR loop escapes (TW5)")
+    w.starts_with("TopoR loop judge (")
 }
 
 impl Run {
@@ -2604,70 +2589,15 @@ fn item_edges(st: &State, items: &[(WireId, usize)]) -> Vec<usize> {
     v
 }
 
-/// TW6 r4 (`[optimize] site_move_detour`): the graded detour price (in violations) of the
-/// connections `cis`: per connection the length of its alive wires ([`State::wire_len`]) over its
-/// straight pad-to-pad distance, the run report's detour ratio
-/// ([`super::escape::detour_price`] on the excess-ratio scale `scale`; 0 = no price). O(wires).
-pub fn conn_detour_price(st: &State, wire_conn: &[usize], conns: &[Conn], cis: &BTreeSet<usize>, scale: f64) -> f64 {
-    if scale <= 0.0 || cis.is_empty() {
-        return 0.0;
-    }
-    let mut len: BTreeMap<usize, f64> = cis.iter().filter(|&&c| c < conns.len()).map(|&c| (c, 0.0)).collect();
-    for (w, _) in st.wires.iter().enumerate().filter(|(_, wi)| wi.alive) {
-        if let Some(l) = wire_conn.get(w).and_then(|c| len.get_mut(c)) {
-            *l += st.wire_len(w);
-        }
-    }
-    let pos = &st.proj.pos;
-    len.iter().map(|(&c, &l)| super::escape::detour_price(l, (pos[conns[c].b] - pos[conns[c].a]).len(), scale)).sum()
-}
-
-/// TW6 r4: the keep judgement of a site or branch relay ([`conn_detour_price`]): the board's
-/// evaluation `e0` -> `e1` plus the relaid connections' detour price `det_old` -> `det_new` (mm)
-/// must drop. Returns (kept, refused for the detour: the evaluation alone would have kept it). A
-/// price, not a gate: a move that shortens a detour gains by as much. O(1).
-pub fn site_keep(e0: f64, e1: f64, det_old: f64, det_new: f64) -> (bool, bool) {
-    let kept = e1 + det_new < e0 + det_old - 1e-6;
-    (kept, !kept && e1 < e0 - 1e-6)
-}
-
-/// TW6 r4: whether a reroute not kept by its judgement (`old` / `new` prices with the detour
-/// prices `det_old` / `det_new` in them, `extra` the re-lay counter's price; `new` infinite = not
-/// placed) would have been kept without the detour price. O(1).
-pub fn reroute_detour_refused(kept: bool, old: f64, new: f64, det_old: f64, det_new: f64, extra: f64) -> bool {
-    !kept && new.is_finite() && (new - det_new) + extra < (old - det_old) - 1e-6
-}
-
-/// TW6 part E: the run report's line for `[optimize] site_move` / `branch_move` (`site`, `branch`:
-/// which is on; `detour`: `[optimize] site_move_detour`, 0 = no detour price) with the loop's
-/// counts `st`. O(1).
-pub fn site_move_line(site: bool, branch: bool, detour: f64, st: &super::optimise::CycleStats) -> String {
-    let mut parts = Vec::new();
-    if site {
-        parts.push(format!("{} of {} site moves kept (a trace with a via without room laid again, else the traces closing its stretch in; [optimize] site_move)", st.site_kept, st.site_moved));
-    }
-    if branch {
-        parts.push(format!("{} of {} branch moves kept (the branch of a junction at such a stretch laid again; [optimize] branch_move)", st.branch_kept, st.branch_moved));
-    }
-    if detour > 0.0 {
-        parts.push(format!("{} refused for their detour ([optimize] site_move_detour = {detour})", st.site_detour_refused));
-    } else {
-        parts.push("no detour price ([optimize] site_move_detour = 0)".to_string());
-    }
-    format!("TopoR loop, vias without room (TopoR Shift Vias with rerouting): {}", parts.join("; "))
-}
-
-/// The victims of one negotiated P4 rip-up round (the pre-loop rounds and TW5 (f) `[optimize]
-/// loop_p4` inside the loop, one choice for both), read from the capacity model `cm` of the present
-/// layering: the wires with a via without a site, a bad via cut's wire and its crosser routed last,
+/// The victims of one negotiated P4 rip-up round (the pre-loop rounds), read from the capacity
+/// model `cm` of the present layering: the wires with a via without a site, a bad via cut's wire and its crosser routed last,
 /// `pre` (the caller's own, e.g. the first pre-loop round's via-rose wires), then per over-full
 /// edge-layer (per-edge model) or cut (cut model) its wires routed last first until the rest fits.
 /// `None` when nothing is over-full (no over-full item at all, `pre` aside).
 /// Each victim carries a graded weight, the sum over the items that chose it of `(1 + d) / (2 + d)`
 /// with `d` the item's over-fullness in default pitches `ws0` (cuts: their missing room; edge-layers:
-/// their graded depth; a via without a site or a bad via cut: 0, so 1/2; `pre`: 1/2), so the
-/// in-loop round can keep the heaviest under its safety cap. `history` (the pre-loop rounds): +1 on
-/// the bad items' edges as before TW5 (f). O(items x wires on them).
+/// their graded depth; a via without a site or a bad via cut: 0, so 1/2; `pre`: 1/2). `history`:
+/// +1 on the bad items' edges. O(items x wires on them).
 fn p4_victims(st: &State, cm: &CapModel, rank: &[usize], wire_conn: &[usize], pre: &BTreeSet<WireId>, ws0: f64, mut history: Option<&mut Vec<f64>>) -> Option<BTreeMap<WireId, f64>> {
     let g = |d: f64| { let d = if d.is_finite() { d.max(0.0) } else { 0.0 }; (1.0 + d) / (2.0 + d) };
     // Cut model: the over-full cuts (most over-full first) and the projection edges where
@@ -2772,16 +2702,6 @@ fn p4_victims(st: &State, cm: &CapModel, rank: &[usize], wire_conn: &[usize], pr
         }
     }
     Some(wt)
-}
-
-/// TW5 (f): the in-loop P4 round's victims `(weight, rank, wire)` under its safety cap `cap`: the
-/// heaviest first (the graded over-fullness of the items that chose them, [`p4_victims`]), among
-/// equal weights the wire routed last first, then by id (deterministic). The cap only bounds a
-/// round's work; below it every victim is ripped. O(n log n).
-fn p4_keep_heaviest(mut v: Vec<(f64, usize, WireId)>, cap: usize) -> Vec<WireId> {
-    v.sort_by(|a, b| b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)).then(a.2.cmp(&b.2)));
-    v.truncate(cap);
-    v.into_iter().map(|x| x.2).collect()
 }
 
 /// The projection options of a route (the same in every round, so edge ids stay comparable).
@@ -4086,21 +4006,12 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
     let scache = layers::StretchCache::default();
     let scache_ref = Some(&scache);
     // loop-local: the deterministic work counters of the TopoR loop (whole-board layerings and
-    // measures, local layerings and their sizes, the shadow check), read per cycle.
+    // measures, local layerings and their sizes), read per cycle.
     let lctr = LoopCtr::default();
-    // TW5 (b): `walk` > 0 = the layering escape's plateau walk (tries per domain).
-    // TW5 (e): the escape's capacity refinement may add a via when it removes more over-full price
-    // than the via costs, as the P4 label moves the loop replaces do (`add_vias: priced && cut_vias`
-    // there; the pre-loop P4 rounds are off by default with the TopoR loop). Without it a wire that
-    // crosses nothing (no event to relabel) never leaves an over-full cut: inner_layer_room with its
-    // declared layers, N 0 of 10 seeds at DRC 0 against 3 of 10 with the P4 rounds (tw5r3).
-    let esc_cap_vias = opts.cut_vias;
-    let assign_tw = |st: &State, ties: u64, walk: usize| {
+    let assign_t = |st: &State, ties: u64| {
         lctr.layer_global.set(lctr.layer_global.get() + 1);
-        let lp = LayerParams { ties, walk, cap_vias: lp.cap_vias || (walk > 0 && esc_cap_vias), ..lp };
+        let lp = LayerParams { ties, ..lp };
         let mut lr = layers::assign_cached(st, &|ob| b.smd_layer(ob), &lp, Some(&packer), scache_ref);
-        LoopCtr::add(&lctr.evals, lr.refine_stream.0);
-        lctr.spend(super::escape::cost::global(st.wires.iter().filter(|w| w.alive).count(), lr.refine_stream.0, st.passes.len()));
         if tree_free && proj.n_layers != 2 && st.wires.iter().any(|w| w.alive && !w.turns.is_empty()) {
             let mut evl = lr.events.clone();
             let bottom_l = (if b.n_signal == 0 { proj.n_layers } else { b.n_signal }) as i32 - 1;
@@ -4112,16 +4023,12 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         }
         lr
     };
-    let assign_t = |st: &State, ties: u64| assign_tw(st, ties, 0);
-    let assign_esc = |st: &State, ties: u64| assign_tw(st, ties, opts.escape_walk);
     // loop-local Step B: the layering of a state whose wires outside `held.free` keep the layers of
     // `held.prev` ([`layers::assign_local`]); the junction fix-up only on the free trees.
     let assign_l = |st: &State, ties: u64, held: &layers::Held| {
         lctr.layer_local.set(lctr.layer_local.get() + 1);
         let lp = LayerParams { ties, ..lp };
         let mut lr = layers::assign_local(st, &|ob| b.smd_layer(ob), &lp, Some(&packer), scache_ref, held);
-        LoopCtr::add(&lctr.evals, lr.refine_stream.0);
-        lctr.spend(super::escape::cost::local(lr.refine_stream.0, 0));
         if tree_free && proj.n_layers != 2 && st.wires.iter().enumerate().any(|(w, wi)| wi.alive && !wi.turns.is_empty() && held.is_free(w)) {
             let mut evl = lr.events.clone();
             let bottom_l = (if b.n_signal == 0 { proj.n_layers } else { b.n_signal }) as i32 - 1;
@@ -4319,11 +4226,8 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
     let first_score = score(&st, &lr);
     let mut best_p4 = (st.clone(), wire_conn.clone(), lr.clone(), first_score);
     let (mut p4_rounds, mut p4_stall, mut p4_ripped) = (0usize, 0usize, 0usize);
-    // TW5 (e) `[optimize] preloop_p4` (D9): with the TopoR loop the negotiated rip-up rounds
-    // before it are folded into the loop (its fading history on over-full edges and the layering
-    // escapes do their work, docs/dev/design/tw5-escape.md); `true` runs them as before TW5.
     // TW3: a draw-only round takes its row's plan (no rounds).
-    let p4_rounds_max = if draw_row.is_some() || !opts.preloop_p4 { 0 } else { opts.reroute_rounds };
+    let p4_rounds_max = if draw_row.is_some() { 0 } else { opts.reroute_rounds };
     for _round in 0..p4_rounds_max {
         if expired() {
             timed_out = true;
@@ -4517,31 +4421,15 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             tally: Tally::default(),
         };
         let lt = descend_labels(&mut lb);
-        // 5.4 `[vias] pair_min`: the local via-pair minimisation (Luzin-Popov 2013) after the
-        // label descent.
-        let pairs_removed = if opts.via_pair_min {
-            let max_len = opts.via_pair_max_mm.max(0.0) * MM;
-            let mut n = 0;
-            for w in lb.candidates() {
-                let ev = lb.evl[w].clone();
-                n += lb.pair_lifts(w, max_len, &|w2, i, j| super::viaopt::stretch_len(&st, w2, if w2 == w { &ev } else { &lr.events[w2] }, i, j));
-            }
-            Some(n)
-        } else {
-            None
-        };
         let o1 = lb.cm.overfull();
         let evl = std::mem::take(&mut lb.evl);
         drop(lb);
         layers::relabel_cached(&st, &evl, &lp, &mut lr, scache_ref);
-        if let Some(n) = pairs_removed {
-            warnings.push(format!("local via-pair minimisation ([vias] pair_min; Luzin, Popov & Popov 2013): {n} via pair(s) removed by moving the stretch between them onto its neighbours' layer"));
-        }
         tally.add(&lt);
         warnings.push(format!("P4 moves on the layers: {}; vias {} -> {}, over-full (edge-layers + vias without a site) {} -> {}", lt.text(), v0, lr.vias, o0, o1));
         tlog("P4 moves", t_mv);
     }
-    // ---- 5.1 `[optimize] loop = "topor"`: the TopoR loop on the topology (shopping list 5.1–5.3,
+    // ---- 5.1 the TopoR loop on the topology (shopping list 5.1–5.3,
     // 5.5; [`super::optimise`]). After the initial routing (once) and its rip-up rounds: cycles
     // that change only the topology (single-wire reroutes with per-wire coefficients, layer
     // re-optimisation with a random choice among equal layerings, the wires whose vias rose laid
@@ -4552,7 +4440,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
     let mut loop_json: Option<serde_json::Value>;
     let (mut drew_row, mut extra_rows): (Option<Assigned>, Vec<Assigned>) = (None, Vec::new());
     // M2.TL: the initial routing (P2-P4) has ended; its plan is the run's first variant (the TopoR
-    // loop's generation 0, or this whole-route cycle's plan). Cancel / OK during it (P2 before
+    // loop's generation 0). Cancel / OK during it (P2 before
     // every connection had its place, or the layer assignment and rip-up rounds of P3/P4, which
     // M0's stop checks end within a move): the step did not end, so it kept no variant (the user's
     // rule: the plan counts once P4 ends); the run keeps what it had (nothing, or the earlier
@@ -4580,9 +4468,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         use super::optimise::{criteria_of, evaluation, foreign_copper, foreign_copper_only, k_osc, layers_now, layers_now_only, optimise_shared, reroute_set, LoopReport, Shared, wire_amp, CycleCtx, CycleStats, Emphasis, Gen, LoopParams, Predicted, Rerouter, Space, VIA_FACTORS};
         let t_loop = Instant::now();
         let t_loop_c = ctl.limit.now(); // pause-button: the loop's share counts on the run's clock
-        /// TW5 (a): the factor index of the violation weight's own oscillation (apart from the
-        /// registry's factors).
-        const VIOL_FACTOR: usize = 1 << 20;
         // The loop's own emergency stop: a share of the time left at the loop's start (the rest is
         // the drawing's). time-limit-fix: read live, so a limit the user changes during the loop
         // (the progress dialog's Time limit, +5 / +15 min) moves the share with it; before, the
@@ -4625,8 +4510,8 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                 _ => (0, 0.0),
             }
         };
-        // TW7 E (`[optimize] pattern_moves` "pour"): the cut-off pour pieces of the plan with the
-        // wires bounding them (the movers of the pour move).
+        // tw4-r2 (3): the cut-off pour pieces of the plan with the wires bounding them (the plan's
+        // places of its predicted violations).
         let pour_comps_fn = |st: &State, evl: &[Vec<(usize, f64, i32)>]| -> Vec<super::pourplan::CutComp> {
             match pour_base.as_ref() {
                 Some(pb) if pb.any => super::pourplan::cut_components(model, &super::pourplan::plan_items(st, &packer, b, evl, bottom), pb),
@@ -4649,7 +4534,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                 return pred(v, nosite_k * d);
             }
             LoopCtr::add(&lctr.measure_global, 1);
-            lctr.spend(super::escape::cost::measure(st.passes.len()));
             let dirs = dirs_of(st);
             let cm = if cuts_on { CapModel::new_cut(st, &packer, &dirs, &lr.events, bottom, overflow_mm) } else { CapModel::new(st, &packer, &dirs, &lr.events, bottom, overflow_mm) };
             let p = pred(cm.violations(), depth_of(&cm, &lr.events));
@@ -4863,7 +4747,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             let (nf, nm) = (free.iter().filter(|&&f| f).count(), wm.iter().filter(|&&f| f).count());
             LoopCtr::add(&lctr.local_free, nf);
             LoopCtr::add(&lctr.local_model, nm);
-            lctr.spend(super::escape::cost::local(0, nf + nm));
             let pp = pred.parts;
             let du = |base: usize, a: usize, b: usize| (base + a).saturating_sub(b);
             let parts = super::optimise::MeasureParts {
@@ -4907,21 +4790,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         type MeasureFn<'f, 'p> = &'f dyn Fn(&State<'p>, &layers::LayerReport) -> Predicted;
         type AssignFn<'f, 'p> = &'f dyn Fn(&State<'p>, u64) -> layers::LayerReport;
         type LocalFn<'f, 'p> = &'f dyn Fn(&mut State<'p>, &super::state::Topology, &[WireId], &[WireId], &layers::LayerReport, &Predicted, u64) -> (layers::LayerReport, Predicted);
-        /// `[optimize] loop_shadow`: one re-lay judged both ways (local, whole board): the price
-        /// of its violations and vias, the predicted violations, the vias and the unlayerable
-        /// crossings, local then global.
-        /// The whole board's judge also layers the state before the move (`base`: its
-        /// predicted violations, vias, unlayerable crossings and price), so both sides compare a
-        /// change: the whole-board layering of the board as it is differs from the present
-        /// (locally evolved) layering on wires the move never touched, and that offset is no part
-        /// of the move.
-        struct Shadow {
-            v: (f64, f64),
-            pred: (Predicted, Predicted),
-            vias: (usize, usize),
-            unl: (usize, usize),
-            base: (Predicted, usize, usize, f64),
-        }
         /// The single-wire move's price and placement ([`Rerouter`]).
         struct Rr<'a, 'p> {
             topo: &'a Topo,
@@ -4949,38 +4817,13 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             measure: MeasureFn<'a, 'p>,
             /// The layering and predicted violations of the state after the try.
             pending: Option<(layers::LayerReport, Predicted)>,
-            /// loop-local: the local judge (None = every try layers the whole board), the
-            /// layering and predicted violations before the try, whether this try is also judged
-            /// by the whole board (`[optimize] loop_shadow`) and that comparison.
+            /// loop-local: the local judge (None = every try layers the whole board) and the
+            /// layering and predicted violations before the try.
             local: Option<LocalFn<'a, 'p>>,
             lr_old: &'a layers::LayerReport,
             pred_old: Predicted,
-            shadow: bool,
-            shadow_out: Option<Shadow>,
-            /// TW6 r4 (`[optimize] site_move_detour`): the excess-ratio scale of the judge's graded
-            /// detour price (0 = none, every reroute but E's), the connections it is read on, and
-            /// its value before and after the try (violations x `viol_mm`, mm).
-            det_scale: f64,
-            conns: &'a [Conn],
-            det_cis: BTreeSet<usize>,
-            det: (f64, f64),
         }
         impl<'p> Rerouter<'p> for Rr<'_, 'p> {
-            fn judge_extra(&mut self, st: &mut State<'p>, ws: &[WireId], after: bool) -> f64 {
-                if self.det_scale <= 0.0 {
-                    return 0.0;
-                }
-                if !after {
-                    self.det_cis = ws.iter().filter_map(|&w| self.wire_conn.get(w).copied()).filter(|&c| c != usize::MAX).collect();
-                }
-                let d = self.viol_mm * conn_detour_price(st, self.wire_conn, self.conns, &self.det_cis, self.det_scale);
-                if after {
-                    self.det.1 = d;
-                } else {
-                    self.det.0 = d;
-                }
-                d
-            }
             fn price(&mut self, st: &mut State<'p>, w: WireId) -> f64 {
                 let _pg = super::prof::g(super::prof::K::RrPrice);
                 let ci = self.wire_conn[w];
@@ -5030,18 +4873,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                 };
                 let (lr, p) = local(st, saved, gone, new, self.lr_old, &self.pred_old, self.ties);
                 let v = p.price(self.viol_mm) + self.via_mm * lr.vias_w;
-                if self.shadow {
-                    let lg = (self.assign_t)(st, self.ties);
-                    let pg = (self.measure)(st, &lg);
-                    let vg = pg.price(self.viol_mm) + self.via_mm * lg.vias_w;
-                    let after = st.take_topology();
-                    st.restore(saved.clone());
-                    let lb = (self.assign_t)(st, self.ties);
-                    let pb = (self.measure)(st, &lb);
-                    let vb = pb.price(self.viol_mm) + self.via_mm * lb.vias_w;
-                    st.restore(after);
-                    self.shadow_out = Some(Shadow { v: (v, vg), pred: (p, pg), vias: (lr.vias, lg.vias), unl: (lr.unlayerable.len(), lg.unlayerable.len()), base: (pb, lb.vias, lb.unlayerable.len(), vb) });
-                }
                 self.pending = Some((lr, p));
                 v
             }
@@ -5064,90 +4895,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             obs: Vec<WireId>,
             len: f64,
             price: f64,
-            /// thick-layer S3 (M2.3, `[vias] pair_one_side`): the wire's whole run from its first
-            /// to its last layer change held to `t` (one side), not one stretch; `gain` = ω(w) x
-            /// the layer changes the hold removes (the candidates' order).
-            one_side: bool,
-            gain: f64,
-        }
-        /// TW7 B/C/E: one found pattern as one move ([`Sp::pattern_cands`]): its kind, the wires
-        /// laid first in this order (`first`), the wires laid after them in route order (`obs`),
-        /// the layer the first wire is held to while the others are laid (C: the via trade), and
-        /// its key in the fruitless-try counts (`[optimize] pattern_stuck`).
-        struct PatCand {
-            kind: super::xrules::Kind,
-            first: Vec<WireId>,
-            obs: Vec<WireId>,
-            hold: Option<i32>,
-            key: (usize, usize),
-            /// E: the edges priced for this move only (the search's history, [`State::history`]),
-            /// and the price per edge (history units).
-            bump: Vec<usize>,
-            bump_h: f64,
-        }
-        /// TW5 ESCAPE (docs/dev/design/tw5-escape.md): the loop's escape settings and its
-        /// loop-wide memory (not part of a variant: a restore keeps it).
-        /// TW7 (docs/dev/design/tw7-moves.md): part B's pattern kinds that become targeted moves
-        /// (empty = the batch crossing pass), whether net trees are free (their wires are not
-        /// moved by the patterns), and part D's detour coefficient with its per-connection amounts
-        /// (refreshed at each cycle's start), and `[optimize] pattern_share`'s work budget with the
-        /// work counters' mark after the last pattern stage (None = before the first one).
-        struct Tw7 {
-            kinds: Vec<super::xrules::Kind>,
-            tree_free: bool,
-            detour_k: f64,
-            detour_amt: Vec<f64>,
-            share: super::escape::Share,
-            mark: Option<(usize, usize, usize)>,
-            /// `[optimize] pattern_stuck`: the weight of a pattern's fruitless tries in the moves'
-            /// order, and per pattern (its two connections, the lower first) the tries since its
-            /// last kept move (loop-wide: a restore keeps it).
-            stuck_w: f64,
-            stuck: BTreeMap<(usize, usize), u32>,
-        }
-        struct Tw5<'a, 'p> {
-            /// (a) `[optimize] oscillation = "bounded"` and its amplitude bounds.
-            bounded: bool,
-            amp_lo: f64,
-            amp_hi: f64,
-            /// (b) `[optimize] escape = "layering"`, its layering (with the plateau walk) and the
-            /// work throttle; `escape_take = "always"`.
-            escape: bool,
-            assign_e: AssignFn<'a, 'p>,
-            throttle: super::escape::Throttle,
-            /// (f) the in-loop P4 rounds' own budget: with the layering escapes on too, each of the
-            /// two gets half of `escape_share` (a shared budget starved the rounds: the escapes spent
-            /// it in the sweep and `due()` was false after it).
-            p4_throttle: super::escape::Throttle,
-            /// site-price-cost `[optimize] escape_budget = "cost"`: both throttles count the loop's
-            /// cost counter ([`LoopCtr::cost`]) and an escape its measured cost; false = the wire
-            /// units with `escape_kappa` per alive wire (before).
-            cost_budget: bool,
-            /// site-price-cost: the sweep re-lays' work in wire units ([`Sp::work_since`]) whatever
-            /// the budget, reported beside the throttle's own currency ("relay_wires").
-            relay_wires: f64,
-            take_always: bool,
-            /// The re-lay counter's fading price per connection (`relay_count_fade` < 1; None =
-            /// the plain counter, as before TW5).
-            relay_w: Option<(Vec<f64>, f64)>,
-            /// (c) the loop history and the history the loop started with.
-            hist: Option<super::escape::History>,
-            hist_base: Vec<f64>,
-            /// (d) floating up per wire.
-            float_wire: bool,
-            /// (f) one P4 rip-up round per cycle inside the loop (`[optimize] loop_p4`), and the
-            /// tests' forced failure of its second placing (`loop_p4_test_fail`).
-            loop_p4: bool,
-            p4_test_fail: bool,
-            /// Escapes so far in this run (their seeds).
-            n_esc: u64,
-            /// TW5 `[optimize] escape_offer`: the state after an escape / a taken in-loop P4
-            /// round is offered to the archive and the table ([`Space::take_offers`]); the
-            /// criteria the archive held at the cycle's start plus those offered since (a state
-            /// they cover is not copied); the offers of the running cycle.
-            offer_on: bool,
-            floor: Vec<Criteria>,
-            offers: Vec<(String, Criteria, LoopVar, u64)>,
         }
         /// The real topology of this route as the loop's [`Space`].
         struct Sp<'a, 'p> {
@@ -5187,57 +4934,30 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             ties: u64,
             /// The predicted violations of the current state and layering.
             pred: Predicted,
-            /// 5.4 `[vias] pair_min`: the longest stretch (nm) between a via pair the loop tries
-            /// to remove; `None` = off.
-            pair_max: Option<f64>,
             /// 5.8 `[vias] pair_move`: the length scale (nm, `[vias] pair_max_mm`) of the graded
             /// stretch price ([`super::viaopt::pair_len_price`]); `None` = off.
             pair_move: Option<f64>,
-            /// thick-layer S3 (`[vias] pair_one_side`): the one-side candidates of the pair move.
-            one_side: bool,
-            /// thick-layer S3 (`[vias] pair_hold`): the release price of a one-side move's held
-            /// stretch per event off its layer, in via prices (x ω of the wire).
-            pair_hold: f64,
-            /// thick-layer S3: the held wire's layer changes in the layering right after the last
-            /// one-side move (0 = the hold kept its whole run on the side), for the cycle stats.
-            one_side_left: usize,
-            /// thick-layer M1: ω of a wire's own vias (the one-side candidates' gain).
-            omega: super::layers::Omega,
-            /// TW6 part E: `[optimize] site_move` / `branch_move`.
-            site_move: bool,
-            branch_move: bool,
-            /// TW6 r4 `[optimize] site_move_detour`: the excess-ratio scale of the graded detour
-            /// price in E's keep judgements (0 = none), and the moves it refused so far.
-            move_detour: f64,
-            site_refused: usize,
             /// The objective's price of a via (mm, `mm_per_via`), the unit of that stretch price.
             via_mm: f64,
             /// loop-local Step A: the per-wire stretch cache of the layerings (exact).
             scache: Option<&'a layers::StretchCache>,
             /// loop-local Step B: the local judge of the moves (None = `loop_judge = "global"`),
             /// whether `pred` came from it (then the next whole-board comparison measures the board
-            /// first), the shadow interval (0 = off), the re-lays so far, and the work counters.
+            /// first), and the work counters.
             local: Option<LocalFn<'a, 'p>>,
             pred_local: bool,
-            shadow_k: usize,
-            relays: usize,
             lctr: &'a LoopCtr,
-            shadow: (usize, usize, f64, usize, usize, f64),
             /// Debug (`TOPO_LOOPDBG`): one line per reroute and per cycle stage.
             dbg: bool,
             dbg_tag: u64,
             /// TW3: this run's pre-loop decisions (every snapshot carries them).
             pre: std::sync::Arc<PreLoop>,
-            /// TW7 E: the pour pieces the plan's copper cuts off, with the wires bounding them
-            /// ([`super::pourplan::cut_components`] on the layering's plan; None = `[capacity]
-            /// pour_cuts` off, so the "pour" pattern kind finds nothing).
-            pour_comps: Option<&'a dyn Fn(&State, &[Vec<(usize, f64, i32)>]) -> Vec<super::pourplan::CutComp>>,
             /// The run's control: the test hook's markers between the cycle's stages.
             ctl: &'a RunControl,
-            /// TW5 ESCAPE.
-            tw5: Tw5<'a, 'p>,
-            /// TW7 B + D.
-            tw7: Tw7,
+            /// TW7 D (`[factors] detour`): the detour coefficient and its per-connection amounts
+            /// (refreshed at each cycle's start).
+            detour_k: f64,
+            detour_amt: Vec<f64>,
             /// last-preview: the board (layers of the plan sketch) and the sketch bookkeeping.
             board: &'a board::Board,
             sk: SketchBook,
@@ -5324,86 +5044,14 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             }
             /// The search registry of a try on wire `w`: [`Sp::conn_reg`] of its connection.
             fn try_reg(&self, w: WireId, seed: u64, amp: f64, via_w: f64) -> (Registry, f64) {
-                self.conn_reg_w(self.wire_conn[w], Some(w), seed, amp, via_w)
-            }
-            /// TW5 (a): the badness of wire `w` (connection `ci`): its detour, the loop history on
-            /// its passes, its fruitless tries ([`super::escape::badness`]).
-            fn badness(&self, ci: usize, w: WireId) -> f64 {
-                let wi = &self.st.wires[w];
-                let straight = (self.st.proj.pos[wi.b] - self.st.proj.pos[wi.a]).len();
-                let crowd = self.tw5.hist.as_ref().map_or(0.0, |h| h.mean_on(wi.passes.iter().map(|&p| self.st.passes[p].edge)));
-                super::escape::badness(self.st.wire_len(w), straight, crowd, self.stuck[ci])
-            }
-            /// The amplitude of a try on connection `ci` (wire `w` when known): TW5 bounded and
-            /// graded by its badness, or the cycle's width widened by its fruitless tries.
-            fn amp_of(&self, ci: usize, w: Option<WireId>, amp: f64) -> f64 {
-                if !self.tw5.bounded {
-                    return wire_amp(amp, self.stuck[ci]);
-                }
-                let w = w.or_else(|| (0..self.st.wires.len()).find(|&x| self.st.wires[x].alive && self.wire_conn.get(x) == Some(&ci)));
-                let b = w.map_or_else(|| { let s = f64::from(self.stuck[ci]); s / (1.0 + s) }, |w| self.badness(ci, w));
-                super::escape::bounded_amp(self.tw5.amp_lo, self.tw5.amp_hi, b)
-            }
-            /// TW5 (a): the violation weight of a try (mm per graded violation): oscillating with the
-            /// wire's coefficients when bounded (Polubasov 2010: all the k_i oscillate), else the
-            /// constant weight. The table / archive keeps the constant one.
-            fn viol_k(&self, ci: usize, seed: u64, amp_i: f64) -> f64 {
-                if !self.tw5.bounded {
-                    return self.viol_mm;
-                }
-                self.viol_mm * k_osc(seed, self.conn_of[ci], VIOL_FACTOR, self.tries[ci], amp_i)
-            }
-            /// TW5 (b): work units of the local steps since `k0` (the counters `local_free`,
-            /// `local_model`, `layer_global`), a global layering at `kappa` per alive wire.
-            fn work_since(&self, k0: (usize, usize, usize)) -> f64 {
-                let alive = self.st.wires.iter().filter(|w| w.alive).count();
-                let l = self.lctr;
-                (l.local_free.get() - k0.0 + l.local_model.get() - k0.1) as f64 + self.tw5.throttle.kappa * ((l.layer_global.get() - k0.2) * alive) as f64
-            }
-            fn work_mark(&self) -> (usize, usize, usize) {
-                (self.lctr.local_free.get(), self.lctr.local_model.get(), self.lctr.layer_global.get())
-            }
-            /// site-price-cost: the throttles' work since the marks `k0` (wire units) and `c0`
-            /// (the cost counter): the cost counter's change with `escape_budget = "cost"`, else
-            /// [`Sp::work_since`]. O(alive).
-            fn budget_since(&self, k0: (usize, usize, usize), c0: f64) -> f64 {
-                if self.tw5.cost_budget {
-                    (self.lctr.cost.get() - c0).max(0.0)
-                } else {
-                    self.work_since(k0)
-                }
-            }
-            /// site-price-cost: one row of the profile's loop work record ([`super::prof::work`]):
-            /// `kind`, its wall seconds since `t0` and the counts since the marks `m0` (evaluations,
-            /// local free + model wires, whole-board measures) and `c0` (cost). Only with profiling on.
-            fn work_row(&self, kind: &str, t0: Option<Instant>, m0: (usize, usize, usize), c0: f64) {
-                let Some(t0) = t0 else { return };
-                let l = self.lctr;
-                super::prof::work(serde_json::json!({
-                    "kind": kind,
-                    "wall_s": t0.elapsed().as_secs_f64(),
-                    "evals": l.evals.get() - m0.0,
-                    "local_wires": l.local_free.get() + l.local_model.get() - m0.1,
-                    "measures": l.measure_global.get() - m0.2,
-                    "alive": self.st.wires.iter().filter(|w| w.alive).count(),
-                    "passes": self.st.passes.len(),
-                    "cost": l.cost.get() - c0,
-                }));
-            }
-            /// The marks of [`Sp::work_row`]. O(1).
-            fn row_mark(&self) -> (Option<Instant>, (usize, usize, usize), f64) {
-                let l = self.lctr;
-                (super::prof::on().then(Instant::now), (l.evals.get(), l.local_free.get() + l.local_model.get(), l.measure_global.get()), l.cost.get())
+                self.conn_reg(self.wire_conn[w], seed, amp, via_w)
             }
             /// The search registry of a try on connection `ci`: its oscillating coefficients (the
             /// amplitude widened by its fruitless tries) with the via weight `via_w`, and that
             /// amplitude.
             fn conn_reg(&self, ci: usize, seed: u64, amp: f64, via_w: f64) -> (Registry, f64) {
-                self.conn_reg_w(ci, None, seed, amp, via_w)
-            }
-            fn conn_reg_w(&self, ci: usize, w: Option<WireId>, seed: u64, amp: f64, via_w: f64) -> (Registry, f64) {
                 let id = self.conn_of[ci];
-                let (amp_i, visit) = (self.amp_of(ci, w, amp), self.tries[ci]);
+                let (amp_i, visit) = (wire_amp(amp, self.stuck[ci]), self.tries[ci]);
                 // The search: a pass over the room of its passage (on all layers together) is a
                 // likely violation, so the search steers away from it at the `violation` weight
                 // ("the errors have the highest weight; once gone they are very unlikely to come
@@ -5420,9 +5068,9 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                         via_w
                     } else if name == "overflow" {
                         over_k
-                    } else if name == "length" && self.tw7.detour_k > 0.0 {
+                    } else if name == "length" && self.detour_k > 0.0 {
                         // TW7 D: the connection's last detour raises its length coefficient.
-                        1.0 + self.tw7.detour_k * self.tw7.detour_amt.get(ci).copied().unwrap_or(0.0)
+                        1.0 + self.detour_k * self.detour_amt.get(ci).copied().unwrap_or(0.0)
                     } else {
                         1.0
                     };
@@ -5433,16 +5081,10 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             /// One single-wire rip-up and reroute of `w` (and the branches on its junctions) with the
             /// wire's oscillating coefficients and the via weight `via_w`; whether it was kept.
             fn reroute(&mut self, topo: &mut Topo, w: WireId, seed: u64, amp: f64, via_w: f64) -> bool {
-                self.reroute_d(topo, w, seed, amp, via_w, 0.0)
-            }
-            /// [`Sp::reroute`] with TW6 r4's graded detour price on the excess-ratio scale `det`
-            /// in its keep judgement (`[optimize] site_move_detour`, E's own wire; 0 = none: the
-            /// plain reroute, bit-equal). A move the judgement without that price would have kept
-            /// counts in `site_refused`.
-            fn reroute_d(&mut self, topo: &mut Topo, w: WireId, seed: u64, amp: f64, via_w: f64, det: f64) -> bool {
                 let _pg = super::prof::g(super::prof::K::Reroute);
                 let ci = self.wire_conn[w];
                 let (reg_w, amp_i) = self.try_reg(w, seed, amp, via_w);
+                let viol_mm = self.viol_mm;
                 // The price the move is kept by (5.2a): the same coefficients without the search's
                 // own over-room count; the board's predicted violations are priced by the
                 // archive's measure instead ([`Rerouter::violations`]). 5.2c: likewise the vias:
@@ -5461,13 +5103,8 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                 let extra: f64 = set.iter().map(|&x| {
                     let c = self.wire_conn[x];
                     let ctx = WireCtx { net: self.conns[c].net, tier: self.tiers[c] };
-                    match self.tw5.relay_w.as_ref() {
-                        // TW5: the counter's price is linear in the count, here a fading count.
-                        Some((rw, _)) => reg_w.price(&Event::Rerouted { wire: x, count: 1 }, &ctx) * rw.get(c).copied().unwrap_or(0.0),
-                        None => reg_w.price(&Event::Rerouted { wire: x, count: self.reroutes[c] }, &ctx),
-                    }
+                    reg_w.price(&Event::Rerouted { wire: x, count: self.reroutes[c] }, &ctx)
                 }).sum();
-                let viol_mm = self.viol_k(ci, seed, amp_i);
                 topo.reg = reg_w;
                 let cis: Vec<usize> = set.iter().map(|&x| self.wire_conn[x]).collect();
                 let reg_place = topo.reg.clone();
@@ -5507,52 +5144,10 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                     local: self.local,
                     lr_old: &*self.lr,
                     pred_old: self.pred,
-                    shadow: self.local.is_some() && self.shadow_k > 0 && self.relays.is_multiple_of(self.shadow_k),
-                    shadow_out: None,
-                    det_scale: det,
-                    conns: self.conns,
-                    det_cis: BTreeSet::new(),
-                    det: (0.0, 0.0),
                 };
-                self.relays += 1;
-                let lf0 = self.lctr.local_free.get();
                 let out = reroute_set(self.st, &set, &mut rr, extra);
                 let pending = rr.pending.take();
-                let shadow = rr.shadow_out.take();
-                let (det_old, det_new) = rr.det;
                 drop(rr);
-                if det > 0.0 && reroute_detour_refused(out.kept, out.old, out.new, det_old, det_new, extra) {
-                    self.site_refused += 1;
-                }
-                if let Some(sh) = shadow {
-                    // The keep test (`reroute_set`) with the whole board's change of the move
-                    // (after - before, both layered whole) on the same base as the local one.
-                    let own = out.new - out.viol_new;
-                    let keep_g = own + out.viol_old + (sh.v.1 - sh.base.3) + extra < out.old - 1e-6;
-                    let agree = keep_g == out.kept;
-                    let (pl, pg) = sh.pred;
-                    let (pb, vb, ub, _) = sh.base;
-                    let (g0, v0, u0) = (self.pred.graded, self.lr.vias as i64, self.lr.unlayerable.len() as i64);
-                    let (dgl, dgg) = (pl.graded - g0, pg.graded - pb.graded);
-                    let (dvl, dvg) = (sh.vias.0 as i64 - v0, sh.vias.1 as i64 - vb as i64);
-                    let (dul, dug) = (sh.unl.0 as i64 - u0, sh.unl.1 as i64 - ub as i64);
-                    self.shadow.0 += 1;
-                    self.shadow.1 += usize::from(agree);
-                    self.shadow.2 += (dgl - dgg).abs();
-                    self.shadow.3 += dvl.abs_diff(dvg) as usize;
-                    self.shadow.4 += dul.abs_diff(dug) as usize;
-                    self.shadow.5 += (pb.graded - g0).abs();
-                    eprintln!(
-                        "LOOPSHADOW wire {w} conn {ci} free {} kept local {} global {}: d graded local {dgl:.4} global {dgg:.4}; d pred local {} global {}; d vias local {dvl} global {dvg}; d unlayerable local {dul} global {dug}; whole-board layering of the board before vs present: graded {:+.4} vias {:+}",
-                        self.lctr.local_free.get() - lf0,
-                        out.kept,
-                        keep_g,
-                        pl.count as i64 - self.pred.count as i64,
-                        pg.count as i64 - pb.count as i64,
-                        pb.graded - g0,
-                        vb as i64 - v0
-                    );
-                }
                 if self.dbg && out.kept {
                     let neww: Vec<WireId> = (0..self.st.wires.len()).filter(|&x| self.st.wires[x].alive && self.wire_conn.get(x).is_some_and(|c| cis.contains(c))).collect();
                     let mut m: BTreeMap<&'static str, f64> = BTreeMap::new();
@@ -5581,8 +5176,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                 }
                 if self.dbg {
                     let pn = pending.as_ref().map(|p| format!("pred {} graded {:.3} vias {}", p.1.count, p.1.graded, p.0.vias)).unwrap_or_default();
-                    let dt = if det > 0.0 { format!(" detour price {det_old:.3} -> {det_new:.3}") } else { String::new() };
-                    eprintln!("LOOPDBG[{}] reroute wire {w} conn {ci} set {set:?} via_w {via_w:.3} amp {amp_i:.3} old {:.3} (viol {:.3}) new {:.3} (viol {:.3}) extra {:.3} kept {}{dt} {pn}", self.dbg_tag, out.old, out.viol_old, out.new, out.viol_new, extra, out.kept);
+                    eprintln!("LOOPDBG[{}] reroute wire {w} conn {ci} set {set:?} via_w {via_w:.3} amp {amp_i:.3} old {:.3} (viol {:.3}) new {:.3} (viol {:.3}) extra {:.3} kept {} {pn}", self.dbg_tag, out.old, out.viol_old, out.new, out.viol_new, extra, out.kept);
                 }
                 self.tries[ci] += 1;
                 if out.kept {
@@ -5592,11 +5186,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                     self.pred_local = self.local.is_some();
                     for c in cis {
                         self.reroutes[c] += 1;
-                        if let Some((rw, _)) = self.tw5.relay_w.as_mut() {
-                            if let Some(x) = rw.get_mut(c) {
-                                *x += 1.0;
-                            }
-                        }
                     }
                     self.stuck[ci] = 0;
                 } else {
@@ -5606,288 +5195,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             }
         }
         impl<'p> Sp<'_, 'p> {
-            /// A whole-board layering move (floating up, layer re-optimisation): TW5
-            /// `escape_take = "always"` takes it as it comes (Appendix F 2-3; the table keeps the
-            /// bests), else [`Sp::try_layers`] (undone when the evaluation rises). Whether taken.
-            fn take_layers(&mut self, lr: layers::LayerReport, ties: u64) -> bool {
-                if !self.tw5.take_always {
-                    return self.try_layers(lr, ties);
-                }
-                self.set_lr(lr, None);
-                self.ties = ties;
-                true
-            }
-            /// TW5 (c): one update of the loop history from the present layering's over-full edges
-            /// (per-edge model: the over-full edge-layers with their graded depth; cut model: the
-            /// edges where an over-full cut's wires cross it, depth = its overflow in default
-            /// pitches), written onto the search's per-edge history.
-            fn history_step(&mut self, cs: &mut CycleStats) {
-                if self.tw5.hist.is_none() {
-                    return;
-                }
-                let dirs = self.packer.taut_dirs(self.st);
-                let over: Vec<(usize, f64)> = if self.cuts_on {
-                    let cm = CapModel::new_cut(self.st, self.packer, &dirs, &self.lr.events, self.bottom, self.overflow_mm);
-                    let mut v = Vec::new();
-                    if let Some(c) = cm.cut.as_ref() {
-                        for (l, ci, slack) in c.overfull_list() {
-                            let d = (-slack / self.ws0.max(1.0)).max(0.0);
-                            v.extend(item_edges(self.st, &c.items_at(l, ci)).into_iter().map(|e| (e, d)));
-                        }
-                    }
-                    v
-                } else {
-                    CapModel::new(self.st, self.packer, &dirs, &self.lr.events, self.bottom, self.overflow_mm).overfull_depths()
-                };
-                let Some(h) = self.tw5.hist.as_mut() else { return };
-                h.update(&over);
-                h.apply(&self.tw5.hist_base, &mut self.st.history);
-                cs.hist_updates += 1;
-            }
-            /// TW5 (f) `[optimize] loop_p4`: one negotiated P4 rip-up round inside the loop
-            /// (docs/dev/design/tw5-escape.md (f)). The single-wire sweep keeps a move only when its
-            /// price drops, so a full cut is a local minimum for each of its wires (Polubasov 2010
-            /// «Оптимизация расслоения», fig. 7 point 1); ripped together, the first wire placed again
-            /// may take a detour or two vias for the others (fig. 6a-c). The loop history (c) is
-            /// updated first (the round's searches price it, McMurchie & Ebeling 1995 eq. 1); the
-            /// victims are the pre-loop round's ([`p4_victims`]), the heaviest kept under the safety
-            /// cap `(alive / 4).max(10)` (weight = the graded over-fullness of the items that chose
-            /// them, then routed last first); placed again in rank order at the cycle's coefficients
-            /// (seed of the cycle: deterministic, the same for any thread count); then uncross and one
-            /// whole-board layering. Taken as it comes (the archive keeps the bests, Appendix F 2);
-            /// when a wire finds no path the state before comes back (costly, not failed: no wire is
-            /// dropped). Runs only when its own work budget allows ([`super::escape::Throttle`]: with the
-            /// layering escapes on too, half of `escape_share` each, else all of it). Whether a round ran.
-            fn loop_p4(&mut self, c: &CycleCtx, cs: &mut CycleStats, stop: &mut dyn FnMut() -> bool) -> bool {
-                if !self.tw5.loop_p4 {
-                    return false;
-                }
-                if !self.tw5.p4_throttle.due() {
-                    cs.p4_throttled += 1;
-                    return false;
-                }
-                let _pg = super::prof::g(super::prof::K::LoopP4);
-                let (rt, _, _) = self.row_mark();
-                self.resync();
-                let k0 = self.work_mark();
-                let c0 = self.lctr.cost.get();
-                self.history_step(cs);
-                let wt = {
-                    let dirs = self.packer.taut_dirs(self.st);
-                    let cm = if self.cuts_on { CapModel::new_cut(self.st, self.packer, &dirs, &self.lr.events, self.bottom, 1.0) } else { CapModel::new(self.st, self.packer, &dirs, &self.lr.events, self.bottom, 1.0) };
-                    p4_victims(self.st, &cm, self.rank, self.wire_conn, &BTreeSet::new(), self.ws0, None)
-                };
-                let Some(wt) = wt else { return false };
-                let alive = self.st.wires.iter().filter(|w| w.alive).count();
-                let (wc, rk) = (&*self.wire_conn, self.rank);
-                let rank_of = |w: WireId| wc.get(w).filter(|&&ci| ci != usize::MAX).map_or(0, |&ci| rk[ci]);
-                let vic: Vec<(f64, usize, WireId)> = wt.into_iter().filter(|&(w, _)| self.st.wires[w].alive && wc.get(w).is_some_and(|&ci| ci != usize::MAX)).map(|(w, x)| (x, rank_of(w), w)).collect();
-                // The safety cap only (the pre-loop round's bound): the heaviest victims first.
-                let mut set: BTreeSet<WireId> = p4_keep_heaviest(vic, (alive / 4).max(10).min(self.max_ripped)).into_iter().collect();
-                let deps = tree::dependents(self.st, &set);
-                set.extend(deps);
-                let mut vw: Vec<WireId> = set.into_iter().collect();
-                vw.sort_by_key(|&w| (rank_of(w), w));
-                if vw.is_empty() {
-                    return false;
-                }
-                let mut cis: Vec<usize> = vw.iter().map(|&w| self.wire_conn[w]).collect();
-                cis.dedup();
-                let before = self.snapshot();
-                let e0 = self.eval_now();
-                for &w in &vw {
-                    tree::remove_wire(self.st, w);
-                }
-                let seed = super::optimise::mix_seed(c.seed, 0x4C50_3400_0000 | c.cycle as u64);
-                let via_w = c.emphasis.via_at(1.0);
-                let mut lost = false;
-                for (k, &ci) in cis.iter().enumerate() {
-                    // A stop (Cancel, time limit) during the up to (alive/4).max(10) placings undoes
-                    // the round like a lost wire does: the state before comes back.
-                    if stop() {
-                        lost = true;
-                        break;
-                    }
-                    self.forced.borrow_mut().remove(&self.conn_of[ci]);
-                    let (reg_w, _) = self.conn_reg(ci, seed, c.amp, via_w);
-                    // A placing fails only when the wire has no path at all ([`State::any_path`]
-                    // ignores room; the rips only free room, so not in practice): the round is undone.
-                    if !(self.place)(self.st, ci, self.cap, self.wire_conn, &reg_w) || (self.tw5.p4_test_fail && k == 1) {
-                        lost = true;
-                        break;
-                    }
-                }
-                cs.p4_ripped += vw.len();
-                if lost {
-                    self.restore(&before);
-                    cs.p4_undone += 1;
-                } else {
-                    self.st.uncross_all(50);
-                    let lr = (self.assign_t)(self.st, self.ties);
-                    self.set_lr(lr, None);
-                }
-                // Taken as the loop's other whole-board moves are (`escape_take`): "always" as it
-                // comes (the archive keeps the bests), "not_worse" undone when the evaluation rises.
-                let worse = !lost && !self.tw5.take_always && self.eval_now() > e0 + 1e-6;
-                if worse {
-                    self.restore(&before);
-                    cs.p4_worse += 1;
-                } else if !lost {
-                    for &ci in &cis {
-                        self.reroutes[ci] += 1;
-                        if let Some(x) = self.tw5.relay_w.as_mut().and_then(|(rw, _)| rw.get_mut(ci)) {
-                            *x += 1.0;
-                        }
-                    }
-                    cs.p4_rounds += 1;
-                    self.offer_mid("in-loop P4 round".into(), cs);
-                }
-                // Its work: the counted layering and measuring, plus each placing at the mean
-                // re-lay's work so far (a placing is a re-lay's search without its local judge).
-                let relays = self.relays.max(1) as f64;
-                let placing = vw.len() as f64 * self.tw5.p4_throttle.relay_work / relays;
-                let w = self.budget_since(k0, c0) + placing;
-                self.tw5.p4_throttle.ran_work(w);
-                // site-price-cost (profile only): the round's throttle charge, its counter change and
-                // its placings' part.
-                if let Some(t0) = rt {
-                    super::prof::work(serde_json::json!({"kind": "p4", "wall_s": t0.elapsed().as_secs_f64(), "cost": self.lctr.cost.get() - c0, "placing": placing, "work": w, "ripped": vw.len()}));
-                }
-                if self.dbg {
-                    let t = self.dbg_crit();
-                    eprintln!("LOOPDBG[{}] cycle {} loop P4: {} wires ripped (conns {cis:?}), {}: {t}", self.dbg_tag, c.cycle, vw.len(), if lost { "undone (a wire found no path)" } else if worse { "undone (worse)" } else { "taken" });
-                }
-                true
-            }
-            /// TW5: offer the current state (after an escape, a taken in-loop P4 round) to the
-            /// archive and the table at the cycle's end ([`Space::take_offers`]; lead 2026-11-19:
-            /// "escapes offer their result to the table; the table keeps the bests"), unless the
-            /// criteria already held cover it (Polubasov 2010 «Многовариантная оптимизация»: the
-            /// table keeps the variants optimal for some criterion). O(state) when offered, O(rows)
-            /// when covered.
-            fn offer_mid(&mut self, label: String, cs: &mut CycleStats) {
-                if !self.tw5.offer_on {
-                    return;
-                }
-                let crit = self.criteria();
-                if self.tw5.floor.iter().any(|f| f.covers(&crit)) {
-                    cs.mid_covered += 1;
-                    return;
-                }
-                let fp = self.fingerprint();
-                let var = self.snapshot();
-                // last-preview: a mid state better than everything the archive held may become the
-                // run's pick at the cycle's end; its state is gone by then, so its sketch is taken now
-                // (only while the caller shows sketches)
-                if self.ctl.sketches.enabled() && self.tw5.floor.iter().all(|f| self.obj.better(&crit, f)) {
-                    let sk = self.plan_sketch(0, &crit);
-                    self.sk.mid.push((crit, sk));
-                }
-                self.tw5.floor.push(crit);
-                self.tw5.offers.push((label, crit, var, fp));
-            }
-            /// TW5 (b): one layering escape (Polubasov 2010 «Оптимизация расслоения»): a random
-            /// via-optimal layering of the whole board (the plateau walk,
-            /// [`layers::DomainGraph::plateau_walk`]), taken as it comes (`escape_take`); the wires
-            /// whose via count rose go to `front`, laid again first; then the history update.
-            fn escape(&mut self, c: &CycleCtx, cs: &mut CycleStats, front: &mut std::collections::VecDeque<WireId>, fronted: &mut Vec<bool>) {
-                let _pg = super::prof::g(super::prof::K::Escape);
-                let (rt, rm, c0) = self.row_mark();
-                // site-price-cost: an escape's fixed part (resync, history, bookkeeping).
-                self.lctr.spend(super::escape::cost::ESCAPE_FIXED);
-                self.resync();
-                self.tw5.n_esc += 1;
-                let seed = super::optimise::mix_seed(c.seed, 0xE5C0_0000 + self.tw5.n_esc) | 1;
-                let vias0 = self.via_counts();
-                let (now0, v0, p0) = (self.st.layers_now.clone(), self.lr.vias, self.pred.count);
-                let tl = Instant::now();
-                let lr = (self.tw5.assign_e)(self.st, seed);
-                cs.esc_walked += lr.walked;
-                let taken = self.take_layers(lr, seed);
-                cs.layer_kept += usize::from(taken);
-                cs.layer_runs += 1;
-                cs.escapes += 1;
-                let pr = self.st.proj;
-                let free: Vec<Vec<bool>> = self
-                    .st
-                    .wires
-                    .iter()
-                    .map(|wi| if !wi.alive { Vec::new() } else { wi.tris.iter().map(|&t| pr.allowed(t, wi.net).map_or(pr.n_layers, |m| m.0.count_ones() as usize) > 1).collect() })
-                    .collect();
-                let (nf, nd) = super::escape::free_diff(&now0, &self.st.layers_now, &free);
-                cs.esc_free += nf;
-                cs.esc_diff += nd;
-                cs.esc_vias_before += v0;
-                cs.esc_vias_after += self.lr.vias;
-                cs.esc_viol_up += usize::from(self.pred.count > p0);
-                self.history_step(cs);
-                if taken {
-                    self.offer_mid(format!("escape {}", self.tw5.n_esc), cs);
-                }
-                cs.layer_s += tl.elapsed().as_secs_f64();
-                let vias1 = self.via_counts();
-                for w in 0..self.st.wires.len() {
-                    if let Some(&ci) = self.wire_conn.get(w).filter(|&&ci| ci != usize::MAX && self.st.wires[w].alive) {
-                        // Once per cycle per connection (the re-lay counter's role, Polubasov 2010
-                        // fig. 11; a re-lay may give the wire a new id, the connection keeps its
-                        // index): the front cannot refill forever, the sweep ends within
-                        // alive + connections re-lays.
-                        if fronted.len() <= ci {
-                            fronted.resize(ci + 1, false);
-                        }
-                        if vias1.get(&ci).copied().unwrap_or(0) > vias0.get(&ci).copied().unwrap_or(0) && !fronted[ci] {
-                            fronted[ci] = true;
-                            front.push_back(w);
-                        }
-                    }
-                }
-                if self.tw5.cost_budget {
-                    // site-price-cost: the escape's own measured cost (its layering, measure,
-                    // history model), as the in-loop P4 round's.
-                    self.tw5.throttle.ran_work(self.lctr.cost.get() - c0);
-                } else {
-                    let alive = self.st.wires.iter().filter(|w| w.alive).count();
-                    self.tw5.throttle.ran(alive);
-                }
-                self.work_row("escape", rt, rm, c0);
-                if self.dbg {
-                    let t = self.dbg_crit();
-                    eprintln!("LOOPDBG[{}] cycle {} escape {}: free {nf} changed {nd}, vias {v0} -> {}, {} wires via-rose: {t}", self.dbg_tag, c.cycle, self.tw5.n_esc, self.lr.vias, front.len());
-                }
-            }
-            /// TW5 (d): floating up of wire `w` (Polubasov 2010 «Процедура всплытия»: the wire's
-            /// stretches and the stretches it crosses may go to any layer): tried with the graded
-            /// probability `b / (1 + b)` of its badness; the local layering of `w` and the wires it
-            /// crosses (random among equal ones) kept when its price at the wire's coefficients
-            /// (violations at the oscillating weight, vias at its via weight) drops.
-            fn float_up(&mut self, w: WireId, seed: u64, amp: f64, via_w: f64, cs: &mut CycleStats) {
-                let _pg = super::prof::g(super::prof::K::FloatWire);
-                let Some(local) = self.local else { return };
-                let Some(&ci) = self.wire_conn.get(w).filter(|&&ci| ci != usize::MAX) else { return };
-                if !self.st.wires[w].alive {
-                    return;
-                }
-                let b = self.badness(ci, w);
-                let u = (super::optimise::mix_seed(seed ^ 0xF10A_7000, (w as u64) << 20 | u64::from(self.tries[ci])) >> 11) as f64 / (1u64 << 53) as f64;
-                if u >= b / (1.0 + b) {
-                    return;
-                }
-                cs.float_w_tried += 1;
-                let (reg_w, amp_i) = self.try_reg(w, seed, amp, via_w);
-                let via_mm = reg_w.weight("via").unwrap_or(0.0);
-                let kv = self.viol_k(ci, seed ^ 0xF10A, amp_i);
-                let saved = self.st.topology();
-                self.st.took_part.clear();
-                let ties = super::optimise::mix_seed(seed, 0xF1 << 32 | w as u64) | 1;
-                let (lr, p) = local(self.st, &saved, &[w], &[w], &*self.lr, &self.pred, ties);
-                let old = self.pred.price(kv) + via_mm * self.lr.vias_w;
-                let new = p.price(kv) + via_mm * lr.vias_w;
-                if new < old - 1e-6 {
-                    self.set_lr(lr, Some(p));
-                    self.pred_local = true;
-                    cs.float_w_kept += 1;
-                }
-            }
             /// TW7 D: per connection its detour amount `(r - 1)^2` now, `r` = the projected length
             /// of its wires ([`State::wire_len`], taut with `[search] length = "taut"`) over the straight
             /// distance of its ends (0 for none). O(wires x path).
@@ -5906,146 +5213,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                         if d > 0.0 && l > 0.0 { (l / d - 1.0).max(0.0).powi(2) } else { 0.0 }
                     })
                     .collect()
-            }
-            /// TW7 B: the patterns of the kinds `[optimize] pattern_moves` lists, between plain
-            /// pad-to-pad wires of their own connection (as the batch pass: a wire of a free net
-            /// tree keeps its place), each pair once (the first kind found wins: mutual evasion
-            /// before U-clinch), the pair with the most excess length first (the graded detour
-            /// amounts, [`super::xrules::detour_amount`]), each times `1 / (1 + w x stuck)` (`w` =
-            /// `[optimize] pattern_stuck`, `stuck` = the pair's fruitless tries since its last kept
-            /// move, [`Sp::pattern_key`]: graded, no cutoff); ties by wire ids. Detection only
-            /// reads the state. O(detectors).
-            fn pattern_cands(&self) -> Vec<PatCand> {
-                use super::xrules::{self as xr, Kind};
-                let _pg = super::prof::g(super::prof::K::XrDetect);
-                let tree_now: BTreeSet<WireId> = if self.tw7.tree_free { tree::junctions(self.st).iter().flat_map(|j| [j.0, j.2]).collect() } else { BTreeSet::new() };
-                let plain = |w: WireId| {
-                    let Some(wi) = self.st.wires.get(w) else { return false };
-                    let Some(&ci) = self.wire_conn.get(w) else { return false };
-                    wi.alive && ci != usize::MAX && wi.turns.is_empty() && wi.pa != NO_OBS && wi.pb != NO_OBS && !tree_now.contains(&w) && {
-                        let c = &self.conns[ci];
-                        (wi.a, wi.b) == (c.a, c.b) || (wi.a, wi.b) == (c.b, c.a)
-                    }
-                };
-                let has = |k: Kind| self.tw7.kinds.contains(&k);
-                let mut v: Vec<xr::Pair> = Vec::new();
-                if has(Kind::MutualEvasion) || has(Kind::UClinch) {
-                    let uc = xr::u_clinches(self.st, &|w| !plain(w));
-                    if has(Kind::MutualEvasion) {
-                        v.extend(xr::mutual_evasions(self.st, &uc));
-                    }
-                    if has(Kind::UClinch) {
-                        v.extend(uc);
-                    }
-                }
-                if has(Kind::TerminalClinch) {
-                    v.extend(xr::terminal_clinches(self.st));
-                }
-                if has(Kind::DoubleCrossing) {
-                    v.extend(xr::double_crossings(self.st));
-                }
-                if has(Kind::Unlayerable) {
-                    v.extend(self.lr.unlayerable_pairs.iter().map(|&(a, b)| xr::Pair { first: a.min(b), second: a.max(b), kind: Kind::Unlayerable }));
-                }
-                let rank = |amt: f64, key: &(usize, usize)| pattern_rank(amt, self.tw7.stuck.get(key).copied().unwrap_or(0), self.tw7.stuck_w);
-                let mut seen: BTreeSet<(WireId, WireId)> = BTreeSet::new();
-                let mut out: Vec<(f64, PatCand)> = Vec::new();
-                for p in v {
-                    if p.first == p.second || !plain(p.first) || !plain(p.second) || !seen.insert((p.first.min(p.second), p.first.max(p.second))) {
-                        continue;
-                    }
-                    let amt = xr::detour_amount(self.st, p.first) + xr::detour_amount(self.st, p.second);
-                    let key = self.pattern_key(p.first, p.second);
-                    out.push((rank(amt, &key), PatCand { kind: p.kind, first: vec![p.first, p.second], obs: Vec::new(), hold: None, key, bump: Vec::new(), bump_h: 0.0 }));
-                }
-                // C (fig. 21b): a plain wire on one layer (no via) going round the wires that
-                // cross its straight line; every one of those plain (a net tree's wire keeps its
-                // place, so the wire could not go straight); one mover alone is the U-clinch's
-                // pair when that kind found it. Ranked by the wire's own excess length.
-                if has(Kind::ViaTrade) {
-                    let layer = |w: WireId| -> Option<i32> {
-                        let ev = self.lr.events.get(w).map_or(&[][..], |e| &e[..]);
-                        ev.windows(2).all(|x| x[0].2 == x[1].2).then(|| ev.first().map_or(self.bottom, |e| e.2))
-                    };
-                    for (w, movers) in xr::via_trades(self.st, &|w| plain(w) && layer(w).is_some()) {
-                        if !movers.iter().all(|&o| plain(o)) || (movers.len() == 1 && seen.contains(&(w.min(movers[0]), w.max(movers[0])))) {
-                            continue;
-                        }
-                        let key = self.pattern_key(w, w);
-                        out.push((rank(xr::detour_amount(self.st, w), &key), PatCand { kind: Kind::ViaTrade, first: vec![w], obs: movers, hold: layer(w), key, bump: Vec::new(), bump_h: 0.0 }));
-                    }
-                }
-                // E (tw4-r2 (3)): a pour piece the plan cuts off, its plain bounding wires laid
-                // again; a predicted violation, so it ranks before the excess lengths (graded by
-                // the pads it cuts off, as the measure: 1 + 0.25 per further pad).
-                if has(Kind::PourCut) {
-                    if let Some(f) = self.pour_comps {
-                        for c in f(self.st, &self.lr.events) {
-                            let obs: Vec<WireId> = c.bounding.iter().copied().filter(|&w| plain(w)).collect();
-                            if obs.is_empty() {
-                                continue;
-                            }
-                            let key = (usize::MAX, c.pads.first().copied().unwrap_or(usize::MAX));
-                            let g = 1.0 + 0.25 * c.pads.len().saturating_sub(1) as f64;
-                            // The bounding wires' passes near the piece (within twice its radius
-                            // plus 1 mm of its centroid) carry the cut's violation price for the
-                            // move's search, spread over them (tw7-moves.md E: priced through the
-                            // search's history, no new search term), so the wires look for a way
-                            // that leaves the piece open; the judge is the board's evaluation.
-                            let r = 2.0 * (c.area.max(0.0) / std::f64::consts::PI).sqrt() + MM;
-                            let mut bump: Vec<usize> = obs
-                                .iter()
-                                .flat_map(|&w| self.st.wires[w].passes.iter().filter(|&&p| (self.st.pass_point(p) - c.at).len() <= r).map(|&p| self.st.passes[p].edge))
-                                .collect();
-                            bump.sort_unstable();
-                            bump.dedup();
-                            let cong = self.reg.price(&super::factors::Event::Congestion { wire: 0, edge: 0, history: 1.0 }, &super::factors::WireCtx { net: c.net, tier: 3 });
-                            let bump_h = if cong > 0.0 && !bump.is_empty() { self.viol_mm * g / (cong * bump.len() as f64) } else { 0.0 };
-                            out.push((rank(POUR_RANK * g, &key), PatCand { kind: Kind::PourCut, first: Vec::new(), obs, hold: None, key, bump, bump_h }));
-                        }
-                    }
-                }
-                out.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.first.cmp(&b.1.first)).then_with(|| a.1.obs.cmp(&b.1.obs)));
-                out.into_iter().map(|x| x.1).collect()
-            }
-            /// TW7 B: a pattern's key in the fruitless-try counts (`[optimize] pattern_stuck`): its
-            /// two wires' connections, the lower first (wire ids change at every re-lay, the
-            /// connections stay).
-            fn pattern_key(&self, x: WireId, y: WireId) -> (usize, usize) {
-                let c = |w: WireId| self.wire_conn.get(w).copied().unwrap_or(usize::MAX);
-                let (a, b) = (c(x), c(y));
-                (a.min(b), a.max(b))
-            }
-            /// TW7 B: one targeted pattern move. The wires `order` (and the branches on their
-            /// junctions) are taken out together and laid again, `order`'s connections first in
-            /// that order (the rule's order: Luzin, Popov & Popov 2012 p. 118, the clinched wire
-            /// first, the interfering one after it), the branches' after them in route order, each
-            /// with its own try coefficients at the via weight `via_w`; the board is layered again
-            /// (the local judge when on) and the move kept when the archive's evaluation of the
-            /// whole board drops, else everything comes back exactly. Each connection of `order`
-            /// counts the try. A priced move, no gate (as TW6's held re-lay, which lays in route
-            /// order). Whether it was kept.
-            fn pattern_move(&mut self, order: &[WireId], seed: u64, amp: f64, via_w: f64) -> bool {
-                let _pg = super::prof::g(super::prof::K::PatternMove);
-                self.held_relay(order, &[], None, 0.0, seed, amp, via_w)
-            }
-            /// TW7 E (`[optimize] pattern_moves` "pour"): the wires bounding a cut-off pour piece
-            /// laid again together in route order, kept by the board's evaluation (with `[capacity]
-            /// pour_cuts` the cut is a predicted violation in it). Whether it was kept.
-            fn relay_pattern(&mut self, obs: &[WireId], seed: u64, amp: f64, via_w: f64) -> bool {
-                let _pg = super::prof::g(super::prof::K::PatternMove);
-                self.held_relay(&[], obs, None, 0.0, seed, amp, via_w)
-            }
-            /// TW7 C (`[optimize] pattern_moves` "via_trade", fig. 21b -> 21c; Luzin 2015 pp. 9-10,
-            /// Luzin, Popov & Popov 2013 p. 134 step 8.1): wire `w` (on one layer) laid first, alone
-            /// in the way it was going round (its movers taken out with it), then held to `layer`
-            /// while the wires `movers` that cross its straight line are laid again in route order:
-            /// each prices crossing it as the via it would imply ([`State::held_layers`]) and goes
-            /// round its terminal where that is cheaper. Kept by the board's evaluation (as every
-            /// pattern move); else everything comes back exactly. Whether it was kept.
-            fn via_trade_move(&mut self, w: WireId, movers: &[WireId], layer: i32, seed: u64, amp: f64, via_w: f64) -> bool {
-                let _pg = super::prof::g(super::prof::K::PatternMove);
-                self.held_relay(&[w], movers, Some(layer), 0.0, seed, amp, via_w)
             }
             /// 5.8: the obstructed via pairs of wire `w` (Luzin, Popov & Popov 2013 p. 134 steps
             /// 1-8): a stretch of events `i..=j` on layer `l` between two layer changes `v`
@@ -6094,7 +5261,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                             obs.sort_unstable();
                             obs.dedup();
                             if !obs.is_empty() {
-                                cands.push(PairCand { span: (i, j), t, lv, lu, obs, len, price, one_side: false, gain: 0.0 });
+                                cands.push(PairCand { span: (i, j), t, lv, lu, obs, len, price });
                             }
                         }
                         cands.sort_by_key(|c| c.obs.len());
@@ -6103,44 +5270,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                     i = j + 1;
                 }
                 out.sort_by(|a, b| a.price.total_cmp(&b.price));
-                // thick-layer S3 (M2.3, design thick-layer.md: the wide trace on one side, its
-                // crossers on the other, outcome (b) as a move; Luzin, Popov & Popov 2013 p. 134
-                // step 8.1 with the stretch = the wire's whole run): for a wire with >= 2 layer
-                // changes, per end layer `t` the events from the first to the last one not on `t`
-                // held to `t` and every wire crossing that run on `t` laid again. After the stretch
-                // pairs, ordered by gain (ω(w) x layer changes removed, larger first); no cap.
-                if self.one_side {
-                    let changes = ev.windows(2).filter(|x| x[0].2 != x[1].2).count();
-                    let om = self.omega.of(self.st, w);
-                    let mut os: Vec<PairCand> = Vec::new();
-                    let ends: Vec<i32> = if ev.first().map(|e| e.2) == ev.last().map(|e| e.2) { ev.first().map(|e| e.2).into_iter().collect() } else { ev.first().into_iter().chain(ev.last()).map(|e| e.2).collect() };
-                    for t in ends {
-                        let sig = |x: i32| (0..n_sig).contains(&x);
-                        let (Some(i), Some(j)) = (ev.iter().position(|e| e.2 != t), ev.iter().rposition(|e| e.2 != t)) else { continue };
-                        if changes < 2 || !sig(t) || !(i..=j).all(|k| self.lr.mask[w].get(k).is_some_and(|m| (m >> t) & 1 == 1)) {
-                            continue;
-                        }
-                        // Every event outside i..=j is on `t`: the hold removes all the layer changes.
-                        let removed = changes;
-                        let mut obs: Vec<WireId> = (i..=j)
-                            .filter_map(|k| self.lr.partner[w].get(k).copied().flatten())
-                            .filter(|&(w2, i2)| w2 != w && self.lr.events.get(w2).and_then(|e| e.get(i2)).is_some_and(|e| e.2 == t))
-                            .map(|(w2, _)| w2)
-                            .filter(|&w2| has_conn(w2) && self.st.wires[w2].net != self.st.wires[w].net)
-                            .collect();
-                        obs.sort_unstable();
-                        obs.dedup();
-                        if obs.is_empty() {
-                            continue;
-                        }
-                        let lv = if i == 0 { t } else { ev[i - 1].2 };
-                        let lu = ev.get(j + 1).map_or(t, |e| e.2);
-                        let len = super::viaopt::crossing_stretch_len(self.st, w, &self.lr.events, &self.lr.partner[w], i, j);
-                        os.push(PairCand { span: (i, j), t, lv, lu, obs, len, price: super::viaopt::pair_len_price(len, scale, self.via_mm), one_side: true, gain: om * removed as f64 });
-                    }
-                    os.sort_by(|a, b| b.gain.total_cmp(&a.gain).then(a.price.total_cmp(&b.price)));
-                    out.extend(os);
-                }
                 out
             }
 
@@ -6172,8 +5301,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                     let n = now.len();
                     let at = |k: usize| k.min(n - 1);
                     let bit = |l: i32| 1u64 << l.clamp(0, 63);
-                    // thick-layer S3: a one-side span may start at the first event or end at the
-                    // last one (the run from that end is held to `t`).
                     let (kv, ki, kj, ku) = (if i == 0 { 0 } else { at(ev[i - 1].0) }, at(ev[i].0), at(ev[j].0), ev.get(j + 1).map_or(n - 1, |e| at(e.0)));
                     // The stretch and the via intervals that go onto `t`; the interval on the
                     // side whose layer is not `t` keeps its via (`t` and that layer).
@@ -6211,13 +5338,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                 let placed = cis.iter().zip(&regs).all(|(&ci, reg)| (self.place)(self.st, ci, self.cap, self.wire_conn, reg));
                 let mut kept = false;
                 if placed {
-                    // thick-layer S3 (lead 2026-11-23): the one-side move's run stays on `c.t` through
-                    // the layering that follows, as a held stretch with a graded release price per
-                    // event off `t` (`[vias] pair_hold` via prices x ω), not a lock; the
-                    // board's evaluation then judges the result as for every pair move.
-                    if c.one_side && self.pair_hold > 0.0 {
-                        self.st.layer_hold = vec![(a, c.t, self.pair_hold * self.via_mm * self.omega.of(self.st, a))];
-                    }
                     if let Some(local) = self.local {
                         // loop-local: the obstructing wires' move layered and priced locally.
                         let new: Vec<WireId> = (n0..self.st.wires.len()).filter(|&x| self.st.wires[x].alive).collect();
@@ -6227,10 +5347,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                     } else {
                         let lr = (self.assign_t)(self.st, self.ties);
                         self.set_lr(lr, None);
-                    }
-                    self.st.layer_hold.clear();
-                    if c.one_side {
-                        self.one_side_left = self.lr.events.get(a).map_or(0, |e| e.windows(2).filter(|x| x[0].2 != x[1].2).count());
                     }
                     let e1 = self.eval_now();
                     if self.dbg {
@@ -6248,130 +5364,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                     self.restore(&before);
                 }
                 for ci in obs_cis {
-                    self.tries[ci] += 1;
-                    if kept {
-                        self.stuck[ci] = 0;
-                    } else {
-                        self.stuck[ci] += 1;
-                    }
-                }
-                kept
-            }
-            /// TW6 part E: [`super::viaopt::siteless_intervals`] of wire `w` in the current layering.
-            fn siteless(&self, w: WireId) -> Vec<(usize, usize, usize, f64)> {
-                self.lr.events.get(w).map_or_else(Vec::new, |ev| super::viaopt::siteless_intervals(self.st, self.packer, w, ev))
-            }
-            fn has_conn(&self, x: WireId) -> bool {
-                self.wire_conn.get(x).is_some_and(|&c| c != usize::MAX)
-            }
-            /// TW6 part E: [`super::viaopt::bounding_wires`] of events `i`, `i + 1` of wire `w`.
-            fn bounding(&self, w: WireId, i: usize) -> Vec<WireId> {
-                let p = self.lr.partner.get(w).map_or(&[][..], |p| &p[..]);
-                super::viaopt::bounding_wires(self.st, w, p, i, &|x| self.has_conn(x))
-            }
-            /// TW6 part E: [`super::viaopt::tee_arms`] of the via interval after event `i` of wire
-            /// `w` in the current layering. O(wires).
-            fn tee_arms(&self, w: WireId, i: usize) -> Vec<WireId> {
-                let ev = self.lr.events.get(w).map_or(&[][..], |e| &e[..]);
-                super::viaopt::tee_arms(self.st, &tree::junctions(self.st), w, ev, i, &|x| self.has_conn(x))
-            }
-            /// TW6 part E: the wires `obs` (and the branches on their junctions) taken out together
-            /// and laid again in route order, each with its own try coefficients at the via weight
-            /// `via_w` (as [`Sp::pair_move`] lays its obstructing wires); the board is layered again
-            /// and the change kept when the archive's evaluation of the whole board ([`evaluation`]:
-            /// violations first, a via without a site among them, with `[vias] site_price` its
-            /// graded deficit too) plus the relaid connections' graded detour price (TW6 r4,
-            /// `[optimize] site_move_detour` = `self.move_detour`, [`conn_detour_price`] at the
-            /// violation weight; after minus before) drops, else everything comes back exactly.
-            /// Each connection counts the try. A priced move, no gate. Whether it was kept.
-            fn relay_kept(&mut self, obs: &[WireId], seed: u64, amp: f64, via_w: f64) -> bool {
-                self.held_relay(&[], obs, None, self.move_detour, seed, amp, via_w)
-            }
-            /// TW7 F: the one held re-lay of TW6 E's site / branch moves and TW7's pattern moves.
-            /// The wires `first` and `obs` (and the branches on their junctions) are taken out
-            /// together; `first`'s connections are laid again first, in that order (a pattern's
-            /// rule order), then every other connection in route order, each with its own try
-            /// coefficients at the via weight `via_w`. With `hold` the first connection's new
-            /// wires are held to that layer for the search of the others ([`State::layers_now`]:
-            /// crossing them prices the via it implies). The board is layered again (the local
-            /// judge when on) and the change kept when the archive's evaluation of the whole
-            /// board ([`evaluation`]) plus the relaid connections' graded detour price (`detour`
-            /// = the excess-ratio scale, [`conn_detour_price`] at the violation weight; 0 = none)
-            /// drops ([`site_keep`]), else everything comes back exactly. Every connection of
-            /// `first` and `obs` counts the try. A priced move, no gate. Whether it was kept.
-            #[allow(clippy::too_many_arguments)]
-            fn held_relay(&mut self, first: &[WireId], obs: &[WireId], hold: Option<i32>, detour: f64, seed: u64, amp: f64, via_w: f64) -> bool {
-                let e0 = self.eval_now();
-                let before = self.snapshot();
-                let own: Vec<usize> = first.iter().map(|&x| self.wire_conn[x]).collect();
-                let try_cis: BTreeSet<usize> = first.iter().chain(obs).map(|&x| self.wire_conn[x]).collect();
-                let gone: BTreeSet<WireId> = first.iter().chain(obs).copied().collect();
-                let set: Vec<WireId> = gone.iter().copied().chain(tree::dependents(self.st, &gone)).collect();
-                let mut rest: Vec<usize> = set.iter().map(|&x| self.wire_conn[x]).filter(|ci| !own.contains(ci)).collect();
-                rest.sort_by_key(|&ci| (self.rank[ci], ci));
-                rest.dedup();
-                let mut cis = own;
-                cis.dedup();
-                cis.extend(rest);
-                let det_cis: BTreeSet<usize> = cis.iter().copied().filter(|&c| c != usize::MAX).collect();
-                let det_old = self.viol_mm * conn_detour_price(self.st, self.wire_conn, self.conns, &det_cis, detour);
-                for &x in &set {
-                    tree::remove_wire(self.st, x);
-                }
-                for &ci in &cis {
-                    self.forced.borrow_mut().remove(&self.conn_of[ci]);
-                }
-                let regs: Vec<Registry> = cis.iter().map(|&ci| self.conn_reg(ci, seed, amp, via_w).0).collect();
-                let n0 = self.st.wires.len();
-                self.st.took_part.clear();
-                let mut placed = true;
-                for (k, (&ci, reg)) in cis.iter().zip(&regs).enumerate() {
-                    if !(self.place)(self.st, ci, self.cap, self.wire_conn, reg) {
-                        placed = false;
-                        break;
-                    }
-                    if let (0, Some(l)) = (k, hold) {
-                        // C: the subject's new wires on its layer for the others' search.
-                        let bit = 1u64 << l.clamp(0, 63);
-                        for x in n0..self.st.wires.len() {
-                            if self.st.wires[x].alive && self.wire_conn.get(x) == Some(&ci) {
-                                if self.st.layers_now.len() <= x {
-                                    self.st.layers_now.resize(x + 1, Vec::new());
-                                }
-                                self.st.layers_now[x] = vec![bit; self.st.wires[x].tris.len()];
-                            }
-                        }
-                    }
-                }
-                let mut kept = false;
-                if placed {
-                    if let Some(local) = self.local {
-                        let new: Vec<WireId> = (n0..self.st.wires.len()).filter(|&x| self.st.wires[x].alive).collect();
-                        let (lr, p) = local(self.st, &before.topo, &set, &new, &before.lr, &before.pred, self.ties);
-                        self.set_lr(lr, Some(p));
-                        self.pred_local = true;
-                    } else {
-                        let lr = (self.assign_t)(self.st, self.ties);
-                        self.set_lr(lr, None);
-                    }
-                    let e1 = self.eval_now();
-                    let det_new = self.viol_mm * conn_detour_price(self.st, self.wire_conn, self.conns, &det_cis, detour);
-                    if self.dbg {
-                        eprintln!("LOOPDBG[{}] held re-lay: wires {first:?} first (hold {hold:?}), then {obs:?}: eval {e0:.3} -> {e1:.3}, detour price {det_old:.3} -> {det_new:.3}", self.dbg_tag);
-                    }
-                    let (keep, refused) = site_keep(e0, e1, det_old, det_new);
-                    if keep {
-                        for &ci in &cis {
-                            self.reroutes[ci] += 1;
-                        }
-                        kept = true;
-                    }
-                    self.site_refused += usize::from(refused);
-                }
-                if !kept {
-                    self.restore(&before);
-                }
-                for ci in try_cis {
                     self.tries[ci] += 1;
                     if kept {
                         self.stuck[ci] = 0;
@@ -6427,22 +5419,14 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                 }
                 h
             }
-            fn offer_floor(&mut self, crits: Vec<Criteria>) {
-                self.tw5.floor = crits;
-                self.tw5.offers.clear();
-            }
-            fn take_offers(&mut self) -> Vec<(String, Criteria, LoopVar, u64)> {
-                std::mem::take(&mut self.tw5.offers)
-            }
             fn after_cycle(&mut self, cycle: usize, pick: &Criteria, own: &Criteria, restarts: usize) {
                 // last-preview: the cycle's own state goes to the progress (the Last round row, the
                 // cycle counter); a changed pick is the run's new best (the Last run row). Sketches
-                // only while the caller shows them: the run's pick when it changed (its own end
-                // state, or a mid state taken in `offer_mid`), the end state when one is asked for.
+                // only while the caller shows them: the run's pick when it changed to its own end
+                // state, the end state when one is asked for.
                 let run = self.ctl.run.max(1);
                 let at = self.ctl.since_start_s();
                 self.ctl.with_progress(|p| note_loop_cycle(p, run, cycle, restarts, at, own, &self.obj));
-                let mid = std::mem::take(&mut self.sk.mid);
                 let changed = self.sk.pick.as_ref() != Some(pick);
                 if changed {
                     self.sk.pick = Some(*pick);
@@ -6453,21 +5437,11 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                 }
                 let want = self.ctl.sketches.wanted();
                 let mut sent_last = false;
-                if changed {
-                    let sk = if own == pick {
-                        Some(self.plan_sketch(cycle, own))
-                    } else {
-                        mid.into_iter().find(|(c, _)| c == pick).map(|(_, mut sk)| {
-                            sk.cycle = cycle as u32;
-                            sk
-                        })
-                    };
-                    if let Some(sk) = sk {
-                        // the run's new pick is its own end state: the same sketch is the last one
-                        let to_last = want && own == pick;
-                        sent_last = to_last;
-                        self.ctl.publish_sketch(sk, crate::control::SketchTo { last: to_last, best: true });
-                    }
+                if changed && own == pick {
+                    // the run's new pick is its own end state: the same sketch is the last one
+                    let sk = self.plan_sketch(cycle, own);
+                    sent_last = want;
+                    self.ctl.publish_sketch(sk, crate::control::SketchTo { last: want, best: true });
                 }
                 if want && !sent_last {
                     let sk = self.plan_sketch(cycle, own);
@@ -6489,20 +5463,14 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                     super::prof::units(super::prof::K::Cycle, self.st.wires.iter().filter(|w| w.alive).count());
                 }
                 let t0 = Instant::now();
-                let k0 = (self.lctr.layer_global.get(), self.lctr.measure_global.get(), self.lctr.layer_local.get(), self.lctr.local_free.get(), self.lctr.local_model.get(), self.shadow);
+                let k0 = (self.lctr.layer_global.get(), self.lctr.measure_global.get(), self.lctr.layer_local.get(), self.lctr.local_free.get(), self.lctr.local_model.get());
                 let mut cs = self.cycle_body(c, stop, t0);
-                let (l, s0) = (self.lctr, k0.5);
+                let l = self.lctr;
                 cs.layer_global = l.layer_global.get() - k0.0;
                 cs.measure_global = l.measure_global.get() - k0.1;
                 cs.layer_local = l.layer_local.get() - k0.2;
                 cs.local_free = l.local_free.get() - k0.3;
                 cs.local_model = l.local_model.get() - k0.4;
-                cs.shadow_n = self.shadow.0 - s0.0;
-                cs.shadow_agree = self.shadow.1 - s0.1;
-                cs.shadow_err_graded = self.shadow.2 - s0.2;
-                cs.shadow_err_vias = self.shadow.3 - s0.3;
-                cs.shadow_unl_diff = self.shadow.4 - s0.4;
-                cs.shadow_base_graded = self.shadow.5 - s0.5;
                 cs
             }
         }
@@ -6511,9 +5479,8 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             fn cycle_body(&mut self, c: &CycleCtx, stop: &mut dyn FnMut() -> bool, t0: Instant) -> CycleStats {
                 let mut plap = Instant::now();
                 let mut cs = CycleStats::default();
-                let k_cycle = self.work_mark();
-                if self.tw7.detour_k > 0.0 {
-                    self.tw7.detour_amt = self.detour_amounts();
+                if self.detour_k > 0.0 {
+                    self.detour_amt = self.detour_amounts();
                 }
                 if self.dbg {
                     let t = self.dbg_crit();
@@ -6545,69 +5512,22 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                 let n = ws.len().max(1);
                 super::prof::lap(&mut plap, super::prof::K::TopoSetup);
                 let mut ripped = 0usize;
-                // TW5: the re-lay counter's price fades per cycle; the wires whose via count rose in
-                // a layering escape inside the sweep are laid again first (`front`).
-                if let Some((rw, f)) = self.tw5.relay_w.as_mut() {
-                    for x in rw.iter_mut() {
-                        *x *= *f;
-                    }
-                }
-                let mut front: std::collections::VecDeque<WireId> = std::collections::VecDeque::new();
-                let mut fronted: Vec<bool> = vec![false; self.tries.len()];
-                let mut j = 0usize;
-                loop {
-                    let (w, rose) = match front.pop_front() {
-                        Some(w) => (w, true),
-                        None if j < ws.len() => {
-                            j += 1;
-                            (ws[j - 1].1, false)
-                        }
-                        None => break,
-                    };
+                for (j, &(_, w)) in ws.iter().enumerate() {
                     if ripped >= self.max_ripped || stop() {
                         break;
                     }
                     if !self.st.wires[w].alive {
                         continue;
                     }
-                    let via_w = c.emphasis.via_at(j.saturating_sub(usize::from(!rose)) as f64 / n as f64);
-                    let k0 = self.work_mark();
-                    let (rt, rm, c0) = self.row_mark();
+                    let via_w = c.emphasis.via_at(j as f64 / n as f64);
                     ripped += 1;
-                    let kept = if rose {
-                        cs.relaid += 1;
-                        let k = self.reroute(&mut topo, w, c.seed ^ 0xA5A5, c.amp, via_w);
-                        cs.relaid_kept += usize::from(k);
-                        k
-                    } else {
-                        cs.tried += 1;
-                        let k = self.reroute(&mut topo, w, c.seed, c.amp, via_w);
-                        cs.kept += usize::from(k);
-                        k
-                    };
-                    if !kept && self.tw5.float_wire && self.st.wires[w].alive {
-                        self.float_up(w, c.seed, c.amp, via_w, &mut cs);
-                    }
-                    // site-price-cost: a re-lay's fixed cost (path search, placing) on top of its
-                    // counted layerings and judges.
-                    let judged = self.lctr.local_free.get() + self.lctr.local_model.get() - rm.1;
-                    self.lctr.spend(super::escape::cost::relay(self.st.passes.len(), judged));
-                    let units = self.budget_since(k0, c0);
-                    self.tw5.relay_wires += self.work_since(k0);
-                    self.work_row("relay", rt, rm, c0);
-                    self.tw5.throttle.add(units);
-                    self.tw5.p4_throttle.add(units);
-                    if self.tw5.escape && self.tw5.throttle.due() && !stop() {
-                        self.escape(c, &mut cs, &mut front, &mut fronted);
-                    }
+                    cs.tried += 1;
+                    let k = self.reroute(&mut topo, w, c.seed, c.amp, via_w);
+                    cs.kept += usize::from(k);
                 }
                 if self.dbg {
                     let t = self.dbg_crit();
                     eprintln!("LOOPDBG[{}] cycle {} after sweep ({}/{} kept): {t}", self.dbg_tag, c.cycle, cs.kept, cs.tried);
-                }
-                // TW5 (f): one P4 rip-up round on what stays over-full after the sweep.
-                if ripped < self.max_ripped && !stop() {
-                    self.loop_p4(c, &mut cs, stop);
                 }
                 // limit_grace_s: the cycle's later steps are not begun once the loop is to stop (the
                 // caller drops a cycle cut short, so the state it leaves is never offered).
@@ -6632,10 +5552,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                 // rose in the re-layering (Polubasov 2010, «Оптимизация расслоения»: «Хорошими
                 // кандидатами на перекладку выступают те проводники, на которых увеличилось число
                 // переходов», fig. 9a), not the ones that paid a via in the sweep.
-                // TW5 (b): with the layering escape the layer re-optimisation runs inside the sweep
-                // (above), as often as its share of the work allows; this per-cycle one is the
-                // escape = "ties" stage.
-                if !self.tw5.escape {
                 let vias0 = self.via_counts();
                 let tl = Instant::now();
                 let lr = (self.assign_t)(self.st, c.seed | 1);
@@ -6643,8 +5559,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                     let p = (self.measure)(self.st, &lr);
                     eprintln!("LOOPDBG[{}] cycle {} layer re-opt candidate: vias {} pred {} graded {:.3}", self.dbg_tag, c.cycle, lr.vias, p.count, p.graded);
                 }
-                cs.layer_kept += usize::from(self.take_layers(lr, c.seed | 1));
-                self.history_step(&mut cs);
+                cs.layer_kept += usize::from(self.try_layers(lr, c.seed | 1));
                 if self.dbg {
                     let t = self.dbg_crit();
                     eprintln!("LOOPDBG[{}] cycle {} after layer re-opt (taken {}): {t}", self.dbg_tag, c.cycle, cs.layer_kept);
@@ -6682,10 +5597,9 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                     let tl = Instant::now();
                     let t = (c.seed ^ 0x5A5A) | 1;
                     let lr = (self.assign_t)(self.st, t);
-                    cs.layer_kept += usize::from(self.take_layers(lr, t));
+                    cs.layer_kept += usize::from(self.try_layers(lr, t));
                     cs.layer_runs += 1;
                     cs.layer_s += tl.elapsed().as_secs_f64();
-                }
                 }
                 super::prof::lap(&mut plap, super::prof::K::StViarose);
                 self.ctl.test_point("loop stage 2 check");
@@ -6718,24 +5632,15 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                         tally: Tally::default(),
                     };
                     let lt = descend_labels(&mut lb);
-                    // 5.4: the local via-pair minimisation's lift (Luzin-Popov 2013 steps 4-10).
-                    let mut lifted = 0usize;
-                    if let Some(max_len) = self.pair_max {
-                        let ev0 = lb.evl.clone();
-                        for w in lb.candidates() {
-                            lifted += lb.pair_lifts(w, max_len, &|w2, i, j| super::viaopt::stretch_len(lb.st, w2, &ev0[w2], i, j));
-                        }
-                    }
                     let evl = std::mem::take(&mut lb.evl);
                     drop(lb);
-                    let moved: usize = lt.applied.iter().sum::<usize>() + lifted;
+                    let moved: usize = lt.applied.iter().sum::<usize>();
                     if moved > 0 {
                         let mut lr = self.lr.clone();
                         layers::relabel_cached(self.st, &evl, &self.lp, &mut lr, self.scache);
                         let t = self.ties;
-                        if self.take_layers(lr, t) {
-                            cs.float_kept = moved - lifted;
-                            cs.pair_lifts = lifted;
+                        if self.try_layers(lr, t) {
+                            cs.float_kept = moved;
                         } else {
                             cs.undone += 1;
                         }
@@ -6754,78 +5659,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                 self.ctl.test_point("loop stage 4 begin");
                 // The crossing rules (clinches, double crossings, crossings no layer separates),
                 // taken when the board's evaluation does not rise.
-                if !self.tw7.kinds.is_empty() {
-                    // TW7 B (`[optimize] pattern_moves`): each found pattern is one targeted move,
-                    // judged alone by the board's evaluation (Luzin 2015 p. 7; Luzin, Popov &
-                    // Popov 2012 p. 118 «Устранение клинчей»), instead of the batch pass below.
-                    // `[optimize] pattern_share`: the loop's other work since the last pattern stage
-                    // earns the moves their budget; each move spends its measured work; the
-                    // candidates come most excess length first, the rest wait for a later cycle.
-                    let other = self.work_since(self.tw7.mark.unwrap_or(k_cycle));
-                    self.tw7.share.earn(other);
-                    cs.pat_base += other;
-                    let found = self.pattern_cands();
-                    cs.pat_found += found.len();
-                    for p in &found {
-                        cs.pat_kinds[p.kind.idx()][0] += 1;
-                    }
-                    for (i, p) in found.iter().enumerate() {
-                        if ripped >= self.max_ripped || stop() {
-                            break;
-                        }
-                        if !self.tw7.share.allows() {
-                            cs.pat_waited += found.len() - i;
-                            break;
-                        }
-                        let live = |x: WireId| self.st.wires.get(x).is_some_and(|wi| wi.alive) && self.wire_conn.get(x).is_some_and(|&ci| ci != usize::MAX);
-                        if !p.first.iter().chain(&p.obs).all(|&x| live(x)) {
-                            continue;
-                        }
-                        let k0 = self.work_mark();
-                        cs.pat_retried += usize::from(self.tw7.stuck.get(&p.key).is_some_and(|&n| n > 0));
-                        let mut tries = 1usize;
-                        cs.pat_moved += 1;
-                        ripped += p.first.len() + p.obs.len();
-                        let via_w = c.emphasis.via_at(1.0);
-                        let mut kept = match (p.kind, p.hold) {
-                            (super::xrules::Kind::ViaTrade, Some(l)) => self.via_trade_move(p.first[0], &p.obs, l, c.seed ^ 0x7E80, c.amp, via_w),
-                            (super::xrules::Kind::PourCut, _) => {
-                                let old: Vec<(usize, f64)> = p.bump.iter().filter_map(|&e| self.st.history.get(e).map(|&h| (e, h))).collect();
-                                for &(e, h) in &old {
-                                    self.st.history[e] = h + p.bump_h;
-                                }
-                                let kept = self.relay_pattern(&p.obs, c.seed ^ 0x7E81, c.amp, via_w);
-                                for &(e, h) in &old {
-                                    self.st.history[e] = h;
-                                }
-                                kept
-                            }
-                            _ => self.pattern_move(&p.first, c.seed ^ 0x7E7E, c.amp, via_w),
-                        };
-                        if !kept && p.kind == super::xrules::Kind::MutualEvasion && ripped < self.max_ripped && !stop() {
-                            tries += 1;
-                            cs.pat_moved += 1;
-                            ripped += 2;
-                            kept = self.pattern_move(&[p.first[1], p.first[0]], c.seed ^ 0x7E7F, c.amp, via_w);
-                        }
-                        // Its work: the counted layering and measuring, at least one unit per try
-                        // (a try whose placing failed still searched).
-                        let w = self.work_since(k0).max(tries as f64);
-                        self.tw7.share.spend(w);
-                        cs.pat_work += w;
-                        cs.pat_kinds[p.kind.idx()][1] += tries;
-                        cs.pat_kinds[p.kind.idx()][2] += usize::from(kept);
-                        cs.pat_kept += usize::from(kept);
-                        // `[optimize] pattern_stuck`: the pattern's fruitless tries (graded order).
-                        if kept {
-                            self.tw7.stuck.remove(&p.key);
-                        } else {
-                            *self.tw7.stuck.entry(p.key).or_insert(0) += tries as u32;
-                        }
-                    }
-                    self.tw7.mark = Some(self.work_mark());
-                    cs.pat_stuck = self.tw7.stuck.len();
-                } else {
                 let x0 = (self.xkept)();
                 self.resync();
                 let before = self.snapshot();
@@ -6835,7 +5668,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                 if (self.xkept)() > x0 {
                     let lr = self.lr.clone();
                     self.set_lr(lr, None);
-                    if self.tw5.take_always || self.eval_now() <= e0 + 1e-6 {
+                    if self.eval_now() <= e0 + 1e-6 {
                         cs.cross_kept = (self.xkept)() - x0;
                         self.ties = 0;
                     } else {
@@ -6843,46 +5676,11 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                         cs.undone += 1;
                     }
                 }
-                }
                 super::prof::lap(&mut plap, super::prof::K::StCross);
-                // 5.4 `[vias] pair_min`, the re-lay half (Luzin-Popov 2013 step 8.1, here for the
-                // wire itself): a wire that dives to another layer and comes back over a short
-                // stretch is laid again at the end-of-cycle via weight, so a way round on its own
-                // layer that costs less than the two vias wins (kept by the move's price).
-                if let Some(max_len) = self.pair_max {
-                    let mut pw: Vec<WireId> = Vec::new();
-                    for w in (0..self.st.wires.len()).filter(|&w| self.st.wires[w].alive && w < self.lr.events.len()) {
-                        let ev = &self.lr.events[w];
-                        let mut i = 1;
-                        while i < ev.len() {
-                            let l = ev[i].2;
-                            let mut j = i;
-                            while j + 1 < ev.len() && ev[j + 1].2 == l {
-                                j += 1;
-                            }
-                            if ev[i - 1].2 != l && ev.get(j + 1).is_some_and(|e| e.2 == ev[i - 1].2) && super::viaopt::stretch_len(self.st, w, ev, i - 1, j + 1) <= max_len {
-                                pw.push(w);
-                                break;
-                            }
-                            i = j + 1;
-                        }
-                    }
-                    for w in pw {
-                        if ripped >= self.max_ripped || stop() || !self.st.wires[w].alive || self.wire_conn.get(w).is_none_or(|&ci| ci == usize::MAX) {
-                            continue;
-                        }
-                        cs.pair_relaid += 1;
-                        ripped += 1;
-                        if self.reroute(&mut topo, w, c.seed ^ 0x7A7A, c.amp, c.emphasis.via_at(1.0)) {
-                            cs.pair_relaid_kept += 1;
-                        }
-                    }
-                }
                 // 5.8 `[vias] pair_move`, the obstructing-wire half (Luzin-Popov 2013 step 8.1):
                 // per wire (id order) its obstructed via pairs, each tried once at the
                 // end-of-cycle via weight; after a kept move the wire's pairs are read again from
                 // the new layering (the pair it removed is gone, the next one moves up).
-                super::prof::lap(&mut plap, super::prof::K::StPairrelay);
                 if let Some(scale) = self.pair_move {
                     let mut w = 0;
                     while w < self.st.wires.len() {
@@ -6902,16 +5700,8 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                             ripped += pc.obs.len();
                             let (t0, c0) = (Instant::now(), super::prof::cpu_ns());
                             let kept = self.pair_move(w, &pc, c.seed ^ 0x3C3C, c.amp, c.emphasis.via_at(1.0));
-                            if pc.one_side {
-                                cs.one_side_tried += 1;
-                                cs.one_side_kept += usize::from(kept);
-                                cs.one_side_left += self.one_side_left;
-                                cs.one_side_ns += t0.elapsed().as_nanos() as u64;
-                                cs.one_side_cpu_ns += super::prof::cpu_ns().saturating_sub(c0);
-                            } else {
-                                cs.pair_ns += t0.elapsed().as_nanos() as u64;
-                                cs.pair_cpu_ns += super::prof::cpu_ns().saturating_sub(c0);
-                            }
+                            cs.pair_ns += t0.elapsed().as_nanos() as u64;
+                            cs.pair_cpu_ns += super::prof::cpu_ns().saturating_sub(c0);
                             if kept {
                                 cs.pair_moved_kept += 1;
                                 cs.pair_moved_long += usize::from(pc.len > scale);
@@ -6923,64 +5713,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                     }
                 }
                 super::prof::lap(&mut plap, super::prof::K::StPairmove);
-                // TW6 part E (`[optimize] site_move` / `branch_move`; TopoR 6.3 manual p. 179, Shift
-                // Vias submode 2: "wires can be rerouted as well"; Luzin, Popov & Popov 2013 p. 134
-                // step 8.1): per wire (id order, the wires present at the start) its via interval
-                // without a site with the largest amount: (i) the wire laid again (the single
-                // reroute, its own judge); not kept: (ii) the wires whose crossings close the
-                // interval in laid again together, so it can grow to a site; then the branch arms
-                // of the junctions that bound it (their tee events). Each kept by the board's
-                // evaluation plus, TW6 r4, the graded detour price of the relaid connections
-                // (`[optimize] site_move_detour`).
-                if self.site_move || self.branch_move {
-                    let refused0 = self.site_refused;
-                    let det = self.move_detour;
-                    let n_w = self.st.wires.len();
-                    for w in 0..n_w {
-                        if ripped >= self.max_ripped || stop() {
-                            break;
-                        }
-                        if !self.st.wires[w].alive || self.wire_conn.get(w).is_none_or(|&ci| ci == usize::MAX) {
-                            continue;
-                        }
-                        let Some(&(i0, ..)) = self.siteless(w).first() else { continue };
-                        let mut tee = i0;
-                        if self.site_move {
-                            cs.site_moved += 1;
-                            ripped += 1;
-                            if self.reroute_d(&mut topo, w, c.seed ^ 0x5173, c.amp, c.emphasis.via_at(1.0), det) {
-                                cs.site_kept += 1;
-                                continue;
-                            }
-                            let Some(&(i, ..)) = self.siteless(w).first() else { continue };
-                            tee = i;
-                            let obs = self.bounding(w, i);
-                            if !obs.is_empty() && ripped < self.max_ripped && !stop() {
-                                cs.site_moved += 1;
-                                ripped += obs.len();
-                                if self.relay_kept(&obs, c.seed ^ 0x5174, c.amp, c.emphasis.via_at(1.0)) {
-                                    cs.site_kept += 1;
-                                    continue;
-                                }
-                            }
-                        }
-                        if self.branch_move {
-                            let arms: Vec<WireId> = self.tee_arms(w, tee).into_iter().filter(|&b| !(self.site_move && b == w)).collect();
-                            for b in arms {
-                                if ripped >= self.max_ripped || stop() || !self.st.wires[b].alive {
-                                    break;
-                                }
-                                cs.branch_moved += 1;
-                                ripped += 1;
-                                if self.relay_kept(&[b], c.seed ^ 0xB7A9, c.amp, c.emphasis.via_at(1.0)) {
-                                    cs.branch_kept += 1;
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    cs.site_detour_refused += self.site_refused - refused0;
-                }
                 // loop-local: the variant this cycle offers carries the board's measure.
                 self.resync();
                 cs.busy_s = t0.elapsed().as_secs_f64();
@@ -6992,9 +5724,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             }
         }
         let place_ref = &place;
-        let pour_comps_ref: Option<&dyn Fn(&State, &[Vec<(usize, f64, i32)>]) -> Vec<super::pourplan::CutComp>> = pour_base.as_ref().filter(|pb| pb.any).map(|_| &pour_comps_fn as &dyn Fn(&State, &[Vec<(usize, f64, i32)>]) -> Vec<super::pourplan::CutComp>);
         let assign_ref = &assign_t;
-        let assign_esc_ref = &assign_esc;
         let measure_ref = &measure;
         let local_ref: LocalFn = &local_judge;
         let cross_ref = &crossing_pass;
@@ -7004,9 +5734,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         let cross_vias0 = st.cross_vias;
         st.cross_vias = true;
         st.layers_now = layers_now(&st, &lr.events, bottom);
-        // TW5 (4): crossing a wire that crosses nothing is priced by its freedom (free_wire_cross).
-        st.free_wire_a = opts.free_wire_cross;
-        st.mark_free_wires(&lr.events);
         // TW6 part B search (`[factors] via_site_social` > 0): a crossing where neither wire has a
         // via site is priced by the smaller of their site amounts (the packer's one measure).
         if opts.factors.weight.get("via_site_social").is_some_and(|&w| w > 0.0) {
@@ -7032,22 +5759,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             None => std::sync::Arc::new(PreLoop { failed: out.iter().enumerate().filter(|(_, o)| !o.reason.is_empty()).map(|(i, o)| (i, o.reason.clone())).collect(), term_over: term_over.clone(), ghost: out.iter().map(|o| o.ghost_nm).collect() }),
         };
         let pred0 = measure(&st, &lr);
-        // TW5: the board's alive wires (the throttle's first escape), the re-lay counts and the
-        // history the loop starts from.
-        let st_alive = st.wires.iter().filter(|w| w.alive).count();
-        // site-price-cost: the budget's currency; with "cost" the first escape (or in-loop P4
-        // round) is due after (1/s - 1) x the cost of one whole-board layering and measure of this
-        // board (the last layering's evaluations), else after kappa x alive wire units.
-        let cost_budget = opts.escape_budget == "cost";
-        let share_each = if opts.escape == "layering" && opts.loop_p4 { opts.escape_share * 0.5 } else { opts.escape_share };
-        let first_cost = super::escape::cost::ESCAPE_FIXED + super::escape::cost::global(st_alive, lr.refine_stream.0, st.passes.len()) + super::escape::cost::measure(st.passes.len());
-        if cost_budget && opts.escape == "layering" {
-            // site-price-cost (profile only): the first wait's inputs, for the tests.
-            super::prof::note("escape_first", serde_json::json!({"first": first_cost, "share": share_each, "alive": st_alive, "evals": lr.refine_stream.0, "passes": st.passes.len()}));
-        }
-        let throttle0 = || if cost_budget { super::escape::Throttle::new_work(share_each, first_cost) } else { super::escape::Throttle::new(share_each, opts.escape_kappa, st_alive) };
-        let reroutes0 = reroutes.clone();
-        let hist_base0 = st.history.clone();
         // The connections in the plan: every one not failed so far is drawn (M-B1 never drop), so
         // the live Best so far counts them as routed (predicted).
         let planned = out.iter().filter(|o| o.reason.is_empty()).count();
@@ -7087,66 +5798,21 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             xkept: &xkept,
             ties: 0,
             pred: pred0,
-            pair_max: opts.via_pair_min.then(|| opts.via_pair_max_mm.max(0.0) * MM),
             pair_move: opts.via_pair_move.then(|| opts.via_pair_max_mm.max(0.0) * MM),
-            one_side: opts.via_pair_one_side,
-            pair_hold: opts.via_pair_hold.max(0.0),
-            one_side_left: 0,
-            omega: lp.omega,
-            site_move: opts.opt_site_move,
-            branch_move: opts.opt_branch_move,
-            move_detour: opts.opt_site_move_detour.max(0.0),
-            site_refused: 0,
             via_mm: opts.mm_per_via,
             scache: scache_ref,
             local: judge_local.then_some(local_ref),
             pred_local: false,
-            shadow_k: opts.loop_shadow,
-            relays: 0,
             lctr: &lctr,
-            shadow: (0, 0, 0.0, 0, 0, 0.0),
             dbg: crate::dbg::on("TOPO_LOOPDBG"),
             dbg_tag: opts.seed,
-            tw5: Tw5 {
-                bounded: opts.oscillation == "bounded",
-                amp_lo: opts.osc_amp_min,
-                amp_hi: opts.osc_amp_max,
-                escape: opts.escape == "layering",
-                assign_e: assign_esc_ref,
-                throttle: throttle0(),
-                p4_throttle: throttle0(),
-                cost_budget,
-                relay_wires: 0.0,
-                take_always: opts.escape_take == "always",
-                relay_w: (opts.relay_count_fade < 1.0).then(|| (reroutes0.iter().map(|&r| f64::from(r)).collect(), opts.relay_count_fade.max(0.0))),
-                // TW5 (f): the in-loop P4 rounds price with the loop history, so it is on with them.
-                hist: (opts.loop_history || opts.loop_p4).then(|| super::escape::History::new(proj.edges.len(), opts.loop_history_fade)),
-                hist_base: hist_base0,
-                float_wire: opts.float_wire && judge_local,
-                loop_p4: opts.loop_p4,
-                p4_test_fail: opts.loop_p4_test_fail,
-                n_esc: 0,
-                offer_on: opts.escape_offer,
-                floor: Vec::new(),
-                offers: Vec::new(),
-            },
-            tw7: Tw7 {
-                kinds: opts.pattern_moves.iter().filter_map(|k| super::xrules::Kind::parse(k)).collect(),
-                tree_free,
-                detour_k: opts.detour_k.max(0.0),
-                detour_amt: Vec::new(),
-                share: super::escape::Share::new(opts.pattern_share),
-                mark: None,
-                stuck_w: if opts.pattern_stuck.is_finite() { opts.pattern_stuck.max(0.0) } else { 0.0 },
-                stuck: BTreeMap::new(),
-            },
+            detour_k: opts.detour_k.max(0.0),
+            detour_amt: Vec::new(),
             pre: pre_loop.clone(),
-            pour_comps: pour_comps_ref,
             board: b,
             sk: SketchBook::default(),
             places: &places,
         };
-        let bounded_osc = opts.oscillation == "bounded";
         // TW3 (D6): the dialog run has no cycle cap (OK, Cancel or the time limit end it); headless
         // `rounds` is the work cap of the comparisons.
         let dialog = !(opts.stop_when_stable || opts.finish_when_stable);
@@ -7157,11 +5823,9 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             restart_after: opts.loop_restart,
             seed: seed_of(opts.seed, round, 5000),
             fluctuation: fluct0,
-            // TW5 (a): bounded oscillation = no cooling, no reheat (the per-wire amplitude is
-            // graded and bounded instead).
-            narrowing: if bounded_osc { 1.0 } else { opts.fluctuation_narrowing },
+            narrowing: opts.fluctuation_narrowing,
             stuck: opts.fluctuation_stuck,
-            reheat: if bounded_osc { 0.0 } else { opts.fluctuation_reheat },
+            reheat: opts.fluctuation_reheat,
             stable_window: opts.loop_stable_window.max(1),
             stable_gain_pct: opts.stable_gain_pct,
             // headless: stop at stable (+ stable_patience); dialog: only with finish_when_stable (+ finish_patience)
@@ -7330,12 +5994,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             let n = packer.point_free_memo_len();
             super::prof::note("point_free_memo", serde_json::json!({"entries": n, "payload_bytes": 40 * n}));
         }
-        let esc_share = {
-            let (t, p) = (&sp.tw5.throttle, &sp.tw5.p4_throttle);
-            if t.relay_work > 0.0 { (t.esc_work + p.esc_work) / (t.esc_work + p.esc_work + t.relay_work) } else { 0.0 }
-        };
-        let esc_work = (sp.tw5.throttle.esc_work + sp.tw5.p4_throttle.esc_work, sp.tw5.throttle.relay_work, sp.st.wires.iter().filter(|w| w.alive).count());
-        let relay_wires = sp.tw5.relay_wires;
         drop(sp);
         if crate::dbg::on("TOPO_LOOPDBG") {
             let dirs = dirs_of(&st);
@@ -7355,8 +6013,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         }
         st.cross_vias = cross_vias0;
         st.layers_now.clear();
-        st.free_wire_a = 1.0;
-        st.mark_free_wires(&[]);
         st.site_rooms = None;
         st.site_k.clear();
         let loop_s = t_loop.elapsed().as_secs_f64();
@@ -7424,7 +6080,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             let per = |x: usize| x as f64 / rep.cycles.max(1) as f64;
             let mean = |x: usize| x as f64 / st_.layer_local.max(1) as f64;
             warnings.push(format!(
-                "TopoR loop judge ([optimize] loop_judge = \"{}\"): per cycle {:.1} whole-board layerings, {:.1} whole-board measures, {:.1} local layerings (mean {:.1} wires laid again, {:.1} in the local capacity model; {} wires a move changed besides its own, laid out again with it){}{}",
+                "TopoR loop judge ([optimize] loop_judge = \"{}\"): per cycle {:.1} whole-board layerings, {:.1} whole-board measures, {:.1} local layerings (mean {:.1} wires laid again, {:.1} in the local capacity model; {} wires a move changed besides its own, laid out again with it){}",
                 if judge_local { "local" } else { "global" },
                 per(st_.layer_global),
                 per(st_.measure_global),
@@ -7433,48 +6089,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                 mean(st_.local_model),
                 lctr.local_changed.get(),
                 if local_check { format!("; TOPO_LOCALCHECK: {} partner faults, {} unpriced held-held crossings, {} stale held events", lctr.local_faults.get(), lctr.local_unpriced.get(), lctr.local_stale.get()) } else { String::new() },
-                if st_.shadow_n > 0 {
-                    format!("; shadow check ([optimize] loop_shadow = {}): {} moves also judged by the whole board (its change after - before, both layered whole), {} kept alike ({:.1} %), mean |local change - whole-board change| graded violations {:.4}, vias {:.2}, unlayerable crossings {:.2}; mean |whole-board layering - present layering| before the move, graded {:.4}", opts.loop_shadow, st_.shadow_n, st_.shadow_agree, 100.0 * st_.shadow_agree as f64 / st_.shadow_n as f64, st_.shadow_err_graded / st_.shadow_n as f64, st_.shadow_err_vias as f64 / st_.shadow_n as f64, st_.shadow_unl_diff as f64 / st_.shadow_n as f64, st_.shadow_base_graded / st_.shadow_n as f64)
-                } else {
-                    String::new()
-                }
-            ));
-        }
-        {
-            // TW5 ESCAPE: what the escapes did (docs/dev/design/tw5-escape.md).
-            let st_ = &rep.stats;
-            let pct = |a: usize, b: usize| if b == 0 { 0.0 } else { 100.0 * a as f64 / b as f64 };
-            warnings.push(format!(
-                "TopoR loop escapes (TW5): oscillation \"{}\" (amplitude {:.2}-{:.2}); layering escape \"{}\": {} escapes ({} archived variants over {} layerings), {:.1} % of the free positions changed layer per escape, vias {} -> {} over them, {} with more predicted violations (taken: {}); work share of the escapes {:.1} % (target {:.0} %, [optimize] escape_budget \"{}\"); floating up per wire {} of {} kept; loop history {} updates; pre-loop P4 rounds {}; in-loop P4 rounds {}; states after escapes / in-loop P4 rounds offered to the variant table {}",
-                opts.oscillation,
-                opts.osc_amp_min,
-                opts.osc_amp_max,
-                opts.escape,
-                st_.escapes,
-                rep.archived,
-                st_.layer_runs,
-                pct(st_.esc_diff, st_.esc_free),
-                st_.esc_vias_before,
-                st_.esc_vias_after,
-                st_.esc_viol_up,
-                opts.escape_take,
-                100.0 * esc_share,
-                100.0 * opts.escape_share.clamp(0.0, 0.5),
-                if opts.escape_budget == "cost" { "cost" } else { "units" },
-                st_.float_w_kept,
-                st_.float_w_tried,
-                st_.hist_updates,
-                if opts.preloop_p4 { "on" } else { "folded into the loop" },
-                if opts.loop_p4 {
-                    format!("{} taken ({} wires ripped), {} undone (a wire found no path), {} undone (worse, escape_take \"not_worse\"), {} waited for the work budget", st_.p4_rounds, st_.p4_ripped, st_.p4_undone, st_.p4_worse, st_.p4_throttled)
-                } else {
-                    "off".to_string()
-                },
-                if opts.escape_offer {
-                    format!("{} ({} taken into this run's archive, {} not offered: covered by its rows)", rep.mid_offered, rep.mid_archived, st_.mid_covered)
-                } else {
-                    "off".to_string()
-                }
             ));
         }
         if time_hit && rep.stop == "loop_time_share" {
@@ -7483,31 +6097,8 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             warnings.push(format!("TopoR loop: the time limit ended the loop before its plan was stable ({TIME_HIT})"));
         }
         loop_json = Some(serde_json::json!({
-            "escape": {
-                "oscillation": opts.oscillation,
-                "mode": opts.escape,
-                "take": opts.escape_take,
-                "escapes": rep.stats.escapes,
-                "free_positions": rep.stats.esc_free,
-                "changed_positions": rep.stats.esc_diff,
-                "vias_before": rep.stats.esc_vias_before,
-                "vias_after": rep.stats.esc_vias_after,
-                "viol_up": rep.stats.esc_viol_up,
-                "walked": rep.stats.esc_walked,
-                "relaid": [rep.stats.relaid_kept, rep.stats.relaid],
-                "work_share": (esc_share * 1e4).round() / 1e4,
-                "budget": if opts.escape_budget == "cost" { "cost" } else { "units" },
-                "work_units": [(esc_work.0 * 10.0).round() / 10.0, (esc_work.1 * 10.0).round() / 10.0],
-                "relay_wires": (relay_wires * 10.0).round() / 10.0,
-                "layer_s": (rep.stats.layer_s * 1e3).round() / 1e3,
-                "busy_s": (rep.stats.busy_s * 1e3).round() / 1e3,
-                "alive": esc_work.2,
-                "float_wire": [rep.stats.float_w_kept, rep.stats.float_w_tried],
-                "history_updates": rep.stats.hist_updates,
-                "preloop_p4": opts.preloop_p4,
-                "loop_p4": {"on": opts.loop_p4, "rounds": rep.stats.p4_rounds, "ripped": rep.stats.p4_ripped, "undone": rep.stats.p4_undone, "worse": rep.stats.p4_worse, "throttled": rep.stats.p4_throttled},
-                "escape_offer": {"on": opts.escape_offer, "offered": rep.mid_offered, "archived": rep.mid_archived, "covered": rep.stats.mid_covered},
-            },
+            "layer_s": (rep.stats.layer_s * 1e3).round() / 1e3,
+            "busy_s": (rep.stats.busy_s * 1e3).round() / 1e3,
             "cycles": rep.cycles,
             "stop": rep.stop,
             "stable_at": rep.stable_at,
@@ -7530,14 +6121,8 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             "layerings": [rep.stats.layer_kept, rep.stats.layer_runs],
             "crossing_share": opts.loop_crossing,
             "pair_move": [rep.stats.pair_moved_kept, rep.stats.pair_moved, rep.stats.pair_moved_wires, rep.stats.pair_moved_long],
-            // thick-layer S3: per candidate type tries, kept, wall and process CPU (ms; never routing input).
-            "pair_move_kinds": {
-                "stretch": {"tried": rep.stats.pair_moved - rep.stats.one_side_tried, "kept": rep.stats.pair_moved_kept.saturating_sub(rep.stats.one_side_kept), "wall_ms": rep.stats.pair_ns as f64 / 1e6, "cpu_ms": rep.stats.pair_cpu_ns as f64 / 1e6},
-                "one_side": {"tried": rep.stats.one_side_tried, "kept": rep.stats.one_side_kept, "left_changes": rep.stats.one_side_left, "wall_ms": rep.stats.one_side_ns as f64 / 1e6, "cpu_ms": rep.stats.one_side_cpu_ns as f64 / 1e6}
-            },
-            "site_move": [rep.stats.site_kept, rep.stats.site_moved],
-            "branch_move": [rep.stats.branch_kept, rep.stats.branch_moved],
-            "site_move_detour_refused": rep.stats.site_detour_refused,
+            // wall and process CPU of the pair moves (ms; never routing input).
+            "pair_move_ms": {"wall": rep.stats.pair_ns as f64 / 1e6, "cpu": rep.stats.pair_cpu_ns as f64 / 1e6},
             "variants_table": arch.items.iter().map(|v| serde_json::json!({"label": v.label, "gen": v.payload.gen, "cycle": v.payload.cycle, "errors": v.crit.errors, "penalty": (v.crit.penalty * 1e3).round() / 1e3, "vias": v.crit.vias, "length_mm": (v.crit.length_mm * 1e3).round() / 1e3, "shrinkages": v.crit.shrinkages})).collect::<Vec<_>>(),
             "layer_share_pct": (1000.0 * rep.stats.layer_s / loop_s.max(1e-9)).round() / 10.0,
             "judge": {
@@ -7547,39 +6132,8 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                 "layer_local": rep.stats.layer_local,
                 "local_free": rep.stats.local_free,
                 "local_model": rep.stats.local_model,
-                "shadow": [rep.stats.shadow_n, rep.stats.shadow_agree, rep.stats.shadow_err_graded, rep.stats.shadow_err_vias, rep.stats.shadow_unl_diff, rep.stats.shadow_base_graded],
             },
         }));
-        // TW7 B: the pattern moves' entries, added apart (the block above is at serde_json's
-        // macro recursion limit).
-        if let Some(o) = loop_json.as_mut().and_then(|v| v.as_object_mut()) {
-            let tot = rep.stats.pat_work + rep.stats.pat_base;
-            o.insert("pattern_moves".into(), serde_json::json!([rep.stats.pat_kept, rep.stats.pat_moved, rep.stats.pat_found]));
-            o.insert("pattern_kinds".into(), super::xrules::Kind::ALL.iter().map(|k| (k.name().to_string(), serde_json::json!(rep.stats.pat_kinds[k.idx()]))).collect::<serde_json::Map<_, _>>().into());
-            o.insert(
-                "pattern_share".into(),
-                serde_json::json!({
-                    "share": super::escape::Share::new(opts.pattern_share).share,
-                    "stuck_w": if opts.pattern_stuck.is_finite() { opts.pattern_stuck.max(0.0) } else { 0.0 },
-                    "retried": rep.stats.pat_retried,
-                    "stuck_patterns": rep.stats.pat_stuck,
-                    "waited": rep.stats.pat_waited,
-                    "work": (rep.stats.pat_work * 1e3).round() / 1e3,
-                    "other_work": (rep.stats.pat_base * 1e3).round() / 1e3,
-                    "measured": if tot > 0.0 { (1e4 * rep.stats.pat_work / tot).round() / 1e4 } else { 0.0 },
-                }),
-            );
-        }
-        if !opts.pattern_moves.is_empty() {
-            let stuck_w = if opts.pattern_stuck.is_finite() { opts.pattern_stuck.max(0.0) } else { 0.0 };
-            warnings.push(pattern_moves_line(&opts.pattern_moves, super::escape::Share::new(opts.pattern_share).share, stuck_w, opts.pour_cuts, &rep.stats));
-        }
-        if opts.via_pair_min {
-            warnings.push(format!(
-                "TopoR loop, local via-pair minimisation ([vias] pair_min; Luzin, Popov & Popov 2013): {} via pair(s) lifted onto their neighbours' layer, {} of {} wires with a via pair laid again kept",
-                rep.stats.pair_lifts, rep.stats.pair_relaid_kept, rep.stats.pair_relaid
-            ));
-        }
         if opts.via_pair_move {
             warnings.push(format!(
                 "TopoR loop, local via-pair minimisation, obstructing wires ([vias] pair_move; Luzin, Popov & Popov 2013 step 8.1): {} of {} via pairs moved (the wires that cross their stretch on the layer round it laid again together, {} wires in all tries; kept when the board's evaluation dropped by more than the stretch's graded price, one via at a stretch of pair_max_mm, growing with the square of the length)",
@@ -7592,15 +6146,12 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                 ));
             }
         }
-        if opts.opt_site_move || opts.opt_branch_move {
-            warnings.push(site_move_line(opts.opt_site_move, opts.opt_branch_move, opts.opt_site_move_detour.max(0.0), &rep.stats));
-        }
         if let Some(r) = crep.as_mut() {
             r.stage("after the TopoR loop", &st, &lr.events, &packer, bottom, &|w| wire_conn.get(w).filter(|&&c| c != usize::MAX).map(|&c| conn_of[c]));
         }
         tlog("TopoR loop", t_loop);
         // TW7 A (`TOPO_PATDBG`, debug): per wire of the loop's pick with a projected detour over
-        // 1.5, the patterns it takes part in (every detector, whatever `pattern_moves` says), so
+        // 1.5, the patterns it takes part in (every detector), so
         // each detour of a run can be attributed to a detector (docs/dev/design/tw7-moves.md A).
         if crate::dbg::on("TOPO_PATDBG") {
             patdbg(model, &st, &lr.unlayerable_pairs, opts.seed);
@@ -10767,64 +9318,6 @@ fn patdbg(model: &BoardModel, st: &State, unlayerable: &[(WireId, WireId)], seed
     }
 }
 
-/// TW7 E: the rank scale of a cut-off pour piece in the pattern moves' order, in the units of the
-/// excess-length amounts `(r - 1)^2` (10 = a wire 4.2 times its straight distance): the measure
-/// prices the cut as a predicted violation, so it comes before the excess lengths (graded by its
-/// pads, and by its fruitless tries like every pattern).
-const POUR_RANK: f64 = 10.0;
-
-/// TW7 B (`[optimize] pattern_stuck` = `w`): a found pattern's place in the moves' order, its
-/// excess length `amt` (the graded detour amounts of its two wires) times `1 / (1 + w x stuck)`,
-/// `stuck` = its fruitless tries since its last kept move. Graded, no cutoff: it falls with every
-/// fruitless try and stays above 0; `w = 0` = `amt`. O(1).
-fn pattern_rank(amt: f64, stuck: u32, w: f64) -> f64 {
-    amt / (1.0 + w * f64::from(stuck))
-}
-
-/// TW7 B: the run report line of `[optimize] pattern_moves` (and its entries no kind matches).
-fn pattern_moves_line(kinds: &[String], share: f64, stuck_w: f64, pour_on: bool, st: &super::optimise::CycleStats) -> String {
-    use super::xrules::Kind;
-    let bad: Vec<&str> = kinds.iter().map(String::as_str).filter(|k| Kind::parse(k).is_none()).collect();
-    let per: Vec<String> = Kind::ALL
-        .iter()
-        .filter(|k| kinds.iter().any(|x| x == k.name()))
-        .map(|k| {
-            let c = st.pat_kinds[k.idx()];
-            format!("{} {}/{} kept, {} found", k.name(), c[2], c[1], c[0])
-        })
-        .collect();
-    let mut s = format!(
-        "TopoR loop, pattern moves ([optimize] pattern_moves = {}; Luzin 2015 p. 7, Luzin, Popov & Popov 2012 p. 118): {} of {} moves kept ({} patterns found; {}; each pattern's wires laid again in the rule's order, kept when the board's evaluation dropped; the batch crossing pass is off in the loop)",
-        kinds.join(", "),
-        st.pat_kept,
-        st.pat_moved,
-        st.pat_found,
-        if per.is_empty() { "no known kind".to_string() } else { per.join("; ") }
-    );
-    let tot = st.pat_work + st.pat_base;
-    let measured = if tot > 0.0 { 100.0 * st.pat_work / tot } else { 0.0 };
-    if share < 1.0 {
-        s.push_str(&format!(
-            "; work budget [optimize] pattern_share = {share}: the moves took {measured:.1} % of the loop's work, {} found pattern(s) waited for a later cycle",
-            st.pat_waited
-        ));
-    } else {
-        s.push_str(&format!("; no work budget ([optimize] pattern_share = 1): the moves took {measured:.1} % of the loop's work"));
-    }
-    if stuck_w > 0.0 {
-        s.push_str(&format!("; order: excess length x 1 / (1 + {stuck_w} x the pattern's fruitless tries) ([optimize] pattern_stuck = {stuck_w})"));
-    } else {
-        s.push_str("; order: excess length alone ([optimize] pattern_stuck = 0)");
-    }
-    if !pour_on && kinds.iter().any(|k| k == Kind::PourCut.name()) {
-        s.push_str("; \"pour\" finds nothing without [capacity] pour_cuts = true (the plan's pour check)");
-    }
-    if !bad.is_empty() {
-        s.push_str(&format!("; unknown entries ignored: {} (known: {})", bad.join(", "), Kind::known()));
-    }
-    s
-}
-
 #[cfg(test)]
 mod tests {
     /// draw-loss-shorts r9 (bh26 USB_VBUS holes_co_located): own-net vias on one spot are one via
@@ -11007,64 +9500,6 @@ mod tests {
         );
         s.mono_stubs = 1;
         assert!(super::mono_line(&s).unwrap().ends_with("(12.35 mm narrowed); 1 narrowed pad-end stubs moved out of KiCad's in-pad delete (the trace keeps its pad-centre end)"));
-    }
-
-    /// TW7 B `[optimize] pattern_stuck`: the order falls with every fruitless try, never to 0,
-    /// and weight 0 is the excess length alone.
-    #[test]
-    fn the_pattern_rank_is_graded_by_fruitless_tries() {
-        let r = super::pattern_rank;
-        assert_eq!(r(0.8, 0, 1.0), 0.8);
-        assert_eq!(r(0.8, 7, 0.0), 0.8, "weight 0 = the excess alone");
-        assert!((r(0.8, 1, 1.0) - 0.4).abs() < 1e-12 && (r(0.8, 3, 0.5) - 0.32).abs() < 1e-12);
-        let mut last = f64::MAX;
-        for k in 0..200 {
-            let x = r(0.8, k, 1.0);
-            assert!(x < last && x > 0.0, "graded, no cutoff at {k}: {x}");
-            last = x;
-        }
-        assert!(r(1.0, 3, 1.0) < r(0.3, 0, 1.0), "a pattern that keeps failing gives way to a fresh smaller one");
-    }
-
-    /// TW7 B: the pattern moves' report line, per kind, with and without the work budget, with
-    /// unknown entries and with no known kind.
-    #[test]
-    fn the_pattern_moves_line_is_true_for_every_case() {
-        let mut st = super::super::optimise::CycleStats { pat_found: 9, pat_moved: 5, pat_kept: 2, pat_waited: 4, pat_work: 25.0, pat_base: 75.0, ..Default::default() };
-        st.pat_kinds[super::super::xrules::Kind::UClinch.idx()] = [6, 3, 1];
-        st.pat_kinds[super::super::xrules::Kind::MutualEvasion.idx()] = [3, 2, 1];
-        let k = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let a = super::pattern_moves_line(&k(&["u_clinch", "evasion"]), 0.25, 1.0, false, &st);
-        assert!(a.contains("2 of 5 moves kept (9 patterns found; u_clinch 1/3 kept, 6 found; evasion 1/2 kept, 3 found;"), "{a}");
-        assert!(a.contains("pattern_share = 0.25: the moves took 25.0 % of the loop's work, 4 found pattern(s) waited"), "{a}");
-        assert!(!a.contains("unknown") && !a.contains("no work budget"), "{a}");
-        assert!(a.ends_with("; order: excess length x 1 / (1 + 1 x the pattern's fruitless tries) ([optimize] pattern_stuck = 1)"), "{a}");
-        let b = super::pattern_moves_line(&k(&["u_clinch", "bogus"]), 1.0, 0.0, false, &st);
-        assert!(b.contains("u_clinch 1/3 kept, 6 found;") && !b.contains("evasion 1/2"), "{b}");
-        assert!(b.contains("no work budget ([optimize] pattern_share = 1): the moves took 25.0 %"), "{b}");
-        assert!(b.ends_with("; order: excess length alone ([optimize] pattern_stuck = 0); unknown entries ignored: bogus (known: clinch, double, unlayerable, u_clinch, evasion, via_trade, pour)"), "{b}");
-        let h = super::pattern_moves_line(&k(&["u_clinch"]), 0.25, 0.5, false, &st);
-        assert!(h.contains("(1 + 0.5 x the pattern's fruitless tries) ([optimize] pattern_stuck = 0.5)"), "{h}");
-        assert!(!a.contains("pour") && !h.contains("pour"), "{a}");
-        let mut sp = st;
-        sp.pat_kinds[super::super::xrules::Kind::PourCut.idx()] = [2, 2, 1];
-        sp.pat_kinds[super::super::xrules::Kind::ViaTrade.idx()] = [4, 3, 0];
-        let p_off = super::pattern_moves_line(&k(&["via_trade", "pour"]), 0.25, 1.0, false, &sp);
-        assert!(p_off.contains("via_trade 0/3 kept, 4 found; pour 1/2 kept, 2 found;") && p_off.contains("; \"pour\" finds nothing without [capacity] pour_cuts = true"), "{p_off}");
-        let p_on = super::pattern_moves_line(&k(&["via_trade", "pour"]), 0.25, 1.0, true, &sp);
-        assert!(!p_on.contains("finds nothing"), "{p_on}");
-        let c = super::pattern_moves_line(&k(&["bogus"]), 1.0, 1.0, false, &super::super::optimise::CycleStats::default());
-        assert!(c.contains("0 of 0 moves kept (0 patterns found; no known kind;") && c.contains("took 0.0 %"), "{c}");
-    }
-
-    /// TW5 (f): the in-loop P4 cap keeps the heaviest victims, then the routed-last ones, then by id;
-    /// below the cap it keeps them all.
-    #[test]
-    fn p4_keep_heaviest_orders_by_weight_then_rank() {
-        let v = vec![(0.5, 3, 10), (0.9, 1, 11), (0.5, 7, 12), (0.5, 7, 9), (0.2, 9, 13)];
-        assert_eq!(super::p4_keep_heaviest(v.clone(), 3), vec![11, 9, 12]);
-        assert_eq!(super::p4_keep_heaviest(v.clone(), 10), vec![11, 9, 12, 10, 13]);
-        assert!(super::p4_keep_heaviest(v, 0).is_empty());
     }
 
     #[test]

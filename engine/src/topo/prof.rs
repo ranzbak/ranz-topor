@@ -60,7 +60,6 @@ pub enum K {
     StViarose,
     StFloat,
     StCross,
-    StPairrelay,
     StPairmove,
     Cycle,
     CapmodelOptimise,
@@ -70,15 +69,11 @@ pub enum K {
     PathPrice,
     AnyPath,
     TopoSetup,
-    Escape,
-    FloatWire,
-    LoopP4,
     TableSync,
     Fingerprint,
     XrDetect,
     XrReplan,
     XrJudge,
-    PatternMove,
 }
 
 const NAMES: &[&str] = &[
@@ -117,7 +112,6 @@ const NAMES: &[&str] = &[
     "st_viarose",        // cycle lap: via-rose relay + 2nd re-optimisation
     "st_float",          // cycle lap: floating up (labels)
     "st_cross",          // cycle lap: crossing rules
-    "st_pairrelay",      // cycle lap: 5.4 pair_min relay
     "st_pairmove",       // cycle lap: 5.8 pair_move
     "cycle",             // Sp::cycle total (units = alive wires)
     "capmodel_optimise", // CapModel::optimise (inside refine)
@@ -127,15 +121,11 @@ const NAMES: &[&str] = &[
     "path_price",        // Topo::path_price
     "any_path",          // State::any_path
     "topo_setup",        // cycle lap: Topo clone + potentials + sort
-    "escape",            // TW5 Sp::escape: one layering escape (whole-board layering, history, via-rose front)
-    "float_wire",        // TW5 Sp::float_up: floating up of one wire (inside the sweep)
-    "loop_p4",           // TW5 (f) Sp::loop_p4: one in-loop P4 rip-up round (victims, placing, layering)
     "table_sync",        // TW3: a run's sync with the shared variant table (wait for the other runs + commit + view)
     "fingerprint",       // TW3: Sp::fingerprint (the state hash a restart compares)
     "xr_detect",         // TW7 A: crossing-pass detection (xrules detectors + plain filter)
     "xr_replan",         // TW7 A: crossing-pass re-plans (Topo setup + try_joint / try_reroute)
     "xr_judge",          // TW7 A: crossing-pass judge (state clone, uncross_all, assign, score)
-    "pattern_move",      // TW7 B: Sp::pattern_move (one targeted move: remove, place in rule order, layer, judge)
 ];
 const N: usize = NAMES.len();
 
@@ -227,7 +217,6 @@ struct Cyc {
     kept: usize,
     relaid: usize,
     pair_moved: usize,
-    pair_relaid: usize,
     archived: bool,
 }
 struct St {
@@ -235,10 +224,9 @@ struct St {
     mono_last: f64,
     rows: Vec<Row>,
     cycles: Vec<Cyc>,
-    work: Vec<Value>,
     notes: Vec<(String, Value)>,
 }
-static ST: Mutex<St> = Mutex::new(St { last: None, mono_last: 0.0, rows: Vec::new(), cycles: Vec::new(), work: Vec::new(), notes: Vec::new() });
+static ST: Mutex<St> = Mutex::new(St { last: None, mono_last: 0.0, rows: Vec::new(), cycles: Vec::new(), notes: Vec::new() });
 
 /// Set when [`mono_now`] could not read the clock (the `Instant` Debug format changed): the report then
 /// says `"mono_ok": false` and the flame-graph stage folding must not trust `mono0` / `mono1`.
@@ -295,7 +283,6 @@ pub fn begin() {
     let mut s = ST.lock().unwrap();
     s.rows.clear();
     s.cycles.clear();
-    s.work.clear();
     s.notes.clear();
     s.last = Some(Instant::now());
     s.mono_last = mono_now();
@@ -336,30 +323,16 @@ pub fn mark(label: &str) {
 
 /// End of one TopoR loop cycle: its row (wall seconds since the last mark, re-lays tried / kept, ...)
 /// and the mark that closes its window.
-pub fn cycle(n: usize, tried: usize, kept: usize, relaid: usize, pair_moved: usize, pair_relaid: usize, archived: bool) {
+pub fn cycle(n: usize, tried: usize, kept: usize, relaid: usize, pair_moved: usize, archived: bool) {
     if !on() {
         return;
     }
     {
         let mut s = ST.lock().unwrap();
         let wall_s = s.last.map_or(0.0, |t| t.elapsed().as_secs_f64());
-        s.cycles.push(Cyc { n, wall_s, tried, kept, relaid, pair_moved, pair_relaid, archived });
+        s.cycles.push(Cyc { n, wall_s, tried, kept, relaid, pair_moved, archived });
     }
     mark("cycle");
-}
-
-/// site-price-cost: one row of the TopoR loop's work record (`work` in the report): a layering
-/// escape or a sweep re-lay with its wall seconds and the deterministic counts the loop's cost
-/// counter reads (`escape::cost`); the refit input of tools/escape_cost_fit.py. Capped at 20000
-/// rows per run. Off: nothing (the caller builds the row only under [`on`]).
-pub fn work(row: Value) {
-    if !on() {
-        return;
-    }
-    let mut s = ST.lock().unwrap();
-    if s.work.len() < 20_000 {
-        s.work.push(row);
-    }
 }
 
 /// site-price-cost: a named value of the run for the report's `notes` (e.g. a memo's size); a later
@@ -385,7 +358,7 @@ fn keys_json(k: &[[u64; 3]; N]) -> Value {
 
 /// The record as JSON (`None` when profiling is off or no run began): `stages` in run order with
 /// wall seconds and keys `[calls, inclusive seconds, units]`, `cycles` (one row per loop cycle),
-/// `work` (the loop's escape and re-lay rows, [`work`]), `engine_s` (sum of the stage windows).
+/// `engine_s` (sum of the stage windows).
 pub fn report() -> Option<Value> {
     if !on() {
         return None;
@@ -396,9 +369,9 @@ pub fn report() -> Option<Value> {
         return None;
     }
     let stages: Vec<Value> = s.rows.iter().map(|r| json!({"stage": r.stage, "labels": r.labels, "wall_s": r.wall_s, "mono0": r.mono0, "mono1": r.mono1, "keys": keys_json(&r.keys)})).collect();
-    let cycles: Vec<Value> = s.cycles.iter().map(|c| json!({"n": c.n, "wall_s": c.wall_s, "tried": c.tried, "kept": c.kept, "relaid": c.relaid, "pair_moved": c.pair_moved, "pair_relaid": c.pair_relaid, "archived": c.archived})).collect();
+    let cycles: Vec<Value> = s.cycles.iter().map(|c| json!({"n": c.n, "wall_s": c.wall_s, "tried": c.tried, "kept": c.kept, "relaid": c.relaid, "pair_moved": c.pair_moved, "archived": c.archived})).collect();
     let engine_s: f64 = s.rows.iter().map(|r| r.wall_s).sum();
-    Some(json!({"version": 1, "mono_ok": !MONO_BAD.load(Relaxed), "engine_s": engine_s, "stages": stages, "cycles": cycles, "work": s.work, "notes": s.notes.iter().cloned().collect::<Map<String, Value>>()}))
+    Some(json!({"version": 1, "mono_ok": !MONO_BAD.load(Relaxed), "engine_s": engine_s, "stages": stages, "cycles": cycles, "notes": s.notes.iter().cloned().collect::<Map<String, Value>>()}))
 }
 
 #[cfg(test)]

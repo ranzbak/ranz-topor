@@ -76,7 +76,7 @@ impl Emphasis {
     }
 }
 
-/// A seed mixed from two (the loop's streams; TW5 escapes). O(1).
+/// A seed mixed from two (the loop's streams). O(1).
 pub fn mix_seed(a: u64, b: u64) -> u64 {
     mix(a, b)
 }
@@ -140,31 +140,11 @@ pub struct CycleStats {
     pub float_kept: usize,
     /// Crossing-rule passes kept (clinches, double crossings, unlayerable crossings).
     pub cross_kept: usize,
-    /// TW7 B (`[optimize] pattern_moves`): patterns found, moves tried, moves kept.
-    pub pat_found: usize,
-    pub pat_moved: usize,
-    pub pat_kept: usize,
-    /// Per kind ([`super::xrules::Kind::idx`]): patterns found, moves tried, moves kept.
-    pub pat_kinds: [[usize; 3]; super::xrules::Kind::N],
-    /// `[optimize] pattern_share`: found patterns left for a later cycle (the work budget was
-    /// spent), the moves' measured work and the loop's other work (work units).
-    pub pat_waited: usize,
-    /// `[optimize] pattern_stuck`: moves tried on a pattern that had fruitless tries before.
-    pub pat_retried: usize,
-    /// `[optimize] pattern_stuck`: the most patterns with fruitless tries at once (a stage-4 end).
-    pub pat_stuck: usize,
-    pub pat_work: f64,
-    pub pat_base: f64,
     /// Whole-board moves (floating up, crossing passes) undone because the board's evaluation
     /// rose ([`evaluation`]).
     pub undone: usize,
     /// The cycle's time (s; report only).
     pub busy_s: f64,
-    /// 5.4 `[vias] pair_min`: via pairs removed by the pair lift (Luzin-Popov 2013), and wires
-    /// with a via pair laid again round what they dived under / kept.
-    pub pair_lifts: usize,
-    pub pair_relaid: usize,
-    pub pair_relaid_kept: usize,
     /// 5.8 `[vias] pair_move`: via pairs whose crossing wires were laid again round the stretch
     /// between the vias (Luzin-Popov 2013 step 8.1) / kept (the board's evaluation dropped), and
     /// the wires those tries laid again.
@@ -174,25 +154,9 @@ pub struct CycleStats {
     /// Kept moves whose stretch was longer than the `[vias] pair_max_mm` scale (its graded price
     /// grows with the square of the length over that scale; warned).
     pub pair_moved_long: usize,
-    /// thick-layer S3: one-side candidates of the pair move tried / kept, and wall / process CPU
-    /// (ns) of the stretch and one-side candidates (measurement only).
-    pub one_side_tried: usize,
-    pub one_side_kept: usize,
-    /// thick-layer S3: the held wires' layer changes left right after their one-side moves (sum).
-    pub one_side_left: usize,
-    pub one_side_ns: u64,
-    pub one_side_cpu_ns: u64,
+    /// Wall and process CPU (ns) of the pair moves (measurement only).
     pub pair_ns: u64,
     pub pair_cpu_ns: u64,
-    /// TW6 part E (`[optimize] site_move` / `branch_move`): tries / kept of the site moves (own
-    /// wire laid again, then the bounding crossers) and of the branch moves.
-    pub site_moved: usize,
-    pub site_kept: usize,
-    pub branch_moved: usize,
-    pub branch_kept: usize,
-    /// TW6 r4 (`[optimize] site_move_detour`): site and branch moves the evaluation alone would
-    /// have kept that the graded detour price refused.
-    pub site_detour_refused: usize,
     /// loop-local (deterministic work counters): whole-board layerings and whole-board measures
     /// (capacity model builds) in the cycle, local layerings, and over them the free wires and the
     /// wires of the local capacity models (before + after).
@@ -201,45 +165,6 @@ pub struct CycleStats {
     pub layer_local: usize,
     pub local_free: usize,
     pub local_model: usize,
-    /// `[optimize] loop_shadow`: the re-lays also judged by the whole board, how many the two
-    /// judges kept alike, the sum of |local - global| change of the graded violations and of the
-    /// vias, and how many differed in the unlayerable crossings.
-    pub shadow_n: usize,
-    pub shadow_agree: usize,
-    pub shadow_err_graded: f64,
-    pub shadow_err_vias: usize,
-    pub shadow_unl_diff: usize,
-    /// The shadow's sum of |graded violations of the whole-board layering - of the present one|
-    /// of the state before each sampled move (the offset the global judge would charge).
-    pub shadow_base_graded: f64,
-    /// TW5 (b) the layering escapes run (`[optimize] escape = "layering"`), over them the free
-    /// positions (wire, traversal with more than one allowed layer) and how many of them changed
-    /// layer, the board's vias before / after, and escapes after which the predicted violations
-    /// rose (taken all the same with `escape_take = "always"`).
-    pub escapes: usize,
-    pub esc_free: usize,
-    pub esc_diff: usize,
-    pub esc_vias_before: usize,
-    pub esc_vias_after: usize,
-    pub esc_viol_up: usize,
-    /// TW5 (b): domains the plateau walks flipped (a domain may count more than once).
-    pub esc_walked: usize,
-    /// TW5 (d) floating up per wire: tried / kept.
-    pub float_w_tried: usize,
-    pub float_w_kept: usize,
-    /// TW5 (c) loop history updates.
-    pub hist_updates: usize,
-    /// TW5 (f) in-loop P4 rounds: run (taken), wires ripped in them, rounds undone (a wire found
-    /// no path), rounds not run because the work budget was spent.
-    pub p4_rounds: usize,
-    pub p4_ripped: usize,
-    pub p4_undone: usize,
-    pub p4_throttled: usize,
-    /// TW5 (f): rounds undone because the evaluation rose (`escape_take = "not_worse"`).
-    pub p4_worse: usize,
-    /// TW5 `escape_offer`: states after an escape / in-loop P4 round not offered (the archive's
-    /// criteria covered them).
-    pub mid_covered: usize,
 }
 
 impl CycleStats {
@@ -253,67 +178,19 @@ impl CycleStats {
         self.layer_s += o.layer_s;
         self.float_kept += o.float_kept;
         self.cross_kept += o.cross_kept;
-        self.pat_found += o.pat_found;
-        self.pat_moved += o.pat_moved;
-        self.pat_kept += o.pat_kept;
-        for (a, b) in self.pat_kinds.iter_mut().zip(&o.pat_kinds) {
-            for (x, y) in a.iter_mut().zip(b) {
-                *x += y;
-            }
-        }
-        self.pat_waited += o.pat_waited;
-        self.pat_retried += o.pat_retried;
-        self.pat_stuck = self.pat_stuck.max(o.pat_stuck);
-        self.pat_work += o.pat_work;
-        self.pat_base += o.pat_base;
         self.undone += o.undone;
         self.busy_s += o.busy_s;
-        self.pair_lifts += o.pair_lifts;
-        self.pair_relaid += o.pair_relaid;
-        self.pair_relaid_kept += o.pair_relaid_kept;
         self.pair_moved += o.pair_moved;
         self.pair_moved_kept += o.pair_moved_kept;
         self.pair_moved_wires += o.pair_moved_wires;
         self.pair_moved_long += o.pair_moved_long;
-        self.one_side_tried += o.one_side_tried;
-        self.one_side_kept += o.one_side_kept;
-        self.one_side_left += o.one_side_left;
-        self.one_side_ns += o.one_side_ns;
-        self.one_side_cpu_ns += o.one_side_cpu_ns;
         self.pair_ns += o.pair_ns;
         self.pair_cpu_ns += o.pair_cpu_ns;
-        self.site_moved += o.site_moved;
-        self.site_kept += o.site_kept;
-        self.branch_moved += o.branch_moved;
-        self.branch_kept += o.branch_kept;
-        self.site_detour_refused += o.site_detour_refused;
         self.layer_global += o.layer_global;
         self.measure_global += o.measure_global;
         self.layer_local += o.layer_local;
         self.local_free += o.local_free;
         self.local_model += o.local_model;
-        self.shadow_n += o.shadow_n;
-        self.shadow_agree += o.shadow_agree;
-        self.shadow_err_graded += o.shadow_err_graded;
-        self.shadow_err_vias += o.shadow_err_vias;
-        self.shadow_unl_diff += o.shadow_unl_diff;
-        self.shadow_base_graded += o.shadow_base_graded;
-        self.escapes += o.escapes;
-        self.esc_free += o.esc_free;
-        self.esc_diff += o.esc_diff;
-        self.esc_vias_before += o.esc_vias_before;
-        self.esc_vias_after += o.esc_vias_after;
-        self.esc_viol_up += o.esc_viol_up;
-        self.esc_walked += o.esc_walked;
-        self.float_w_tried += o.float_w_tried;
-        self.float_w_kept += o.float_w_kept;
-        self.hist_updates += o.hist_updates;
-        self.p4_rounds += o.p4_rounds;
-        self.p4_ripped += o.p4_ripped;
-        self.p4_undone += o.p4_undone;
-        self.p4_throttled += o.p4_throttled;
-        self.p4_worse += o.p4_worse;
-        self.mid_covered += o.mid_covered;
     }
 }
 
@@ -335,15 +212,6 @@ pub trait Space {
     fn fingerprint(&mut self) -> u64 {
         0
     }
-    /// TW5: before a cycle, the criteria the run's archive holds (a state they cover is not
-    /// offered inside the cycle: its copy is the cost). O(rows).
-    fn offer_floor(&mut self, _crits: Vec<Criteria>) {}
-    /// TW5: the states reached inside the cycle just run (after an escape or an in-loop P4
-    /// round: "escapes offer their result to the table; the table keeps the bests"), in the order
-    /// reached: label, criteria, state, fingerprint. Taken once (drained).
-    fn take_offers(&mut self) -> Vec<(String, Criteria, Self::Var, u64)> {
-        Vec::new()
-    }
     /// last-preview: after the initial plan (cycle 0) and after every finished cycle, with the
     /// archive's pick now, the criteria of the cycle's own end state (the state the space is in)
     /// and the restarts so far. The core's space reports the cycle to the progress and builds the
@@ -356,9 +224,6 @@ pub trait Shared<V> {
     /// Offer the state after cycle `cycle` (0 = the initial plan).
     #[allow(clippy::too_many_arguments)]
     fn offer(&self, cycle: usize, label: String, gen: usize, crit: Criteria, var: V, fp: u64, check: u8);
-    /// TW5: offer a state reached inside cycle `cycle` (committed before that cycle's offer).
-    #[allow(clippy::too_many_arguments)]
-    fn offer_mid(&self, _cycle: usize, _label: String, _gen: usize, _crit: Criteria, _var: V, _fp: u64) {}
     /// Read the table at the start of cycle `cycle` (waits for the other runs; `None` = stopped).
     fn sync(&self, cycle: usize, stop: &mut dyn FnMut() -> bool) -> Option<super::table::View<V>>;
     /// This run's loop ended.
@@ -526,10 +391,6 @@ pub struct LoopReport {
     pub relays: usize,
     /// Restarts: (cycle, origin run of the row) for the "led to a new row" count.
     pub restart_from: Vec<(usize, usize)>,
-    /// TW5: states reached inside a cycle (escapes, in-loop P4 rounds) offered / taken into the
-    /// run's archive (also counted in `offered` / `archived`).
-    pub mid_offered: usize,
-    pub mid_archived: usize,
 }
 
 /// The TopoR loop: offer the current state (generation 0), then up to `p.cycles` cycles; after
@@ -701,7 +562,6 @@ fn optimise_in<S: Space>(sp: &mut S, arch: &mut Archive<Gen<S::Var>>, p: &LoopPa
             since_gain = 0;
         }
         let ctx = CycleCtx { cycle, seed: mix(p.seed, cycle as u64), amp: sched.width, emphasis: p.emphasis };
-        sp.offer_floor(arch.items.iter().map(|o| o.crit).collect());
         // `inner()` is latched for the cycle: once it said stop the cycle is dropped, also when a
         // raised limit would let the check pass again afterwards.
         let mut hit = false;
@@ -723,24 +583,6 @@ fn optimise_in<S: Space>(sp: &mut S, arch: &mut Archive<Gen<S::Var>>, p: &LoopPa
             break;
         }
         gen += 1;
-        // TW5: the states the cycle's escapes / in-loop P4 rounds reached go to the archive and
-        // the table before the cycle's own state (deterministic: in the order reached)
-        for (label, crit, var, fp) in sp.take_offers() {
-            let _pg = super::prof::g(super::prof::K::Offer);
-            rep.offered += 1;
-            rep.mid_offered += 1;
-            let label = format!("cycle {cycle} {label} (gen {gen})");
-            if let Some(sh) = shared {
-                sh.offer_mid(cycle, format!("run {} {label}", p.run + 1), gen, crit, var.clone(), fp);
-            }
-            if arch.items.iter().any(|o| o.crit.covers(&crit)) {
-                arch.offered += 1;
-            } else if arch.offer(Variant { label, crit, payload: Gen { var, gen, cycle, at_s: clock() } }, &obj) {
-                rep.archived += 1;
-                rep.mid_archived += 1;
-                rep.first_variant_s.get_or_insert_with(clock);
-            }
-        }
         work += (cs.tried + cs.relaid + cs.pair_moved_wires) as f64;
         rep.relays += cs.tried + cs.relaid + cs.pair_moved_wires;
         since_check += 1;
@@ -764,7 +606,7 @@ fn optimise_in<S: Space>(sp: &mut S, arch: &mut Archive<Gen<S::Var>>, p: &LoopPa
         }
         sp.after_cycle(cycle, &arch.items[arch.pick(&obj).expect("scored")].crit, &own, rep.restarts.len());
         on_pick(cycle, &arch.items[arch.pick(&obj).expect("scored")].crit, rep.stable_at.is_some());
-        super::prof::cycle(cycle, cs.tried, cs.kept, cs.relaid, cs.pair_moved, cs.pair_relaid, kept);
+        super::prof::cycle(cycle, cs.tried, cs.kept, cs.relaid, cs.pair_moved, kept);
         rep.push_line(format!(
             "{cycle}: amp {:.3}, reroutes {}/{}, via-rose {}/{}, layerings {}/{}, floating up {}, crossing passes {}, undone {}, judge {}g/{}m/{}l, {}{}, best {:.1}{}",
             ctx.amp,
@@ -1096,12 +938,6 @@ pub trait Rerouter<'p> {
     fn violations_after(&mut self, st: &mut State<'p>, _saved: &Topology, _gone: &[WireId], _new: &[WireId]) -> f64 {
         self.violations(st, true)
     }
-    /// TW6 r4 (`[optimize] site_move_detour`): a price (mm) the judge adds to one side of the
-    /// comparison, read on the state as it is: `after` false = before the try (the wires `ws` =
-    /// the set, still in place), true = after it (`ws` = the new wires). 0 (default) = none.
-    fn judge_extra(&mut self, _st: &mut State<'p>, _ws: &[WireId], _after: bool) -> f64 {
-        0.0
-    }
     /// The try was undone (the state is back as before): undo the bookkeeping of `place`.
     fn undo(&mut self);
     /// The try was kept (adopt what `violations(after)` computed for the new state).
@@ -1133,7 +969,7 @@ pub struct RerouteOut {
 pub fn reroute_set<'p>(st: &mut State<'p>, set: &[WireId], r: &mut dyn Rerouter<'p>, extra: f64) -> RerouteOut {
     let saved = st.topology();
     let viol_old = r.violations(st, false);
-    let old: f64 = set.iter().map(|&w| r.price(st, w)).sum::<f64>() + viol_old + r.judge_extra(st, set, false);
+    let old: f64 = set.iter().map(|&w| r.price(st, w)).sum::<f64>() + viol_old;
     for &w in set {
         super::tree::remove_wire(st, w);
     }
@@ -1141,7 +977,7 @@ pub fn reroute_set<'p>(st: &mut State<'p>, set: &[WireId], r: &mut dyn Rerouter<
         Some(ws) => {
             let local: f64 = ws.iter().map(|&w| r.price(st, w)).sum();
             let v = r.violations_after(st, &saved, set, &ws);
-            (local + v + r.judge_extra(st, &ws, true), v)
+            (local + v, v)
         }
         None => (f64::INFINITY, f64::INFINITY),
     };

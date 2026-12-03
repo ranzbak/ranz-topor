@@ -218,15 +218,14 @@ fn the_cycle_count_never_goes_back() {
     assert_eq!(p.best_kind, "copper", "after the drawing the best is drawn");
 }
 
-/// The Last run / best sketch is the run's pick also when the pick is a state from inside a cycle
-/// (TW5 escape offers: `escape = "layering"`, `loop_p4`), not the cycle's end state: at every
-/// hook point of the loop the run's pick sketch has the Last run row's score.
+/// The Last run / best sketch is the run's pick: at every hook point of the loop the run's pick
+/// sketch has the Last run row's score.
 #[test]
-fn the_pick_sketch_is_the_pick_also_for_mid_cycle_states() {
+fn the_pick_sketch_is_the_pick_at_every_hook_point() {
     for fixture in [EPROM, "esp-rust-board-usb-crop.json"] {
         let text = fixture_text(fixture);
         let m = BoardModel::from_json(&text).expect("fixture parses");
-        let o = Options::from_json(r#"{"wall_clock_s": 86400.0, "search_length": "taut", "topo_rounds": 12, "runs": 1, "refine_lanes": 1, "escape": "layering", "loop_p4": true}"#).expect("options parse");
+        let o = Options::from_json(r#"{"wall_clock_s": 86400.0, "search_length": "taut", "topo_rounds": 12, "runs": 1, "refine_lanes": 1}"#).expect("options parse");
         let ctl = RunControl::new();
         ctl.limit.init(o.wall_clock_s);
         ctl.sketches.enable();
