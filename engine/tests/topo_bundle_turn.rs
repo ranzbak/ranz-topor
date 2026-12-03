@@ -179,7 +179,7 @@ fn route_pattern(p: &str, oblique: f64) -> (Vec<NetShape>, Vec<(String, usize)>,
 /// turn_fork_corner, the parts items 4 and 1 fix: N3 keeps the corridor (P4 no longer rips it out
 /// over the oblique factor; before: 7.99 mm round the wall), no violation, every wire within 1 % of
 /// the reference length (5.2718 / 6.1115 / 6.7243 mm), and N2, drawn before N1 turns off, keeps
-/// N1's fork room: its reference 3 bends (item 1 off, `TOPO_FD45_OFF=fork`: 4, N2 bends into the
+/// N1's fork room: its reference 3 bends (item 1 off, the retired arm `fork`: 4, N2 bends into the
 /// room N1 needs after the fork and steps back). Item 4 is opt-in (user 2026-11-28), so the test
 /// sets it on: N3 keeping the corridor is what item 4 fixes (the reach_none mutant fails here).
 #[test]

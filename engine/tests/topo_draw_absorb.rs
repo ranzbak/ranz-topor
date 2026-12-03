@@ -787,7 +787,7 @@ fn any_angle(r: &RouteResult) -> usize {
 /// Net 7's band against a gap partner; its necked octilinear form breaks a rule, so the band
 /// takes main's realise of the same form (necked at the pad end only) instead of losing the form
 /// (r1: the band fell back to its any-angle ERBS, necked 0.140 mm over 0.9 mm). Any-angle
-/// tracks: main 13, r2 14, r1's reject (`TOPO_FD45_OFF=dab_ofb`) 17; nothing worse.
+/// tracks: main 13, r2 14, r1's reject 17; nothing worse.
 /// octi-tighten r2: A1 adds 2 any-angle tracks, both on the necked Net-(U1-Out_1-) at its neck
 /// widths (the same copper as main c138b7aa); main's +1 only held because one of FPGA_UART1_RTS's
 /// two free-angle tracks vanished in the on arm. With via legs priced, both arms draw USB_VBUS and
