@@ -1404,20 +1404,15 @@ struct GateState {
     quota: usize,
     /// Runs that may still offer.
     open: BTreeSet<usize>,
-    offered: BTreeMap<usize, Criteria>,
-    /// The runs that draw, once decided.
-    decided: Option<Vec<usize>>,
-    /// TW3: the offering runs' pre-loop keys, the rows each run draws (once decided) and the rows
-    /// of the four bests no run could draw (no run with the row's pre-loop key; said in the report).
+    /// TW3: the offering runs' pre-loop keys and the rows each run draws (once given out).
     compat: BTreeMap<usize, u64>,
     rows: Option<BTreeMap<usize, Vec<Assigned>>>,
-    undrawable: usize,
 }
 
 impl DrawGate {
     fn new(n: usize, quota: usize, slots: usize) -> DrawGate {
         DrawGate {
-            st: std::sync::Mutex::new(GateState { quota: quota.max(1), open: (0..n).collect(), offered: BTreeMap::new(), decided: None, compat: BTreeMap::new(), rows: None, undrawable: 0 }),
+            st: std::sync::Mutex::new(GateState { quota: quota.max(1), open: (0..n).collect(), compat: BTreeMap::new(), rows: None }),
             cv: std::sync::Condvar::new(),
             slots: std::sync::Arc::new(Slots::new(slots)),
             table: None,
@@ -1431,7 +1426,7 @@ impl DrawGate {
     /// best only): each row to its own run when that run offered, else to the offering run with
     /// the same pre-loop key that has the fewest rows (ties: the lower run). Returns the rows run
     /// `k` draws, in role order (empty: none). O(runs x rows) + the wait.
-    fn assign(&self, k: usize, compat: u64, crit: Criteria, obj: &Objective, cancel: bool) -> Vec<Assigned> {
+    fn assign(&self, k: usize, compat: u64, cancel: bool) -> Vec<Assigned> {
         self.slots.release();
         struct Retake<'s>(&'s Slots);
         impl Drop for Retake<'_> {
@@ -1443,7 +1438,6 @@ impl DrawGate {
         const POISONED: &str = "TW3 draw gate: its lock is poisoned (a run panicked while the four bests were given out)";
         let mut g = self.st.lock().expect(POISONED);
         g.open.remove(&k);
-        g.offered.insert(k, crit);
         g.compat.insert(k, compat);
         self.cv.notify_all();
         while g.rows.is_none() && !g.open.is_empty() {
@@ -1455,17 +1449,14 @@ impl DrawGate {
             let keys: Vec<(usize, u64)> = bests.iter().map(|b| (b.3.run, b.3.compat)).collect();
             let who = assign_runs(&keys, &g.compat, if cancel { 1 } else { g.quota });
             let mut out: BTreeMap<usize, Vec<Assigned>> = BTreeMap::new();
-            let mut undrawable = 0;
             for ((roles, label, c, row), w) in bests.into_iter().zip(who) {
-                match w {
-                    Some(r) => out.entry(r).or_default().push(Assigned { roles, label, crit: c, row }),
-                    None => undrawable += 1,
+                // `None`: no run has the row's pre-loop key, the row is not drawn
+                if let Some(r) = w {
+                    out.entry(r).or_default().push(Assigned { roles, label, crit: c, row });
                 }
             }
             // a run with its own row draws it first; the rows of one run keep the role order
             g.rows = Some(out);
-            g.undrawable = undrawable;
-            let _ = obj;
         }
         g.rows.as_ref().and_then(|m| m.get(&k).cloned()).unwrap_or_default()
     }
@@ -1494,63 +1485,6 @@ impl DrawGate {
             t.end(k);
         }
         self.cv.notify_all();
-    }
-
-    /// Run `k` offers its pick with predicted criteria `crit`; `cancel`: Cancel / OK came (one
-    /// drawing only). Waits until no run can offer any more, then decides once. `None` = run `k`
-    /// draws; else why not. O(runs log runs) + the wait for the other runs' loops.
-    fn offer(&self, k: usize, crit: Criteria, obj: &Objective, cancel: bool) -> Option<String> {
-        // the wait gives this run's compute slot back, so a run without one can finish its loop
-        self.slots.release();
-        // ... and takes it again after the wait; when `decide` panics (a poisoned gate) without
-        // a wait, since this run's SlotGuard gives it back once more on the unwind.
-        struct Retake<'s>(&'s Slots);
-        impl Drop for Retake<'_> {
-            fn drop(&mut self) {
-                if std::thread::panicking() { self.0.take_now() } else { self.0.acquire() }
-            }
-        }
-        let _retake = Retake(&self.slots);
-        self.decide(k, crit, obj, cancel)
-    }
-
-    /// [`DrawGate::offer`] without the slot: waits until no run can offer, decides once. O(runs log runs) + the wait.
-    fn decide(&self, k: usize, crit: Criteria, obj: &Objective, cancel: bool) -> Option<String> {
-        // A poisoned lock = a run panicked while it decided: loud (the call's thread scope passes the
-        // panic on to the caller), never a quiet "draw every pick" (verify-m2 F7c).
-        const POISONED: &str = "M2 draw gate: its lock is poisoned (a run panicked while the runs' picks were decided)";
-        let mut g = self.st.lock().expect(POISONED);
-        g.open.remove(&k);
-        g.offered.insert(k, crit);
-        self.cv.notify_all();
-        while g.decided.is_none() && !g.open.is_empty() {
-            g = self.cv.wait_timeout(g, std::time::Duration::from_millis(200)).expect(POISONED).0;
-        }
-        if g.decided.is_none() {
-            let mut ks: Vec<usize> = g.offered.keys().copied().collect();
-            ks.sort_by(|&a, &b| {
-                let (ca, cb) = (&g.offered[&a], &g.offered[&b]);
-                if obj.better(ca, cb) {
-                    std::cmp::Ordering::Less
-                } else if obj.better(cb, ca) {
-                    std::cmp::Ordering::Greater
-                } else {
-                    a.cmp(&b)
-                }
-            });
-            ks.truncate(if cancel { 1 } else { g.quota });
-            g.decided = Some(ks);
-        }
-        let d = g.decided.as_ref().expect("decided");
-        if d.contains(&k) {
-            return None;
-        }
-        let runs = d.iter().map(|j| (j + 1).to_string()).collect::<Vec<_>>().join(", ");
-        Some(if cancel {
-            format!("after Cancel / OK only one pick is drawn: run {runs}'s, predicted better")
-        } else {
-            format!("[drawing] candidates = {}: the pick of run {runs} is predicted better", g.quota)
-        })
     }
 }
 
@@ -7700,8 +7634,8 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
             sp.restore(&d.row.var);
             drew_row = Some(d.clone());
             None
-        } else if gate.1.table.is_some() {
-            let mut rows = gate.1.assign(gate.0, compat, arch.items[pick].crit, gate.2, stop_now());
+        } else {
+            let mut rows = gate.1.assign(gate.0, compat, stop_now());
             if !rows.is_empty() && std::env::var_os("TOPO_TW3_DRAWONLY").is_some() {
                 // test hook (tests/topo_tw3_table.rs): every row in a draw-only round, so the
                 // draw-only path is compared with the in-round drawing of the same row
@@ -7718,10 +7652,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, hints: &
                 extra_rows = rows;
                 None
             }
-        } else {
-            let why = gate.1.offer(gate.0, arch.items[pick].crit, gate.2, stop_now());
-            sp.restore(&arch.items[pick].payload.var);
-            why
         };
         // time-limit-fix r2 (user 2026-11-22: the limit is optimizing time, the drawing afterwards is
         // not counted): the gate opened, every run has ended its loop and offered its pick; the final
@@ -12505,33 +12435,51 @@ mod tests {
         assert!(p.round_lines.last().expect("line").ends_with(": the best now: the same score as run 2, round 3, and ties go to the lower run"), "{:?}", p.round_lines.last());
     }
 
-    /// M2: the gate decides once, when no run can offer any more: the best `candidates` picks by
-    /// the objective draw (ties: the lower run), after Cancel only the best one; a withdrawn run
-    /// (not begun, nothing kept) is not waited for.
+    fn test_loopvar() -> LoopVar {
+        LoopVar { topo: Default::default(), wire_conn: Vec::new(), lr: Default::default(), forced: Default::default(), reroutes: Vec::new(), pred: Default::default(), pred_local: false, pre: Default::default() }
+    }
+
+    /// TW3: the gate gives the rows of the table's four bests out once, when no run can offer any
+    /// more: `quota` rows at most (after Cancel / OK the overall best only), each to its origin run
+    /// (same pre-loop key); a withdrawn run (not begun, nothing kept) is not waited for.
     #[test]
-    fn the_draw_gate_draws_the_best_picks_over_all_runs() {
+    fn the_draw_gate_gives_the_four_bests_rows_to_their_runs() {
         let obj = Objective::from_options("length_vias", 25.0, "errors_vias_length");
-        let crit = |errors: usize, vias: usize| Criteria { errors, vias, length_mm: 100.0, ..Criteria::default() };
-        for (quota, cancel, want) in [(1usize, false, vec![2usize]), (2, false, vec![0, 2]), (2, true, vec![2]), (9, false, vec![0, 2, 3])] {
-            let g = DrawGate::new(4, quota, 2);
-            let offers = [(0usize, crit(0, 5)), (2, crit(0, 3)), (3, crit(1, 0))];
-            let drawn: Vec<usize> = std::thread::scope(|s| {
-                let hs: Vec<_> = offers.iter().map(|&(k, c)| { let g = &g; let obj = &obj; s.spawn(move || (k, g.offer(k, c, obj, cancel))) }).collect();
+        let crit = |errors: usize, vias: usize, length_mm: f64| Criteria { errors, vias, length_mm, ..Criteria::default() };
+        // run 3: fewest vias (the overall best), run 0: the shortest, run 2 is nobody's best: no row
+        for (quota, cancel, want) in [(1usize, false, vec![3usize]), (2, false, vec![0, 3]), (2, true, vec![3]), (9, false, vec![0, 3])] {
+            let mut g = DrawGate::new(4, quota, 2);
+            let table = super::super::table::SharedTable::<LoopVar>::new(4, 8, obj.clone(), usize::MAX);
+            g.table = Some(std::sync::Arc::new(table));
+            let offers = [(0usize, crit(0, 5, 80.0)), (2, crit(0, 3, 100.0)), (3, crit(0, 0, 200.0))];
+            let drawn: Vec<(usize, usize)> = std::thread::scope(|s| {
+                let hs: Vec<_> = offers
+                    .iter()
+                    .map(|&(k, c)| {
+                        let g = &g;
+                        s.spawn(move || {
+                            let t = g.table.as_ref().expect("table");
+                            let row = super::super::table::Row { var: std::sync::Arc::new(test_loopvar()), run: k, cycle: 1, gen: 0, fp: k as u64, compat: 7 };
+                            t.offer(k, 1, format!("run {k}"), c, row, 0);
+                            t.end(k);
+                            (k, g.assign(k, 7, cancel).len())
+                        })
+                    })
+                    .collect();
                 std::thread::sleep(std::time::Duration::from_millis(20));
                 g.withdraw(1); // run 2 never begun: the decision does not wait for it
-                let mut d: Vec<usize> = hs.into_iter().map(|h| h.join().expect("offer")).filter(|(_, w)| w.is_none()).map(|(k, _)| k).collect();
+                let mut d: Vec<(usize, usize)> = hs.into_iter().map(|h| h.join().expect("assign")).filter(|&(_, n)| n > 0).collect();
                 d.sort_unstable();
                 d
             });
-            assert_eq!(drawn, want, "quota {quota}, cancel {cancel}");
+            assert_eq!(drawn.iter().map(|d| d.0).collect::<Vec<_>>(), want, "quota {quota}, cancel {cancel}");
         }
     }
 
     #[test]
     fn a_poisoned_draw_gate_is_loud_never_draw_every_pick() {
-        // verify-m2 F7c: a run that panicked while deciding poisons the gate; the others panic
-        // (the call's thread scope passes it on) instead of each drawing its pick quietly
-        let obj = Objective::from_options("length_vias", 25.0, "errors_vias_length");
+        // verify-m2 F7c: a run that panicked while the rows were given out poisons the gate; the
+        // others panic (the call's thread scope passes it on) instead of each drawing quietly
         let g = DrawGate::new(2, 1, 2);
         let _ = std::thread::scope(|s| s.spawn(|| {
             let _held = g.st.lock().expect("fresh lock");
@@ -12539,7 +12487,7 @@ mod tests {
         }).join());
         assert!(g.st.is_poisoned());
         g.withdraw(1); // from a Drop while unwinding: never panics
-        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| g.decide(0, Criteria::default(), &obj, false)));
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| g.assign(0, 7, false).len()));
         let msg = r.expect_err("a poisoned gate panics").downcast::<String>().map(|m| *m).unwrap_or_default();
         assert!(msg.contains("draw gate"), "{msg}");
     }
