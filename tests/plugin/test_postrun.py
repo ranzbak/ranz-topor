@@ -223,6 +223,18 @@ def test_a_drawing_cut_by_the_hard_limit_is_a_loud_finding():
     assert postrun.DRAWING_CUT_LINE == "WARNING: the drawing was cut by the hard time limit"
 
 
+def test_a_drawing_bound_is_a_finding_naming_the_skipped_passes():
+    """draw-bound r2: the engine's 'drawing bound:' line (engine/tests/topo_drawing_grace.rs pins its words) reaches the user."""
+    line = ("drawing bound: [run] timeout_s = 60 s + [run] drawing_grace_s = 1 s passed during the final drawing (62 s into the run, "
+            "2 s into the drawing): its optional passes (via reduction, straightening, ERBS, fuse, octilinear polish) were skipped "
+            "from then on; every wire is drawn. Raise drawing_grace_s (negative = no bound) to let them finish")
+    fs = {f.code: f for f in postrun.route_findings({"connections": [_c("SIG", "routed")], "warnings": [line]})}
+    f = fs["DRAW_BOUND"]
+    assert f.severity == "warning" and "straightening" in f.message and "fuse" in f.message and f.fix == MESSAGES["DRAW_BOUND"].fix
+    assert "DRAW_BOUND" in postrun.POSTRUN_CODES and postrun.DRAW_BOUND_LINE == "drawing bound:"
+    assert "DRAW_BOUND" not in {f.code for f in postrun.route_findings({"connections": [_c("SIG", "routed")], "warnings": []})}
+
+
 def test_route_findings_quiet_on_a_clean_run():
     res = {"connections": [_c("A", "routed")], "warnings": [
         "pour stitching: 0 pour pieces cut off by the routed copper before, 0 after; 0 island vias, 0 pad stubs, "

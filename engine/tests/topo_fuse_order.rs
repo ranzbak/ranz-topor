@@ -327,3 +327,24 @@ fn the_split_guard_refuses_a_fuse_that_cuts_away_joined_copper() {
     let l = line(&off, "split guard after drawing: ").expect("self-check line");
     assert!(l.contains("engine bug"), "{l}");
 }
+
+/// draw-bound r2 (the final drawing off the clock stops its optional passes at timeout_s + drawing_grace_s): with a 1 ms limit
+/// and no grace the fuse and the polish do nothing, unbounded they do (every wire stays drawn); the polish alone with the fuse off.
+#[test]
+fn the_fuse_and_the_polish_stop_at_the_drawing_bound() {
+    let m = model(FREE_TRUNK.iter().zip(["A", "B", "C"]).map(|(&(x, y), n)| pad(n, 1, x, y, 1.0)).collect());
+    let arm = |fuse: bool, grace: f64| {
+        let extra = [("factors", serde_json::json!({"weight": {"any_angle": 0.0}})), ("via_reduce", serde_json::json!(false)), ("fuse_branches", serde_json::json!(fuse)),
+                     ("wall_clock_s", serde_json::json!(0.001)), ("drawing_grace_s", serde_json::json!(grace)), ("timeout_overrun_s", serde_json::json!("none"))];
+        route_h(&m, &extra, &[])
+    };
+    let free = arm(true, -1.0);
+    assert!(line(&free, "fuse after drawing: 1 trace ends").is_some() && line(&free, "drawing bound:").is_none() && free_angle(&free).is_empty());
+    let cut = arm(true, 0.0);
+    assert!(line(&cut, "fuse after drawing: 0 trace ends").is_some(), "{:?}", line(&cut, "fuse after"));
+    assert!(line(&cut, "drawing bound:").is_some() && cut.routed == free.routed && !free_angle(&cut).is_empty(), "never drop, polish skipped");
+    // fuse off: the polish alone redraws the free-angle trunk unbounded and is skipped bounded
+    let (p_free, p_cut) = (arm(false, -1.0), arm(false, 0.0));
+    assert!(line(&p_free, "octilinear polish after drawing: 2 segments").is_some() && free_angle(&p_free).is_empty(), "{:?}", line(&p_free, "octilinear polish"));
+    assert!(line(&p_cut, "octilinear polish after drawing: 0 segments").is_some() && !free_angle(&p_cut).is_empty());
+}

@@ -429,7 +429,7 @@ the best variant kept so far is drawn. This holds in the KiCad dialog too, where
 from the later of the limit and the drawing's start. The final drawing off the clock (the default scope) still has
 its optional passes (via reduction, straightening, fuse, octilinear polish, ERBS) stop at the run's start + `timeout_s`
 + `drawing_grace_s` (user 2026-12-02; the warning *drawing bound:* says so). Every wire is always drawn and the pour stitching always finishes (never drop), but
-past the bound the via reduction stops (it keeps the vias it removed so far) and, with `[drawing] realise = "erbs"`, the
+past the bound the via reduction, straightening, fuse and octilinear polish stop (what they did so far stays) and, with `[drawing] realise = "erbs"`, the
 stretches not yet banded are drawn the sequential way (counted in the report). `0` = they stop at their first check
 past the limit, any negative value = no bound. Measured: qmtech draws its wires in about 50 s and reduces vias in
 about 5 s; a bornhack via reduction that runs to its end took 110-760 s. The initial routing is never cut by either bound.

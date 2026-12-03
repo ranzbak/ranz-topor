@@ -234,6 +234,17 @@ def test_draw_grace_text_drops_every_wire_drawn_when_the_cap_then_cut_the_traces
         assert "every wire was drawn" in draw_grace_text(free)
 
 
+def test_draw_bound_without_the_limit_reached_does_not_print_a_zero_overrun():
+    """draw-bound r2: the final drawing off the clock hit drawing_grace_s with the limit never reached: no 'ran 0 s past it',
+    the skipped passes are named; with the limit reached the 'that step ran' phrase stays."""
+    from topor.report import time_limit_text
+    tl = {"clock": "wall", "start_s": 60.0, "final_s": 60.0, "changes": [], "mode": "soft", "reached": False, "wait_s": 0.0,
+          "cycle_dropped": False, "draw_grace_s": 300.0, "draw_grace_hit": True, "draw_grace_erbs": 0, "cut": "none", "cut_steps": []}
+    t = time_limit_text(tl)
+    assert "past it" not in t and "drawing_grace_s" in t and "straightening" in t and "fuse" in t and "every wire was drawn" in t, t
+    assert "that step ran 0 s past it" in time_limit_text({**tl, "reached": True, "step": "drawing", "overrun_s": 1.0})
+
+
 # ------------------------------------------------------------------ TW3: the four bests (verify tw3 r1 V3, DoD 13)
 _ROW = {"roles": ["best", "errors", "shortest", "vias"], "drawn_roles": ["best", "errors", "shortest", "vias"],
         "row": "cycle 9 (gen 6)", "run": 2, "applied": True,
