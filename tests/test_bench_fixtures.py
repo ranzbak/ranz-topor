@@ -48,23 +48,14 @@ def test_run_bench_accepts_dict_router(fixture_board, tmp_path, capsys):
     r = bench.run_bench("fixture", tmp_path / "o", router=_fake_router, rip="none",
                         pcb_override=fixture_board.pcb)
     assert r["replaced"] == 1 and r["routed_items"] == 3
-    assert r["smooth"] == {"nets_taut": 1, "nets": 2, "wires_taut": 2, "wires": 3,
-                           "length_mm": 5.0, "hand_mm": 6.0, "outside_mm": 3.0,
-                           "hand_outside_mm": 4.0, "iterations": 7, "timed_out": False,
-                           "wires_zero_slack": 1,
-                           "fallback_reasons": [{"id": 2, "net": 9, "zero_slack": True,
-                                                 "reason": "zero slack: x"}],
-                           "length_outside_pads_mm": 3.0, "hand_outside_pads_mm": 4.0}
-    out = capsys.readouterr().out
-    assert "smooth: taut 1/2 nets, 2/3 wires, 5.0 mm (hand 6.0), outside pads 3.0 (hand 4.0), iters 7" in out
+    assert "smooth" not in r and r["router_report"]["iterations"] == 7
 
 
 def test_run_bench_list_router_still_works(fixture_board, tmp_path, capsys):
     r = bench.run_bench("fixture", tmp_path / "o", router=_list_router, rip="none",
                         pcb_override=fixture_board.pcb)
     assert r["replaced"] == 0 and r["routed_items"] == 1
-    assert r["smooth"] is None and r["router_report"] is None
-    assert "smooth:" not in capsys.readouterr().out
+    assert "smooth" not in r and r["router_report"] is None
 
 
 def test_caption_multiline_grows_band_and_fits_width(tmp_path):

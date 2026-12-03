@@ -1885,32 +1885,3 @@ pub fn run(hand: &BoardModel, g0: Option<&G0In>, spots: &Spots, o: &WitnessOpts)
     Ok(Witness { summary: s, violations, chains: chs, walked, wire_of, wire_crossings: pw, g0_violations, edge_needs, board: b })
 }
 
-/// Projection edges and cuts for the S1 pictures (KiCad frame, nm): every edge, and every edge
-/// with a finite room (a cut) with its room per layer, the hand's need per layer, and whether it
-/// is a constraint joining two obstacles (an LCT cut).
-pub fn s1_export(w: &Witness) -> serde_json::Value {
-    let pr = &w.board.proj;
-    let k = |p: Vec2| [p.x, -p.y];
-    let edges: Vec<[f64; 4]> = pr.edges.iter().map(|&[p, q]| [pr.pos[p].x, -pr.pos[p].y, pr.pos[q].x, -pr.pos[q].y]).collect();
-    let mut need: BTreeMap<EdgeId, Vec<Option<f64>>> = BTreeMap::new();
-    for &(e, l, n) in &w.edge_needs {
-        need.entry(e).or_insert_with(|| vec![None; pr.n_layers])[l] = Some(n);
-    }
-    let cuts: Vec<serde_json::Value> = (0..pr.edges.len())
-        .filter(|&e| pr.room[e].iter().any(|r| r.is_finite()))
-        .map(|e| {
-            let [p, q] = pr.edges[e];
-            let owner = |v: usize| match pr.vkind[v] {
-                super::state::VertKind::Outline(o) | super::state::VertKind::Centre(o) => Some(o),
-                _ => None,
-            };
-            serde_json::json!({
-                "a": k(pr.pos[p]), "b": k(pr.pos[q]),
-                "room": pr.room[e].iter().map(|r| r.is_finite().then_some(*r)).collect::<Vec<_>>(),
-                "need": need.get(&e),
-                "lct": pr.edge_constraint[e] && owner(p).is_some() && owner(q).is_some() && owner(p) != owner(q),
-            })
-        })
-        .collect();
-    serde_json::json!({ "edges": edges, "cuts": cuts })
-}
