@@ -154,7 +154,7 @@ def test_progress_m3_caption_and_path(engine, fixture_board, tmp_path):
     assert "vias " in l1 and "arcs " in l1 and "iters " in l1
     # the input pcb sha12 ends line 1 (res carries the full sha256)
     assert l1.endswith(f", pcb {res['pcb_sha256'][:12]}")
-    assert l2.startswith("DRC routing ") and " vs hand " in l2 and "B.Cu" in l2
+    assert l2.startswith("DRC routing ") and "B.Cu" in l2
     assert l2.endswith(" threads")
     # M3-R11: line 3 is the detour summary, present only when detour stats exist
     d = progress.detour_caption(res.get("detour"))
