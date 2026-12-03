@@ -22,6 +22,14 @@ use super::state::{State, TriId, WireId};
 use super::viacut::{self, ViaGeom};
 use crate::geom::Vec2;
 
+/// plan-via-overlap debug switch `TOPO_VPO_OFF=<letters>` (A/B arms only; unset = the defaults):
+/// `a` = no via-to-via partners beyond the vertex star (refine.rs), `b` = the relocation's planned
+/// room only in the via's own triangle (draw.rs `chord_room`). Read once.
+pub(crate) fn vpo_off(c: char) -> bool {
+    static OFF: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    OFF.get_or_init(|| std::env::var("TOPO_VPO_OFF").unwrap_or_default()).contains(c)
+}
+
 const EPS: f64 = 1e-9;
 
 /// One labelled event of a wire: `(traversal k, fraction s, layer)`.
@@ -634,6 +642,17 @@ pub struct Frame<'a> {
     /// M3 slack (`[vias] site_slack`): per wire the `(left, right)` span ends of its passes
     /// ([`State::pass_ports`]), the passage each pass can shift in. Memo.
     ports: Vec<std::sync::OnceLock<std::sync::Arc<PassPorts>>>,
+    /// plan-via-overlap: per triangle, the triangles closer to it than `pair_reach` (itself
+    /// included), where another net's planned via can overlap a via of it, and the live wires
+    /// that traverse them ([`Frame::near_tris`]). Static for the model's life. Memo.
+    near_tris: Vec<std::sync::OnceLock<std::sync::Arc<NStar>>>,
+    /// plan-via-overlap: per wire, the union of [`Frame::near_tris`] over its triangles (the
+    /// via-to-via partners its vias can have, for the repricing). Memo.
+    near_wire: Vec<std::sync::OnceLock<std::sync::Arc<NStar>>>,
+    /// plan-via-overlap: the largest centre distance two planned vias of any nets keep (nm): the
+    /// largest via reach diameter plus the largest clearance, or the largest hole_to_hole centre
+    /// distance ([`Packer::pair_hole_need`]), whichever is larger.
+    pair_reach: f64,
 }
 
 /// The `(left, right)` span ends of a wire's passes ([`State::pass_ports`]).
@@ -913,7 +932,13 @@ impl<'a> Frame<'a> {
         let exits = (0..st.wires.len()).map(|_| std::sync::OnceLock::new()).collect();
         let tracks = (0..st.wires.len()).map(|_| std::sync::OnceLock::new()).collect();
         let ports = (0..st.wires.len()).map(|_| std::sync::OnceLock::new()).collect();
-        Frame { st, packer, dirs, nl, price, bottom, pass_k, item0, isq0, wire_d, margins, vbase, vfocus: None, vgeo: std::sync::Mutex::new(crate::fxhash::map()), nstar, exits, tracks, lane_k: std::sync::Mutex::new(crate::fxhash::map()), ports }
+        let near_tris = (0..pr.tris.len()).map(|_| std::sync::OnceLock::new()).collect();
+        let near_wire = (0..st.wires.len()).map(|_| std::sync::OnceLock::new()).collect();
+        let live = || st.wires.iter().filter(|wi| wi.alive);
+        let max_d = live().map(|wi| packer.via_d(wi.net)).fold(0.0, f64::max);
+        let max_s = live().map(|wi| wi.s).fold(0.0, f64::max);
+        let pair_reach = live().map(|wi| packer.pair_hole_need(wi.net, wi.net)).fold(max_d + max_s, f64::max);
+        Frame { st, packer, dirs, nl, price, bottom, pass_k, item0, isq0, wire_d, margins, vbase, vfocus: None, vgeo: std::sync::Mutex::new(crate::fxhash::map()), nstar, exits, tracks, lane_k: std::sync::Mutex::new(crate::fxhash::map()), ports, near_tris, near_wire, pair_reach }
     }
 
     /// The price of one over-full edge-layer (mm).
@@ -961,6 +986,103 @@ impl<'a> Frame<'a> {
         let st = self.st;
         let net = st.wires[w].net;
         st.tri_trav[t].iter().any(|&(o, ko)| o != w && st.wires[o].net != net && m.via_k(o).contains(&ko)) && st.proj.inradius(t) < 2.0 * self.need_r(w)
+    }
+
+    /// plan-via-overlap (docs/dev/design/plan-via-overlap.md, `[vias] reserve_sites`): the room
+    /// (nm, as [`Packer::site_room`]: the largest radius a via disc of `w` at `p` in triangle `t`
+    /// can have) the other nets' planned vias leave it: per such via at `q`, `d_w / 2 - (need -
+    /// |pq|)` with `need` the larger of the two discs' half reaches plus the clearance and the
+    /// drills' hole_to_hole distance ([`Packer::pair_hole_need`]; the disc term of
+    /// [`viacut::disc_over`]), so the deficit [`Packer::site_deficit`] is the real overlap depth.
+    /// A diff pair's two vias are no such pair (they stay coupled). `+inf` without the option, a
+    /// via size or a planned via near. Reads the planned via points of the others (`vpts`), so a
+    /// via sees the vias planned before it; shortcut: a wire's no-site count is not repriced when
+    /// a neighbour's via moves later (as `site_taken`), upgrade when the counts must be exact.
+    /// O(triangles within [`Frame::pair_reach`] x their traversals).
+    fn pair_room<M: MemRead + ?Sized>(&self, m: &M, w: WireId, t: TriId, p: Vec2) -> f64 {
+        let st = self.st;
+        let wi = &st.wires[w];
+        let dw = self.wire_d[w];
+        if !self.packer.reserve_sites || dw <= 0.0 {
+            return f64::INFINITY;
+        }
+        let mut room = f64::INFINITY;
+        for &t2 in self.near_tris(t).tris.iter() {
+            for &(o, _) in &st.tri_trav[t2] {
+                let oi = &st.wires[o];
+                let d_o = self.wire_d[o];
+                if o == w || !oi.alive || oi.net == wi.net || d_o <= 0.0 || self.packer.dp_pair.contains(&(wi.net, oi.net)) {
+                    continue;
+                }
+                let need = (0.5 * (dw + d_o) + wi.s.max(oi.s)).max(self.packer.pair_hole_need(wi.net, oi.net));
+                for &(_, q) in m.vpts(o).iter().flatten().filter(|&&(tq, _)| tq == t2) {
+                    room = room.min(0.5 * dw - (need - (p - q).len()));
+                }
+            }
+        }
+        room
+    }
+
+    /// plan-via-overlap: the triangles whose distance to triangle `t` is below
+    /// [`Frame::pair_reach`] (breadth first over shared vertices; `t` and its vertex star
+    /// included), ascending, and the live wires that traverse them. Memo. O(those triangles x
+    /// their vertex stars) on the first call.
+    fn near_tris(&self, t: TriId) -> std::sync::Arc<NStar> {
+        self.near_tris[t]
+            .get_or_init(|| {
+                let pr = self.st.proj;
+                let corners = |u: TriId| pr.tris[u].map(|v| pr.pos[v]);
+                let ct = corners(t);
+                let dist = |u: TriId| {
+                    let cu = corners(u);
+                    let one = |a: &[Vec2; 3], b: &[Vec2; 3]| a.iter().flat_map(|&q| (0..3).map(move |i| super::draw::seg_dist(q, b[i], b[(i + 1) % 3]))).fold(f64::INFINITY, f64::min);
+                    let inside = |a: &[Vec2; 3], b: &[Vec2; 3]| a.iter().any(|&q| super::state::point_in_poly(q, b));
+                    if inside(&ct, &cu) || inside(&cu, &ct) {
+                        0.0
+                    } else {
+                        one(&ct, &cu).min(one(&cu, &ct))
+                    }
+                };
+                let mut out = vec![t];
+                let mut seen: crate::fxhash::FxHashSet<TriId> = std::iter::once(t).collect();
+                let mut i = 0;
+                while i < out.len() {
+                    let u = out[i];
+                    i += 1;
+                    for &v in &pr.tris[u] {
+                        for &x in &pr.vert_tris[v] {
+                            if seen.insert(x) && dist(x) < self.pair_reach {
+                                out.push(x);
+                            }
+                        }
+                    }
+                }
+                out.sort_unstable();
+                std::sync::Arc::new(self.star_of(out))
+            })
+            .clone()
+    }
+
+    /// plan-via-overlap: the union of [`Frame::near_tris`] over the triangles of wire `x`.
+    /// Memo. O(its triangles x their near sets) on the first call.
+    fn near_wire(&self, x: WireId) -> std::sync::Arc<NStar> {
+        self.near_wire[x]
+            .get_or_init(|| {
+                let mut tris: Vec<TriId> = self.st.wires[x].tris.iter().flat_map(|&t| self.near_tris(t).tris.clone()).collect();
+                tris.sort_unstable();
+                tris.dedup();
+                std::sync::Arc::new(self.star_of(tris))
+            })
+            .clone()
+    }
+
+    /// The [`NStar`] of the ascending triangles `tris`: them and the live wires traversing them.
+    fn star_of(&self, tris: Vec<TriId>) -> NStar {
+        let st = self.st;
+        let mut wires: Vec<WireId> = tris.iter().flat_map(|&t| st.tri_trav[t].iter().map(|x| x.0)).filter(|&u| st.wires[u].alive).collect();
+        wires.sort_unstable();
+        wires.dedup();
+        NStar { tris, wires }
     }
 
     /// M3: the taut track of wire `x` ([`super::viaopt::Track::of`]). Memo (the state is fixed
@@ -1509,6 +1631,9 @@ impl<'a> Frame<'a> {
             owners.push(x);
             let ns = self.nstar(x);
             owners.extend(ns.wires.iter().copied().filter(|&u| m.vpts(u).iter().flatten().any(|&(t, _)| ns.tris.binary_search(&t).is_ok()) || (self.packer.pad_exits && self.exits(u).iter().any(|g| ns.tris.binary_search(&g.tri).is_ok()))));
+            // plan-via-overlap: the via-to-via partners beyond the vertex star
+            let nn = self.near_wire(x);
+            owners.extend(nn.wires.iter().copied().filter(|&u| m.vpts(u).iter().flatten().any(|&(t, _)| nn.tris.binary_search(&t).is_ok())));
         }
         owners.sort_unstable();
         owners.dedup();
@@ -1775,6 +1900,29 @@ impl<'a> Frame<'a> {
                         // pair here: they stay side by side, coupled
                         let disc = || if !self.packer.dp_pair.contains(&(via.net, b.net)) { viacut::disc_over(g.at, via, q, b, hh, ramp) } else { None };
                         if let Some((f, counted)) = viacut::pair_over(g, via, q, b, norm, ramp, &on1, &item).or_else(disc) {
+                            o.count += counted as usize;
+                            o.graded += f;
+                        }
+                    }
+                }
+                // plan-via-overlap: the partners beyond the vertex star, within the largest pair
+                // distance (two vias with a triangle between them overlap as well in a fine pin
+                // field: qm R_EXT / ADV_DDCSDA 0.644 mm apart): their discs and hole_to_hole only.
+                let near = self.near_tris(t);
+                let far = if vpo_off('a') { &[][..] } else { &near.wires[near.wires.partition_point(|&u| u <= w)..] };
+                for &u in far {
+                    let ui = &st.wires[u];
+                    let du = self.wire_d[u];
+                    if !ui.alive || du <= 0.0 || ui.net == wi.net || self.packer.dp_pair.contains(&(via.net, ui.net)) {
+                        continue;
+                    }
+                    let hh = self.packer.pair_hole_need(wi.net, ui.net);
+                    let b = super::demand::Item { net: ui.net, w: du, s: ui.s };
+                    for &(tu, q) in m.vpts(u).iter().flatten() {
+                        if g.tris.binary_search(&tu).is_ok() || near.tris.binary_search(&tu).is_err() {
+                            continue;
+                        }
+                        if let Some((f, counted)) = viacut::disc_over(g.at, via, q, b, hh, ramp) {
                             o.count += counted as usize;
                             o.graded += f;
                         }
@@ -2554,7 +2702,7 @@ impl<'a> CapModel<'a> {
     /// events `ev`: its interval, its traversal, its place ([`CapModel::via_place`]), whether it
     /// has no site by the build's own test ([`Frame::via_no_site`], read-only) and the static
     /// room deficit of its traversal's triangle (nm, [`Packer::site_deficit`]; 0 = a disc fits
-    /// the static copper; with `[vias] site_planned` the room with the other nets' planned lanes,
+    /// the static copper and the other nets' planned vias, [`Frame::pair_room`]; with `[vias] site_planned` the room with the other nets' planned lanes,
     /// [`Frame::lane_room_k`], and for an end site its best room on the taut paths,
     /// [`Frame::end_site_lane`]). Read-only. O(vias x one site test).
     pub fn via_report(&self, w: WireId, ev: &[LEv]) -> Vec<ViaRow> {
@@ -2577,7 +2725,13 @@ impl<'a> CapModel<'a> {
                     Some(t) if d > 0.0 => Packer::site_deficit(fx.packer.site_room(t, wi.net, wi.s), d),
                     _ => 0.0,
                 };
-                ViaRow { iv: iv.get(i).copied().unwrap_or((k, k)), k, at: self.via_place(w, i), nosite: fx.via_no_site(&self.a, w, ev, ks, &between, i), deficit }
+                // plan-via-overlap: and the depth by which another net's planned via overlaps it
+                let at = self.via_place(w, i);
+                let deficit = match t {
+                    Some(t) if d > 0.0 => deficit.max(Packer::site_deficit(fx.pair_room(&self.a, w, t, at), d)),
+                    _ => deficit,
+                };
+                ViaRow { iv: iv.get(i).copied().unwrap_or((k, k)), k, at, nosite: fx.via_no_site(&self.a, w, ev, ks, &between, i), deficit }
             })
             .collect()
     }

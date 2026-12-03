@@ -431,3 +431,39 @@ fn the_via_pair_cut_keeps_hole_to_hole() {
     let pair = apart(15_000_000, true);
     assert!((pair - near).abs() < 0.01, "a diff pair keeps its vias side by side ({pair} vs {near} mm)");
 }
+
+/// plan-via-overlap (docs/dev/design/plan-via-overlap.md): the plan's via-to-via term reaches every
+/// planned via of another net within the pair distance, not only the vias of the triangles that
+/// share a vertex with the via's own. Two vias closer than their hole_to_hole centre distance are
+/// either moved apart by the plan or priced (a predicted violation); main moved one via a triangle
+/// further, out of the vertex star, and called the overlap free (`violations == (0, 0)` at 1.67 /
+/// 2.2 mm with 15 mm hole_to_hole).
+#[test]
+fn a_via_pair_beyond_the_vertex_star_is_priced() {
+    use topor_engine::topo::board::{self as tb, BuildOpts};
+    use topor_engine::topo::init::InitWeights;
+    use topor_engine::topo::layers::{self, LayerParams};
+    use topor_engine::topo::pack::Packer;
+    use topor_engine::topo::refine::CapModel;
+    use topor_engine::topo::state::State;
+    let o = Options::default();
+    for h2h in [1_500_000i64, 3_000_000, 15_000_000] {
+        let mut m = gap_with(&[("A1", 1, 3.0, 4.5, 0.5, 0.5, 0), ("A2", 1, 9.0, 4.5, 0.3, 0.3, 2), ("B1", 2, 3.0, 5.5, 0.5, 0.5, 0), ("B2", 2, 9.0, 5.5, 0.3, 0.3, 2)]);
+        m.rules.hole_to_hole = h2h;
+        let b = tb::build(&m, &BuildOpts::default()).unwrap();
+        let mut st = State::new(&b.proj);
+        for c in &b.connections(&m) {
+            st.route_conn(c, &InitWeights::default(), (c.w + c.s) / 400_000.0).expect("routes");
+        }
+        let packer = Packer::for_model(&m, &o, &b.proj);
+        let smd = |ob: usize| b.smd_layer(ob);
+        let lr = layers::assign_with(&st, &smd, &LayerParams::default(), Some(&packer));
+        let dirs = packer.taut_dirs(&st);
+        let cm = CapModel::new(&st, &packer, &dirs, &lr.events, 1, 1.0);
+        let v = |w: usize| cm.planned_via_points(w)[0].expect("a planned via");
+        let d = (v(0) - v(1)).len();
+        // KiCad's hole_to_hole: the drills' edges keep h2h (drill 0.3 mm each)
+        let need = 300_000.0 + h2h as f64;
+        assert!(d >= need - 1.0 || cm.violations().0 > 0, "h2h {h2h}: vias {:.3} mm apart (need {:.3}) and the plan calls it free", d / MM, need / MM);
+    }
+}

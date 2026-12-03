@@ -2226,15 +2226,23 @@ impl<'a> Drawer<'a> {
 
     /// The part of [`Drawer::via_room`] the packed chords of the other nets' wires through the
     /// via's triangle leave; `undrawn`: only of wires not drawn yet (r8: a forced via's planned
-    /// room, its deficits against drawn copper being in its violations). O(traversals of the triangle).
+    /// room, its deficits against drawn copper being in its violations). plan-via-overlap
+    /// (reserve planned room): also the chords of the wires not drawn yet through the triangles
+    /// sharing a vertex with it, so a site moved off the wire's own path does not take the room of
+    /// a corridor that runs beside its triangle (qm R_EXT's via relocated onto ADV_HPD's corridor,
+    /// HPD then necked into the via). O(traversals of the triangle's vertex star).
     pub fn chord_room(&self, w: WireId, k: usize, p: Vec2, d: f64, undrawn: bool) -> f64 {
-        let st = self.st;
+        let (st, pr) = (self.st, &self.b.proj);
         let wi = &st.wires[w];
         let mut room = f64::INFINITY;
         let t = wi.tris[k];
-        for &(o, ok) in &st.tri_trav[t] {
+        let mut star: Vec<TriId> = if super::refine::vpo_off('b') { Vec::new() } else { pr.tris[t].iter().flat_map(|&v| pr.vert_tris[v].iter().copied()).filter(|&u| u != t).collect() };
+        star.sort_unstable();
+        star.dedup();
+        let trav = st.tri_trav[t].iter().map(|&x| (x, false)).chain(star.iter().flat_map(|&u| st.tri_trav[u].iter().map(|&x| (x, true))));
+        for ((o, ok), ring) in trav {
             let oi = &st.wires[o];
-            if o == w || !oi.alive || oi.net == wi.net || (undrawn && self.drawn_once[o]) {
+            if o == w || !oi.alive || oi.net == wi.net || ((undrawn || ring) && self.drawn_once[o]) {
                 continue;
             }
             if let Some((a, b)) = self.nom_chord(o, ok) {
