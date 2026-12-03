@@ -79,14 +79,13 @@ fn serial_debug() -> bool {
     *S.get_or_init(|| crate::dbg::on("TOPO_ERBS_TIME") || crate::dbg::on("TOPO_ERBS_SLEEVE"))
 }
 
-/// Test hook (`Options::draw_test_reverse`, or `TOPO_PAR_REVERSE` set): in every 16th call on
+/// Test hook (`Options::draw_test_reverse`): in every 16th call on
 /// this thread (the first one after the hook was set included; the octilinear DP calls [`map`]
 /// once per node), unit `i` of the first 8 waits `8 - i` ms before it starts, so with several
 /// lanes the first units finish last. Only
 /// the timing changes, never a result.
 fn reverse_on() -> bool {
-    static E: OnceLock<bool> = OnceLock::new();
-    REVERSE.with(|c| c.get()) || *E.get_or_init(|| crate::dbg::on("TOPO_PAR_REVERSE"))
+    REVERSE.with(|c| c.get())
 }
 
 /// `f(i, &items[i])` for every unit, the results in index order. With one lane (no drawing mode,

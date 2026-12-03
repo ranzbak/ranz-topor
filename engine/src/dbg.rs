@@ -37,7 +37,6 @@ use Kind::{Changes, Print, Sched};
 /// the test `every_switch_read_is_in_the_table` keeps the call sites and this table in step.
 pub const SWITCHES: &[Switch] = &[
     s("TOPOR_CDT_NODING", Changes, "`always`: every board takes the noded CDT path; `never`: the noded path is skipped (the behaviour before robust-cdt), so a degenerate board fails fast"),
-    s("TOPO_PAR_REVERSE", Sched, "the drawing's first lane units start late (as `Options::draw_test_reverse`): a determinism check"),
     s("TOPO_CREW_SPIN", Sched, "a number: how often a parallel lane spins before it sleeps on the condvar (0 = at once)"),
     s("TOPO_PROF", Print, "adds the `profile` member (the run's counters, topo/prof.rs) to the result JSON"),
     s("P2_PROF", Print, "prints the initial routing's (P2) time per step"),
@@ -188,8 +187,14 @@ mod tests {
         let unread: Vec<_> = table.difference(&read).collect();
         assert!(missing.is_empty() && unread.is_empty(), "read but not in the table: {missing:?}; in the table but never read: {unread:?}");
         let doc = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/dev/debug.md")).unwrap();
-        let undoc: Vec<_> = SWITCHES.iter().filter(|s| !doc.contains(&format!("`{}`", s.name))).map(|s| s.name).collect();
-        assert!(undoc.is_empty(), "not in docs/dev/debug.md: {undoc:?}");
+        let kind = |k: Kind| match k {
+            Changes => "changes the run",
+            Sched => "scheduling only",
+            Print => "print / dump",
+        };
+        let row = |s: &Switch| format!("| `{}` | {} | {} |", s.name, kind(s.kind), s.what);
+        let undoc: Vec<_> = SWITCHES.iter().filter(|s| !doc.lines().any(|l| l == row(s))).map(row).collect();
+        assert!(undoc.is_empty(), "rows missing or out of step in docs/dev/debug.md: {undoc:#?}");
     }
 
     /// The warning line of each kind that warns (rule 13: every value the text can take).
@@ -198,8 +203,7 @@ mod tests {
         let by = |n: &str| SWITCHES.iter().find(|s| s.name == n).unwrap();
         assert!(line(by("TOPOR_CDT_NODING"), "never").starts_with("debug switch TOPOR_CDT_NODING=never is set: it changes the routing, this is no default run (`always`: "));
         assert!(line(by("TOPO_CREW_SPIN"), "0").starts_with("debug switch TOPO_CREW_SPIN=0 is set: it changes the scheduling (the copper stays the same by contract), this is no default run (a number: "));
-        assert!(line(by("TOPO_PAR_REVERSE"), "").starts_with("debug switch TOPO_PAR_REVERSE= is set: it changes the scheduling"));
-        assert!(line(by("TOPO_PAR_REVERSE"), "").ends_with("; docs/dev/debug.md)"));
+        assert!(line(by("TOPO_CREW_SPIN"), "").ends_with("; docs/dev/debug.md)"));
     }
 
     #[test]
