@@ -532,3 +532,34 @@ fn the_pick_takes_the_plan_with_the_smaller_no_site_shortfall() {
         }
     }
 }
+
+/// graded-nosite-pick: on the qmtech USB corner (planned vias, some without a site) the loop's
+/// whole-board measure carries the no-site shortfall part at `[optimize] nosite_depth` 1, and
+/// the loop-local judge's change of it agrees with the whole board's (shadow check).
+#[test]
+fn the_loop_measure_carries_the_nosite_shortfall_and_the_local_judge_agrees() {
+    let path = format!("{}/tests/fixtures/qmtech-usb-crop.json", env!("CARGO_MANIFEST_DIR"));
+    let m = BoardModel::from_json(&std::fs::read_to_string(path).expect("fixture")).expect("fixture parses");
+    for k in [1.0, 0.0] {
+        let o = Options::from_json(&format!(r#"{{"wall_clock_s": 86400.0, "opt_loop": "topor", "initial": "once", "search_length": "taut", "topo_rounds": 2, "loop_shadow": 1, "nosite_depth": {k}}}"#)).expect("options parse");
+        let ctl = RunControl::new();
+        ctl.limit.init(o.wall_clock_s);
+        let r = route_with(&m, &o, &ctl);
+        let line = |p: &str| r.warnings.iter().find(|w| w.starts_with(p)).unwrap_or_else(|| panic!("{p}: {:?}", r.warnings)).clone();
+        // the picked row: "] errors (v, s) / vias / ... / mm per via / ranked [kinds] open / pick value"
+        let vl = line("TopoR loop variants");
+        let row = vl.split("[PICKED ").nth(1).expect("picked row");
+        let f: Vec<&str> = row.split(" / ").collect();
+        let errors: f64 = f[0].rsplit("] ").next().unwrap().split(' ').next().unwrap().parse().unwrap();
+        let ranked: f64 = f[8].split(' ').next().unwrap().parse().unwrap();
+        let jl = line("TopoR loop judge");
+        eprintln!("k {k}: errors {errors} ranked {ranked}\n  {jl}");
+        assert!(errors >= 1.0, "the corner has vias without a site: {vl}");
+        if k > 0.0 {
+            assert!(ranked > errors + 0.5, "k {k}: the shortfall is in the ranked errors: {vl}");
+        } else {
+            assert_eq!(ranked, errors, "k 0: the count alone: {vl}");
+        }
+        assert!(jl.contains("kept alike (100.0 %)") && jl.contains("graded violations 0.0000"), "k {k}: local and whole-board judges differ: {jl}");
+    }
+}
