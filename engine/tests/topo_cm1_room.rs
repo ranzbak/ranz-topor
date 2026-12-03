@@ -432,14 +432,13 @@ fn the_via_pair_cut_keeps_hole_to_hole() {
     assert!((pair - near).abs() < 0.01, "a diff pair keeps its vias side by side ({pair} vs {near} mm)");
 }
 
-/// plan-via-overlap (docs/dev/design/plan-via-overlap.md): the plan's via-to-via term reaches every
-/// planned via of another net within the pair distance, not only the vias of the triangles that
-/// share a vertex with the via's own. Two vias closer than their hole_to_hole centre distance are
-/// either moved apart by the plan or priced (a predicted violation); main moved one via a triangle
-/// further, out of the vertex star, and called the overlap free (`violations == (0, 0)` at 1.67 /
-/// 2.2 mm with 15 mm hole_to_hole).
+/// plan-via-overlap (docs/dev/design/plan-via-overlap.md): the plan report's via deficit is the
+/// real overlap with another net's planned via, whichever triangle it is in: per via
+/// `clamp(need - |pq|, 0, d)` with `need` the larger of the discs plus clearance and the
+/// hole_to_hole centre distance. Main reported the static room only (0 at 2.2 mm apart under a
+/// 15 mm hole_to_hole; qm R_EXT / ADV_DDCSDA 0.644 mm apart, deficit 0).
 #[test]
-fn a_via_pair_beyond_the_vertex_star_is_priced() {
+fn the_plan_report_counts_the_other_nets_planned_vias() {
     use topor_engine::topo::board::{self as tb, BuildOpts};
     use topor_engine::topo::init::InitWeights;
     use topor_engine::topo::layers::{self, LayerParams};
@@ -447,7 +446,7 @@ fn a_via_pair_beyond_the_vertex_star_is_priced() {
     use topor_engine::topo::refine::CapModel;
     use topor_engine::topo::state::State;
     let o = Options::default();
-    for h2h in [1_500_000i64, 3_000_000, 15_000_000] {
+    for h2h in [250_000i64, 1_500_000, 15_000_000] {
         let mut m = gap_with(&[("A1", 1, 3.0, 4.5, 0.5, 0.5, 0), ("A2", 1, 9.0, 4.5, 0.3, 0.3, 2), ("B1", 2, 3.0, 5.5, 0.5, 0.5, 0), ("B2", 2, 9.0, 5.5, 0.3, 0.3, 2)]);
         m.rules.hole_to_hole = h2h;
         let b = tb::build(&m, &BuildOpts::default()).unwrap();
@@ -460,10 +459,16 @@ fn a_via_pair_beyond_the_vertex_star_is_priced() {
         let lr = layers::assign_with(&st, &smd, &LayerParams::default(), Some(&packer));
         let dirs = packer.taut_dirs(&st);
         let cm = CapModel::new(&st, &packer, &dirs, &lr.events, 1, 1.0);
-        let v = |w: usize| cm.planned_via_points(w)[0].expect("a planned via");
-        let d = (v(0) - v(1)).len();
-        // KiCad's hole_to_hole: the drills' edges keep h2h (drill 0.3 mm each)
-        let need = 300_000.0 + h2h as f64;
-        assert!(d >= need - 1.0 || cm.violations().0 > 0, "h2h {h2h}: vias {:.3} mm apart (need {:.3}) and the plan calls it free", d / MM, need / MM);
+        let row = |w: usize| cm.via_report(w, &lr.events[w])[0];
+        let (a, c) = (row(0), row(1));
+        let d = packer.via_d(1);
+        let need = (d + 200_000.0).max(packer.pair_hole_need(1, 2));
+        let want = (need - (a.at - c.at).len()).clamp(0.0, d);
+        for r in [a, c] {
+            assert!((r.deficit - want).abs() < 1.0, "h2h {h2h}: deficit {} vs overlap {} ({:.3} mm apart)", r.deficit, want, (a.at - c.at).len() / MM);
+        }
+        if h2h == 15_000_000 {
+            assert!(want > 0.0, "15 mm: the vias overlap under hole_to_hole");
+        }
     }
 }

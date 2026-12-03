@@ -2236,7 +2236,7 @@ impl<'a> Drawer<'a> {
         let wi = &st.wires[w];
         let mut room = f64::INFINITY;
         let t = wi.tris[k];
-        let mut star: Vec<TriId> = if super::refine::vpo_off('b') { Vec::new() } else { pr.tris[t].iter().flat_map(|&v| pr.vert_tris[v].iter().copied()).filter(|&u| u != t).collect() };
+        let mut star: Vec<TriId> = pr.tris[t].iter().flat_map(|&v| pr.vert_tris[v].iter().copied()).filter(|&u| u != t).collect();
         star.sort_unstable();
         star.dedup();
         let trav = st.tri_trav[t].iter().map(|&x| (x, false)).chain(star.iter().flat_map(|&u| st.tri_trav[u].iter().map(|&x| (x, true))));
@@ -7805,6 +7805,35 @@ mod tests {
         dr.drawn_once[o2] = true;
         assert_eq!(dr.chord_room(w, 0, p, 0.6 * FMM, true), f64::INFINITY, "drawn: not planned room");
         assert_eq!(dr.chord_room(w, 0, p, 0.6 * FMM, false), r, "the plain room still sees it");
+    }
+
+    /// plan-via-overlap (reserve planned room, qm R_EXT / ADV_HPD): the planned room of a wire not
+    /// drawn yet whose corridor runs through a triangle sharing a vertex with the via's own counts
+    /// too; once that wire is drawn its copper speaks for it (no chord, either mode).
+    #[test]
+    fn chord_room_sees_undrawn_corridors_of_the_vertex_star() {
+        let j = fx_json(&[(1, 5.0, 15.0), (1, 35.0, 15.0), (2, 20.0, 5.0), (2, 20.0, 25.0)], false);
+        let m = BoardModel::from_json(&j.to_string()).unwrap();
+        let b = super::super::board::build(&m, &super::super::board::BuildOpts::default()).unwrap();
+        let pr = &b.proj;
+        let o = Options::default();
+        let ck = Checker::new(&m, &o);
+        let mut st = State::new(&b.proj);
+        let obs = |x: f64, y: f64| (0..pr.obstacles.len()).find(|&i| (pr.obstacles[i].center - fp(x, y)).len() < 1e3).unwrap();
+        let w = fx_wire(&mut st, &b, obs(5.0, 15.0), obs(35.0, 15.0));
+        let (a, z) = (b.centre[obs(20.0, 5.0)].unwrap(), b.centre[obs(20.0, 25.0)].unwrap());
+        let t = st.wires[w].tris[0];
+        // A net-2 wire through a triangle of w's triangle's vertex star only, its chord through (20, 15).
+        let t2 = pr.tris[t].iter().flat_map(|&v| pr.vert_tris[v].iter().copied()).find(|&u| u != t).expect("a neighbour");
+        let o2 = st.insert(super::super::state::Wire { net: 2, w: 0.25 * FMM, s: 0.2 * FMM, a, b: z, pa: obs(20.0, 5.0), pb: obs(20.0, 25.0), turns: vec![], passes: vec![], tris: vec![], alive: true }, &[], vec![t2]);
+        let mut dr = Drawer::new(&m, &o, &b, &st, &ck);
+        let p = fp(20.0, 15.0);
+        let r = dr.chord_room(w, 0, p, 0.6 * FMM, true);
+        assert!(r < 0.0, "undrawn: the neighbour triangle's chord through the site takes room: {r}");
+        assert_eq!(dr.chord_room(w, 0, p, 0.6 * FMM, false), r);
+        dr.drawn_once[o2] = true;
+        assert_eq!(dr.chord_room(w, 0, p, 0.6 * FMM, true), f64::INFINITY, "drawn: not planned room");
+        assert_eq!(dr.chord_room(w, 0, p, 0.6 * FMM, false), f64::INFINITY, "drawn: its copper, not its chord");
     }
 
     /// draw-loss-shorts r10 (mutant W5, det qm DDCSCL via 1): the way to a site off the plan's
