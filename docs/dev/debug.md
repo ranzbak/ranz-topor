@@ -291,6 +291,22 @@ stitching copper (items.json format) to refill in KiCad and compare (KiCad is th
 KiCad's connectivity after the refill, not against "fill touches the pad"). `--opt stitch_dogbone=false` gives the
 A-only arm. Approximate: tracks the rip removed and the router re-drew unchanged are missing from the dump world.
 
+## Is the copper still the same? (`tools/copper_guard.sh`)
+
+```bash
+tools/copper_guard.sh <base-rev> <tip-rev> [qm] [esp] [--threads N] [--fresh]
+```
+
+For a refactor that must not move copper: builds the engine of both commits (cached), routes qmtech and the
+esp-rust-board once each at det seed 0 (`optimize.rounds=1`, `runs=1`, local slot, 6 threads), and prints
+`equal` or `DIFFERS` per board (hash over tracks, arcs, vias plus the run's input board files). Exit 0 only when
+all are equal. It refuses to run when any `TOPO_*` variable is set (debug switches can change copper). Hashes
+are cached per commit in `scratch/agent-wt/copper-guard-cache/hashes.tsv`, so a base is routed once.
+The commits must be committed (it builds from `git archive`). Threads do not change the hash (checked 4 vs 6);
+`--fresh` re-routes the tip instead of reading its cache. Also `engine/tests/copper_pin.rs`: three small synthetic
+boards (vias, a 4-pad net, a neck) with pinned hashes at 4 and 6 threads; an intended copper change re-pins them
+(`COPPER_PIN_PRINT=1 cargo test --release --test copper_pin -- --nocapture`).
+
 ## Live GUI test (`tools/gui_e2e.sh`)
 
 Drives the real plugin in a real KiCad 10 on Xephyr with a separate KiCad home and checks every step; see
