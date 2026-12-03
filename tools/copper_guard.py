@@ -63,18 +63,25 @@ def sh(cmd, **kw):
 def build(rev):
     """Source tree and engine wheel of <rev> under the cache; -> (tree, site)."""
     tree, site = f"{CACHE}/src-{rev}", f"{CACHE}/site-{rev}"
+    # build into <dir>.tmp and rename, so a failed build is never reused as a finished one
     if not os.path.isdir(tree):
-        os.makedirs(tree)
-        sh(f"git -C {REPO} archive {rev} | tar -x -C {tree}", shell=True)
-        os.makedirs(f"{tree}/scratch", exist_ok=True)
-        os.symlink(f"{MAIN}/scratch/boards", f"{tree}/scratch/boards")
+        tmp = tree + ".tmp"
+        shutil.rmtree(tmp, ignore_errors=True)
+        os.makedirs(tmp)
+        sh(f"git -C {REPO} archive {rev} | tar -x -C {tmp}", shell=True)
+        os.makedirs(f"{tmp}/scratch", exist_ok=True)
+        os.symlink(f"{MAIN}/scratch/boards", f"{tmp}/scratch/boards")
+        os.rename(tmp, tree)
     if not os.path.isdir(site):
         env = dict(os.environ, CARGO_TARGET_DIR=f"{CACHE}/target", RUSTC_WRAPPER=os.path.expanduser("~/.cargo/bin/sccache"))
         v = f"{MAIN}/.venv"
-        wh = f"{CACHE}/wheels-{rev}"
+        wh, tmp = f"{CACHE}/wheels-{rev}", site + ".tmp"
+        shutil.rmtree(wh, ignore_errors=True)
+        shutil.rmtree(tmp, ignore_errors=True)
         sh([f"{AGENT}/slot.sh", f"{v}/bin/maturin", "build", "--release", "--manifest-path", f"{tree}/engine/Cargo.toml",
             "--features", "python", "--out", wh], env=env)
-        sh([f"{v}/bin/python", "-m", "pip", "install", "-q", "--no-deps", "--target", site] + [f"{wh}/{w}" for w in os.listdir(wh)])
+        sh([f"{v}/bin/python", "-m", "pip", "install", "-q", "--no-deps", "--target", tmp] + [f"{wh}/{w}" for w in os.listdir(wh)])
+        os.rename(tmp, site)
     return tree, site
 
 

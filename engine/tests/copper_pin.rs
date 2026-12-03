@@ -3,6 +3,7 @@
 //! first. A deliberate copper change (RT unit) re-pins: run with `COPPER_PIN_PRINT=1 --nocapture`, paste the
 //! printed hashes, and say in the commit why the copper moved.
 //! Boards: `vias` (2 layers, nets forced across layers), `tree` (a 4-pad net), `neck` (a 0.4 mm wire through a 0.7 mm gap).
+//! Not covered (vfy CH-0 mutants survived): the ERBS sweep and the neck pad-out; tools/copper_guard.sh on qm/esp covers those.
 
 use topor_engine::control::RunControl;
 use topor_engine::model::{BoardModel, Options};
