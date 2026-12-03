@@ -160,7 +160,8 @@ def _summary(board: str, result: dict, routed_drc, base_drc, out_dir: Path,
         f"  orig  seg={o['segments']} arc={o['arcs']} via={o['vias']} "
         f"track={o['track_mm']}mm arc={o['arc_mm']}mm",
         f"  removed tracks={rm['removed_tracks']} arcs={rm['removed_arcs']} "
-        f"vias={rm['removed_vias']}; routed items={result['routed_items']}",
+        f"vias={rm['removed_vias']} teardrops_removed {result['teardrops_removed']}; "
+        f"routed items={result['routed_items']}",
         f"  routed seg={r['segments']} arc={r['arcs']} via={r['vias']} "
         f"track={r['track_mm']}mm arc={r['arc_mm']}mm",
         f"  runtime {result['runtime_s']}s (router {result['router_s']}s, "
