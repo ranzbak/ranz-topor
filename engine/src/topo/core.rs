@@ -12449,7 +12449,7 @@ mod tests {
         // run 3: fewest vias (the overall best), run 0: the shortest, run 2 is nobody's best: no row
         for (quota, cancel, want) in [(1usize, false, vec![3usize]), (2, false, vec![0, 3]), (2, true, vec![3]), (9, false, vec![0, 3])] {
             let mut g = DrawGate::new(4, quota, 2);
-            let table = super::super::table::SharedTable::<LoopVar>::new(4, 8, obj.clone(), usize::MAX);
+            let table = super::super::table::SharedTable::<LoopVar>::new(4, 8, obj, usize::MAX);
             g.table = Some(std::sync::Arc::new(table));
             let offers = [(0usize, crit(0, 5, 80.0)), (2, crit(0, 3, 100.0)), (3, crit(0, 0, 200.0))];
             let drawn: Vec<(usize, usize)> = std::thread::scope(|s| {
