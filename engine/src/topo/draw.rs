@@ -8151,7 +8151,8 @@ mod tests {
     /// via). Part 3, the price is graded: a run between two vias with a short jog; of its two
     /// equally long elbows the one that keeps the drawn via legs is taken although only the other
     /// avoids a short leg's jog penalty. Part 4: a 45 degree turn of a via leg that saves one 45
-    /// degree bend is taken at the default `via_turn_share` 0.5, not at 1.
+    /// degree bend is taken at the default `via_turn_share` 0.5, not at 1. Part 5: not on a coupled
+    /// pair's envelope (`pair_disc`): its via legs stay hard.
     #[test]
     fn straightening_turns_a_via_leg_at_a_graded_price() {
         let m = fx_model(&[(1, 7.9, 25.0), (1, 30.0, 5.0)]);
@@ -8205,6 +8206,17 @@ mod tests {
         // `[drawing] via_turn_share` = 1 (a full bend): the swap is a tie, the drawn leg stays
         let (got, _) = run_share(&[u], &[u, fp(7.741, 2.671), fp(7.741, 5.133), e], 1.0);
         assert_eq!((got.len(), dir(got[0], got[1])), (4, Some(5)), "part 4, share 1: {got:?}");
+        // part 5 (r2, esp USB_D+/D-): the same run on a coupled pair's envelope (`pair_disc`) keeps
+        // its via leg hard: the pair's via disc stays square to the drawn legs on both layers
+        let mut mp = m.clone();
+        mp.rules.per_net.insert(1, crate::model::NetRule { pair_disc: true, ..Default::default() });
+        let mut dr = Drawer::new(&mp, &o, &b, &st, &ck);
+        dr.octi = super::super::octi::OctiCfg { on: true, ..dr.octi };
+        let mut wo = fx_drawn(&mut dr, w, vec![u, fp(7.741, 2.671), fp(7.741, 5.133), e]);
+        wo.vias = vec![(u, via)];
+        dr.octi_straighten(&mut wo, &[], &mut |_, _| true);
+        let got = super::super::octi::drop_collinear(&wo.runs[0].1);
+        assert_eq!(dir(got[0], got[1]), Some(5), "part 5: a pair's via leg turned: {got:?}");
     }
 
 

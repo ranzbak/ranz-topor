@@ -3365,8 +3365,9 @@ impl Drawer<'_> {
     /// (bends by angle, the jog penalty: a staircase of short steps pays most) - `bundle_pull` x
     /// the length running beside a drawn neighbour at its clearance (the DP's bundle following).
     /// Graded, no bend count. A stretch from the run's first vertex (or to its last) keeps the
-    /// direction of that end leg (the pad exit or via leg the DP chose) and at least its length or
-    /// the jog leg. The points in `keep` stay vertices. Returns the stretches replaced.
+    /// direction of that end leg (the pad exit the DP chose, a coupled pair's via leg) and at least
+    /// its length or the jog leg; any other via leg may turn at `[drawing] via_turn_share` of a
+    /// bend per 45 degrees (octi-tighten). The points in `keep` stay vertices. Returns the stretches replaced.
     /// Deterministic (vertex order; forms by price, then in order). O(vertices^2 x forms x checker
     /// query) per run.
     pub fn octi_straighten(&mut self, wo: &mut super::draw::WireOut, keep: &[Vec2], joined: &mut dyn FnMut(&super::draw::WireOut, &super::draw::WireOut) -> bool) -> usize {
@@ -3441,9 +3442,11 @@ impl Drawer<'_> {
             // bend, so a bend saved next to the via pays for the turn (at a full bend's price a
             // one-bend swap is a tie and the extra bend stays: S2 there), above the tie floor, so
             // the drawn leg wins where a turn would only tidy a leg the jog penalty prices lightly.
-            // A short leg pays `style_price`'s jog penalty. Only pad exits keep the hard end-leg
-            // rule below.
-            let via_end = [0usize, 1].map(|e| pads[e].is_none() && wo.vias.iter().any(|&(c, _)| (c - ends[e]).len() < 1_000.0));
+            // A short leg pays `style_price`'s jog penalty. Pad exits and a coupled pair's envelope
+            // (`NetRule::pair_disc`) keep the hard end-leg rule below: the pair's two-via disc is
+            // realised square to the leg, a turned leg on one layer runs the other layer's half
+            // past its partner via below the pair gap (r2, esp USB_D-: 0.155 mm vs 0.25).
+            let via_end = [0usize, 1].map(|e| pads[e].is_none() && !self.model.rules.pair_disc(net) && wo.vias.iter().any(|&(c, _)| (c - ends[e]).len() < 1_000.0));
             let legs0 = [cur[1] - cur[0], cur[cur.len() - 1] - cur[cur.len() - 2]];
             let turn_nm = cfg.via_turn * cfg.bend_nm.max(tie_floor()) / 45.0;
             let via_turn = |p: &[Vec2], first: bool, last: bool| -> f64 {
