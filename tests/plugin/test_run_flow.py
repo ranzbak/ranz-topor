@@ -114,7 +114,7 @@ def do_run(eprom, tmp_path, *, ui=None, cfg=CFG, engine=topor_engine, board=None
 
 # ------------------------------------------------------------------ engine doubles
 class ProxyJob:
-    """Delegates to a real RouteJob; `done()` stays False for `hold` polls so the progress loop runs.
+    """Delegates to a real RouteJob (its whole surface); `done()` stays False for `hold` polls so the progress loop runs.
 
     `end_real` (TW3 / D6, lead 2026-11-19): a dialog run has no cycle cap, so the real job ends only by Cancel / OK or
     its time limit. With it the double presses OK on the real job itself, after `hold` polls, at the first poll whose
@@ -127,6 +127,7 @@ class ProxyJob:
         self.end_real, self.real_cancelled, self.last = end_real, False, {}
         self.reached = False
         self.ok = None  # cancel(ok=...): what the button read
+        self.discarded = 0  # discard() calls (the dialog's Cancel)
         self.hardened = False
         self.limits = []  # set_time_limit calls (the progress dialog's live limit, wall clock)
 
@@ -137,10 +138,9 @@ class ProxyJob:
         d["iteration"] = max(d.get("iteration", 0), 1)
         if self.polls < self.hold:
             # time-limit-fix r2: the held polls stand for a long optimizing phase (the real job may be done and
-            # drawn already): not drawing, the optimizing time = the job's wall time (no engine figure)
-            d["drawing"] = False
-            for k in ("optimize_s", "draw_s"):
-                d.pop(k, None)
+            # drawn already): not drawing, the optimizing time = the job's wall time (the run flow takes the smaller
+            # of the engine's figure and the job's wall time)
+            d.update(drawing=False, optimize_s=1e9, draw_s=0.0)
         return json.dumps(d)
 
     def done(self):
@@ -153,6 +153,25 @@ class ProxyJob:
     def cancel(self, ok=None):
         self.cancelled = True  # recorded only: the real job has to finish for a deterministic result
         self.ok = ok  # what the plugin said the button read (user 2026-11-17: the engine latches it)
+
+    def discard(self):
+        self.discarded += 1
+        self.cancelled = True  # recorded only, as cancel (the real job finishes for a deterministic test)
+
+    def pause(self):
+        return self.real.pause()
+
+    def resume(self):
+        return self.real.resume()
+
+    def enable_sketches(self):
+        self.real.enable_sketches()
+
+    def request_sketch(self):
+        self.real.request_sketch()
+
+    def sketch(self, kind):
+        return self.real.sketch(kind)
 
     def reach_limit(self):
         self.reached = True  # M2.TL soft limit (CPU clock): recorded only, as cancel
@@ -212,7 +231,7 @@ class PanicJob:
     def done(self):
         return True  # the thread ended (panicked); wait() raises
 
-    def cancel(self):
+    def cancel(self, ok=None):
         pass
 
     def wait(self):
@@ -446,8 +465,9 @@ def _untouched(board, before_text, ui):
 
 
 def test_run_cancel_while_the_engine_runs_takes_nothing_and_does_not_wait(app, eprom, tmp_path, reports):
-    """User 2026-11-22: Cancel stops at once and takes no result. The engine job is told to stop (``cancel(ok=False)``)
-    and abandoned: ``wait()`` is never called, even when the job finishes with a valid result right after."""
+    """User 2026-11-22: Cancel stops at once and takes no result. The engine job is told to stop (``discard()``, never
+    ``cancel()``, which would draw the plan so far: limit-p3p4) and abandoned: ``wait()`` is never called, even when
+    the job finishes with a valid result right after."""
     eng = _LateEngine(hold=1)
     board = make_board(eprom)
     before = board.text
@@ -455,51 +475,12 @@ def test_run_cancel_while_the_engine_runs_takes_nothing_and_does_not_wait(app, e
     try:
         board, ui, out = do_run(eprom, tmp_path, ui=ui, engine=eng, board=board)
         job = eng.jobs[0]
-        assert job.cancelled and job.ok is False  # the engine is signalled to stop
+        assert job.discarded == 1 and job.ok is None, (job.discarded, job.ok)  # discard, not cancel(ok=...)
         assert job.waited == 0  # ... and not waited for
         assert out.status == "cancelled" and out.cancelled is True and out.items == [] and out.commit is None
         _untouched(board, before, ui)
         assert "cancelled" in (out.report_dir / "report.md").read_text()
         assert "cancelled by the user" in (out.report_dir / "log.txt").read_text()
-    finally:
-        _drain(eng)
-
-
-class _DiscardJob(_LateJob):
-    """A job of an engine with ``discard()`` (limit-p3p4): the dialog's Cancel must use it (the engine then stops now
-    and draws nothing), not ``cancel()`` (which keeps and draws the plan so far, Accept's meaning)."""
-
-    def __init__(self, *a, **kw):
-        super().__init__(*a, **kw)
-        self.discarded = 0
-
-    def discard(self):
-        self.discarded += 1
-        self.cancelled = True  # recorded only, as cancel (the real job finishes for a deterministic test)
-
-
-class _DiscardEngine(ProxyEngine):
-    def route_async(self, m, o):
-        j = _DiscardJob(topor_engine.route_async(m, o), self.hold, self.patch)
-        self.jobs.append(j)
-        return j
-
-
-def test_run_cancel_discards_the_engine_job(app, eprom, tmp_path, reports):
-    """Lead 2026-11-23 (user rule: Cancel stops there and then and takes no results): with an engine that has
-    ``RouteJob.discard`` the dialog's Cancel calls it (the engine draws nothing and frees its threads within
-    seconds) and never ``cancel()``; the job is abandoned as before."""
-    eng = _DiscardEngine(hold=1)
-    board = make_board(eprom)
-    before = board.text
-    ui = ScriptedUi(accept=True, discard_at_iteration=1)
-    try:
-        board, ui, out = do_run(eprom, tmp_path, ui=ui, engine=eng, board=board)
-        job = eng.jobs[0]
-        assert job.discarded == 1 and job.ok is None, (job.discarded, job.ok)  # discard, not cancel(ok=...)
-        assert job.waited == 0
-        assert out.status == "cancelled" and out.items == [] and out.commit is None
-        _untouched(board, before, ui)
     finally:
         _drain(eng)
 
@@ -1685,25 +1666,6 @@ def test_a_cancel_pressed_just_before_routes_stable_stays_a_cancel(app, eprom, t
     assert out.cancelled is True
     log = (out.report_dir / "log.txt").read_text()
     assert "OK at Routes stable" not in log
-
-
-def test_an_engine_without_ok_still_gets_the_cancel(app, eprom, tmp_path, reports):
-    """An engine older than the plugin (``RouteJob.cancel()`` without ``ok``): the plugin falls back to the plain
-    cancel, which judges by the engine's own progress (fail-safe: never an error)."""
-    class OldJob(ProxyJob):
-        def cancel(self):
-            super().cancel()
-
-    class OldEngine(ProxyEngine):
-        def route_async(self, m, o):
-            j = OldJob(topor_engine.route_async(m, o), self.hold, self.patch)
-            self.jobs.append(j)
-            return j
-
-    eng = OldEngine(hold=1)
-    ui = _CancelWhen(lambda p: p.stable, accept=True)
-    _, _, out = do_run(eprom, tmp_path, ui=ui, engine=eng, cfg=CFG.with_values({("optimize", "rounds"): 20}))
-    assert eng.jobs[0].cancelled and eng.jobs[0].ok is None and out.cancelled is False
 
 
 def test_run_preview_draws_a_yellow_dot_per_engine_violation(app, eprom, tmp_path, reports, monkeypatch):

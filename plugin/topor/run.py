@@ -365,7 +365,7 @@ def apply_use_defaults(decision: Decision, findings: list, cfg: Config, toml_pat
     comment the line out in topor.toml (``config.comment_out_key``) and run with the current default. Returns the
     Config and one CFG_DEFAULT_RESTORED note per line commented out. O(keys x lines)."""
     keys = {f.items[0] for f in findings if f.code in PINNED_LINE_CODES and f.items}
-    chosen = [k for k in getattr(decision, "use_defaults", ()) if k in keys]
+    chosen = [k for k in decision.use_defaults if k in keys]
     toml_path = Path(toml_path)
     notes, changes = [], {}
     for full in chosen:
@@ -1076,7 +1076,7 @@ class _RunFlow:
         # `scope_whole` (dialog: whole board although a selection exists) ignores the selection; never written to topor.toml.
         self.plan = scope_from_selection(sel, model, cfg, whole=bool(decision.overrides.get("scope_whole")))
         log.line(f"decision: overrides {decision.overrides}, accepted {decision.accepted_codes}, "
-                 f"use defaults {tuple(getattr(decision, 'use_defaults', ()))}")
+                 f"use defaults {tuple(decision.use_defaults)}")
         return None
 
     # -- 3. rip plan -> the unrouted baseline
@@ -1123,16 +1123,13 @@ class _RunFlow:
             for line in glines:
                 log.line(line)
             self.report.facts["grid"] = glines
-        if getattr(ui, "waits_for_ok", False) and "stop_when_stable" in known:
+        if getattr(ui, "waits_for_ok", False):
             # M-B0: with the progress dialog the user ends the run (OK once the routes are stable); headless runs
             # (harness, MCP) stop at "Routes stable" + [optimize] stable_patience by themselves. User 2026-11-17 ("the
             # button should change from 'Cancel' to 'Ok' and the optimizer should keep running like it does for TopoR"):
             # nothing else ends a dialog run at stable, so the engine's own finish at stable stays off (the topor.toml
             # keys are deprecated, CFG_DEPRECATED_KEY).
-            opts["stop_when_stable"] = False
-            for k, v in (("finish_when_stable", False), ("finish_patience", 0)):
-                if k in known:
-                    opts[k] = v
+            opts.update(stop_when_stable=False, finish_when_stable=False, finish_patience=0)
         self.budget = budget = float(opts.get("wall_clock_s", 60.0))
         # run.timeout_clock = "cpu": timeout_s counts CPU seconds of the engine jobs (time.process_time deltas, all
         # threads summed); the plugin cancels the job when it is reached and the engine's own wall limit is off.
@@ -1178,9 +1175,7 @@ class _RunFlow:
         st, out, cpu_clock, log = self.st, self.out, self.cpu_clock, self.log
         lim, eng = st.limit, res.get("limit") or {}
         # the engine's measurements outside the limit (M1 compass cut test) are not time past it
-        last = st.last
-        measured = float(getattr(last, "measure_s", 0.0) or 0.0) if last is not None else 0.0
-        spent = (st.opt_cpu_s if cpu_clock else st.opt_s) - measured  # time-limit-fix r2: optimizing time
+        spent = (st.opt_cpu_s if cpu_clock else st.opt_s) - st.last.measure_s  # time-limit-fix r2: optimizing time
         reached = bool(lim > 0 and (st.limit_hit or spent >= lim or eng.get("reached")))
         st.cap_hit = bool(st.cap_hit or eng.get("cap_hit"))
         out.time_limit.update({"mode": "soft" if self.soft_limit else "hard", "reached": reached,
@@ -1297,8 +1292,8 @@ class _RunFlow:
         out.router_cpu_s = st.router_cpu_s
         out.optimize_s, out.optimize_cpu_s, out.draw_s = st.opt_s, st.opt_cpu_s, st.draw_s
         if st.limit_hit == "cpu" and out.stop_reason in ("timeout", "cancel"):
-            # the CPU clock's limit cut the run: the engine says "timeout" (reach_limit / harden) or "cancel" (an engine
-            # without them); "stable" / "round cap" = the run had ended (or was stable) before the limit cut anything
+            # the CPU clock's limit cut the run: the engine says "timeout" (reach_limit / harden) or "cancel"; "stable" /
+            # "round cap" = the run had ended (or was stable) before the limit cut anything
             out.stop_reason = "timeout_cpu"
             changed = (f"; changed during the run, run.timeout_s = {limit_text(out.time_limit['start_s'])}"
                        if out.time_limit["changes"] else "")
@@ -1384,7 +1379,7 @@ class _RunFlow:
                       "optimize_s": out.optimize_s, "optimize_cpu_s": out.optimize_cpu_s, "draw_s": out.draw_s,
                       # not router time, shown apart in the summary: the engine's measurements outside the limit and
                       # the whole run so far (pre-flight, KiCad's DRC and the rest on top of the router time)
-                      "measure_s": float(getattr(st.last, "measure_s", 0.0) or 0.0),
+                      "measure_s": st.last.measure_s,
                       "run_s": time.monotonic() - self.t0}, report=report,
                      facts={"layers": report.facts.get("layers"), "versions": report.facts.get("versions"),
                             "time_limit": out.time_limit, "compass": out.compass,
@@ -1526,13 +1521,13 @@ class _RunFlow:
                 return False
 
         report.facts["zones_refilled"] = False
-        report.facts["zone_fills_committed"] = max(0, len(req.zone_fills) - len(getattr(out.commit, "fills_not_applied", None) or []))
-        report.facts["zone_fills_skipped"] = fills_skip or ("not_applied" if getattr(out.commit, "fills_not_applied", None) else "")
+        not_applied = list(out.commit.fills_not_applied)
+        report.facts["zone_fills_committed"] = max(0, len(req.zone_fills) - len(not_applied))
+        report.facts["zone_fills_skipped"] = fills_skip or ("not_applied" if not_applied else "")
         if cfg.get("run", "refill_after_accept"):
             report.facts["zones_refilled"] = after_commit("zone refill", port.refill_zones)
         # fail fast: fills that were asked for but not written are shown in an error dialog and the report, not only the
         # log; moot when the live refill above redid every zone
-        not_applied = list(getattr(out.commit, "fills_not_applied", None) or [])
         if (fills_skip not in (None, "off") or not_applied) and not report.facts["zones_refilled"]:
             why = (FILLS_SKIP_TEXT[fills_skip] if fills_skip else
                    f"{len(not_applied)} of {len(req.zone_fills)} zone fill(s) could not be written to the board")
@@ -1582,11 +1577,10 @@ class EngineJobPoll:
     def __init__(self, flow: _RunFlow, job, m: dict):
         st, ui = flow.st, flow.ui
         self.f, self.st, self.ui, self.job, self.log = flow, st, ui, job, flow.log
-        # last-preview: the progress dialog's board image ([run] progress_preview); a UI without it (headless) or an
-        # engine without sketches never asks, so the engine builds none
+        # last-preview: the progress dialog's board image ([run] progress_preview); a UI without it (headless) never
+        # asks, so the engine builds none
         wanted = getattr(ui, "preview_wanted", None)
-        self.sketching = (callable(wanted) and wanted() is not None and callable(getattr(job, "enable_sketches", None))
-                          and callable(getattr(ui, "sketch", None)))
+        self.sketching = callable(wanted) and wanted() is not None and callable(getattr(ui, "sketch", None))
         if self.sketching:
             job.enable_sketches()
             if callable(getattr(ui, "set_board", None)):
@@ -1598,8 +1592,8 @@ class EngineJobPoll:
         # time-limit-fix r2: an earlier engine job counts in full as optimizing (its drawing was a round inside the
         # run); only this job's final drawing, after its draw gate, is off the clock
         st.opt_s, st.opt_cpu_s, st.draw_s = self.router_before, self.cpu_before, 0.0
-        # cancelled_at: Cancel / OK was sent (job.cancel(); also the CPU clock's limit for an engine without
-        # reach_limit / harden); limit_at: the CPU clock's limit was sent (job.reach_limit(), and job.harden() when hard). Kept apart so a Cancel after the soft limit still reaches the job (verify-m2 F1).
+        # cancelled_at: Cancel / OK was sent (job.cancel()); limit_at: the CPU clock's limit was sent (job.reach_limit(),
+        # and job.harden() when hard). Kept apart so a Cancel after the soft limit still reaches the job (verify-m2 F1).
         self.cancelled_at: float | None = None
         self.limit_at: float | None = None
         st.job_paused = False  # pause-button: this job was paused by the dialog (the last state sent)
@@ -1637,11 +1631,10 @@ class EngineJobPoll:
         p = self.account_time(now)
         self.check_cpu_limit(p, done)
         p.limit_s = st.limit
-        pause_job, resume_job = getattr(job, "pause", None), getattr(job, "resume", None)
-        p.pausable = callable(pause_job) and callable(resume_job) and not done and not st.cancel
+        p.pausable = not done and not st.cancel
         if self.ui.progress(p) is False:
             st.cancel = True
-        self.handle_pause(p, pause_job, resume_job)
+        self.handle_pause(p)
         self.handle_discard()
         if self.sketching:
             try:
@@ -1650,11 +1643,7 @@ class EngineJobPoll:
                 self.sketching = False
                 self.log.line(f"progress board image switched off after an error: {type(e).__name__}: {e}")
         if self.f.take_limit() and not done and not self.f.cpu_clock:
-            setter = getattr(job, "set_time_limit", None)  # the engine reads its limit live
-            if callable(setter):
-                setter(self.f.engine_limit(self.router_before))
-            else:
-                self.log.line("this engine cannot change its time limit during a run; the change is ignored")
+            job.set_time_limit(self.f.engine_limit(self.router_before))  # the engine reads its limit live
         self.reach_cpu_limit(now)
         self.check_cap(p, now, done)
         if p.limit_reached and not st.limit_noted:
@@ -1679,8 +1668,7 @@ class EngineJobPoll:
         # time-limit-fix r2: optimizing time, the clock run.timeout_s counts: the engine's own (it stands
         # still in the final drawing, `drawing`); the CPU seconds stop with the first poll that sees the
         # drawing (0.25 s resolution); the drawing's wall seconds apart
-        eng_opt = p.optimize_s if p.optimize_s >= 0 else job_s  # -1: an engine without the figure
-        p.optimize_s = st.opt_s = self.router_before + min(eng_opt, job_s)
+        p.optimize_s = st.opt_s = self.router_before + min(p.optimize_s, job_s)
         if not p.drawing:
             st.opt_cpu_s = p.cpu_s
         p.opt_cpu_s, st.draw_s = st.opt_cpu_s, p.draw_s
@@ -1702,18 +1690,18 @@ class EngineJobPoll:
             self.log.line(f"CPU-time limit reached: {p.opt_cpu_s:.1f} s of {st.limit:.0f} s optimizing "
                           f"(wall {p.optimize_s:.1f} s)")
 
-    def handle_pause(self, p: Progress, pause_job, resume_job) -> None:
+    def handle_pause(self, p: Progress) -> None:
         # pause-button (user 2026-11-26): the dialog's Pause / Resume reach the engine job here; a stop request
         # (Accept, Cancel) ends a pause in the engine by itself (RunControl::request_stop)
         st, log = self.st, self.log
         want = p.pausable and not st.cancel and self.f.pause_wanted()
         if want != st.job_paused:
             if want:
-                pause_job()
+                self.job.pause()
                 log.line(f"Pause pressed at {p.optimize_s:.1f} s optimizing time ({p.stage or p.phase}): the "
                          "engine waits at its next stop test (no CPU), its clock stands still")
-            elif not st.cancel and callable(resume_job):
-                resume_job()
+            elif not st.cancel:
+                self.job.resume()
                 log.line(f"Resume pressed: the run goes on ({p.paused_s:.1f} s paused so far, not counted)")
             else:
                 log.line(f"Accept / Cancel while paused: the pause ends ({p.paused_s:.1f} s paused, not counted)")
@@ -1725,42 +1713,23 @@ class EngineJobPoll:
             # by itself) and the job is abandoned: job.wait() is never called, so a result that is ready
             # later is never read, judged or written.
             self.log.line("Cancel: the run is dropped, nothing is taken; the engine job is stopped and not waited for")
-            discard = getattr(self.job, "discard", None)
-            if callable(discard):
-                # limit-p3p4 (lead 2026-11-23): the engine stops every step at its next check and draws
-                # nothing, so its threads are free within seconds (cancel() would draw the plan so far)
-                discard()
-            else:
-                try:
-                    self.job.cancel(ok=False)
-                except TypeError:  # an engine older than the plugin (no ok)
-                    self.job.cancel()
+            # limit-p3p4 (lead 2026-11-23): the engine stops every step at its next check and draws nothing, so its
+            # threads are free within seconds (cancel() would draw the plan so far)
+            self.job.discard()
             self.f.check_discard()
 
     def reach_cpu_limit(self, now: float) -> None:
         st, job = self.st, self.job
         if st.limit_hit and self.cancelled_at is None and self.limit_at is None:
-            reach = getattr(job, "reach_limit", None)
-            harden = getattr(job, "harden", None)
-            if self.f.soft_limit and callable(reach):
-                # M2.TL: the CPU clock's limit is the engine's soft limit: the step that runs finishes and the
-                # best kept variant is drawn (Cancel still stops now: cancelled_at stays unset)
-                self.limit_at = now
-                reach()
-            elif callable(reach) and callable(harden):
-                # verify-m2c 1: the CPU clock's hard limit takes the wall clock's hard path in the engine: the
-                # limit is reached now and acts as hard, the step that runs is cut and the kept plan is drawn
-                # in full (a drawing that runs then is cut); not a Cancel, which would keep no plan in the
-                # initial routing (NOTHING_TO_DRAW)
-                self.limit_at = now
-                reach()
-                harden()
-            else:  # an engine older than the plugin (no reach_limit / harden): fail loud, still stop
-                self.cancelled_at = now
-                job.cancel()
-                self.log.line("WARNING: this engine cannot reach its time limit from the CPU clock (no "
-                              "RouteJob.reach_limit / harden): Cancel instead; waiting for the engine to finish "
-                              "its current stage")
+            # M2.TL: the CPU clock's limit is the engine's soft limit: the step that runs finishes and the best kept
+            # variant is drawn (Cancel still stops now: cancelled_at stays unset). verify-m2c 1: the hard limit takes
+            # the wall clock's hard path in the engine (harden): the step that runs is cut and the kept plan is drawn
+            # in full (a drawing that runs then is cut); not a Cancel, which would keep no plan in the initial
+            # routing (NOTHING_TO_DRAW)
+            self.limit_at = now
+            job.reach_limit()
+            if not self.f.soft_limit:
+                job.harden()
 
     def check_cap(self, p: Progress, now: float, done: bool) -> None:
         # F3: the CPU clock's overrun cap: past the soft limit by run.timeout_overrun_s CPU seconds, the run
@@ -1772,13 +1741,7 @@ class EngineJobPoll:
             self.log.line(f"WARNING: time limit overrun cap reached: {p.opt_cpu_s - p.measure_s:.0f} CPU s of optimizing, "
                           f"limit {st.limit:.0f} s + run.timeout_overrun_s {cap:g} s; the step that runs is cut "
                           "and the kept plan is drawn in full (as with the hard limit; a drawing that runs is cut)")
-            harden = getattr(self.job, "harden", None)
-            if callable(harden):
-                harden()
-            else:  # an engine older than the plugin (fail loud, still stop)
-                self.log.line("WARNING: this engine cannot act as the hard limit (no RouteJob.harden): Cancel instead")
-                self.cancelled_at = now
-                self.job.cancel()
+            self.job.harden()
 
     def handle_stop(self, p: Progress, now: float) -> None:
         st, log = self.st, self.log
@@ -1792,10 +1755,7 @@ class EngineJobPoll:
             read = getattr(self.ui, "ok_at_press", None)
             pressed = read() if callable(read) else None
             ok = bool(p.stable) if pressed is None else bool(pressed)
-            try:
-                self.job.cancel(ok=ok)
-            except TypeError:  # an engine older than the plugin (no ok): it judges by its own progress
-                self.job.cancel()
+            self.job.cancel(ok=ok)
             log.line("Cancel / OK: waiting for the engine to finish its current stage")
             if ok:  # M-B0: OK after "Routes stable": the best so far is the board the user gets
                 st.ok_stable = True
