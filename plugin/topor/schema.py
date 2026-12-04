@@ -168,7 +168,7 @@ SETTINGS: list[Setting] = [
        range=(0, None), engine="plane_bga_share_cost"),
     _s("vias", "via_in_pad", "bool", False, "Allow vias inside the net's own SMD pads (two extra via sites per pad, on its long axis); the run report lists every via placed in a pad. Pre-flight warns when KiCad's via protection is not filled and capped.",
        kicad="KiCad → File → Board Setup → Board Stackup → Board Finish → Via protection", engine="via_in_pad"),
-    _s("vias", "plane_vias", "bool", True, "A pad whose net's pour lies only on plane layers (role gnd / pwr, not routed) gets a through via onto the plane at the nearest via site within plane_via_max_mm of the pad (inside the pad when via_in_pad is on); false reports such pads as 'terminal not on any routable layer'.",
+    _s("vias", "plane_vias", "bool", True, "A pad whose net's pour lies only on plane layers (role gnd / pwr, not routed) gets a through via onto the plane at the nearest via site of the pad (inside the pad when via_in_pad is on); false reports such pads as 'terminal not on any routable layer'.",
        kicad="KiCad → File → Board Setup → Board Editor Layers (layer roles)", engine="plane_vias"),
     _s("vias", "allowed_drills_mm", "list", [], "Optional fab filter: of the smaller alternative vias (KiCad's pre-defined vias) only these drill diameters may be used; empty = no filter. A net class via is always used as set in KiCad (the pre-flight warns when its drill is not listed).",
        unit="mm", elem="float", engine="allowed_drills_nm"),

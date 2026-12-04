@@ -210,7 +210,8 @@ class Config:
 
     def engine_options(self) -> dict:
         """Options dict for topor_engine: mm/µm -> nm, ``timeout_s`` -> ``wall_clock_s`` (0.0 = disabled),
-        nested ``expert`` table. Settings whose engine feature is not available yet are omitted."""
+        a dotted ``engine_field`` (``factors.x``) as a nested table. Settings whose engine feature is not available yet
+        are omitted."""
         out: dict = {}
         for s in SETTINGS:
             if not s.engine_field or not (available(s) or unreleased_allowed()):

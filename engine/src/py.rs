@@ -95,7 +95,7 @@ fn probe_board(py: Python<'_>, model_json: String, options_json: String) -> PyRe
     .map_err(PyValueError::new_err)
 }
 
-/// Options of the engine as JSON: `Options::default()` (every field, nested `expert` included).
+/// Options of the engine as JSON: `Options::default()` (every field, the nested `factors` table included).
 #[pyfunction]
 fn default_options() -> PyResult<String> {
     serde_json::to_string(&Options::default()).map_err(|e| PyValueError::new_err(e.to_string()))
