@@ -457,14 +457,14 @@ pub fn route_topo(model: &BoardModel, opts: &Options, ctl: &RunControl, post: &m
     let routable: Vec<u32> = model.layers.iter().filter(|l| l.routable).map(|l| l.id).collect();
     if crate::decompose::decompose(model, opts, &routable).connections.is_empty() {
         let mut r = unrouted(model, opts, NOTHING_TO_ROUTE);
-        r.stop_reason = "nothing_to_route".into();
+        r.stop_reason = StopReason::NothingToRoute.as_str().into();
         r.converged = true;
         if opts.stitch_islands {
             stitch_regions_on(model, opts, &mut r, &|| ctl.is_cancelled());
         }
         if !r.items.is_empty() {
             r.warnings[0] = STITCH_ONLY.into();
-            r.stop_reason = "stitch_only".into();
+            r.stop_reason = StopReason::StitchOnly.as_str().into();
         }
         post(&mut r);
         r.runtime_s = t0.elapsed().as_secs_f64();
@@ -520,27 +520,26 @@ pub fn route_topo(model: &BoardModel, opts: &Options, ctl: &RunControl, post: &m
     }
     let lines: Vec<String> = outs.iter().map(|o| o.line.clone()).collect();
     let cycle_lines: Vec<String> = outs.iter().map(|o| o.cycles_line.clone()).collect();
-    // OK vs Cancel = what the first stop request was, at the press ([`RunControl::request_stop`]):
-    // not whether the runs in `outs` (since draw once: the drawn run only) are stable at the end.
-    let ok_stop = ctl.ok_at_stable();
-    // "stable" as a stop reason = every run ENDED because its routes were stable; a dialog run that
-    // went on past stable to the cycle cap ends at the cap (stop_reason "round cap").
-    let stable_stop_all = outs.iter().all(|o| o.stable_stop);
-    // TW3 D2 (R1 verify r2): read before the pick is taken out of `outs` below
-    let relay_stop_any = outs.iter().any(|o| o.relay_stop);
-    let cancel = ctl.is_cancelled();
-    let time_hit = outs.iter().any(|o| o.time_hit);
-    // verify-sl3 F1: the limit (acting as hard) cut the drawing of the picked run's plan: its board
-    // is drawn only in part, so the call is never "stable" then, even after an OK at Routes stable
-    // (the user took the stable plan; the limit, not the OK, ended what is drawn of it).
-    let (draw_cut, drawn_stable) = (outs[pick].draw_cut, outs[pick].stable);
-    let ok_kept = ok_stop && !draw_cut;
-    // time-limit-fix (user 2026-11-22: "Stopped: timeout_wall ... 2357.5 s ... limit 3600 s wall"):
-    // the runs' TopoR loops ended at their own time share ([optimize] loop_time_share) and nothing
-    // else did: the time limit was not what stopped the run, so the stop reason and the text say
-    // the share (before, the share's stop was reported as the limit's "timeout").
-    let share_stop = time_hit && !cancel && !draw_cut && outs.iter().filter(|o| o.time_hit).all(|o| o.share_stop);
-    let share_end_s = outs.iter().filter(|o| o.share_stop).map(|o| o.loop_end_s).fold(0.0f64, f64::max);
+    // CO-7: how the runs ended, read once; the stop reason, `timed_out`, the TIME_HIT line and the
+    // limit report all come from it ([`end_call`]).
+    let end = CallEnd {
+        // OK vs Cancel = what the first stop request was, at the press ([`RunControl::request_stop`]):
+        // not whether the runs in `outs` (since draw once: the drawn run only) are stable at the end.
+        cancel: ctl.is_cancelled(),
+        ok_stop: ctl.ok_at_stable(),
+        time_hit: outs.iter().any(|o| o.time_hit),
+        share_all: outs.iter().filter(|o| o.time_hit).all(|o| o.share_stop),
+        share_end_s: outs.iter().filter(|o| o.share_stop).map(|o| o.loop_end_s).fold(0.0f64, f64::max),
+        // verify-sl3 F1: the limit (acting as hard) cut the drawing of the picked run's plan
+        draw_cut: outs[pick].draw_cut,
+        drawn_stable: outs[pick].stable,
+        // "stable" as a stop reason = every run ENDED because its routes were stable; a dialog run that
+        // went on past stable to the cycle cap ends at the cap (stop_reason "round cap").
+        stable_all: outs.iter().all(|o| o.stable_stop),
+        // TW3 D2 (R1 verify r2): read before the pick is taken out of `outs` below
+        relay_any: outs.iter().any(|o| o.relay_stop),
+        plan_only: opts.stop_after == "plan",
+    };
     // the picked run's TopoR loop cycles
     let picked_cycles = outs[pick].loop_cycles;
     // Every cycle's variants were stitched before they were judged (pour pieces still cut off
@@ -574,76 +573,15 @@ pub fn route_topo(model: &BoardModel, opts: &Options, ctl: &RunControl, post: &m
         };
         best.warnings.push(format!("best of {n} seeded runs ([optimize] runs): run {} picked; {}{skipped_txt}", pick_k + 1, lines.join("; ")));
     }
-    best.stop_reason = if cancel {
-        if ok_kept {
-            "stable"
-        } else if ok_stop {
-            "timeout"
-        } else {
-            "cancel"
+    end_call(&end, ctl, opts, &mut best, |best| {
+        // stitch-vias classes 2-4, once on the picked result, before the hand-off (the plugin
+        // refills the zones after it).
+        if opts.stitch_islands {
+            stitch_regions_on(model, opts, best, &|| ctl.is_cancelled() && !end.ok_kept());
         }
-    } else if share_stop {
-        "loop_time_share"
-    } else if time_hit || draw_cut {
-        "timeout"
-    } else if stable_stop_all {
-        "stable"
-    } else if relay_stop_any {
-        // TW3 D2: a work cap like rounds, named for what ended it
-        "re-lay budget"
-    } else {
-        "round cap"
-    }
-    .into();
-    if opts.stop_after == "plan" {
-        best.stop_reason = "stop_after plan".into();
-    }
-    best.timed_out = (time_hit || draw_cut) && !(cancel && ok_kept);
-    best.converged = !best.timed_out;
-    // stitch-vias classes 2-4, once on the picked result, before the hand-off (the plugin
-    // refills the zones after it).
-    if opts.stitch_islands {
-        stitch_regions_on(model, opts, &mut best, &|| ctl.is_cancelled() && !ok_kept);
-    }
-    post(&mut best);
-    best.runtime_s = t0.elapsed().as_secs_f64();
-    if best.timed_out {
-        let limit = ctl.limit.seconds().unwrap_or(opts.wall_clock_s);
-        // Name the limit and its clock. The engine's own limit is the wall clock; a caller that counts
-        // another clock (the plugin's [run] timeout_clock = cpu) reaches the limit itself and gives the engine
-        // none (`wall_clock_s` 0), so the seconds `limit` are then wall seconds at the reach, not its limit.
-        let why = if draw_cut && (ok_stop || drawn_stable && !cancel) {
-            format!(
-                "{}, but the time limit then cut the drawing of the stable plan: the board is drawn only in part (see the time limit line)",
-                if ok_stop { "Accept came at Routes stable" } else { "the routes were stable" }
-            )
-        } else if cancel {
-            "Accept stopped the run before its routes were stable".to_string()
-        } else if share_stop {
-            let at = ctl.limit.elapsed_s(); // the limit's own clock (optimizing time), as `limit`
-            // timeout_scope = "all" only: the limit can still pass after the share, while the drawing
-            // runs (soft: it is drawn to its end); with "optimizing" the clock stops at the drawing
-            let after = if at >= limit {
-                // soft: the drawing runs to its end; past [run] drawing_grace_s only its optional passes stop
-                let what = if ctl.limit.draw_grace_hit() { "every wire was drawn, only its optional passes stopped at [run] drawing_grace_s (see the time limit wait line)" } else { "it cut nothing" };
-                format!("the time limit of {limit:.0} s (wall clock) passed only after the loop, during the drawing: {what}")
-            } else {
-                format!("the time limit of {limit:.0} s (wall clock, optimizing time) was not reached, {:.0} s of it were left", limit - at)
-            };
-            format!(
-                "the TopoR loop's own time share stopped it, not the time limit: [optimize] loop_time_share = {:.2} (below the default 1.0) lets the loop use at most that share of the time left when it began; the last loop ended at {share_end_s:.0} s, the optimizing at {at:.0} s; {after}",
-                opts.loop_time_share.clamp(0.05, 1.0)
-            )
-        } else if ctl.limit.changed() {
-            format!("the time limit of {limit:.0} s wall clock (changed during the run; [run] timeout_s = {:.0} s at this engine job's start) stopped the run before its routes were stable", opts.wall_clock_s)
-        } else if opts.wall_clock_s <= 0.0 {
-            format!("the caller's own time limit ([run] timeout_s on its clock, e.g. [run] timeout_clock = cpu; reached {limit:.0} s into the run, wall clock) stopped the run before its routes were stable")
-        } else {
-            format!("the wall-clock limit of {limit:.0} s for this engine job ([run] timeout_s, less the time the plugin used before the job) stopped the run before its routes were stable")
-        };
-        best.warnings.push(format!("{TIME_HIT} ({why})"));
-    }
-    best.limit = limit_report(ctl, opts, &mut best);
+        post(best);
+        best.runtime_s = t0.elapsed().as_secs_f64();
+    });
     // time-limit-fix: the result's own figures, not the classic engine's placeholders (1 and 1):
     // the engine's thread pool (the compute slots the runs share) and the picked run's cycles.
     best.threads_used = coord.gate.slots.st.lock().map_or(1, |g| g.n); // the gate's slots = route_threads() at its start
@@ -740,7 +678,7 @@ pub const DISCARDED: &str = "Cancel: the run was discarded (the dialog's Cancel 
 fn discarded(model: &BoardModel, opts: &Options, t0: Instant) -> RouteResult {
     let mut r = unrouted(model, opts, DISCARDED);
     r.warnings.insert(0, DISCARDED.to_string());
-    r.stop_reason = "cancel".into();
+    r.stop_reason = StopReason::Cancel.as_str().into();
     r.timed_out = false;
     r.converged = false;
     r.runtime_s = t0.elapsed().as_secs_f64();
@@ -753,7 +691,7 @@ fn discarded(model: &BoardModel, opts: &Options, t0: Instant) -> RouteResult {
 fn nothing_to_draw(model: &BoardModel, opts: &Options, ctl: &RunControl, why: &str, t0: Instant, post: &mut dyn FnMut(&mut RouteResult)) -> RouteResult {
     let mut r = unrouted(model, opts, why);
     r.warnings.insert(0, format!("ERROR: {why}"));
-    r.stop_reason = if ctl.is_cancelled() { "cancel" } else { "timeout" }.into();
+    r.stop_reason = if ctl.is_cancelled() { StopReason::Cancel } else { StopReason::Timeout }.as_str().into();
     r.timed_out = true;
     post(&mut r);
     r.runtime_s = t0.elapsed().as_secs_f64();
@@ -1264,7 +1202,7 @@ impl<'a> RoundStop<'a> {
     }
     /// The plan's grace is over ([`RoundStop::plan_span`]).
     pub(super) fn plan_over(&self) -> bool {
-        self.plan_span.get() && self.soft() && self.ctl.limit.grace_over()
+        self.plan_span.get() && self.soft() && self.ctl.limit.grace_over() && self.ctl.limit.note_grace()
     }
     /// The dialog's Cancel (request_discard) ends every step, the drawing too: nothing is taken.
     pub(super) fn expired(&self) -> bool {
@@ -1415,7 +1353,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         warnings.push(format!("{PLAN_KEPT_LIMIT} ([run] limit_grace_s = {} s)", ctl.limit.grace_s().map_or("unbounded".to_string(), secs_text)));
     }
     {
-        use super::optimise::{layers_now, optimise_shared, LoopReport, Shared, Emphasis, Gen, LoopParams, Predicted, Space};
+        use super::optimise::{layers_now, optimise_shared, LoopReport, LoopStop, Shared, Emphasis, Gen, LoopParams, Predicted, Space};
         let t_loop = Instant::now();
         let t_loop_c = ctl.limit.now(); // pause-button: the loop's share counts on the run's clock
         // The loop's own emergency stop: a share of the time left at the loop's start (the rest is
@@ -1604,7 +1542,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         // `[run] limit_grace_s`: past the limit and its grace the step stops at its next check (the
         // cycle it cut is not offered; the archive's best variant is kept). Read only after the limit
         // passed, so a run without a limit takes the same moves in the same order.
-        let mut inner = || ctl.test_point("loop move") || rstop.stop_now() || ctl.limit.cuts() || ctl.limit.grace_over() || (!rstop.soft() && loop_over());
+        let mut inner = || ctl.test_point("loop move") || rstop.stop_now() || (ctl.limit.cuts() && ctl.limit.note_cut_in(CutStep::Plan)) || (ctl.limit.grace_over() && ctl.limit.note_grace()) || (!rstop.soft() && loop_over());
         let clock = || t_loop.elapsed().as_secs_f64();
         // M0: the progress dialog names the loop (tests/cancel_latency.rs waits for it).
         ctl.stage(rnd, rnds, "TopoR loop on the topology");
@@ -1638,7 +1576,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         let compat = sp.pre.key();
         let port = gate.1.table.as_ref().filter(|_| draw_row.is_none()).map(|t| Port { table: t, k: gate.0, compat, slots: &gate.1.slots, note: &note });
         let mut rep = if draw_row.is_some() {
-            LoopReport { stop: "draw-only".into(), ..LoopReport::default() }
+            LoopReport { stop: LoopStop::DrawOnly, ..LoopReport::default() }
         } else {
             gate.1.slots.enter_loop();
             let rep = crate::control::in_loop_scope(|| optimise_shared(&mut sp, &mut arch, &params, &mut stop, &mut inner, &clock, &mut on_pick, port.as_ref().map(|p| p as &dyn Shared<LoopVar>)));
@@ -1669,8 +1607,8 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         if ctl.limit.passed() && rep.dropped && !rstop.stop_now() {
             ctl.limit.note_cycle_dropped(); // a cycle the limit cut: the report names it whatever the wait
         }
-        if rep.stop == "time limit" {
-            rep.stop = if rstop.stop_now() { "Accept" } else if ctl.over_limit() { "time limit" } else { "loop_time_share" }.into();
+        if rep.stop == LoopStop::TimeLimit {
+            rep.stop = if rstop.stop_now() { LoopStop::Accept } else if ctl.over_limit() { LoopStop::TimeLimit } else { LoopStop::LoopTimeShare };
         }
         let pick = arch.pick(&obj).expect("the initial plan is always archived");
         // M2 (6.1 draw once): the runs' picks are judged by their predicted criteria; only the
@@ -1730,8 +1668,8 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         st.site_rooms = None;
         st.site_k.clear();
         let loop_s = t_loop.elapsed().as_secs_f64();
-        let time_hit = rep.stop == "time limit" || rep.stop == "loop_time_share";
-        loop_end = Some(LoopEnd { stable: rep.stable_at.is_some(), stopped_stable: rep.stop == "stable", time_hit, relay_stop: rep.stop == "re-lay budget", share_stop: rep.stop == "loop_time_share", cycles: rep.cycles, at_s: ctl.limit.elapsed_s() });
+        let time_hit = matches!(rep.stop, LoopStop::TimeLimit | LoopStop::LoopTimeShare);
+        loop_end = Some(LoopEnd { stable: rep.stable_at.is_some(), stopped_stable: rep.stop == LoopStop::Stable, time_hit, relay_stop: rep.stop == LoopStop::RelayBudget, share_stop: rep.stop == LoopStop::LoopTimeShare, cycles: rep.cycles, at_s: ctl.limit.elapsed_s() });
         let pc = arch.items[pick].crit;
         let table = table_text(&arch.table(Some(pick), &obj), &obj);
         // TW3: the restarts whose descent then gave the shared table a new row (before the next
@@ -2295,12 +2233,12 @@ mod tests {
         assert!(!p.stable && p.best_total == 0 && p.runs_stable == 1, "stable, but Best so far empty: not shown");
         coord.report(0, |r| r.predicted = Some(RunBest { routed: 2, ..predicted(1) }));
         let p = ctl.snapshot();
-        assert!(p.stable && p.best_total == 3 && p.best_routed == 2 && p.best_errors == 1 && p.best_round == 1, "{p:?}");
+        assert!(p.stable && p.best_total == 3 && p.best_routed == 2 && p.best_score.errors == 1.0 && p.best_round == 1, "{p:?}");
         // the drawn pick replaces the predicted one in Best so far
         let drawn = RunBest { crit: Criteria { errors: 2, ..Criteria::default() }, routed: 3, total: 3, cycle: 1 };
         coord.ended(0, |r| r.best = Some(drawn), None);
         let p = ctl.snapshot();
-        assert!(p.stable && p.best_errors == 2 && p.best_routed == 3, "{p:?}");
+        assert!(p.stable && p.best_score.errors == 2.0 && p.best_routed == 3, "{p:?}");
         // a drawn pick alone (the cycles loop) is enough too
         let ctl = RunControl::new();
         let coord = Coord::new(&ctl, 1, coord_obj(), 1);
@@ -2314,7 +2252,7 @@ mod tests {
         coord.report(0, |r| r.predicted = Some(predicted(3)));
         coord.report(1, |r| r.predicted = Some(predicted(1)));
         let p = ctl.snapshot();
-        assert!(!p.stable && p.best_run == 2 && p.best_errors == 1, "{p:?}");
+        assert!(!p.stable && p.best_run == 2 && p.best_score.errors == 1.0, "{p:?}");
     }
 
     /// verify-sl2 V1: OK vs Cancel is what the progress showed at the first stop request, latched
@@ -2795,10 +2733,12 @@ mod tests {
         // Run 1, round 1: the first result is the best.
         let a = crit(3, 0, 166, 7380.0);
         let p = round(0, 1, a, a, 1);
-        assert_eq!((p.last_run, p.last_round, p.last_errors, p.last_open, p.last_vias, p.last_shrinkages), (1, 1, 3, 0, 166, 1));
+        let l = &p.last_score;
+        assert_eq!((p.last_run, p.last_round, l.errors, l.open, l.vias, l.shrinkages), (1, 1, 3.0, 0, 166, 1));
         assert_eq!(p.last_vs_best, "new best");
         assert_eq!((p.last_decider.as_str(), p.last_delta), ("", 0.0), "the first result has nothing to beat");
-        assert_eq!((p.best_run, p.best_round, p.best_errors, p.best_open, p.best_vias, p.best_violations), (1, 1, 3, 0, 166, 3));
+        let b = &p.best_score;
+        assert_eq!((p.best_run, p.best_round, b.errors, b.open, b.vias, b.violations), (1, 1, 3.0, 0, 166, 3));
         // Run 2, round 1: fewer vias but more errors: worse, on errors (the first criterion).
         let b = crit(5, 0, 150, 7000.0);
         let p = round(1, 1, b, b, 1);
@@ -2807,7 +2747,7 @@ mod tests {
         assert_eq!((p.last_score.errors, p.last_score.vias, p.last_score.length_mm, p.best_score.vias, p.best_score.shrinkages), (5.0, 150, 7000.0, 166, 1));
         assert_eq!(p.last_decider_kind, "open", "no kinds counted: the difference is in the connections of no kind");
         assert_eq!(p.error_weights, [3.0, 1.0, 1.0, 1.0, 1.0], "the run's weights, not the criteria's");
-        assert_eq!((p.best_run, p.best_round, p.best_errors), (1, 1, 3), "fewer vias do not outweigh errors");
+        assert_eq!((p.best_run, p.best_round, p.best_score.errors), (1, 1, 3.0), "fewer vias do not outweigh errors");
         // Run 1, round 2: worse on vias; its run keeps round 1.
         let p = round(0, 2, crit(3, 0, 168, 7300.0), a, 1);
         assert_eq!((p.last_vs_best.as_str(), p.last_decider.as_str(), p.last_delta), ("worse", "vias", 2.0));
@@ -2821,7 +2761,7 @@ mod tests {
         let p = round(1, 3, c, c, 3);
         assert_eq!((p.last_vs_best.as_str(), p.last_decider.as_str()), ("new best", "length"));
         assert!((p.last_delta + 30.0).abs() < 1e-9, "{}", p.last_delta);
-        assert_eq!((p.best_run, p.best_round, p.best_length_mm), (2, 3, 7350.0));
+        assert_eq!((p.best_run, p.best_round, p.best_score.length_mm), (2, 3, 7350.0));
         // A round not judged: a line, the last judged round stays on show.
         coord.ended(0, |r| r.done = true, Some((3, RoundEnd::NotJudged("cut short by the time limit or Accept"))));
         let p = ctl.snapshot();

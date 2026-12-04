@@ -52,11 +52,38 @@ def test_the_line_shapes_the_plugin_splits_are_the_engines():
         assert shape in CORE, f"core.rs no longer writes {shape!r}: plugin/topor/run.py / postrun.py read that shape"
 
 
+def engine_stop_reasons() -> set:
+    """The stop reasons the engine produces: the arms ``StopReason::X => "<reason>"`` of ``StopReason::as_str``
+    (topo/limit_report.rs), the only place the topological core makes one (CH-14). O(len)."""
+    return set(re.findall(r'StopReason::\w+ => "([^"]+)"', CORE))
+
+
 def test_stop_words_name_engine_stop_reasons():
-    """report.STOP_WORDS: every key the plugin does not make itself (timeout_wall / timeout_cpu) is a stop reason
-    literal of core.rs."""
-    for key in set(report.STOP_WORDS) - {"timeout_wall", "timeout_cpu"}:
-        assert f'"{key}"' in CORE, f"STOP_WORDS key {key!r} is no stop reason literal of core.rs"
+    """report.STOP_WORDS: every key the plugin does not make itself (timeout_wall / timeout_cpu) is a stop reason the
+    engine produces, and every one it produces has its words (vfy-msg-contract finding 2: a literal anywhere in the
+    sources passed a reworded producer)."""
+    made = engine_stop_reasons()
+    assert len(made) >= 9, f"StopReason::as_str arms not found: {made}"
+    words = set(report.STOP_WORDS) - {"timeout_wall", "timeout_cpu"}
+    assert not words - made, f"STOP_WORDS keys the engine never produces: {sorted(words - made)}"
+    assert not made - words, f"engine stop reasons without STOP_WORDS: {sorted(made - words)}"
+
+
+def test_the_stop_words_test_sees_a_reworded_producer():
+    """Rewording one producer arm (here "re-lay budget", whose literal also stands in comments) fails the check."""
+    global CORE
+    good = CORE
+    try:
+        CORE = good.replace('=> "re-lay budget"', '=> "relay budget"')
+        assert CORE != good
+        try:
+            test_stop_words_name_engine_stop_reasons()
+        except AssertionError as e:
+            assert "re-lay budget" in str(e)
+        else:
+            raise AssertionError("a reworded stop reason producer passed the check")
+    finally:
+        CORE = good
 
 
 def test_prose_quotes_the_whole_plan_ready_stage():

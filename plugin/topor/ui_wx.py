@@ -195,9 +195,7 @@ WORDING: dict[str, dict[str, str]] = {
                      "(the same result as without the pause); Accept and Cancel also work while paused.",
         "phase_paused": "Paused {t}: no CPU used, the time limit stands still. Resume goes on.",
         "round_value": "{round}",
-        "gain_label": "Gain",
-        "gain_value": "{gain} % / {window} rounds",
-        "gain_pending": "–",
+        "runs_pending": "–",
         "runs_label": "Runs",
         "runs_value": "{stable} of {runs} stable",
         # the score of the last round and of the best so far (user 2026-11-11: "It would help if I can see the
@@ -620,19 +618,18 @@ def score_rows(p: Progress) -> tuple[dict, str]:
     weights = list(p.error_weights)
     whole = all(float(w).is_integer() for w in weights)
 
-    def cells(run, rnd, errors, open_, vias, length_mm, predicted, sc=None):
+    def cells(run, rnd, predicted, sc):
         shown = str(rnd) if predicted or not loop else W["drawn_round"].format(n=rnd)
-        out = {"run": str(run), "round": shown, "source": W["source_predicted" if predicted else "source_drawn"],
-               "errors": str(errors), "open": str(open_), "vias": str(vias),
-               "length": W["score_length"].format(length=f"{length_mm / 1000:.3f}")}
+        out = {"run": str(run), "round": shown, "source": W["source_predicted" if predicted else "source_drawn"]}
         out.update({c: W["score_pending"] for c in SCORE_KEYS if c not in out})
-        if sc:  # error-kinds: the engine's row with every pick key (none yet: "–")
-            e = float(sc.get("errors", errors))
+        if sc:  # error-kinds: the engine's row with every pick key (none yet: "–"); OP-7: the only copy of the score
+            e = float(sc.get("errors", 0.0))
             out["errors"] = str(int(round(e))) if whole and e.is_integer() else f"{e:.1f}"
+            out["length"] = W["score_length"].format(length=f"{float(sc.get('length_mm', 0.0)) / 1000:.3f}")
             kinds = list(sc.get("kinds") or [0] * 5)
             for i, k in enumerate(KINDS):
                 out[k] = W["score_pending"] if predicted and k in PLAN_BLIND_KINDS else str(kinds[i])
-            for k in ("shorts", "shrinkages", "violations"):
+            for k in ("open", "vias", "shorts", "shrinkages", "violations"):
                 out[k] = str(sc.get(k, 0))
             out["necking"] = f"{float(sc.get('necking', 0.0)):.1f}"
             out["area"] = f"{float(sc.get('area_mm2', 0.0)):.1f}"
@@ -641,25 +638,20 @@ def score_rows(p: Progress) -> tuple[dict, str]:
         return out
 
     if last_is_predicted(p):
-        last = cells(p.loop_run, p.loop_cycle, p.loop_errors, p.loop_open, p.loop_vias, p.loop_length_mm, True,
-                     p.loop_score)
+        last = cells(p.loop_run, p.loop_cycle, True, p.loop_score)
     elif p.last_round:
-        last = cells(p.last_run, p.last_round, p.last_errors, p.last_open, p.last_vias, p.last_length_mm, False,
-                     p.last_score)
+        last = cells(p.last_run, p.last_round, False, p.last_score)
     else:
         last = None
     run = None
     if p.runbest_run:
-        pred = p.runbest_kind == "plan"
-        run = cells(p.runbest_run, p.runbest_cycle, p.runbest_errors, p.runbest_open, p.runbest_vias,
-                    p.runbest_length_mm, pred, p.runbest_score)
+        run = cells(p.runbest_run, p.runbest_cycle, p.runbest_kind == "plan", p.runbest_score)
     best = None
     if p.best_round:
         pred = p.best_kind == "plan"
         pc = p.pick_cycles
         rnd = pc[p.best_run - 1] if pred and 0 < p.best_run <= len(pc) else p.best_round
-        best = cells(p.best_run, rnd, p.best_errors, p.best_open, p.best_vias, p.best_length_mm, pred,
-                     p.best_score)
+        best = cells(p.best_run, rnd, pred, p.best_score)
     if last_is_predicted(p):
         return {"last": last, "run": run, "best": best}, W["vs_predicted"]
     vs = p.last_vs_best
@@ -1411,13 +1403,11 @@ class ProgressDialog(_Base):
         self.draw_value = self._num("draw_now", 140, W["draw_value"].format(draw="88:88:88"))
         self.ends_value.SetToolTip(W["ends_tip"])
         self.draw_value.SetToolTip(W["ends_tip"])
-        self.gain_value = self._num("gain_now", 140, "-888.8 % / 88 rounds")
         self.runs_value = self._num("runs_now", 110, "888 of 888 stable")
         for lab, val in (("iteration_label", self.iteration_value), ("routed_label", self.routed_value),
                          ("vias_label", self.vias_value), ("elapsed_label", self.elapsed_value),
                          ("runs_label", self.runs_value), ("total_label", self.total_value),
-                         ("ends_label", self.ends_value), ("draw_label", self.draw_value),
-                         ("gain_label", self.gain_value)):
+                         ("ends_label", self.ends_value), ("draw_label", self.draw_value)):
             grid.Add(self.text(self, "progress", lab), 0)
             grid.Add(val, 0, wx.ALIGN_RIGHT)
         self._left.Add(grid, 0, wx.BOTTOM, self.group)
@@ -1932,12 +1922,9 @@ class ProgressDialog(_Base):
             self.iteration_value.SetLabel(W["round_value"].format(round=self._total_seen))
         else:
             self.iteration_value.SetLabel(W["iteration_value"].format(iteration=rnd, cap=cap) if cap else str(rnd))
-        g = p.gain_pct
-        self.gain_value.SetLabel(W["gain_value"].format(gain=f"{g:.1f}", window=self.stable_window) if g is not None
-                                 else W["gain_pending"])
         runs = p.runs
         self.runs_value.SetLabel(W["runs_value"].format(stable=p.runs_stable, runs=runs) if runs
-                                 else W["gain_pending"])
+                                 else W["runs_pending"])
         self._set_score(p)
         ctx = round_context(p, self._loop_wall) or " "
         if ctx != self.round_context.GetLabel():

@@ -1102,7 +1102,7 @@ class _RunFlow:
             # nothing else ends a dialog run at stable, so the engine's own finish at stable stays off (the topor.toml
             # keys are deprecated, CFG_DEPRECATED_KEY).
             opts.update(stop_when_stable=False, finish_when_stable=False, finish_patience=0)
-        self.budget = budget = float(opts.get("wall_clock_s", 60.0))
+        self.budget = budget = float(opts.get("wall_clock_s", 600.0))
         # run.timeout_clock = "cpu": timeout_s counts CPU seconds of the engine jobs (time.process_time deltas, all
         # threads summed); the plugin cancels the job when it is reached and the engine's own wall limit is off.
         # The limit is live (st.limit, 0 = none): the progress dialog may change it while the router runs
@@ -1732,4 +1732,5 @@ class EngineJobPoll:
                 # "Routes stable" waits for a pick (user 2026-11-17): with the TopoR loop Best so far is the
                 # loops' predicted pick until the one picked is drawn
                 log.line(f"Accept at Routes stable: best so far {p.best_routed}/{p.best_total} routed, "
-                         f"{p.best_length_mm / 1000:.3f} m, {p.best_vias} vias (run {p.best_run} of {p.runs})")
+                         f"{float(p.best_score.get('length_mm', 0.0)) / 1000:.3f} m, {p.best_score.get('vias', 0)} vias "
+                         f"(run {p.best_run} of {p.runs})")

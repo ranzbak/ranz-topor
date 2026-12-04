@@ -294,7 +294,7 @@ impl<'a> Drawer<'a> {
         // A band that breaks a static rule only together with the others (cannot happen: the
         // static check saw the same static items) is rejected as static; it takes part in no conflict.
         deep.retain(|&(a, b), _| !stat[a] && !stat[b]);
-        if self.test_joint_conflict {
+        if self.test.joint_conflict {
             // test-only fault: every two bands next in the order conflict (an overlap far past
             // any gap bound), so the selector rejects bands whose copper is in fact legal.
             for a in 0..bands.len().saturating_sub(1) {
