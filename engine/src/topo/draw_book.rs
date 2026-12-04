@@ -10,6 +10,9 @@ use super::*;
 /// The placed vias of one wire: (traversal, centre, size), in path order.
 pub(super) type Vias = Vec<(usize, Vec2, crate::vias::ViaSize)>;
 
+/// Necked stretches and (M-45) the octilinear style's breaks: (connection, event).
+pub(super) type Events = Vec<(usize, Event)>;
+
 /// The drawing's per-wire bookkeeping (RB-2). Built once the plans are final (after the via
 /// and branch relocation), given up with [`DrawBook::finish`] when the Drawer goes.
 pub(super) struct DrawBook<'a, 'p> {
@@ -32,7 +35,7 @@ pub(super) struct DrawBook<'a, 'p> {
     /// Per connection: routed or why not, and the drawn copper's facts.
     out: Vec<Outcome>,
     /// Necked stretches and (M-45) the octilinear style's breaks, per connection.
-    necking: Vec<(usize, Event)>,
+    necking: Events,
     /// 5.4 `[search] branch_relocate`: the junction points the plan moved (by vertex).
     jpos: BTreeMap<usize, Vec2>,
     /// The wires whose junction the plan moved (the fuse leaves them alone).
@@ -204,7 +207,7 @@ impl<'a, 'p> DrawBook<'a, 'p> {
     }
 
     /// The drawing is over: the outcomes, events and drawn wires for the pairs and the result.
-    pub(super) fn finish(self) -> (Vec<Outcome>, Vec<(usize, Event)>, BTreeMap<WireId, WireOut>) {
+    pub(super) fn finish(self) -> (Vec<Outcome>, Events, BTreeMap<WireId, WireOut>) {
         (self.out, self.necking, self.drawn)
     }
 }
