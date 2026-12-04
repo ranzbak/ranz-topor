@@ -1,19 +1,18 @@
 //! Run control for a routing call: cancellation and progress reporting (M4b, Task P1).
 //!
-//! A [`RunControl`] is shared between the caller (any thread) and the routing run. `cancel` is
-//! polled at every deadline check of the engine through [`expired`] / [`cancelled`]: the run then
-//! takes the same anytime path as a wall-clock timeout and returns the best result so far with
-//! `stop_reason == "cancel"`. `progress` is a snapshot the run overwrites per iteration and per
-//! pass.
+//! A [`RunControl`] is shared between the caller (any thread) and the routing run: its stop
+//! requests (Accept = [`RunControl::request_stop`], the dialog's Cancel = [`RunControl::request_discard`]),
+//! its live time limit ([`TimeLimit`]: the caller may raise or lower it while the run goes on) and
+//! its progress snapshot ([`Progress`], overwritten per cycle and per pass). The core's stop tests
+//! read them through [`RunControl::is_cancelled`] / [`RunControl::over_limit`] /
+//! [`RunControl::deadline`]; passes that take a plain `Instant` deadline get the limit as it stands
+//! when they start.
 //!
-//! Passes that take a plain `Instant` deadline also poll [`cancelled`], a thread-local cancel flag;
-//! nothing installs that flag any more (its installer went with the classic router), so it reads
-//! false and Cancel reaches the core through [`RunControl::is_cancelled`].
-//!
-//! The wall-clock time limit is live ([`TimeLimit`]): the caller may raise or lower it while the run
-//! goes on (the plugin's progress window), and every deadline check of the core reads it through
-//! [`RunControl::over_limit`] / [`RunControl::deadline`]. Passes that take a plain `Instant`
-//! deadline get the limit as it stands when they start.
+//! Work loops without a `RunControl` (the projection, the P3/P4 moves, the pool lanes) read what
+//! the run installed in this thread's `RunCtx` ([`with_cancel_of`] - installed by the core around
+//! the projection -, [`with_control_mode`], [`with_gate`]): [`cancelled`], [`stop_requested`],
+//! [`pause_point`]. Files: `control/limit.rs` (the time limit: clock, settings, log),
+//! `control/progress.rs` (the progress snapshot and the sketches).
 //!
 //! Complexity: [`expired`] and [`cancelled`] are O(1) (one clock read, one thread-local access,
 //! one relaxed atomic load); the [`TimeLimit`] reads and writes are O(1) and lock-free (one atomic);
@@ -338,31 +337,70 @@ impl RunControl {
 /// What [`cancelled`] reads: the cancel flag and (pause-button) the run's clock with its pause gate.
 type CancelState = (Arc<AtomicBool>, Option<Arc<TimeLimit>>);
 
+/// What [`stop_requested`] reads: the cancel flag, the time limit and whether it always stops the
+/// steps (`hard`; else only once it acts as hard, [`TimeLimit::is_hard`]: the overrun cap, F3).
+type StopState = (Arc<AtomicBool>, Arc<TimeLimit>, bool, TestHook);
+
+/// What the stop tests without a `RunControl` read on this thread (CH-14: one thread-local for the
+/// three that were `CANCEL`, `STOP` and `GATE`). Each field has its own installer, which puts the
+/// field's value before back when its scope ends, also on a panic ([`with_ctx`]).
+struct RunCtx {
+    /// [`cancelled`]'s flag and pause gate ([`with_cancel`], [`with_cancel_of`]; cancel-fix: the
+    /// projection of the board has no `RunControl` to ask).
+    cancel: Option<CancelState>,
+    /// M0 stop latency: [`stop_requested`]'s cancel flag and live time limit ([`with_control`]); not
+    /// read by [`cancelled`], whose readers (the drawing, the pour stitching) run on through a Cancel
+    /// to draw the loop's pick. With the soft limit the limit stops nothing until the overrun cap fires.
+    stop: Option<StopState>,
+    /// pause-button: a pool lane's pause gate ([`with_gate`]): the lanes of the drawing's units
+    /// ([`crate::topo::par`]) run without the run's other fields, so they get its gate here.
+    gate: Option<Arc<TimeLimit>>,
+}
+
 thread_local! {
-    static CANCEL: RefCell<Option<CancelState>> = const { RefCell::new(None) };
+    /// The run's stop state on this thread ([`RunCtx`]): cancel flag, stop test state, lane gate.
+    static CTX: RefCell<RunCtx> = const { RefCell::new(RunCtx { cancel: None, stop: None, gate: None }) };
+}
+
+/// Runs `f` with `v` in the field `field` of this thread's [`RunCtx`]; the value before comes back
+/// after `f`, also when it panics. O(1) + `f`.
+fn with_ctx<T: 'static, R>(field: fn(&mut RunCtx) -> &mut T, v: T, f: impl FnOnce() -> R) -> R {
+    struct Restore<T: 'static>(fn(&mut RunCtx) -> &mut T, Option<T>);
+    impl<T: 'static> Drop for Restore<T> {
+        fn drop(&mut self) {
+            if let Some(prev) = self.1.take() {
+                CTX.with(|c| *(self.0)(&mut c.borrow_mut()) = prev);
+            }
+        }
+    }
+    let prev = CTX.with(|c| std::mem::replace(field(&mut c.borrow_mut()), v));
+    let _restore = Restore(field, Some(prev));
+    f()
 }
 
 /// Whether the run of the current thread was cancelled. pause-button: with the run's limit
 /// installed ([`with_cancel_of`]) it waits at the pause gate first. O(1) when not paused.
 pub fn cancelled() -> bool {
     // hold() touches no thread-local: waiting inside the borrow is fine (no clone on this hot path)
-    let r = CANCEL.with(|c| {
-        c.borrow().as_ref().map(|(f, l)| {
-            if let Some(l) = l {
-                l.hold();
+    CTX.with(|c| {
+        let c = c.borrow();
+        match c.cancel.as_ref() {
+            Some((f, l)) => {
+                if let Some(l) = l {
+                    l.hold();
+                }
+                f.load(Ordering::Relaxed)
             }
-            f.load(Ordering::Relaxed)
-        })
-    });
-    // pause-button: the projection's code also runs in the drawing (the sheets of cutflow::measure),
-    // with no cancel flag but a lane gate (`with_gate`): its cancel tests are pause points there
-    r.unwrap_or_else(|| {
-        GATE.with(|g| {
-            if let Some(l) = g.borrow().as_ref() {
-                l.hold();
+            // pause-button: the projection's code also runs in the drawing (the sheets of
+            // cutflow::measure), with no cancel flag but a lane gate (`with_gate`): its cancel tests
+            // are pause points there
+            None => {
+                if let Some(l) = c.gate.as_ref() {
+                    l.hold();
+                }
+                false
             }
-        });
-        false
+        }
     })
 }
 
@@ -370,38 +408,14 @@ pub fn cancelled() -> bool {
 /// before comes back after `f`, also when it panics. cancel-fix: the projection of the board
 /// has no `RunControl` to ask. O(1) + `f`.
 pub fn with_cancel<R>(flag: Arc<AtomicBool>, f: impl FnOnce() -> R) -> R {
-    with_cancel_state((flag, None), f)
+    with_ctx(|c| &mut c.cancel, Some((flag, None)), f)
 }
 
 /// [`with_cancel`] with `ctl`'s cancel flag and its limit's pause gate (pause-button: the
 /// projection pauses at its cancel tests too). O(1) + `f`.
 pub fn with_cancel_of<R>(ctl: &RunControl, f: impl FnOnce() -> R) -> R {
-    with_cancel_state((ctl.cancel.clone(), Some(ctl.limit.clone())), f)
+    with_ctx(|c| &mut c.cancel, Some((ctl.cancel.clone(), Some(ctl.limit.clone()))), f)
 }
-
-fn with_cancel_state<R>(flag: CancelState, f: impl FnOnce() -> R) -> R {
-    struct Restore(Option<CancelState>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            let prev = self.0.take();
-            CANCEL.with(|c| *c.borrow_mut() = prev);
-        }
-    }
-    let _restore = Restore(CANCEL.with(|c| c.replace(Some(flag))));
-    f()
-}
-
-thread_local! {
-    /// M0 stop latency: the cancel flag and live time limit of the run on this thread
-    /// ([`with_control`]), read only by [`stop_requested`] (not by [`cancelled`], whose readers,
-    /// the drawing and the pour stitching, run on through a Cancel to draw the loop's pick).
-    /// With the soft limit the time limit stops nothing until the overrun cap fires (M2.TL, F3).
-    static STOP: RefCell<Option<StopState>> = const { RefCell::new(None) };
-}
-
-/// What [`stop_requested`] reads: the cancel flag, the time limit and whether it always stops the
-/// steps (`hard`; else only once it acts as hard, [`TimeLimit::is_hard`]: the overrun cap, F3).
-type StopState = (Arc<AtomicBool>, Arc<TimeLimit>, bool, TestHook);
 
 /// Runs `f` with `ctl`'s cancel flag and time limit as what [`stop_requested`] reads on this
 /// thread; the state before comes back after `f`, also when it panics. O(1) + `f`.
@@ -412,15 +426,7 @@ pub fn with_control<R>(ctl: &RunControl, f: impl FnOnce() -> R) -> R {
 /// [`with_control`]; `limit_stops` = false (M2.TL soft limit, `[run] timeout_mode = "soft"`):
 /// only Cancel / OK stops the work loops, the time limit lets the step that runs finish. O(1) + `f`.
 pub fn with_control_mode<R>(ctl: &RunControl, limit_stops: bool, f: impl FnOnce() -> R) -> R {
-    struct Restore(Option<StopState>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            let prev = self.0.take();
-            STOP.with(|c| *c.borrow_mut() = prev);
-        }
-    }
-    let _restore = Restore(STOP.with(|c| c.replace(Some((ctl.cancel.clone(), ctl.limit.clone(), limit_stops, TestHook(ctl.test_hook.0.clone()))))));
-    f()
+    with_ctx(|c| &mut c.stop, Some((ctl.cancel.clone(), ctl.limit.clone(), limit_stops, TestHook(ctl.test_hook.0.clone()))), f)
 }
 
 /// [`stop_requested`] at a named stop check: the run's test hook ([`RunControl::set_test_hook`],
@@ -435,7 +441,7 @@ pub fn stop_point(point: &str) -> bool {
 /// the named point (limit-p3p4: "refine start", the begin of a capacity refinement); no stop test.
 /// Without a hook: nothing. O(1).
 pub fn test_mark(point: &str) {
-    let hooked = STOP.with(|c| c.borrow().as_ref().and_then(|s| s.3 .0.clone()));
+    let hooked = CTX.with(|c| c.borrow().stop.as_ref().and_then(|s| s.3 .0.clone()));
     if let Some(h) = hooked {
         h(point);
     }
@@ -447,13 +453,13 @@ pub fn test_mark(point: &str) {
 /// prices, M0). Cheap: one atomic load, and a clock read only with a limit set. O(1).
 pub fn stop_requested() -> bool {
     // pause-button: wait at the pause gate first (hold() touches no thread-local)
-    STOP.with(|c| c.borrow().as_ref().is_some_and(|(f, l, always, _)| { l.hold(); f.load(Ordering::Relaxed) || ((*always || l.is_hard()) && l.passed() && l.note_cut_in(CutStep::Plan)) || (LOOP_SCOPE.with(|s| s.get()) && l.grace_over() && l.note_grace()) }))
+    CTX.with(|c| c.borrow().stop.as_ref().is_some_and(|(f, l, always, _)| { l.hold(); f.load(Ordering::Relaxed) || ((*always || l.is_hard()) && l.passed() && l.note_cut_in(CutStep::Plan)) || (LOOP_SCOPE.with(|s| s.get()) && l.grace_over() && l.note_grace()) }))
 }
 
-thread_local! {
-    /// pause-button: the pause gate of a pool lane ([`with_gate`]): the lanes of the drawing's units
-    /// ([`crate::topo::par`]) run without the run's thread-locals, so they get its gate here.
-    static GATE: RefCell<Option<Arc<TimeLimit>>> = const { RefCell::new(None) };
+/// This thread's pause gate: the run's ([`with_control`]), else the lane's ([`with_gate`]), else
+/// the cancel flag's ([`with_cancel_of`]). O(1).
+fn gate_of(c: &RunCtx) -> Option<&Arc<TimeLimit>> {
+    c.stop.as_ref().map(|s| &s.1).or(c.gate.as_ref()).or_else(|| c.cancel.as_ref().and_then(|s| s.1.as_ref()))
 }
 
 /// pause-button: wait at the pause gate of this thread's run while it is paused ([`TimeLimit::hold`]),
@@ -462,14 +468,8 @@ thread_local! {
 /// run's ([`with_control`], [`with_cancel_of`]) or the lane's ([`with_gate`]); none: nothing. Never
 /// call it under a lock (see [`TimeLimit::hold`]). O(1) when not paused.
 pub fn pause_point() {
-    if STOP.with(|c| c.borrow().as_ref().map(|s| s.1.hold()).is_some()) {
-        return;
-    }
-    if GATE.with(|g| g.borrow().as_ref().map(|l| l.hold()).is_some()) {
-        return;
-    }
-    CANCEL.with(|c| {
-        if let Some((_, Some(l))) = c.borrow().as_ref() {
+    CTX.with(|c| {
+        if let Some(l) = gate_of(&c.borrow()) {
             l.hold();
         }
     });
@@ -477,27 +477,18 @@ pub fn pause_point() {
 
 /// pause-button: this thread's pause gate (the one [`pause_point`] waits at), for the lanes it starts. O(1).
 pub fn gate() -> Option<Arc<TimeLimit>> {
-    STOP.with(|c| c.borrow().as_ref().map(|s| s.1.clone()))
-        .or_else(|| GATE.with(|g| g.borrow().clone()))
-        .or_else(|| CANCEL.with(|c| c.borrow().as_ref().and_then(|s| s.1.clone())))
+    CTX.with(|c| gate_of(&c.borrow()).cloned())
 }
 
 /// pause-button: runs `f` with `gate` as this thread's pause gate (a pool lane of the run that made
 /// it, [`gate`]); the gate before comes back after `f`, also when it panics. O(1) + `f`.
 pub fn with_gate<R>(gate: Option<Arc<TimeLimit>>, f: impl FnOnce() -> R) -> R {
-    struct Restore(Option<Arc<TimeLimit>>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            let prev = self.0.take();
-            GATE.with(|g| *g.borrow_mut() = prev);
-        }
-    }
-    let _restore = Restore(GATE.with(|g| g.replace(gate)));
-    f()
+    with_ctx(|c| &mut c.gate, gate, f)
 }
 
 thread_local! {
-    /// Inside the TopoR loop step ([`in_loop_scope`]): the `[run] limit_grace_s` bound stops its moves.
+    /// Inside the TopoR loop step or the plan's span ([`in_loop_scope`], [`StepScope`]): the
+    /// `[run] limit_grace_s` bound stops its moves (a `Cell`: read on every move-level stop test).
     static LOOP_SCOPE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -1001,7 +992,8 @@ mod tests {
     #[test]
     fn every_stage_of_the_core_has_a_soft_step() {
         // every `ctl.stage(..)` text literal of the topological core maps to a soft step
-        let src = concat!(include_str!("topo/core.rs"), include_str!("topo/optimise.rs"));
+        // the modules CH-6..CH-9 split out of core.rs carry stage calls too (base bbbb6100 found only 5 here)
+        let src = concat!(include_str!("topo/core.rs"), include_str!("topo/optimise.rs"), include_str!("topo/plan_phase.rs"), include_str!("topo/draw_phase.rs"), include_str!("topo/runs.rs"));
         let mut n = 0;
         for (i, _) in src.match_indices(".stage(") {
             let line = &src[i..src[i..].find('\n').map_or(src.len(), |e| i + e)];
