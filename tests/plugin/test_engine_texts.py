@@ -1,5 +1,5 @@
 """CH-4 MSG-CONTRACT (PY-3, CO-14): the plugin's copies of engine report texts are checked against the engine's own
-``pub const`` in engine/src/topo/core.rs (read as text, no cargo), so rewording an engine line without its Python
+``pub const`` in engine/src/topo/core.rs and the line shapes in the topo modules (read as text, no cargo), so rewording an engine line without its Python
 copy fails here instead of silently turning a finding into nothing."""
 import re
 from pathlib import Path
@@ -7,7 +7,9 @@ from pathlib import Path
 from topor import messages, postrun, report
 
 ROOT = Path(__file__).resolve().parents[2]
-CORE = (ROOT / "engine" / "src" / "topo" / "core.rs").read_text()
+TOPO = ROOT / "engine" / "src" / "topo"
+# core.rs and the modules split out of it (CH-6/CH-7 moved the line builders); core.rs last so its consts win
+CORE = "\n".join(p.read_text() for p in sorted(TOPO.glob("*.rs"), key=lambda p: p.name == "core.rs"))
 
 
 def rust_consts() -> dict:

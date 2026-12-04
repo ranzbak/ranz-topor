@@ -482,7 +482,7 @@ pub struct Packer<'a> {
     pub pad_exits: bool,
     /// tw4-r2 (1): with `pad_exits`, also the static term (a) (`[capacity] pad_exit_static`).
     pub pad_exit_static: bool,
-    /// tw4-r2 (1): the neck floor of every net (nm, `Drawer::neck_floor` before the `min(w)`); nets
+    /// tw4-r2 (1): the neck floor of every net (nm, [`neck_floor`] before the `min(w)`); nets
     /// not listed: `exit_floor0`.
     pub(crate) exit_floor: FxHashMap<i32, f64>,
     pub(crate) exit_floor0: f64,
@@ -580,7 +580,7 @@ impl<'a> Packer<'a> {
         self.pr
     }
 
-    /// tw4-r2 (1): the neck floor of a wire of `net` and width `w` (nm; `Drawer::neck_floor`).
+    /// tw4-r2 (1): the neck floor of a wire of `net` and width `w` (nm; [`neck_floor`]).
     pub fn exit_floor(&self, net: i32, w: f64) -> f64 {
         self.exit_floor.get(&net).copied().unwrap_or(self.exit_floor0).min(w)
     }
@@ -1226,6 +1226,14 @@ fn _packer_is_sync() {
     fn sync<T: Sync>() {}
     sync::<Packer<'static>>();
     sync::<State<'static>>();
+}
+
+/// Narrowest width a necked stretch may take (nm): the net's floor (KiCad minimum track width,
+/// custom-rule minimum) and twice KiCad's minimum connection width, which keeps the copper
+/// connection at a pad entered obliquely above that rule (KiCad measures the junction, not the
+/// track); never above the wire's own width.
+pub(super) fn neck_floor(rules: &crate::model::Rules, net: i32, w: f64) -> f64 {
+    (rules.min_track_width.max(rules.net_rule(net).min_width).max(2 * rules.min_connection) as f64).min(w)
 }
 
 #[cfg(test)]

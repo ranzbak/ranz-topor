@@ -1196,7 +1196,7 @@ pub fn force_via_key(vs: &[Viol], extra: f64, margin: f64) -> [f64; 3] {
 pub fn force_site_key(vs: &[Viol], extra: f64, margin: f64, room: Option<f64>, dv: f64) -> [f64; 3] {
     let mut key = force_via_key(vs, extra, margin);
     if let Some(r) = room {
-        key[0] += super::core::room_short(r, dv);
+        key[0] += super::viaopt::room_short(r, dv);
     }
     key
 }
@@ -5355,14 +5355,6 @@ impl<'a> Drawer<'a> {
         pts.windows(2).filter(|p| (p[1] - p[0]).len2() > 1.0).map(|p| track_item(net, lid, w, p[0], p[1], wire)).collect()
     }
 
-    /// Narrowest width a necked stretch may take (nm): the net's floor (KiCad minimum track width,
-    /// custom-rule minimum) and twice KiCad's minimum connection width, which keeps the copper
-    /// connection at a pad entered obliquely above that rule (KiCad measures the junction, not the
-    /// track); never above the wire's own width.
-    pub(super) fn neck_floor(rules: &crate::model::Rules, net: i32, w: f64) -> f64 {
-        (rules.min_track_width.max(rules.net_rule(net).min_width).max(2 * rules.min_connection) as f64).min(w)
-    }
-
     /// Neck zones of a run (item 3): where the wire may be narrowed to the net's floor, at the pad
     /// ends of the run (`ps` start pad, `pe` end pad). `None` without `neck_to_pad` or room to narrow.
     pub(super) fn neck_zones(&self, w: WireId, ps: bool, pe: bool) -> Option<super::exact::Neck> {
@@ -5370,7 +5362,7 @@ impl<'a> Drawer<'a> {
         // Only a pad end necks (a node terminal, `NO_OBS`, has no pad).
         let (ps, pe) = (ps && wi.pa != super::state::NO_OBS, pe && wi.pb != super::state::NO_OBS);
         let rules = &self.model.rules;
-        let min_w = Self::neck_floor(rules, wi.net, wi.w);
+        let min_w = super::pack::neck_floor(rules, wi.net, wi.w);
         if !self.opts.neck_to_pad || min_w >= wi.w || !(ps || pe) {
             return None;
         }
