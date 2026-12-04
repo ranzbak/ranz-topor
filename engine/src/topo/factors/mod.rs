@@ -203,6 +203,13 @@ pub trait Factor: Send + Sync {
     fn default_follows(&self) -> Option<&'static str> {
         None
     }
+    /// CB-3: a board factor (`overflow`, `via`, `violation`): its events are an estimate in the search,
+    /// and every keep takes the board's measure of them instead (predicted violations, the layering's
+    /// vias); [`Registry::local`] leaves them out. The other factors are local: priced the same in the
+    /// search and in every keep.
+    fn board(&self) -> bool {
+        false
+    }
     /// Default report level of the factor's events.
     fn default_report(&self) -> Report {
         Report::Off
@@ -375,6 +382,18 @@ impl Registry {
         let mut r = self.clone();
         for (i, (x, f)) in r.res.iter_mut().zip(&self.factors).enumerate() {
             x.weight *= k(i, f.name()).max(0.0);
+        }
+        r
+    }
+
+    /// The local factors only ([`Factor::board`] ones at weight 0): the price a keep reads per wire,
+    /// next to the board's measure. O(#factors).
+    pub fn local(&self) -> Registry {
+        let mut r = self.clone();
+        for (x, f) in r.res.iter_mut().zip(&self.factors) {
+            if f.board() {
+                x.weight *= 0.0;
+            }
         }
         r
     }

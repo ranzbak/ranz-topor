@@ -841,12 +841,7 @@ impl PlanCtx<'_, '_> {
         let (packer, bottom) = (&*layerer.packer, layerer.bottom);
         let dirs = layerer.dirs_of(st);
         let cm = CapModel::new(st, packer, &dirs, &lr.events, bottom, overflow_mm);
-        let (mut len_mm, mut area_mm) = (0.0, 0.0);
-        for w in (0..st.wires.len()).filter(|&w| st.wires[w].alive) {
-            let l = st.wire_len(w) / MM;
-            len_mm += l;
-            area_mm += l * (st.wires[w].w + st.wires[w].s) / ws0;
-        }
+        let (len_mm, area_mm, _) = plan_sums(st, ws0, false);
         let own = match obj {
             Objective::LengthVias { mm_per_via } | Objective::ErrorsViasLength { mm_per_via } | Objective::Best { mm_per_via, .. } => len_mm + mm_per_via * lr.vias_w,
             Objective::Area => area_mm + via_area_mm * lr.vias_w,
@@ -1143,8 +1138,7 @@ pub(super) fn p4_phase<'a>(cx: &PlanCtx<'a, '_>, p: PlanState<'a>, warnings: &mu
             mask: &mask,
             partner: &partner,
             bottom,
-            via_mm: lp.via_mm,
-            omega: lp.omega,
+            cost: layers::LayerCost::of(&lp, st.proj.n_layers),
             n_signal: n_sig,
             evals: 0,
             max_evals: opts.max_moves,

@@ -13,9 +13,8 @@ pub(super) type LocalFn<'f, 'p> = &'f dyn Fn(&mut State<'p>, &super::super::stat
 /// The single-wire move's price and placement ([`Rerouter`]).
 pub(super) struct Rr<'a, 'p> {
     pub(super) topo: &'a Topo,
-    /// The try's price registry: its coefficients with the `overflow` and `via` factors at
-    /// 0 (the predicted violations and the vias are priced by the board's own measure,
-    /// [`Rerouter::violations`]).
+    /// The try's price registry: its coefficients with the board factors at 0 ([`Registry::local`]: the
+    /// predicted violations and the vias are priced by the board's own measure, [`Rerouter::violations`]).
     pub(super) price_reg: &'a Registry,
     pub(super) wire_conn: &'a mut Vec<usize>,
     pub(super) place: PlaceFn<'a, 'p>,
@@ -58,15 +57,8 @@ impl<'p> Rerouter<'p> for Rr<'_, 'p> {
         cis.sort_by_key(|&ci| self.rank[ci]);
         cis.dedup();
         self.saved = Some(self.forced.borrow().clone());
-        // loop-local: the wires this placing's double-crossing swaps take part in.
-        st.took_part.clear();
-        let n0 = st.wires.len();
-        for ci in cis {
-            if !(self.place)(st, ci, self.cap, self.wire_conn, self.reg) {
-                return None;
-            }
-        }
-        Some((n0..st.wires.len()).filter(|&w| st.wires[w].alive).collect())
+        let reg = self.reg;
+        place_conns(st, &cis, &|_| reg, self.place, self.cap, self.wire_conn)
     }
     fn violations(&mut self, st: &mut State<'p>, after: bool) -> f64 {
         if !after {
@@ -98,6 +90,20 @@ impl<'p> Rerouter<'p> for Rr<'_, 'p> {
         }
         self.pending = None;
     }
+}
+/// RA-5 (CB-3): the placing step every loop relay shares: the connections `cis` (in that order) laid
+/// again, the `i`-th with the registry `reg_of(i)`; the new alive wires, or `None` as soon as one
+/// cannot be placed at all. Clears the double-crossing swap record first (loop-local).
+fn place_conns<'r, 'p>(st: &mut State<'p>, cis: &[usize], reg_of: &dyn Fn(usize) -> &'r Registry, place: PlaceFn<'_, 'p>, cap: usize, wire_conn: &mut Vec<usize>) -> Option<Vec<WireId>> {
+    // loop-local: the wires this placing's double-crossing swaps take part in.
+    st.took_part.clear();
+    let n0 = st.wires.len();
+    for (i, &ci) in cis.iter().enumerate() {
+        if !place(st, ci, cap, wire_conn, reg_of(i)) {
+            return None;
+        }
+    }
+    Some((n0..st.wires.len()).filter(|&w| st.wires[w].alive).collect())
 }
 /// 5.8: one obstructed via pair of a wire ([`Sp::obstructed_pairs`]): its stretch (events
 /// `span`), the layers before and after it (`lv`, `lu`), the layer `t` it would go onto
@@ -304,7 +310,7 @@ impl<'p> Sp<'_, 'p> {
         // off when another wire then passes without a via). So the kept price counts the
         // board's vias of the layering after the move (the archive's count) at the wire's
         // via coefficient, and not the wire's own estimate.
-        let reg_price = reg_w.scaled(|_, name| if name == "overflow" || name == "via" { 0.0 } else { 1.0 });
+        let reg_price = reg_w.local();
         let via_mm = reg_w.weight("via").unwrap_or(0.0);
         let gone: BTreeSet<WireId> = std::iter::once(w).collect();
         let mut set: Vec<WireId> = std::iter::once(w).chain(tree::dependents(self.st, &gone)).collect();
@@ -539,15 +545,11 @@ impl<'p> Sp<'_, 'p> {
             tree::remove_wire(self.st, x);
         }
         let regs: Vec<Registry> = cis.iter().map(|&ci| self.conn_reg(ci, seed, amp, via_w).0).collect();
-        let n0 = self.st.wires.len();
-        // loop-local: the wires this placing's double-crossing swaps take part in.
-        self.st.took_part.clear();
-        let placed = cis.iter().zip(&regs).all(|(&ci, reg)| (self.place)(self.st, ci, self.cap, self.wire_conn, reg));
+        let placed = place_conns(self.st, &cis, &|i| &regs[i], self.place, self.cap, self.wire_conn);
         let mut kept = false;
-        if placed {
+        if let Some(new) = placed {
             if let Some(local) = self.local {
                 // loop-local: the obstructing wires' move layered and priced locally.
-                let new: Vec<WireId> = (n0..self.st.wires.len()).filter(|&x| self.st.wires[x].alive).collect();
                 let (lr, p) = local(self.st, &before.topo, &set, &new, &before.lr, &before.pred, self.ties);
                 self.set_lr(lr, Some(p));
                 self.pred_local = true;
@@ -585,14 +587,7 @@ impl<'p> Space for Sp<'_, 'p> {
     type Var = LoopVar;
     fn criteria(&mut self) -> Criteria {
         let _pg = super::super::prof::g(super::super::prof::K::Criteria);
-        let (mut len_mm, mut area_mm, mut shr) = (0.0, 0.0, 0usize);
-        for w in (0..self.st.wires.len()).filter(|&w| self.st.wires[w].alive) {
-            let l = self.st.wire_len(w) / MM;
-            len_mm += l;
-            area_mm += l * (self.st.wires[w].w + self.st.wires[w].s) / self.ws0;
-            let (na, nb, mid) = self.st.neck_runs(w);
-            shr += usize::from(na > 0) + usize::from(nb > 0) + mid.iter().enumerate().filter(|&(i, &k)| i == 0 || mid[i - 1] + 1 != k).count();
-        }
+        let (len_mm, area_mm, shr) = plan_sums(self.st, self.ws0, true);
         let area = if matches!(self.obj, Objective::Area) { area_mm + self.via_area_mm * self.lr.vias_w } else { 0.0 };
         // The predicted violations (5.2a): the same measure the moves paid for; the cut
         // model's necks are shrinkages too (2.4).
@@ -851,8 +846,7 @@ impl<'p> Sp<'_, 'p> {
                 mask: &mask,
                 partner: &partner,
                 bottom: self.bottom,
-                via_mm: self.lp.via_mm,
-                omega: self.lp.omega,
+                cost: layers::LayerCost::of(&self.lp, self.st.proj.n_layers),
                 n_signal: self.n_sig,
                 evals: 0,
                 max_evals: self.max_moves,

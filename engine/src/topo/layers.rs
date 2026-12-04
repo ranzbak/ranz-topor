@@ -527,6 +527,52 @@ impl Omega {
     }
 }
 
+/// PL-8 (CB-3): the one price of a layer labelling (mm), for the P3 domain graph, the N-layer
+/// labelling, the capacity refinement and the label moves: a layer change of wire `w` costs
+/// `via x ω(w)` plus half a plane cut per side on a plane layer; an event on a plane layer costs
+/// `plane_mm` per mm of copper it stands for. The via-site price is the domain graph's own
+/// ([`LayerParams::site_price`]); the refinement prices sites through CM1. O(1) per call.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LayerCost {
+    pub via: f64,
+    pub omega: Omega,
+    plane_from: usize,
+    plane_mm: f64,
+    cut: f64,
+}
+
+impl LayerCost {
+    /// The labelling price of `p` on `n_layers` layers. The two-layer labelling ([`assign_two`],
+    /// exact) has no plane layers.
+    pub fn of(p: &LayerParams, n_layers: usize) -> LayerCost {
+        let plane_from = if n_layers == 2 { 2 } else { n_sig(p.n_signal, n_layers) };
+        LayerCost { via: p.via_mm, omega: p.omega, plane_from, plane_mm: p.plane_mm, cut: p.plane_cut }
+    }
+    /// The first plane layer (`n_layers` or more: none).
+    pub fn plane_from(&self) -> usize {
+        self.plane_from
+    }
+    fn plane(&self, l: usize) -> bool {
+        l >= self.plane_from
+    }
+    /// A layer change `a -> b` of a wire with priority weight `om`; 0 without a change.
+    pub fn trans_om(&self, a: usize, b: usize, om: f64) -> f64 {
+        if a == b {
+            0.0
+        } else {
+            self.via * om + 0.5 * self.cut * (self.plane(a) as u8 + self.plane(b) as u8) as f64
+        }
+    }
+    /// [`LayerCost::trans_om`] of wire `w` of `st` (its ω).
+    pub fn trans(&self, st: &State, w: WireId, a: usize, b: usize) -> f64 {
+        self.trans_om(a, b, self.omega.of(st, w))
+    }
+    /// An event on layer `l` standing for `mm` of copper.
+    pub fn plane_len(&self, l: usize, mm: f64) -> f64 {
+        if self.plane(l) { self.plane_mm * mm } else { 0.0 }
+    }
+}
+
 /// The number of signal layers of an [`LayerParams::n_signal`] value on a projection of
 /// `n_layers` layers (0 = all are signal layers); the bottom label is one less.
 pub fn n_sig(n_signal: usize, n_layers: usize) -> usize {
@@ -1346,10 +1392,11 @@ fn assign_two(st: &State, smd_layer: &dyn Fn(usize) -> Option<usize>, p: &LayerP
     rep.domains = dom.len() + nt;
     let mut g = DomainGraph::new(dom.len() + 1 + nt);
     let site_pk = packer.filter(|pk| p.site_price && pk.site_price);
+    let lc = LayerCost::of(p, 2);
     for (w, ev) in events.iter().enumerate() {
         for x in ev.windows(2) {
             // thick-layer M1: ω(w) multiplies the via_mm part only (not the site price).
-            let m = p.via_mm * p.omega.of(st, w) + site_pk.map_or(0.0, |pk| p.cap_mm * site_amount(st, pk, w, x[0].k, x[1].k, p.via_between));
+            let m = lc.trans(st, w, 0, 1) + site_pk.map_or(0.0, |pk| p.cap_mm * site_amount(st, pk, w, x[0].k, x[1].k, p.via_between));
             g.add_edge(x[0].node, x[1].node, if x[0].pi == x[1].pi { m } else { -m });
         }
     }
@@ -1393,7 +1440,6 @@ fn assign_two(st: &State, smd_layer: &dyn Fn(usize) -> Option<usize>, p: &LayerP
         }
         let unl: Vec<((WireId, WireId), Vec2)> = unl.iter().map(|&(w, k, o, _)| ((w, o), at(&polys[w], k, 0.5))).collect();
         let lp = LocalParts { evl, rmask, rpartner, omask, links, unl };
-        let via = p.via_mm;
         let refine_fn = |evl: &mut [Vec<(usize, f64, i32)>], mask: &[Vec<u64>], partner: &[Vec<Option<(WireId, usize)>>], only: &[bool]| {
             packer
                 .map(|pk| {
@@ -1405,7 +1451,7 @@ fn assign_two(st: &State, smd_layer: &dyn Fn(usize) -> Option<usize>, p: &LayerP
                         mask,
                         partner,
                         bottom,
-                        &|w, a, b| if a == b { 0.0 } else { via * p.omega.of(st, w) },
+                        &|w, a, b| lc.trans(st, w, a, b),
                         &|_, _, _| 0.0,
                         &RefineParams { overflow_mm: p.cap_mm, max_evals: p.cap_evals, add_vias: p.cap_vias, reference: p.cap_reference },
                         Some(only),
@@ -1431,7 +1477,6 @@ fn assign_two(st: &State, smd_layer: &dyn Fn(usize) -> Option<usize>, p: &LayerP
         partner[v[0].0][v[0].1] = Some(v[1]);
         partner[v[1].0][v[1].1] = Some(v[0]);
     }
-    let via = p.via_mm;
     let h_in = super::rtrace::on().then(|| super::rtrace::hash(&evl));
     let rs = packer.map(|pk| {
         refine(
@@ -1442,7 +1487,7 @@ fn assign_two(st: &State, smd_layer: &dyn Fn(usize) -> Option<usize>, p: &LayerP
             &mask,
             &partner,
             bottom,
-            &|w, a, b| if a == b { 0.0 } else { via * p.omega.of(st, w) },
+            &|w, a, b| lc.trans(st, w, a, b),
             &|_, _, _| 0.0,
             &RefineParams { overflow_mm: p.cap_mm, max_evals: p.cap_evals, add_vias: p.cap_vias, reference: p.cap_reference },
         )
@@ -1501,37 +1546,20 @@ struct Costs {
     /// TW6 part B: per event, the site price (mm) of a layer change on the stretch to the next
     /// event of its wire (empty: none).
     site: Vec<f64>,
-    via: f64,
-    plane_from: usize,
-    plane_mm: f64,
-    cut: f64,
+    lc: LayerCost,
     share: Vec<f64>,
     /// thick-layer M1: per event, ω of its wire ([`Omega`]; empty: 1).
     om: Vec<f64>,
 }
 
 impl Costs {
-    fn plane(&self, l: usize) -> bool {
-        l >= self.plane_from
-    }
-
     fn trans(&self, a: usize, b: usize) -> f64 {
-        self.trans_w(a, b, 1.0)
+        self.lc.trans_om(a, b, 1.0)
     }
 
-    /// [`Costs::trans`] of a wire with priority weight `om` (thick-layer M1: on the via part only,
-    /// not on the plane cut).
-    fn trans_w(&self, a: usize, b: usize, om: f64) -> f64 {
-        if a == b {
-            0.0
-        } else {
-            self.via * om + 0.5 * self.cut * (self.plane(a) as u8 + self.plane(b) as u8) as f64
-        }
-    }
-
-    /// [`Costs::trans`] on the stretch from event `e` to the next one of its wire.
+    /// [`LayerCost::trans_om`] on the stretch from event `e` to the next one of its wire.
     fn trans_at(&self, e: usize, a: usize, b: usize) -> f64 {
-        let t = self.trans_w(a, b, self.om.get(e).copied().unwrap_or(1.0));
+        let t = self.lc.trans_om(a, b, self.om.get(e).copied().unwrap_or(1.0));
         if a == b {
             t
         } else {
@@ -1540,7 +1568,7 @@ impl Costs {
     }
 
     fn unary(&self, e: usize, l: usize) -> f64 {
-        if self.plane(l) { self.plane_mm * self.share[e] } else { 0.0 }
+        self.lc.plane_len(l, self.share[e])
     }
 }
 
@@ -1710,7 +1738,7 @@ pub fn assign_n(st: &State, smd_layer: &dyn Fn(usize) -> Option<usize>, p: &Laye
     if tt {
         eprintln!("[layers n] events {} of {} wires, {} layers: {:.2} s", ev.len(), st.wires.iter().filter(|w| w.alive).count(), nl, t_an.elapsed().as_secs_f64());
     }
-    let costs = Costs { site, via: p.via_mm, plane_from: n_sig(p.n_signal, nl), plane_mm: p.plane_mm, cut: p.plane_cut, share, om };
+    let costs = Costs { site, lc: LayerCost::of(p, nl), share, om };
     // 1. Greedy colouring in wire order.
     const NONE: u8 = u8::MAX;
     let mut lab = vec![NONE; ev.len()];
@@ -1872,7 +1900,7 @@ pub fn assign_n(st: &State, smd_layer: &dyn Fn(usize) -> Option<usize>, p: &Laye
         let unl: Vec<((WireId, WireId), Vec2)> = unl.iter().map(|&(w, k, o, _)| ((w, o), at(&polys[w], k, 0.5))).collect();
         rep.domains = ev.iter().enumerate().filter(|(i, e)| e.partner.is_some_and(|q| q > *i)).count() + links.len();
         let lp = LocalParts { evl, rmask: mask, rpartner: partner, omask, links, unl };
-        let bottom = costs.plane_from.min(nl) as i32 - 1;
+        let bottom = costs.lc.plane_from().min(nl) as i32 - 1;
         let refine_fn = |evl: &mut [Vec<(usize, f64, i32)>], mask: &[Vec<u64>], partner: &[Vec<Option<(WireId, usize)>>], only: &[bool]| {
             packer
                 .map(|pk| {
@@ -1884,7 +1912,7 @@ pub fn assign_n(st: &State, smd_layer: &dyn Fn(usize) -> Option<usize>, p: &Laye
                         mask,
                         partner,
                         bottom,
-                        &|w, a, b| costs.trans_w(a, b, p.omega.of(st, w)),
+                        &|w, a, b| costs.lc.trans(st, w, a, b),
                         &|w, i, l| wev.get(w).and_then(|x| x.get(i)).map_or(0.0, |&e| costs.unary(e, l)),
                         &RefineParams { overflow_mm: p.cap_mm, max_evals: p.cap_evals, add_vias: p.cap_vias, reference: p.cap_reference },
                         Some(only),
@@ -1908,8 +1936,8 @@ pub fn assign_n(st: &State, smd_layer: &dyn Fn(usize) -> Option<usize>, p: &Laye
                 &mut evl,
                 &mask,
                 &partner,
-                costs.plane_from.min(nl) as i32 - 1,
-                &|w, a, b| costs.trans_w(a, b, p.omega.of(st, w)),
+                costs.lc.plane_from().min(nl) as i32 - 1,
+                &|w, a, b| costs.lc.trans(st, w, a, b),
                 &|w, i, l| costs.unary(wev[w][i], l),
                 &RefineParams { overflow_mm: p.cap_mm, max_evals: p.cap_evals, add_vias: p.cap_vias, reference: p.cap_reference },
             )

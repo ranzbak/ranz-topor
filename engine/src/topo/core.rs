@@ -973,6 +973,23 @@ type Score = (f64, usize, usize, f64, usize, usize);
 /// error-kinds: what the P4 score's predicted kinds add to its ranked count at the kind weights
 /// minus 1 `kx` ([`super::archive::kind_extra`]): the shorts (`s.4`) and the clearance places
 /// (`s.5`); the plan predicts no other kind. O(1).
+/// RA-3 (CB-3): the plan's own sums, one builder for the P4 score and the loop's criteria: total
+/// length (mm), occupied area (mm of default trace: length x (w + s) / `ws0`) and, with `shr`, the
+/// shrinkages (necked stretches per wire). O(passes).
+fn plan_sums(st: &State, ws0: f64, shr: bool) -> (f64, f64, usize) {
+    let (mut len_mm, mut area_mm, mut n) = (0.0, 0.0, 0usize);
+    for w in (0..st.wires.len()).filter(|&w| st.wires[w].alive) {
+        let l = st.wire_len(w) / MM;
+        len_mm += l;
+        area_mm += l * (st.wires[w].w + st.wires[w].s) / ws0;
+        if shr {
+            let (na, nb, mid) = st.neck_runs(w);
+            n += usize::from(na > 0) + usize::from(nb > 0) + mid.iter().enumerate().filter(|&(i, &k)| i == 0 || mid[i - 1] + 1 != k).count();
+        }
+    }
+    (len_mm, area_mm, n)
+}
+
 fn p4_kind_more(kx: &[f64; 5], s: &Score) -> f64 {
     kx[0] * s.4 as f64 + kx[2] * s.5 as f64
 }

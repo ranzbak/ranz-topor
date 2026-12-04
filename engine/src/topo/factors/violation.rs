@@ -41,6 +41,9 @@ impl Factor for Violation {
     fn unit(&self) -> &'static str {
         "per violation + per 0.01 mm² of depth x length"
     }
+    fn board(&self) -> bool {
+        true
+    }
     fn default_weight(&self) -> f64 {
         1000.0
     }
