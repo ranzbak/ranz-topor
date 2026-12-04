@@ -90,6 +90,43 @@ def test_seed_default_matches_engine(engine):
     assert json.loads(engine.default_options())["seed"] == schema.SETTINGS_BY_KEY[("optimize", "seed")].default
 
 
+def test_schema_defaults_match_engine_defaults(engine, monkeypatch):
+    """OP-5: every setting with an engine field (released or not: the plugin does not send a setting of a later
+    release, so for those the engine's default is what runs) has the engine's own default, as the plugin converts it
+    (units, auto). A default changed in model.rs alone fails here."""
+    monkeypatch.setenv("TOPOR_UNRELEASED_SETTINGS", "1")
+    sent = Config.defaults().engine_options()
+    eng = json.loads(engine.default_options())
+    lanes = {"refine_lanes", "draw_lanes"}  # "auto" = 0 on the wire from the plugin, "auto" from the engine
+    diff = {}
+    for k, v in sent.items():
+        if k == "threads":  # the plugin resolves "auto" to the machine's cores; the engine keeps "auto"
+            assert eng[k] == "auto", eng[k]
+            continue
+        e = 0 if k in lanes and eng[k] == "auto" else eng[k]
+        if isinstance(v, dict):  # a nested table (factors): only the keys the plugin sends
+            e = {kk: e.get(kk) for kk in v}
+        if e != v:
+            diff[k] = (v, e)
+    assert not diff, f"schema default != engine default (plugin value, engine value): {diff}"
+
+
+def test_every_schema_choice_parses_in_the_engine(engine):
+    """OP-8: each choice a str setting with an engine field offers is a value the engine takes, and a value off the
+    list is a loud error at load (Options::from_json; via_sizes parses the options and nothing else)."""
+    rules = json.dumps({})
+    n = 0
+    for s in schema.SETTINGS:
+        if s.type != "str" or not s.engine_field or not s.choices or {"auto", "on", "off"} <= set(s.choices):
+            continue
+        for c in s.choices:
+            engine.via_sizes(rules, 1, json.dumps({s.engine_field: c}))
+            n += 1
+        with pytest.raises(ValueError, match="unknown variant"):
+            engine.via_sizes(rules, 1, json.dumps({s.engine_field: s.choices[0] + "x"}))
+    assert n >= 50
+
+
 def test_engine_internal_has_reasons():
     assert set(schema.ENGINE_INTERNAL) >= {"drc_spots", "skip_self_check", "scope", "net_priority"}
     assert all(r.strip() for r in schema.ENGINE_INTERNAL.values())

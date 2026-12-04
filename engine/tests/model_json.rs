@@ -71,6 +71,71 @@ fn options_defaults() {
     assert_eq!(old, o);
 }
 
+/// OP-8: every choice option, with every value it takes (the default first). Each value parses and
+/// writes back as itself; the default is `Options::default()`'s.
+const CHOICES: &[(&str, &[&str])] = &[
+    ("timeout_mode", &["soft", "hard"]),
+    ("timeout_scope", &["optimizing", "all"]),
+    ("dangling_ends", &["continue", "fixed", "drop"]),
+    ("plane_signals", &["costly", "forbidden"]),
+    ("stitch_lattice", &["staggered", "straight"]),
+    ("plane_share_vias", &["outside_bga", "never", "always"]),
+    ("net_tree", &["free", "fixed"]),
+    ("search_length", &["taut", "even"]),
+    ("restart", &["hybrid", "periodic", "stall", "off"]),
+    ("loop_judge", &["local", "global"]),
+    ("crossing_vias", &["crossing", "via"]),
+    ("objective", &["length_vias", "area"]),
+    ("pick", &["best", "errors", "shortest", "vias", "errors_weighted", "errors_vias_length"]),
+    ("via_site_window", &["farthest", "taut"]),
+    ("draw_style", &["octilinear", "smooth"]),
+    ("any_angle", &["costly", "forbidden"]),
+    ("acute", &["costly", "forbidden"]),
+    ("realise", &["erbs", "sequential"]),
+    ("erbs_conflict_keep", &["tier", "count"]),
+    ("octi_order", &["sweep", "bends"]),
+    ("via_relocate_cost", &["graded", "maximin"]),
+    ("grid_snap", &["off", "fallback", "prefer"]),
+    ("mixed_clearance", &["conservative", "pairwise"]),
+    ("via_site_price", &["off", "graded"]),
+    ("stop_after", &["", "plan"]),
+    ("via_size", &["net_class", "board_min"]),
+];
+
+#[test]
+fn every_choice_value_round_trips_and_the_first_is_the_default() {
+    let d = serde_json::to_value(Options::default()).unwrap();
+    let mut strings: Vec<&str> = d.as_object().unwrap().iter().filter(|(_, v)| v.is_string()).map(|(k, _)| k.as_str()).collect();
+    strings.retain(|k| !["cut_report", "timeout_overrun_s", "threads", "refine_lanes", "draw_lanes"].contains(k));
+    let listed: Vec<&str> = CHOICES.iter().map(|c| c.0).collect();
+    strings.sort();
+    let mut sorted = listed.clone();
+    sorted.sort();
+    assert_eq!(strings, sorted, "every choice option of Options is listed here");
+    for (field, values) in CHOICES {
+        assert_eq!(d[field], values[0], "{field}: the default");
+        for v in *values {
+            let o = Options::from_json(&format!(r#"{{"{field}": "{v}"}}"#)).unwrap_or_else(|e| panic!("{field} = {v:?}: {e}"));
+            assert_eq!(serde_json::to_value(&o).unwrap()[field], *v, "{field} = {v:?} writes back as itself");
+        }
+    }
+}
+
+/// OP-8 (fail fast): a typo in any choice option is a loud error at load, never a silent arm
+/// (before, `{"restart": "Stall"}` ran the hybrid restart and `{"via_site_window": "taut "}` the
+/// farthest window).
+#[test]
+fn a_typo_in_any_choice_option_is_an_error_at_load() {
+    for (field, values) in CHOICES {
+        for bad in [format!("{}x", values[1]), values[1].to_uppercase(), format!(" {}", values[1]), "1".to_string()] {
+            let e = Options::from_json(&format!(r#"{{"{field}": "{bad}"}}"#)).expect_err(&format!("{field} = {bad:?} must not parse"));
+            assert!(e.starts_with("options json: unknown variant") && e.contains(&format!("`{bad}`")), "{field} = {bad:?}: {e}");
+        }
+        let e = Options::from_json(&format!(r#"{{"{field}": 1}}"#)).expect_err(&format!("{field} = 1 must not parse"));
+        assert!(e.starts_with("options json: ") && e.contains("line 1"), "{field} = 1: {e}");
+    }
+}
+
 #[test]
 fn scope_pad_ref_parses() {
     let o = Options::from_json(

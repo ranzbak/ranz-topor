@@ -191,7 +191,7 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
         // M1 compass, after the plan metrics (its read-only cut test must not enter their meters).
         let (cp, pd) = plan_compass_report(ri, &cx, &st, &lr, &wire_conn, &cm_plan, &m, drew_row.as_ref(), fc_plan.0);
         (compass_plan, plan_dump) = (Some(cp), pd);
-        if opts.stop_after == "plan" {
+        if opts.stop_after == StopAfter::Plan {
             let mut r = unrouted(model_real, opts, "not drawn: [run] stop_after = \"plan\" ends each run after the plan of its first cycle");
             r.warnings.extend(warnings);
             r.compass = compass_plan.take();
@@ -247,13 +247,13 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
     // with "even" the corridor can run round obstacles the drawing then crosses on the other
     // layer (measured 5.4: via_pair_slide, the corridor round the wall ends; relocated vias
     // pulled the drawn wire 0.55 mm longer), so relocation is skipped there, with a warning.
-    if opts.via_relocate && opts.search_length != "taut" {
+    if opts.via_relocate && opts.search_length != SearchLength::Taut {
         warnings.push(format!(
             "via relocation ([vias] relocate) skipped: it needs [search] length = \"taut\" (the plan's path); [search] length = \"{}\" plans corridors that are no wire path",
             opts.search_length
         ));
     }
-    if opts.via_relocate && opts.search_length == "taut" {
+    if opts.via_relocate && opts.search_length == SearchLength::Taut {
         let t_vr = Instant::now();
         warnings.extend(relocate_plan_vias(model, opts, &st, b, packer, bottom, &lr, &mut plans, &mut dr));
         tlog("via relocation", t_vr);
@@ -268,13 +268,13 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
     let mut jmoved: BTreeSet<WireId> = BTreeSet::new();
     // The point is computed on the plan's taut paths: with `[search] length = "even"` those are
     // corridors, no wire path (the same caveat as the via relocation): skipped, with a warning.
-    if opts.branch_relocate && opts.search_length != "taut" {
+    if opts.branch_relocate && opts.search_length != SearchLength::Taut {
         warnings.push(format!(
             "branch point relocation ([search] branch_relocate) skipped: it needs [search] length = \"taut\" (the plan's path); [search] length = \"{}\" plans corridors that are no wire path",
             opts.search_length
         ));
     }
-    if opts.branch_relocate && opts.search_length == "taut" {
+    if opts.branch_relocate && opts.search_length == SearchLength::Taut {
         let t_j = Instant::now();
         let clear = |net: i32| model.rules.net_rule(net).clearance.max(model.rules.min_clearance) as f64;
         let jc = super::super::viaopt::JCtx { st: &st, clear: &clear, plans: &plans, octi: dr.octi.on };
@@ -378,7 +378,7 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
     // Stretches whose sleeve did not reach the end (wire, reason), for the erbs_fallback line.
     let mut erbs_failed: Vec<(usize, String)> = Vec::new();
     let mut erbs_err: Option<String> = None;
-    if opts.realise == "erbs" {
+    if opts.realise == Realise::Erbs {
         // ERBS is an optional pass of the drawing (a stretch it does not reach is drawn the
         // sequential way, never dropped): with the soft limit its bound is the drawing bound
         // (`[run] drawing_grace_s`, lead 2026-11-17), as hard the limit itself.
@@ -398,10 +398,7 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
             draw_start: erbs_soft.then_some(t_draw_c),
             floor: Some(rstop.floor),
             fail_first: ctl.test_point("fail erbs sleeve"),
-            octi_order: super::super::erbs::OctiOrder::parse(&opts.octi_order).unwrap_or_else(|| {
-                warnings.push(format!("[drawing] octi_order = {:?} is not \"sweep\" or \"bends\": \"sweep\" (the default) used", opts.octi_order));
-                super::super::erbs::OctiOrder::Sweep
-            }),
+            octi_order: opts.octi_order,
             band_passes: opts.band_passes,
             via_band_side: opts.via_band_side,
             ..super::super::erbs::ErbsOpts::default()
@@ -476,10 +473,7 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
         // (`super::super::joint`); the kept bands are reserved for their wires, so the order below only
         // says who draws first among the rest.
         if !dr.erbs.is_empty() {
-            let mode = super::super::erbs::KeepMode::parse(&opts.erbs_conflict_keep).unwrap_or_else(|| {
-                warnings.push(format!("[drawing] erbs_conflict_keep = {:?} is not \"tier\" or \"count\": \"tier\" used", opts.erbs_conflict_keep));
-                super::super::erbs::KeepMode::Tier
-            });
+            let mode = opts.erbs_conflict_keep;
             let rank: BTreeMap<WireId, usize> = draw_order.iter().enumerate().map(|(i, &w)| (w, i)).collect();
             let key = |w: WireId| (wire_conn.get(w).filter(|&&c| c != usize::MAX).map_or(u8::MAX, |&c| tier_of(conn_of[c])), rank.get(&w).copied().unwrap_or(usize::MAX));
             let skip: BTreeSet<(WireId, usize)> = cx.tree_js.iter().filter_map(|&(bw, end, ..)| book.plans().get(&bw).map(|p| (bw, if end == 0 { 0 } else { p.layers.len().saturating_sub(1) }))).collect();
@@ -570,7 +564,7 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
         warnings.push(line);
     }
     // TW2: how the drawing drew each run (`realise = "erbs"`): the ERBS line and result.json route.erbs.
-    let mut erbs_runs = (opts.realise == "erbs" && erbs_err.is_none()).then(|| super::super::joint::tally(book.drawn().values(), &dr.joint, &opts.erbs_conflict_keep));
+    let mut erbs_runs = (opts.realise == Realise::Erbs && erbs_err.is_none()).then(|| super::super::joint::tally(book.drawn().values(), &dr.joint, opts.erbs_conflict_keep));
     if let Some(rep) = erbs_runs.as_mut() {
         // Only the runs of wires that were drawn; their connection by name.
         rep.no_band_list.retain(|x| book.drawn().contains_key(&x.wire));
@@ -740,7 +734,7 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
     // Debug (`TOPO_ERBS_DUMP` with `realise = "sequential"`): the plan's ERBS model and over-full
     // cuts dumped after the drawing (read by the packing classifier); nothing reads the result, so
     // the copper and the drawing's time are those of the run without the dump.
-    if opts.realise != "erbs" && crate::dbg::on("TOPO_ERBS_DUMP") {
+    if opts.realise != Realise::Erbs && crate::dbg::on("TOPO_ERBS_DUMP") {
         let pts: BTreeMap<WireId, Vec<(usize, Vec2)>> = book.placed().iter().map(|(&w, v)| (w, v.iter().map(|x| (x.0, x.1)).collect())).collect();
         let layers: Vec<usize> = (0..b.n_signal).collect();
         let conn = |w: WireId| conn_of_wire(&wire_conn, conn_of, w);

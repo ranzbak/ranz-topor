@@ -818,7 +818,7 @@ fn term_ref(
             });
             TermRef {
                 kind: if let Some(d) = dangling {
-                    let dir = (opts.dangling_ends == "continue").then_some(d.direction);
+                    let dir = (opts.dangling_ends == crate::model::DanglingEnds::Continue).then_some(d.direction);
                     TermKind::Dangling(k.uuid.clone(), dir)
                 } else {
                     TermKind::Copper(k.uuid.clone())

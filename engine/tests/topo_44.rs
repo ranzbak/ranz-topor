@@ -85,7 +85,7 @@ fn three_plane_pads_share_one_via_unless_never() {
     assert_eq!(def.routed, 3, "{:?}", def.warnings);
     assert_eq!(v.len(), 1, "one shared plane via: {v:?}");
     assert!((v[0].0 - 12.0).hypot(v[0].1 - 12.0) < 0.15, "the via stands at the pads' median: {v:?}");
-    let never = route_with(&m, &Options { plane_share_vias: "never".into(), ..Options::default() }, &RunControl::new());
+    let never = route_with(&m, &Options { plane_share_vias: topor_engine::model::ShareVias::Never, ..Options::default() }, &RunControl::new());
     assert_eq!((never.routed, vias(&never.items).len()), (3, 3), "one via per plane pad: {:?}", never.warnings);
     // planes.terminals off (stubs into any fill): the sharing is the same.
     let off = route_with(&m, &Options { plane_terminals: false, ..Options::default() }, &RunControl::new());
@@ -107,7 +107,7 @@ fn bga_balls_get_a_via_each_by_default() {
     assert_eq!(topor_engine::topo::planes::bga_areas(&m).len(), 1);
     let def = route_with(&m, &Options::default(), &RunControl::new());
     assert_eq!(vias(&def.items).len(), def.routed, "one via per ball: {:?}", def.warnings);
-    let always = route_with(&m, &Options { plane_share_vias: "always".into(), ..Options::default() }, &RunControl::new());
+    let always = route_with(&m, &Options { plane_share_vias: topor_engine::model::ShareVias::Always, ..Options::default() }, &RunControl::new());
     assert!(vias(&always.items).len() < always.routed, "\"always\" shares under the BGA: {:?}", always.warnings);
 }
 
@@ -287,12 +287,12 @@ fn caps_under_a_bga_share_among_themselves() {
     let m = board(30.0, 30.0, &pads, &[(1, 2, 0.5, 0.5, 29.5, 29.5, &[])]);
     let areas = topor_engine::topo::planes::bga_areas(&m);
     assert!(areas.len() == 1 && topor_engine::topo::planes::in_bga(&areas, m.pads.iter().find(|p| p.ref_ == "CA").unwrap().center.to_vec2()));
-    let run = |mode: &str| {
-        let r = route_with(&m, &Options { plane_share_vias: mode.into(), ..Options::default() }, &RunControl::new());
+    let run = |mode: topor_engine::model::ShareVias| {
+        let r = route_with(&m, &Options { plane_share_vias: mode, ..Options::default() }, &RunControl::new());
         assert_eq!(r.routed, 2, "{mode}: {:?}", r.warnings);
         vias(&r.items).len()
     };
-    let (def, always, never) = (run("outside_bga"), run("always"), run("never"));
+    let (def, always, never) = (run(topor_engine::model::ShareVias::OutsideBga), run(topor_engine::model::ShareVias::Always), run(topor_engine::model::ShareVias::Never));
     assert_eq!((def, always, never), (1, 1, 2), "caps under the BGA share one via");
 }
 
@@ -316,7 +316,7 @@ fn a_shared_via_of_pads_outside_is_not_resited_into_the_bga() {
     let areas = topor_engine::topo::planes::bga_areas(&m);
     assert_eq!(areas.len(), 1);
     let inside = |v: &(f64, f64)| (9.5..=15.5).contains(&v.0) && (9.5..=15.5).contains(&v.1);
-    let always = route_with(&m, &Options { plane_share_vias: "always".into(), ..Options::default() }, &RunControl::new());
+    let always = route_with(&m, &Options { plane_share_vias: topor_engine::model::ShareVias::Always, ..Options::default() }, &RunControl::new());
     let va = vias(&always.items);
     assert!(va.len() == 1 && inside(&va[0]), "the geometry puts the shared via in the BGA area: {va:?} {:?}", always.warnings);
     let def = route_with(&m, &Options::default(), &RunControl::new());
@@ -347,7 +347,7 @@ fn a_ball_does_not_end_on_a_shareable_via_outside() {
     let def = route_with(&m, &Options::default(), &RunControl::new());
     assert_eq!((def.routed, vias(&def.items).len()), (16, 16), "{:?}", def.warnings);
     assert!(def.warnings.iter().any(|w| w.starts_with("BGA area U1")), "{:?}", def.warnings);
-    let always = route_with(&m, &Options { plane_share_vias: "always".into(), ..Options::default() }, &RunControl::new());
+    let always = route_with(&m, &Options { plane_share_vias: topor_engine::model::ShareVias::Always, ..Options::default() }, &RunControl::new());
     assert!(vias(&always.items).len() < 16, "{:?}", always.warnings);
     // [planes] bga_share_cost = 0: a ball's share costs no more than any other, so balls share,
     // and every via a ball shares is warned about.

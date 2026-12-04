@@ -24,7 +24,7 @@ fn main() {
         o.wall_clock_s = t.parse().expect("--timeout S");
     }
     if let Some(v) = flag("--plane-signals") {
-        o.plane_signals = v;
+        o.plane_signals = serde_json::from_value(serde_json::Value::String(v)).expect("--plane-signals costly|forbidden");
     }
     for (i, a) in args.iter().enumerate() {
         if a == "--factor" {

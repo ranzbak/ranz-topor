@@ -80,7 +80,7 @@ fn u_clinch_board() -> BoardModel {
 }
 
 fn opts(seed: u64) -> Options {
-    Options { search_length: "taut".into(), steiner: false, crossing_rules: false, seed, ..Options::default() }
+    Options { search_length: topor_engine::model::SearchLength::Taut, steiner: false, crossing_rules: false, seed, ..Options::default() }
 }
 
 /// The graded detour amount of wire `w`: `(r - 1)^2`, `r` = its projected length over the

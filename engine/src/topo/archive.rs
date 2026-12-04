@@ -24,6 +24,7 @@
 //!
 //! Deterministic: Vec in offer order, no hashing. Complexity: an offer is O(archive size).
 
+use crate::model::{ObjectiveKind, Pick};
 use serde::Serialize;
 
 /// The board-level numbers of one variant.
@@ -239,14 +240,14 @@ impl Role {
             Role::Vias => "vias",
         }
     }
-    /// `[optimize] pick` -> the role whose drawn row goes to KiCad: "errors" / "shortest" /
-    /// "vias"; anything else (best, errors_weighted, errors_vias_length) = `Overall`.
-    pub fn of_pick(pick: &str) -> Role {
+    /// `[optimize] pick` -> the role whose drawn row goes to KiCad: errors / shortest / vias; the
+    /// others (best, errors_weighted, errors_vias_length) = `Overall`.
+    pub fn of_pick(pick: Pick) -> Role {
         match pick {
-            "errors" => Role::Errors,
-            "shortest" => Role::Shortest,
-            "vias" => Role::Vias,
-            _ => Role::Overall,
+            Pick::Errors => Role::Errors,
+            Pick::Shortest => Role::Shortest,
+            Pick::Vias => Role::Vias,
+            Pick::Best | Pick::ErrorsWeighted | Pick::ErrorsViasLength => Role::Overall,
         }
     }
 }
@@ -304,26 +305,18 @@ pub fn bests(crits: &[&Criteria], obj: &Objective) -> [Option<usize>; 4] {
 }
 
 impl Objective {
-    /// `"length_vias"` | `"area"`; anything else is `length_vias` with the weighted pick (the
-    /// internal prices use this one).
-    pub fn parse(s: &str, mm_per_via: f64) -> Objective {
-        if s == "area" {
-            Objective::Area
-        } else {
-            Objective::LengthVias { mm_per_via }
-        }
-    }
-    /// The objective of a run: [`Objective::parse`] with the final pick `[optimize] pick`:
-    /// `"errors_weighted"` = errors, then `length + mm_per_via x vias`, then shrinkages; anything
-    /// else = `errors_vias_length` (errors, vias, length, shrinkages). `area` ignores `pick`.
-    /// TW3 (D5): `"best"` (the default) and the role picks `"errors"` / `"shortest"` / `"vias"`
-    /// order by [`Objective::Best`] (without the penalty; [`Objective::with_best_penalty`]);
-    /// `"errors_vias_length"` is the order of 2026-11-10 to 2026-11-18.
-    pub fn from_options(objective: &str, mm_per_via: f64, pick: &str) -> Objective {
-        match Objective::parse(objective, mm_per_via) {
-            Objective::LengthVias { mm_per_via } if pick == "errors_vias_length" => Objective::ErrorsViasLength { mm_per_via },
-            Objective::LengthVias { mm_per_via } if pick != "errors_weighted" => Objective::Best { mm_per_via, penalty: false },
-            o => o,
+    /// The objective of a run: `[optimize] objective` with the final pick `[optimize] pick`:
+    /// `area` ignores `pick`; `errors_weighted` = errors, then `length + mm_per_via x vias`, then
+    /// shrinkages (`LengthVias`); `errors_vias_length` = errors, vias, length, shrinkages (the order
+    /// of 2026-11-10 to 2026-11-18). TW3 (D5): `best` (the default) and the role picks `errors` /
+    /// `shortest` / `vias` order by [`Objective::Best`] (without the penalty;
+    /// [`Objective::with_best_penalty`]).
+    pub fn from_options(objective: ObjectiveKind, mm_per_via: f64, pick: Pick) -> Objective {
+        match (objective, pick) {
+            (ObjectiveKind::Area, _) => Objective::Area,
+            (ObjectiveKind::LengthVias, Pick::ErrorsViasLength) => Objective::ErrorsViasLength { mm_per_via },
+            (ObjectiveKind::LengthVias, Pick::ErrorsWeighted) => Objective::LengthVias { mm_per_via },
+            (ObjectiveKind::LengthVias, Pick::Best | Pick::Errors | Pick::Shortest | Pick::Vias) => Objective::Best { mm_per_via, penalty: false },
         }
     }
     /// `[optimize] best_penalty`: with `Best`, add the violation price to the ranked value. O(1).
@@ -766,7 +759,7 @@ mod tests {
     /// + necking (one value), then shrinkages.
     #[test]
     fn best_pick_necking_is_part_of_the_value() {
-        let o = Objective::from_options("length_vias", 25.0, "best");
+        let o = Objective::from_options(ObjectiveKind::LengthVias, 25.0, Pick::Best);
         let mk = |len: f64, necking: f64| Criteria { length_mm: len, necking, ..Criteria::default() };
         // 100 + 12 = 112 > 90 + 3 = 93 ...
         let (short_necked, long_plain) = (mk(100.0, 12.0), mk(90.0 + 0.0, 3.0));
@@ -793,9 +786,9 @@ mod tests {
         let err = Criteria { errors: 1, ..mk(10.0, 0.0) };
         assert!(o.better(&short_necked, &err), "fewer errors beat less necking");
         // the other picks do not look at it
-        let w = Objective::from_options("length_vias", 25.0, "errors_weighted");
+        let w = Objective::from_options(ObjectiveKind::LengthVias, 25.0, Pick::ErrorsWeighted);
         assert!(w.better(&short_necked, &way_longer));
-        let e = Objective::from_options("length_vias", 25.0, "errors_vias_length");
+        let e = Objective::from_options(ObjectiveKind::LengthVias, 25.0, Pick::ErrorsViasLength);
         assert!(e.better(&short_necked, &way_longer));
     }
 
@@ -812,12 +805,12 @@ mod tests {
 
     #[test]
     fn errors_vias_length_pick_order() {
-        let w = Objective::from_options("length_vias", 25.0, "errors_weighted");
-        let n = Objective::from_options("length_vias", 25.0, "errors_vias_length");
+        let w = Objective::from_options(ObjectiveKind::LengthVias, 25.0, Pick::ErrorsWeighted);
+        let n = Objective::from_options(ObjectiveKind::LengthVias, 25.0, Pick::ErrorsViasLength);
         assert_eq!(w, Objective::LengthVias { mm_per_via: 25.0 });
         assert_eq!(n, Objective::ErrorsViasLength { mm_per_via: 25.0 });
-        assert_eq!(Objective::from_options("length_vias", 25.0, "anything"), Objective::Best { mm_per_via: 25.0, penalty: false }, "unknown pick = the default (TW3 D5: best)");
-        assert_eq!(Objective::from_options("area", 25.0, "errors_vias_length"), Objective::Area, "area ignores pick");
+        assert_eq!(Objective::from_options(ObjectiveKind::LengthVias, 25.0, Pick::default()), Objective::Best { mm_per_via: 25.0, penalty: false }, "the default pick (TW3 D5: best)");
+        assert_eq!(Objective::from_options(ObjectiveKind::Area, 25.0, Pick::ErrorsViasLength), Objective::Area, "area ignores pick");
         // (1 error, 0 vias, short) loses to (0 errors, 9 vias, long): errors first, in both modes.
         let (e1, e0) = (c(1, 0, 10.0, 0, 0), c(0, 9, 900.0, 0, 0));
         assert!(n.better(&e0, &e1) && w.better(&e0, &e1));
@@ -844,8 +837,8 @@ mod tests {
 
     #[test]
     fn decider_names_the_criterion_better_decides_on() {
-        let n = Objective::from_options("length_vias", 25.0, "errors_vias_length");
-        let w = Objective::from_options("length_vias", 25.0, "errors_weighted");
+        let n = Objective::from_options(ObjectiveKind::LengthVias, 25.0, Pick::ErrorsViasLength);
+        let w = Objective::from_options(ObjectiveKind::LengthVias, 25.0, Pick::ErrorsWeighted);
         let base = Criteria { errors: 3, open: 1, violations: 2, vias: 166, length_mm: 7380.0, shrinkages: 4, ..Criteria::default() };
         assert_eq!(n.decider(&base, &base), None, "the same score: no decider");
         let worse = Criteria { errors: 5, open: 0, vias: 160, ..base };
@@ -890,8 +883,8 @@ mod tests {
         // one of the errors (not counted twice) and, within one error count, worse than an open
         // connection or a clearance violation (KiCad's DRC fails the board on it, Cleanup removes
         // the track), whatever the vias and the length.
-        let n = Objective::from_options("length_vias", 25.0, "errors_vias_length");
-        let w = Objective::from_options("length_vias", 25.0, "errors_weighted");
+        let n = Objective::from_options(ObjectiveKind::LengthVias, 25.0, Pick::ErrorsViasLength);
+        let w = Objective::from_options(ObjectiveKind::LengthVias, 25.0, Pick::ErrorsWeighted);
         let short = Criteria { errors: 2, shorts: 1, open: 0, violations: 2, penalty: 4000.0, vias: 10, length_mm: 100.0, ..Criteria::default() };
         let open = Criteria { errors: 2, shorts: 0, open: 1, violations: 1, penalty: 20000.0, vias: 12, length_mm: 130.0, ..Criteria::default() };
         let clear = Criteria { errors: 2, shorts: 0, open: 0, violations: 2, penalty: 9000.0, vias: 14, length_mm: 150.0, ..Criteria::default() };
@@ -923,8 +916,8 @@ mod tests {
     fn short_weight_grades_the_error_count_and_k_1_is_the_plain_count() {
         // PS1 (user 2026-11-13): ranked errors = errors + (k - 1) x shorts, the shorts only a
         // tie-break after it; k = 1 (kind_extra 0) is the plain error count (TopoR 6.3 p. 72).
-        let n = Objective::from_options("length_vias", 25.0, "errors_vias_length");
-        let w = Objective::from_options("length_vias", 25.0, "errors_weighted");
+        let n = Objective::from_options(ObjectiveKind::LengthVias, 25.0, Pick::ErrorsViasLength);
+        let w = Objective::from_options(ObjectiveKind::LengthVias, 25.0, Pick::ErrorsWeighted);
         let few_err = Criteria { errors: 50, shorts: 25, violations: 50, vias: 190, length_mm: 4700.0, ..Criteria::default() };
         let few_sh = Criteria { errors: 55, shorts: 17, violations: 55, vias: 175, length_mm: 4480.0, ..Criteria::default() };
         for obj in [n, w, Objective::Area] {
@@ -975,7 +968,7 @@ mod tests {
         // Two variants tie on errors and differ by kind: weight 1 = the old order (fewer vias
         // win); a hole weight 2 makes the one without the hole violation win, and the decider
         // names the errors with the kind.
-        let obj = Objective::from_options("length_vias", 25.0, "best");
+        let obj = Objective::from_options(ObjectiveKind::LengthVias, 25.0, Pick::Best);
         let ext = [0.0, 1.0, 0.0, 0.0, 0.0];
         let hole = Criteria { errors: 2, kinds: [0, 1, 1, 0, 0], violations: 2, vias: 10, length_mm: 100.0, ..Criteria::default() };
         let clear = Criteria { errors: 2, kinds: [0, 0, 2, 0, 0], violations: 2, vias: 12, length_mm: 100.0, ..Criteria::default() };
@@ -1007,7 +1000,7 @@ mod tests {
     fn cap_pruning_never_removes_the_pick() {
         // Over the cap the worst non-champion by (errors, shorts, value) goes, never the variant the
         // pick takes: the pick's order has keys the champions do not cover (shorts, open).
-        let n = Objective::from_options("length_vias", 25.0, "errors_vias_length");
+        let n = Objective::from_options(ObjectiveKind::LengthVias, 25.0, Pick::ErrorsViasLength);
         let mk = |shorts: usize, open: usize, vias: usize, length_mm: f64, shrinkages: usize| Criteria { errors: 3, shorts, open, violations: 3 - open, vias, length_mm, shrinkages, ..Criteria::default() };
         let mut a: Archive<usize> = Archive::new(2);
         // v0 shortest, v1 fewest vias, v2 fewest shrinkages; v3 has no short but is worst by value.
@@ -1024,7 +1017,7 @@ mod tests {
         // as good as the four bests over everything offered so far (a best leaves only for a
         // variant that dominates it, which then is at least as good on that role).
         use rand::{Rng, SeedableRng};
-        let obj = Objective::from_options("length_vias", 25.0, "best");
+        let obj = Objective::from_options(ObjectiveKind::LengthVias, 25.0, Pick::Best);
         for seed in 0..40u64 {
             let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(seed);
             let cap = 1 + (seed as usize % 4);
@@ -1052,8 +1045,8 @@ mod tests {
     #[test]
     fn best_orders_by_errors_then_length_plus_mm_per_via_and_reads_the_option() {
         // D5: fewest errors, then length + mm_per_via x vias; the penalty only with best_penalty.
-        let b25 = Objective::from_options("length_vias", 25.0, "best");
-        let b10 = Objective::from_options("length_vias", 10.0, "best");
+        let b25 = Objective::from_options(ObjectiveKind::LengthVias, 25.0, Pick::Best);
+        let b10 = Objective::from_options(ObjectiveKind::LengthVias, 10.0, Pick::Best);
         let (a, z) = (c(0, 2, 200.0, 0, 0), c(0, 3, 180.0, 0, 0));
         assert!(b25.better(&a, &z), "250 < 255 at 25 mm/via");
         assert!(b10.better(&z, &a), "210 < 220 at 10 mm/via: mm_per_via is read, not 25");
@@ -1062,7 +1055,7 @@ mod tests {
         assert!(b25.better(&deep, &shallow), "the penalty is not in the D5 order");
         let bp = b25.with_best_penalty(true);
         assert!(bp.better(&shallow, &deep), "best_penalty adds it");
-        let w = Objective::from_options("length_vias", 25.0, "errors_weighted");
+        let w = Objective::from_options(ObjectiveKind::LengthVias, 25.0, Pick::ErrorsWeighted);
         for (x, y) in [(deep, shallow), (a, z), (z, a)] {
             assert_eq!(bp.better(&x, &y), w.better(&x, &y), "best + penalty = errors_weighted");
         }
@@ -1070,8 +1063,8 @@ mod tests {
         let rows = [deep, shallow, c(2, 0, 1.0, 0, 0)];
         let refs: Vec<&Criteria> = rows.iter().collect();
         assert_eq!(bests(&refs, &b25), [Some(0), Some(1), Some(0), Some(0)]);
-        assert_eq!(Role::of_pick("shortest"), Role::Shortest);
-        assert_eq!(Role::of_pick("errors_weighted"), Role::Overall);
+        assert_eq!(Role::of_pick(Pick::Shortest), Role::Shortest);
+        assert_eq!(Role::of_pick(Pick::ErrorsWeighted), Role::Overall);
     }
 
     #[test]
@@ -1099,7 +1092,7 @@ mod tests {
         // graded-nosite-pick: plans with the same count whose no-site shortfall differs by less than
         // one error stay in one pool, so overall / errors / shortest / vias remain alternatives; the
         // shallower shortfall wins the errors role and the overall pick.
-        let obj = Objective::from_options("length_vias", 25.0, "best");
+        let obj = Objective::from_options(ObjectiveKind::LengthVias, 25.0, Pick::Best);
         let mk = |nosite: f64, penalty: f64, vias: usize, length_mm: f64| Criteria { errors: 5, violations: 5, kinds: [0, 0, 5, 0, 0], nosite, penalty, vias, length_mm, ..Criteria::default() };
         let rows = [mk(0.10, 9.0, 10, 100.0), mk(0.30, 1.0, 10, 100.0), mk(0.50, 0.0, 10, 60.0), mk(0.70, 0.0, 4, 90.0), mk(1.20, 0.0, 0, 10.0)];
         let refs: Vec<&Criteria> = rows.iter().collect();

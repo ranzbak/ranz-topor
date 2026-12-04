@@ -80,8 +80,8 @@ pub struct MeasureOpts {
 impl MeasureOpts {
     pub fn from_options(o: &crate::model::Options) -> MeasureOpts {
         MeasureOpts {
-            sheet: SheetOpts { norm: Norm::for_style(&o.draw_style), radius_nm: o.cut_radius_mm.max(0.0) * MM, via_steps: 16, prune_walk: true },
-            pairwise: o.mixed_clearance == "pairwise",
+            sheet: SheetOpts { norm: Norm::for_style(o.draw_style), radius_nm: o.cut_radius_mm.max(0.0) * MM, via_steps: 16, prune_walk: true },
+            pairwise: o.mixed_clearance == crate::model::MixedClearance::Pairwise,
             margin: o.margin_nm.max(0) as f64 + super::pack::DRAW_TOL_NM,
         }
     }
@@ -874,7 +874,7 @@ pub struct Recorder {
     cycle: usize,
     opts: MeasureOpts,
     radius_mm: f64,
-    mixed: String,
+    mixed: crate::model::MixedClearance,
     outline: Vec<(Vec2, Vec2)>,
     names: Vec<String>,
     n_signal: usize,
@@ -901,7 +901,7 @@ impl Recorder {
             cycle,
             opts: MeasureOpts::from_options(o),
             radius_mm: o.cut_radius_mm,
-            mixed: o.mixed_clearance.clone(),
+            mixed: o.mixed_clearance,
             outline: super::board::outline_segments(model),
             names,
             n_signal,

@@ -316,22 +316,22 @@ impl OctiCfg {
     pub fn from_opts(o: &crate::model::Options) -> OctiCfg {
         let reg = super::factors::Registry::from_config(super::factors::standard_factors(), &o.factors).0;
         OctiCfg {
-            on: o.draw_style == "octilinear",
+            on: o.draw_style == crate::model::DrawStyle::Octilinear,
             bend_nm: o.bend_mm.max(0.0) * MM,
             spacing_nm: o.bend_spacing_mm.max(0.0) * MM,
             short_leg_nm: o.short_leg_mm.max(0.0) * MM,
             via_turn: o.via_turn_share.max(0.0),
             any_nm: reg.weight("any_angle").unwrap_or(15.0) * MM,
-            any_forbidden: o.any_angle == "forbidden",
+            any_forbidden: o.any_angle == crate::model::Permit::Forbidden,
             acute_nm: reg.weight("acute_bend").unwrap_or(50.0) * MM,
-            acute_forbidden: o.acute == "forbidden",
+            acute_forbidden: o.acute == crate::model::Permit::Forbidden,
             pull: o.bundle_pull.clamp(0.0, 0.9),
             pull_range: if o.bundle_pull_range_mm > 0.0 { o.bundle_pull_range_mm * MM } else { f64::INFINITY },
             room: reg.weight("planned_room").unwrap_or(5.0).max(0.0),
             viol_nm: reg.weight("violation").unwrap_or(1000.0).max(0.0) * MM,
             short_nm: reg.weight("violation").unwrap_or(1000.0).max(0.0) * MM * SHORT_FIRST,
             grid: super::gridsnap::Lattice::from_opts(o).0,
-            grid_mode: super::gridsnap::Mode::parse(&o.grid_snap),
+            grid_mode: o.grid_snap,
             grid_nm: super::gridsnap::price_nm(o),
             pad_off_nm: reg.weight("pad_off_centre").unwrap_or(0.0).max(0.0) * MM,
         }
@@ -1331,7 +1331,7 @@ impl<'d> Drawer<'d> {
                         // its packed nominal one only without. The nominal one let the octilinear
                         // rescue of Y4's band (joint check) cross Y1's band 4 mm past it: the
                         // selector then cut Y1 back (one form crossing the other's reserved copper).
-                        let tq = (self.opts.realise == "erbs")
+                        let tq = (self.opts.realise == crate::model::Realise::Erbs)
                             .then(|| self.erbs.get(&st.passes[q].wire))
                             .flatten()
                             .and_then(|v| v.iter().filter(|b| b.layer == layer).filter_map(|b| super::draw::crossing(&b.path, pp, pq, nom)).min_by(|a, b| (a - nom).abs().total_cmp(&(b - nom).abs())))
@@ -1413,7 +1413,7 @@ impl<'d> Drawer<'d> {
         // far cheaper, so a crossing wins only in a forced run, where it costs far less than a
         // short. O(opened wires x band points x taut points).
         let mut bands: Vec<Corridor> = Vec::new();
-        if self.opts.realise == "erbs" {
+        if self.opts.realise == crate::model::Realise::Erbs {
             let wi = &st.wires[w];
             for &ow in &opened_for {
                 let oi = &st.wires[ow];
@@ -1441,7 +1441,7 @@ impl<'d> Drawer<'d> {
     /// clearance check), as the P2 walls do. Without ERBS or the joint check: none.
     /// O(rejected bands x band points x taut points).
     pub(super) fn loser_corridors(&self, w: WireId, layer: usize, taut: &[Vec2], region: &Aabb) -> Vec<Corridor> {
-        if self.opts.realise != "erbs" || !self.joint.on {
+        if self.opts.realise != crate::model::Realise::Erbs || !self.joint.on {
             return Vec::new();
         }
         let wi = &self.st.wires[w];

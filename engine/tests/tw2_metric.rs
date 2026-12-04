@@ -52,11 +52,11 @@ fn copper(r: &RouteResult) -> Vec<String> {
 #[test]
 fn erbs_is_the_default_and_tier_keeps() {
     let o = Options::default();
-    assert_eq!(o.realise, "erbs");
-    assert_eq!(o.erbs_conflict_keep, "tier");
+    assert_eq!(o.realise, topor_engine::model::Realise::Erbs);
+    assert_eq!(o.erbs_conflict_keep, topor_engine::model::KeepMode::Tier);
     let r = route("m3", "nested_wraps", "smooth", &[], &[]);
     let e = erbs(&r);
-    assert_eq!(e.keep, "tier");
+    assert_eq!(e.keep, topor_engine::model::KeepMode::Tier);
     partition_holds(&e);
     assert!(e.runs > 0 && e.from_erbs == e.runs, "{e:?}");
     let line = r.warnings.iter().find(|w| w.contains("runs from their ERBS")).expect("ERBS line");
@@ -70,7 +70,7 @@ fn sequential_has_no_erbs_report_and_count_mode_is_reported() {
     assert!(r.erbs.is_none());
     assert!(!r.warnings.iter().any(|w| w.contains("runs from their ERBS")));
     let r = route("m3", "nested_wraps", "smooth", &[("erbs_conflict_keep", serde_json::json!("count"))], &[]);
-    assert_eq!(erbs(&r).keep, "count");
+    assert_eq!(erbs(&r).keep, topor_engine::model::KeepMode::Count);
 }
 
 /// The cascade of the qfn_fan pattern (smooth): one band has a model gap to its neighbour; before

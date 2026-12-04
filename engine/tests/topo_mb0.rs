@@ -87,7 +87,7 @@ fn a_headless_run_waits_stable_patience_not_finish_patience() {
 #[test]
 fn a_headless_shared_table_run_waits_stable_patience() {
     let o = opts(r#"{"runs": 2, "wall_clock_s": 300.0, "topo_rounds": 60, "stable_patience": 3, "finish_patience": 7}"#);
-    assert_eq!(o.restart, "hybrid", "premise: the default shares the table");
+    assert_eq!(o.restart, topor_engine::model::Restart::Hybrid, "premise: the default shares the table");
     let r = route(&eprom(), &o);
     let lines: Vec<&String> = r.warnings.iter().filter(|w| w.starts_with("TopoR loop (")).collect();
     assert!(!lines.is_empty(), "{:?}", r.warnings);

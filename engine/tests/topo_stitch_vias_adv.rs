@@ -70,7 +70,7 @@ fn reg() -> Registry {
 
 /// Only the region classes, nothing else changed.
 fn opts(dropped: bool, thin_mm: f64, area: bool) -> Options {
-    Options { stitch_dropped: dropped, stitch_thin_nm: (thin_mm * 1e6) as i64, stitch_area: area, stitch_lattice: "straight".into(), ..Options::default() }
+    Options { stitch_dropped: dropped, stitch_thin_nm: (thin_mm * 1e6) as i64, stitch_area: area, stitch_lattice: topor_engine::model::StitchLattice::Straight, ..Options::default() }
 }
 
 fn vias(items: &[Item]) -> Vec<(i64, i64)> {
@@ -122,7 +122,7 @@ fn v1_class1_via_not_under_a_bga_when_room_outside() {
     let mut m = model(&extra);
     m.pours[0].pads.push("U1.1".into());
     let items = [seg(2, 31, (7 * MM, 1_000_000), (7 * MM, 33_000_000))];
-    let o = Options { grid_origin_nm: [0, 25 * MM], stitch_min_vias: 1, stitch_per_area: false, stitch_pitch_x_nm: 5 * MM, stitch_pitch_y_nm: 40 * MM, stitch_lattice: "straight".into(), ..Options::default() };
+    let o = Options { grid_origin_nm: [0, 25 * MM], stitch_min_vias: 1, stitch_per_area: false, stitch_pitch_x_nm: 5 * MM, stitch_pitch_y_nm: 40 * MM, stitch_lattice: topor_engine::model::StitchLattice::Straight, ..Options::default() };
     let s = stitch(&m, &o, &reg(), &items, &[], None);
     let v = vias(&s.items.iter().filter(|i| matches!(i, Item::Via(_))).cloned().collect::<Vec<_>>());
     eprintln!("V1 vias {v:?} notes {:?}", s.notes);
@@ -138,7 +138,7 @@ fn v1b_class1_first_via_distance_to_pad() {
         "shapes": { "31": { "kind": "circle", "d": 1000000 } } }"#.to_string()]);
     m.pours[0].pads.push("U1.1".into());
     let items = [seg(2, 31, (7 * MM, 1_000_000), (7 * MM, 33_000_000))];
-    let o = Options { grid_origin_nm: [0, 25 * MM], stitch_min_vias: 1, stitch_per_area: false, stitch_pitch_x_nm: 5 * MM, stitch_pitch_y_nm: 40 * MM, stitch_lattice: "straight".into(), ..Options::default() };
+    let o = Options { grid_origin_nm: [0, 25 * MM], stitch_min_vias: 1, stitch_per_area: false, stitch_pitch_x_nm: 5 * MM, stitch_pitch_y_nm: 40 * MM, stitch_lattice: topor_engine::model::StitchLattice::Straight, ..Options::default() };
     let s = stitch(&m, &o, &reg(), &items, &[], None);
     let v = vias(&s.items.iter().filter(|i| matches!(i, Item::Via(_))).cloned().collect::<Vec<_>>());
     eprintln!("V1b vias {v:?}");
@@ -220,7 +220,7 @@ fn vfy_class1_via_stays_on_the_grid_when_no_grid_point_near_its_pad_is_legal() {
         stitch_per_area: false,
         stitch_pitch_x_nm: 4 * MM,
         stitch_pitch_y_nm: 5 * MM,
-        stitch_lattice: "straight".into(),
+        stitch_lattice: topor_engine::model::StitchLattice::Straight,
         ..Options::default()
     };
     let s = stitch(&m, &o, &reg(), &items, &[], None);
@@ -263,7 +263,7 @@ fn off_grid_price_ranks_the_sites_of_a_connection_via() {
             stitch_per_area: false,
             stitch_pitch_x_nm: 4 * MM,
             stitch_pitch_y_nm: 5 * MM,
-            stitch_lattice: "straight".into(),
+            stitch_lattice: topor_engine::model::StitchLattice::Straight,
             factors: FactorConfig { weight: [("off_grid".to_string(), w)].into_iter().collect(), ..FactorConfig::default() },
             ..Options::default()
         };

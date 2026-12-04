@@ -68,11 +68,10 @@ pub enum Norm {
 
 impl Norm {
     /// The norm of the planning metric for a `[drawing] style`.
-    pub fn for_style(style: &str) -> Norm {
-        if style == "octilinear" {
-            Norm::Octagonal
-        } else {
-            Norm::Euclid
+    pub fn for_style(style: crate::model::DrawStyle) -> Norm {
+        match style {
+            crate::model::DrawStyle::Octilinear => Norm::Octagonal,
+            crate::model::DrawStyle::Smooth => Norm::Euclid,
         }
     }
 

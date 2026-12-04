@@ -350,7 +350,7 @@ pub struct ErbsNoBand {
 #[derive(Clone, Debug, Default, Serialize, PartialEq)]
 pub struct ErbsRunReport {
     /// `[drawing] erbs_conflict_keep`.
-    pub keep: String,
+    pub keep: crate::model::KeepMode,
     /// Bands checked by the joint commit, kept, rejected per class.
     pub bands: usize,
     pub kept: usize,
