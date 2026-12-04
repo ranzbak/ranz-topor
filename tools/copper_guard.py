@@ -68,7 +68,9 @@ def build(rev):
         tmp = tree + ".tmp"
         shutil.rmtree(tmp, ignore_errors=True)
         os.makedirs(tmp)
-        sh(f"git -C {REPO} archive {rev} | tar -x -C {tmp}", shell=True)
+        # -m: extract with fresh mtimes; git-archive mtimes = commit time, so an older rev built after a newer one
+        # into the shared CARGO_TARGET_DIR looked up to date to cargo and routed with the newer engine (FF-2 2026-12-04)
+        sh(f"git -C {REPO} archive {rev} | tar -x -m -C {tmp}", shell=True)
         os.makedirs(f"{tmp}/scratch", exist_ok=True)
         os.symlink(f"{MAIN}/scratch/boards", f"{tmp}/scratch/boards")
         os.rename(tmp, tree)
