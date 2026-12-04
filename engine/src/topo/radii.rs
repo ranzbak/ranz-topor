@@ -660,9 +660,9 @@ pub fn cut_tips(items: &[TipItem], bp: Bound, bq: Bound, half_p: f64, half_q: f6
     // (same terms, another float order: equal within 1 nm). The one known difference: a cut whose
     // passes are all one own-net run while the other end is a foreign pad (layout faces it with
     // the last member's clearance, need_by with the run's largest); same-net passes share one
-    // clearance, so it cannot show.
+    // clearance, so it cannot show. A cut without passes needs 0 (no halves).
     debug_assert!(
-        (need - half_p - half_q - super::demand::need_by(n, |i| Item { net: its[i].net, w: w0[i], s: its[i].s }, bp, bq)).abs() <= 1.0,
+        n == 0 || (need - half_p - half_q - super::demand::need_by(n, |i| Item { net: its[i].net, w: w0[i], s: its[i].s }, bp, bq)).abs() <= 1.0,
         "radii need {need} - halves {half_p} + {half_q} vs demand::need_by: {its:?} {bp:?} {bq:?}"
     );
     if need <= cap || n == 0 {
@@ -1202,6 +1202,10 @@ mod tests {
             let r = TipRules { pairwise: rng.gen_bool(0.5), regime: rng.gen_bool(0.3).then_some(0.12e6), margin: 0.0 };
             let (hp, hq) = (rng.gen_range(0.0..0.2e6), rng.gen_range(0.0..0.2e6));
             let t = cut_tips(&its, lo, hi, hp, hq, f64::INFINITY, r);
+            if n == 0 {
+                assert_eq!(t.need, 0.0, "case {case}: no passes, no need");
+                continue;
+            }
             let (ruled_its, lo2, hi2) = ruled(&its, lo, hi, r);
             let want = super::super::demand::need_by(n, |i| Item { net: ruled_its[i].net, w: ruled_its[i].w, s: ruled_its[i].s }, lo2, hi2);
             assert!((t.need - hp - hq - want).abs() <= 1.0, "case {case}: {} vs {want}: {its:?} {lo:?} {hi:?} {r:?}", t.need - hp - hq);
