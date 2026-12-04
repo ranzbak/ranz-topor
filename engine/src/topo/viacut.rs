@@ -68,7 +68,8 @@ pub struct ViaGeom {
     /// (tw4 T2: a via whose triangle is in it is a via-to-via partner; the relation is symmetric,
     /// so both vias of a pair see each other).
     pub tris: Vec<TriId>,
-    /// The wires of `chords`, distinct, ascending (the via-to-via partner candidates).
+    /// The wires that traverse the neighbourhood, own net included, distinct, ascending (the
+    /// via-to-via partner candidates).
     pub wires: Vec<WireId>,
 }
 
@@ -225,6 +226,10 @@ pub fn with_crossers(st: &State, packer: &Packer, s: &ViaGeom, net: i32) -> ViaG
     let mut travs: Vec<(WireId, usize)> = s.tris.iter().flat_map(|&tt| st.tri_trav[tt].iter().copied()).collect();
     travs.sort_unstable();
     travs.dedup();
+    // CB-2 (DU-4): every wire in the neighbourhood is a via-to-via partner, the own net's too
+    // (its drills keep hole_to_hole); only other nets' traversals are chords
+    let mut wires: Vec<WireId> = travs.iter().map(|x| x.0).filter(|&w| st.wires[w].alive).collect();
+    wires.dedup();
     for (w, k) in travs {
         let wi = &st.wires[w];
         if !wi.alive || wi.net == net {
@@ -249,10 +254,6 @@ pub fn with_crossers(st: &State, packer: &Packer, s: &ViaGeom, net: i32) -> ViaG
             GapCut { cross, ..c.clone() }
         })
         .collect();
-    let mut wires: Vec<WireId> = chords.iter().map(|c| c.0).collect();
-    wires.dedup();
-    wires.sort_unstable();
-    wires.dedup();
     ViaGeom { at: s.at, cuts, chords, reach: s.reach, tris: s.tris.clone(), wires }
 }
 
@@ -306,18 +307,25 @@ pub fn pair_over(g: &ViaGeom, a: Item, q: Vec2, b: Item, norm: Norm, ramp: f64, 
 /// `hole_to_hole`, any net): the centres also keep `hh` apart (the two drills' radii plus the
 /// rule; `-inf` = no drill), the binding of the two wins. Two planned vias closer than that are
 /// one via without room whatever lies between them (qmtech ADV_DDCSCL / ADV_DDCSDA: their vias
-/// 0.37 mm apart, both drawn by force, KiCad Cleanup deletes the shorting copper). `None` for the
-/// own net (shortcut: its drills' hole_to_hole is left to the relocation's `via_via`, the pair cut
-/// sees other nets' chords only; upgrade when own-net pairs show up in DRC) or when it fits; else [`price`] with the
-/// pitch `(d_a + d_b) / 2 + s` (the room deficit over the via size plus clearance, as the graded
-/// site price). O(1).
+/// 0.37 mm apart, both drawn by force, KiCad Cleanup deletes the shorting copper). CB-2 (DU-4,
+/// user 2026-11-30): two vias of the own net may touch with their copper but keep `hh` (qm
+/// MAX_I2S0: two own-net vias 0.34 mm apart). `None` when it fits; else [`price`] with the pitch
+/// `(d_a + d_b) / 2 + s` (the room deficit over the via size plus clearance, as the graded site
+/// price). O(1).
 pub fn disc_over(p: Vec2, a: Item, q: Vec2, b: Item, hh: f64, ramp: f64) -> Option<(f64, bool)> {
-    if a.net == b.net {
-        return None;
-    }
     let s = a.s.max(b.s);
     let dist = (q - p).len();
-    price((s - (dist - 0.5 * a.w - 0.5 * b.w)).max(hh - dist), (0.5 * (a.w + b.w) + s).max(1.0), ramp)
+    let copper = if a.net == b.net { f64::NEG_INFINITY } else { s - (dist - 0.5 * a.w - 0.5 * b.w) };
+    price(copper.max(hh - dist), (0.5 * (a.w + b.w) + s).max(1.0), ramp)
+}
+
+/// CB-2 (3-E): the worse of two prices of one via pair (the cut with the wires between and the
+/// discs' / drills' own need), so neither hides the other. O(1).
+pub fn worse(a: Option<(f64, bool)>, b: Option<(f64, bool)>) -> Option<(f64, bool)> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(if y.0 > x.0 { y } else { x }),
+        (x, y) => x.or(y),
+    }
 }
 
 /// The price of one via cut over-full by `ov` (nm) with item pitch `pitch`: `None` when it
@@ -510,6 +518,17 @@ mod tests {
         let soft = over(&g, via, 0.9 * MM, &|_, _, l| l == 0, &rst);
         assert_eq!(soft.count, 0);
         assert!((soft.graded - full.graded * 0.5).abs() < 1e-9, "{soft:?} vs {full:?}");
+    }
+
+    /// CB-2 (3-E): of the cut's price and the drills' need the worse counts, whichever comes first
+    /// (was `cut.or_else(disc)`: a priced cut hid a deeper hole_to_hole deficit).
+    #[test]
+    fn the_worse_of_cut_and_drills_counts() {
+        let (cut, disc) = (Some((1.1, false)), Some((1.4, true)));
+        assert_eq!(worse(cut, disc), disc);
+        assert_eq!(worse(disc, cut), disc);
+        assert_eq!(worse(None, cut), cut);
+        assert_eq!(worse(cut, None), cut);
     }
 
     /// tw4-r2 (2): the via-to-via cut takes the ramp too: topo_reroute52's pair 0.09 mm over is the

@@ -39,10 +39,12 @@ fn lengths(r: &RouteResult) -> Vec<(String, f64, usize)> {
     r.connections.iter().map(|c| (c.name.clone(), c.length_nm as f64 / 1e6, c.violations)).collect()
 }
 
-/// The disc pair term: none for the own net or when the discs keep their clearance; else one
-/// counted violation plus the deficit over the pitch, growing with the overlap (no step above 0).
+/// The disc pair term: none when the discs keep their clearance; else one counted violation plus
+/// the deficit over the pitch, growing with the overlap (no step above 0). CB-2 (DU-4, user
+/// 2026-11-30 "hole to hole ... same-net vias too"): the own net's discs may touch, but its drills
+/// keep `hole_to_hole` (qm MAX_I2S0: two own-net vias 0.34 mm apart, KiCad hole_to_hole).
 #[test]
-fn disc_over_is_graded_and_own_net_free() {
+fn disc_over_is_graded_and_own_net_keeps_hole_to_hole() {
     let p = Vec2 { x: 0.0, y: 0.0 };
     let at = |d: f64| Vec2 { x: d * MM, y: 0.0 };
     let a = Item { net: 1, w: 0.6 * MM, s: 0.15 * MM };
@@ -52,6 +54,10 @@ fn disc_over_is_graded_and_own_net_free() {
     assert_eq!(disc_over(p, a, at(0.8), b, none, 0.0), None);
     assert_eq!(disc_over(p, a, at(1.5), b, none, 0.0), None);
     assert_eq!(disc_over(p, a, at(0.37), Item { net: 1, ..b }, none, 0.0), None, "the own net's discs are no obstacle");
+    // own net, 0.3 mm drills, hole_to_hole 0.25: the centres keep 0.55 mm
+    let (fo, co) = disc_over(p, a, at(0.37), Item { net: 1, ..b }, 0.55 * MM, 0.0).expect("own net: 0.18 mm short of hole_to_hole");
+    assert!(co && (fo - (1.0 + 0.18 / 0.8)).abs() < 1e-6, "{fo}");
+    assert_eq!(disc_over(p, a, at(0.56), Item { net: 1, ..b }, 0.55 * MM, 0.0), None, "own net past hole_to_hole");
     let (f1, c1) = disc_over(p, a, at(0.75), b, none, 0.0).expect("0.05 mm short");
     let (f2, c2) = disc_over(p, a, at(0.37), b, none, 0.0).expect("0.43 mm short (the qmtech DDC pair)");
     assert!(c1 && c2);
