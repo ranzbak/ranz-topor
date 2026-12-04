@@ -88,6 +88,34 @@ fn a_row_pad_without_room_on_its_axis_is_a_tight_exit() {
     }
 }
 
+/// CB-4 DU-9: the 0.45 mm column (tight at the 0.2 mm net clearance) inside a clearance region
+/// of 0.15 mm (a KiCad custom rule, the checker's and the demand model's `regime`): the axis
+/// exit needs 0.125 + 0.15 = 0.275 mm to each neighbour and has 0.3: no tight exit. Main judged
+/// the exit at the net clearance (tight).
+#[test]
+fn a_looser_clearance_region_frees_a_row_pad_exit() {
+    for legacy in [false, true] {
+        let mut pads: Vec<(&str, i32, f64, f64, f64, f64, u32)> = Vec::new();
+        let names = ["R0", "R1", "R2", "R3", "R4", "R5", "R6"];
+        for (i, n) in names.iter().enumerate() {
+            let net = if (1..=5).contains(&i) { i as i32 } else { 6 };
+            pads.push((n, net, 10.0, 8.5 + 0.45 * i as f64, 1.6, 0.3, 0));
+        }
+        pads.push(("T", 3, 4.0, 12.0, 1.0, 1.0, 0));
+        let m = board(20.0, 16.0, 6, &pads);
+        let mut b = tb::build(&m, &opts()).unwrap();
+        let v = |x: f64, y: f64| topor_engine::geom::Vec2 { x: x * MM, y: -y * MM }; // projection frame: y is negated (the pads sit at y -8.5 .. -11.2)
+        b.proj.set_regions(vec![(vec![v(8.5, 7.5), v(11.5, 7.5), v(11.5, 12.5), v(8.5, 12.5)], 0.15 * MM)]);
+        let mut st = State::new(&b.proj);
+        st.exit_taut = !legacy;
+        st.floors.insert(3, 0.1 * MM);
+        let c = conn(&m, &b, 3, "R3", "T");
+        let w = st.route_conn(&c, &InitWeights::default(), 1.0).expect("routed").0;
+        let at_pad = if st.wires[w].pa == ob(&m, &b, "R3") { 0 } else { 1 };
+        assert!(!st.exit_tight(w, at_pad), "legacy {legacy}: the region's 0.15 mm leaves room on the axis");
+    }
+}
+
 /// (1) neck_reentry's P2 (a 0.4 mm square pad 0.452 mm above the upper wall, the wire runs right
 /// along the wall to its end): the even pass points come 0.33 mm near the wall and the funnel's
 /// leg cuts the wall's corner at 0.40 mm, but a 0.5 mm wire with 0.2 mm clearance has room (the

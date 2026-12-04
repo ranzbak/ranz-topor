@@ -56,18 +56,16 @@ fn neck_clusters(ks: &[usize]) -> Vec<(usize, usize)> {
 }
 
 /// CB-4, the one neck-extent rule: the end a bottleneck cluster of passes `lo..=hi` (of `n`)
-/// necks back to, with the passes that takes from that end: the pad end (`pa` / `pb`) giving
-/// the shorter stretch, ties `a`. `None` for a wire without a pad end (a node terminal: the
-/// cluster stays a mid neck; shortcut: PL-5's "back to the T split" changes routing, a later
-/// [RT] step). O(1).
-fn neck_end(lo: usize, hi: usize, n: usize, pa: bool, pb: bool) -> Option<(usize, usize)> {
+/// necks back to, with the passes that takes from that end: a wire with one pad end (`pa` /
+/// `pb`) necks back to that pad; otherwise (two pads, or two node terminals) to the nearer end,
+/// ties `a` (PL-5, user 2026-11-07: a neck runs back to the T split, never narrow-wide-narrow).
+/// O(1).
+fn neck_end(lo: usize, hi: usize, n: usize, pa: bool, pb: bool) -> (usize, usize) {
     let (from_a, from_b) = (hi + 1, n - lo);
-    if pa && (!pb || from_a <= from_b) {
-        Some((0, from_a))
-    } else if pb {
-        Some((1, from_b))
+    if if pa != pb { pa } else { from_a <= from_b } {
+        (0, from_a)
     } else {
-        None
+        (1, from_b)
     }
 }
 
@@ -981,14 +979,13 @@ impl<'p> State<'p> {
             let (pa, pb) = (self.wires[w].pa != NO_OBS, self.wires[w].pb != NO_OBS);
             let (mut na, mut nb) = (if exit[0] { n.min(2) } else { 0 }, if exit[1] { n.min(2) } else { 0 });
             // Bottleneck passes in clusters (at most NECK_JOIN full-width passes between two of
-            // them: one passage, e.g. the triangles of a slot); a cluster necks from the pad end
-            // that gives the shorter stretch (ties: `a`), so no full-width piece is left inside.
+            // them: one passage, e.g. the triangles of a slot); a cluster necks back to an end by
+            // the one extent rule ([`neck_end`]), so no full-width piece is left inside.
             let ks: Vec<usize> = (0..n).filter(|&k| neck[k]).collect();
             for (i, j) in neck_clusters(&ks) {
                 match neck_end(ks[i], ks[j], n, pa, pb) {
-                    Some((0, m)) => na = na.max(m),
-                    Some((_, m)) => nb = nb.max(m),
-                    None => {}
+                    (0, m) => na = na.max(m),
+                    (_, m) => nb = nb.max(m),
                 }
             }
             // neck-regrow (user 2026-11-26, option a): necks at both ends stay two in the plan,
@@ -1094,9 +1091,11 @@ impl<'p> State<'p> {
             let ob = &pr.obstacles[o];
             ob.net != Some(wi.net) && (ob.drilled || ob.layers.0 & me.layers.0 != 0)
         });
-        let need = |o: ObsId| {
+        // CB-4 DU-9: a clearance region at the wall (KiCad custom rule; the demand model's and the
+        // checker's `regime`) replaces both clearances; a bare hole keeps its hole clearance.
+        let need = |o: ObsId, at: Vec2| {
             let ob = &pr.obstacles[o];
-            0.5 * wi.w + if ob.bare { ob.clear } else { ob.clear.max(wi.s) } - 1.0
+            0.5 * wi.w + if ob.bare { ob.clear } else { pr.regime_at(at).unwrap_or(ob.clear.max(wi.s)) } - 1.0
         };
         // What the exit must keep clear of: the other nets' copper (polygon sides at their
         // clearance) and the board outline near it (its sides: constrained mesh edges between two
@@ -1107,7 +1106,7 @@ impl<'p> State<'p> {
         for &o in &obs {
             let ob = &pr.obstacles[o];
             let m = ob.poly.len();
-            walls.extend((0..m).map(|i| (ob.poly[i], ob.poly[(i + 1) % m], need(o), o)));
+            walls.extend((0..m).map(|i| (ob.poly[i], ob.poly[(i + 1) % m], need(o, (ob.poly[i] + ob.poly[(i + 1) % m]) * 0.5), o)));
         }
         if !legacy {
             let mut seen: Vec<EdgeId> = Vec::new();
@@ -1196,7 +1195,7 @@ impl<'p> State<'p> {
         }
         if crate::dbg::on("TOPO_NECKDBG") {
             match pr.obstacles.get(o) {
-                Some(ob) => eprintln!("EXITTIGHT wire {w} end {end} obstacle {o} net {:?} centre ({:.3},{:.3}) dist {d:.0} need {:.0}", ob.net, ob.center.x / 1e6, -ob.center.y / 1e6, need(o)),
+                Some(ob) => eprintln!("EXITTIGHT wire {w} end {end} obstacle {o} net {:?} centre ({:.3},{:.3}) dist {d:.0} need {:.0}", ob.net, ob.center.x / 1e6, -ob.center.y / 1e6, need(o, ob.center)),
                 None => eprintln!("EXITTIGHT wire {w} end {end} the board outline dist {d:.0} need {:.0}", 0.5 * wi.w + pr.edge_clear),
             }
         }
@@ -2054,15 +2053,16 @@ mod neck_rule_tests {
         assert_eq!(neck_clusters(&[0, 3, 6]), vec![(0, 2)]);
     }
 
-    /// CB-4: a cluster necks back to the pad end of the shorter stretch (ties `a`); a wire
-    /// without a pad end keeps a mid neck (PL-5 today).
+    /// CB-4: a cluster necks back to the wire's only pad end, else to the nearer end (ties `a`);
+    /// PL-5: a wire with two node terminals necks back to the nearer one (its T split), no mid neck.
     #[test]
     fn neck_end_takes_the_nearer_pad_end() {
-        assert_eq!(neck_end(2, 3, 10, true, true), Some((0, 4)));
-        assert_eq!(neck_end(6, 7, 10, true, true), Some((1, 4)));
-        assert_eq!(neck_end(3, 6, 10, true, true), Some((0, 7)), "tie 7 = 7 goes to a");
-        assert_eq!(neck_end(6, 7, 10, true, false), Some((0, 8)));
-        assert_eq!(neck_end(2, 3, 10, false, true), Some((1, 8)));
-        assert_eq!(neck_end(2, 3, 10, false, false), None);
+        assert_eq!(neck_end(2, 3, 10, true, true), (0, 4));
+        assert_eq!(neck_end(6, 7, 10, true, true), (1, 4));
+        assert_eq!(neck_end(3, 6, 10, true, true), (0, 7), "tie 7 = 7 goes to a");
+        assert_eq!(neck_end(6, 7, 10, true, false), (0, 8));
+        assert_eq!(neck_end(2, 3, 10, false, true), (1, 8));
+        assert_eq!(neck_end(6, 7, 10, false, false), (1, 4), "node-node: back to the nearer T split");
+        assert_eq!(neck_end(2, 3, 10, false, false), (0, 4));
     }
 }
