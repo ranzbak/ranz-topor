@@ -315,7 +315,7 @@ fn omega_formula() {
 /// M3 end sites (`site_planned` on, `site_lanes` off, `site_slack` 0) and ω off: only the end site (via 3, between F4 and B2
 /// in one traversal) is measured on the taut tracks; it has no room there (predicted), so the
 /// TopoR loop reroutes P (its via 3 moves above the crossers' ends of room). Control arm
-/// (option off, draw-via-neck keys off): 2 items, 2 shorts. With the option and the keys off
+/// (option off, draw-via-neck keys off): 4 items, 1 short (GE-4; before: 2 items, 2 shorts). With the option and the keys off
 /// (`on_main`): fewer items, 0 shorts. The on arm keeps the defaults and, since FF-2 (forced at
 /// full width, no draw-time shrink), draws 12 items / 4 shorts: the default-on drawing keys make
 /// this case worse than `on_main` (input for CB-2 / CB-4, see the end).
@@ -340,7 +340,13 @@ fn thick_dive_grouping_end_sites_only() {
     // of the via relocation (`chord_room`, default) takes the via off the F3 pad's room, so the 4
     // clearance items are gone; the 2 shorts (P's forced funnel run over B2 / B3) stay, as on main.
     // Checked by routing the control arm with the star ring off: exactly the 6 above.
-    assert_eq!((off.violations.len(), shorts(&off)), (2, 2), "control arm: {:?}", off.violations);
+    // CB-5 GE-4 (late-decisions fix round 2, 2026-12-04): the lane walls of P's undrawn crossers now
+    // stand at their packed points (Drawer::planned_x) instead of their zero-width taut crossings,
+    // so P's forced funnel run (drawn first, 1 mm, no legal via site in this arm) keeps B2 / B3's
+    // planned room and passes F4's track instead: 1 short + 3 clearance items, all against F4 (one
+    // net hit), where it had 2 shorts over B2 / B3 (two nets). Fewer shorts, the plan's room kept;
+    // the arm stays the control the option arm (`on_main`) is judged against.
+    assert_eq!((off.violations.len(), shorts(&off)), (4, 1), "control arm: {:?}", off.violations);
     assert!(on_main.violations.len() < off.violations.len() && shorts(&on_main) == 0, "{:?}", on_main.violations);
     // FF-2 (2026-12-04, re-measured at defaults): the default arm was shorts-free only through the
     // deleted kept-vias repair (draw-loss-shorts D: P's failed via stayed reserved for never drop);
