@@ -219,13 +219,13 @@ def test_scope_between_vs_touching(eprom):
 
     # real engine, existing copper removed so every selected connection has to be routed
     bare = {**eprom, "kept": [], "vias": [], "dangling_ends": []}
-    res = _routed(bare, {"scope": b.engine_scope, "partial_routes": True})
+    res = _routed(bare, {"scope": b.engine_scope})
     routed_nets = {names[it["net"]] for it in res["items"] if it.get("net") in names}
     assert routed_nets and routed_nets <= b.nets
     assert 0 < res["connections_total"] <= b.connections  # estimate: pours / ties may join pads
     for it in res["items"]:
         assert it.get("net") in names
-    res_t = _routed(bare, {"scope": t.engine_scope, "partial_routes": True})
+    res_t = _routed(bare, {"scope": t.engine_scope})
     assert res_t["connections_total"] > res["connections_total"]
 
 

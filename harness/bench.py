@@ -219,9 +219,6 @@ def run_bench(
     """Run the benchmark procedure for one board; `router=None` routes nothing (M0)."""
     t_start = time.monotonic()
     options = dict(options or {})
-    # Offline benchmark: also compute the DRC-feasible detour reference (M3-R15); never changes
-    # the routing, costs one slot search per connection (the plugin default is its own setting).
-    options.setdefault("detour_reference", True)
     fab_profile = str(options.pop("fab_profile", "board"))  # [rules] fab_profile, not an engine option
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -258,7 +255,7 @@ def run_bench(
     # DRC loop (plan T1.4, cap `drc_loop_cap`) lives in toporlib.drcloop; the board writes and the
     # kicad-cli DRC (pcbnew side) sit behind `drc_fn`. M3-R8: wall_clock_s is the budget of the
     # whole bench run; later rounds get what is left.
-    loop_cap = int(options.get("drc_loop_cap", 5))
+    loop_cap = int(options.pop("drc_loop_cap", 5))  # the harness loop's cap, not an engine option
     reach = _zone_reach(b)
     pre_route = cp.pcb.with_name(cp.pcb.name + ".pre-route")
     shutil.copyfile(cp.pcb, pre_route)

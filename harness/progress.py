@@ -16,9 +16,9 @@ from harness.router import route_router
 ROOT = Path(__file__).resolve().parents[1]
 DETOUR_THRESHOLD = 1.5
 # Informational boards: the M2/M3 gate tests run them with these options.
-_LONG_BOARD_OPTIONS = {"wall_clock_s": 60, "partial_routes": False}
-# M4a gate options of the long boards (M3-R14, ruling A-C3): whole run <= 10 min, no partial routes.
-_M4_GATE_OPTIONS = {"wall_clock_s": 600, "partial_routes": False}
+_LONG_BOARD_OPTIONS = {"wall_clock_s": 60}
+# M4a gate options of the long boards (M3-R14, ruling A-C3): whole run <= 10 min.
+_M4_GATE_OPTIONS = {"wall_clock_s": 600}
 
 
 def board_options(board: str, milestone: str = "m3") -> dict | None:
