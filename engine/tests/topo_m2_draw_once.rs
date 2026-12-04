@@ -301,9 +301,9 @@ fn cancel_in_p3_p4_draws_the_plan_so_far_on(crops: &[&str]) {
         assert!(planned_s < bound, "{fx}: Cancel in P3/P4 took {planned_s:.2} s to end the planning (bound {bound} s)");
         assert_eq!(r.stop_reason, "cancel", "{fx}: {:?}", r.warnings);
         assert!(!r.warnings.iter().any(|w| w.starts_with("ERROR: nothing to draw yet")), "{fx}: {:?}", r.warnings);
-        assert!(r.warnings.iter().any(|w| w.starts_with("initial plan: Cancel / OK came during the layer assignment")), "{fx}: {:?}", r.warnings);
+        assert!(r.warnings.iter().any(|w| w.starts_with("initial plan: Accept came during the layer assignment")), "{fx}: {:?}", r.warnings);
         assert!(!r.items.is_empty() && r.routed > 0, "{fx}: the plan so far is drawn");
-        assert!(!r.connections.iter().any(|c| c.reason.starts_with("Cancel / OK")), "{fx}: drawn in full: {:?}", r.connections.iter().filter(|c| c.status != "routed").map(|c| &c.reason).collect::<Vec<_>>());
+        assert!(!r.connections.iter().any(|c| c.reason.starts_with("Accept came")), "{fx}: drawn in full: {:?}", r.connections.iter().filter(|c| c.status != "routed").map(|c| &c.reason).collect::<Vec<_>>());
     }
 }
 
@@ -427,7 +427,7 @@ fn more_runs_than_rayon_threads_never_hang_at_the_draw_gate() {
 /// The reason of a connection the time limit left undrawn (core.rs DRAW_CUT).
 const DRAW_CUT: &str = "time limit reached before this connection was drawn";
 /// The reason of a connection a Cancel / OK left undrawn (core.rs DRAW_CANCEL).
-const DRAW_CANCEL: &str = "Cancel / OK came before this connection was drawn";
+const DRAW_CANCEL: &str = "Accept came before this connection was drawn";
 /// The loud line of a drawing the limit cut (core.rs DRAWING_CUT_LINE; plugin postrun.py).
 const DRAWING_CUT_LINE: &str = "WARNING: the drawing was cut by the hard time limit";
 

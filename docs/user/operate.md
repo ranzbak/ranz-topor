@@ -375,8 +375,8 @@ at *Routes stable* is not a cancel: the summary says *Stopped: stable*, and the 
 variant, the pour stitching) runs to its end exactly as when a run ends at stable by itself; only the time limit can
 still cut it. When it does (the hard limit, or the soft one past its overrun cap, cuts the drawing of the stable
 plan), the board is drawn only in part and the summary says *Stopped: timeout_wall* or *Stopped: timeout_cpu* (by
-`[run] timeout_clock`), not *Stopped: stable*; the time budget line then says *OK came at Routes stable, but the time
-limit then cut the drawing of the stable plan* (the line keeps its wording from before the Accept button). An Accept pressed
+`[run] timeout_clock`), not *Stopped: stable*; the time budget line then says *Accept came at Routes stable, but the time
+limit then cut the drawing of the stable plan*. An Accept pressed
 before *Routes stable* (e.g. at *Runs* 1 of 5 stable) stays a plain stop whatever the runs do after it: the summary says
 *Stopped: cancel* (the engine's name for a stop that keeps the best) and the pour stitching ends after the pass in
 progress. Whether the routes were stable at the press decides, and the Accept button is disabled after the first press.

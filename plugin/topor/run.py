@@ -1284,7 +1284,7 @@ class _RunFlow:
                 eng_cap = next((str(w) for w in rr.get("warnings") or [] if str(w).startswith(cap_line)), "")
                 what = (eng_cap.split("): ", 1)[1] if "): " in eng_cap else
                         f"past it the soft limit acted as the hard one: {messages.CUT_TEXT['plan']}; raise run.timeout_overrun_s or "
-                        "timeout_s, or use Cancel instead")
+                        "timeout_s, or press Accept to stop by hand instead")
                 warns.append(f"{cap_line} (run.timeout_overrun_s = {self.cap:g} s past the {st.limit:.0f} s limit, CPU clock): {what}")
             rr = {**rr, "stop_reason": "timeout_cpu", "timed_out": True, "warnings": warns + [
                 f"time budget hit: CPU-time limit of {st.limit:.0f} s reached ({out.optimize_cpu_s:.0f} CPU s of "
@@ -1726,10 +1726,10 @@ class EngineJobPoll:
             pressed = read() if callable(read) else None
             ok = bool(p.stable) if pressed is None else bool(pressed)
             self.job.cancel(ok=ok)
-            log.line("Cancel / OK: waiting for the engine to finish its current stage")
+            log.line("Accept: waiting for the engine to finish its current stage")
             if ok:  # M-B0: OK after "Routes stable": the best so far is the board the user gets
                 st.ok_stable = True
                 # "Routes stable" waits for a pick (user 2026-11-17): with the TopoR loop Best so far is the
                 # loops' predicted pick until the one picked is drawn
-                log.line(f"OK at Routes stable: best so far {p.best_routed}/{p.best_total} routed, "
+                log.line(f"Accept at Routes stable: best so far {p.best_routed}/{p.best_total} routed, "
                          f"{p.best_length_mm / 1000:.3f} m, {p.best_vias} vias (run {p.best_run} of {p.runs})")

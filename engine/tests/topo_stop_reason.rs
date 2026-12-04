@@ -230,10 +230,10 @@ fn ok_at_live_stable_stitches_in_full_cancel_before_stable_does_not() {
     assert!(running && ok.stop_reason == "stable", "{:?}", ok.warnings);
     let (before, after) = stitching(&ok).expect("the routed SIG trace cuts off U1's pour piece (premise)");
     assert!(before > 0 && after < before, "the stitching ran: {before} -> {after}");
-    assert!(ok.warnings.iter().any(|w| w.starts_with("OK at Routes stable: the pour stitching ran to its end")), "{:?}", ok.warnings);
+    assert!(ok.warnings.iter().any(|w| w.starts_with("Accept at Routes stable: the pour stitching ran to its end")), "{:?}", ok.warnings);
     let (c, running) = run_on(pour_cut_board(), &opts(Mode::Dialog, Clock::Wall, NEVER_STABLE), Act::CancelInLoop, Clock::Wall);
     assert!(running && c.stop_reason == "cancel", "{:?}", c.warnings);
-    assert!(!c.warnings.iter().any(|w| w.starts_with("OK at Routes stable")), "{:?}", c.warnings);
+    assert!(!c.warnings.iter().any(|w| w.starts_with("Accept at Routes stable")), "{:?}", c.warnings);
     let (b, a) = stitching(&c).expect("cancel: stitching line (cut before its first pass)");
     assert_eq!(a, b, "a Cancel before stable ends the stitching: nothing stitched");
 }
@@ -319,7 +319,7 @@ fn cancel_at_one_of_two_stable(extra: &str) {
         let p = at.lock().unwrap().clone().unwrap_or_else(|| panic!("seed {seed}{extra}: no run reached its stable yield check: {:?}", r.warnings));
         assert!(p.runs == 2 && p.runs_stable == 1 && !p.stable, "seed {seed}{extra}: premise {p:?}");
         assert_eq!(r.stop_reason, "cancel", "seed {seed}{extra}: {:?}", r.warnings);
-        assert!(!r.warnings.iter().any(|w| w.starts_with("OK at Routes stable")), "seed {seed}{extra}: {:?}", r.warnings);
+        assert!(!r.warnings.iter().any(|w| w.starts_with("Accept at Routes stable")), "seed {seed}{extra}: {:?}", r.warnings);
         if let Some((before, after)) = stitching(&r) {
             assert_eq!(after, before, "seed {seed}{extra}: a Cancel before stable cuts the stitching");
         }
@@ -410,7 +410,7 @@ fn ok_at_stable_then_a_hard_limit_cuts_the_drawing_is_a_timeout() {
             assert!(cut_line("the drawing of the traces was cut") || cut_line("the pour stitching was cut"), "{case}: premise, the limit cut the drawing: {:?}", r.warnings);
             assert_eq!(r.stop_reason, "timeout", "{case}: routed {}/{}: {:?}", r.routed, r.connections_total, r.warnings);
             assert!(r.timed_out && !r.converged, "{case}");
-            let why = if dialog { "OK came at Routes stable, but the time limit then cut the drawing of the stable plan" } else { "the routes were stable, but the time limit then cut the drawing of the stable plan" };
+            let why = if dialog { "Accept came at Routes stable, but the time limit then cut the drawing of the stable plan" } else { "the routes were stable, but the time limit then cut the drawing of the stable plan" };
             assert!(r.warnings.iter().any(|w| w.contains(why)), "{case}: {:?}", r.warnings);
             if cut_line("the pour stitching was cut") {
                 // (eprom's one pour has no fill: its stitching has nothing to do and does run to its end)

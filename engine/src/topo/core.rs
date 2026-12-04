@@ -442,7 +442,7 @@ pub fn route_topo(model: &BoardModel, opts: &Options, ctl: &RunControl, post: &m
         // (never a quiet empty result). Without a Cancel this cannot happen (the first run to begin
         // always keeps its initial plan); never a panic.
         let why = if ctl.is_cancelled() {
-            format!("{NOTHING_TO_DRAW}: Cancel / OK came before the initial routing of any run had ended, so no plan was kept and no copper is written ({})", skipped.iter().map(|(k, w)| format!("run {}: {w}", k + 1)).collect::<Vec<_>>().join("; "))
+            format!("{NOTHING_TO_DRAW}: Accept came before the initial routing of any run had ended, so no plan was kept and no copper is written ({})", skipped.iter().map(|(k, w)| format!("run {}: {w}", k + 1)).collect::<Vec<_>>().join("; "))
         } else {
             format!("{NOTHING_TO_DRAW}: no run of the call kept a plan ({})", skipped.iter().map(|(k, w)| format!("run {}: {w}", k + 1)).collect::<Vec<_>>().join("; "))
         };
@@ -553,10 +553,10 @@ pub fn route_topo(model: &BoardModel, opts: &Options, ctl: &RunControl, post: &m
         let why = if draw_cut && (ok_stop || drawn_stable && !cancel) {
             format!(
                 "{}, but the time limit then cut the drawing of the stable plan: the board is drawn only in part (see the time limit line)",
-                if ok_stop { "OK came at Routes stable" } else { "the routes were stable" }
+                if ok_stop { "Accept came at Routes stable" } else { "the routes were stable" }
             )
         } else if cancel {
-            "Cancel stopped the run before its routes were stable".to_string()
+            "Accept stopped the run before its routes were stable".to_string()
         } else if share_stop {
             let at = ctl.limit.elapsed_s(); // the limit's own clock (optimizing time), as `limit`
             // timeout_scope = "all" only: the limit can still pass after the share, while the drawing
@@ -663,7 +663,7 @@ pub const STITCH_ONLY: &str = "nothing to route: every connection in scope is al
 pub const PLAN_READY_STAGE: &str = "first plan ready, Accept will draw it - layer assignment, rip-up and reroute";
 
 /// limit-p3p4: the round's warning when Cancel / OK came during P3/P4.
-pub const PLAN_KEPT_STOP: &str = "initial plan: Cancel / OK came during the layer assignment, rip-up and reroute (P3/P4), after every connection had its place; the plan so far (its layering as far as the refinement got) is kept and drawn";
+pub const PLAN_KEPT_STOP: &str = "initial plan: Accept came during the layer assignment, rip-up and reroute (P3/P4), after every connection had its place; the plan so far (its layering as far as the refinement got) is kept and drawn";
 
 /// limit-p3p4: the round's warning when the soft limit plus its grace ended P3/P4.
 pub const PLAN_KEPT_LIMIT: &str = "initial plan: the time limit plus its grace passed during the layer assignment, rip-up and reroute (P3/P4); its refinement and moves stopped at their next check and the plan so far is kept and drawn";
@@ -759,7 +759,7 @@ fn limit_report(ctl: &RunControl, opts: &Options, r: &mut RouteResult) -> Option
     if cap_hit {
         // F3 (user 2026-11-13): loud; says what the cap did (cut a step, cut the drawing, or nothing)
         r.warnings.push(format!(
-            "WARNING: time limit overrun cap reached ({}): past it the soft limit acted as the hard one: {as_hard}; raise [run] timeout_overrun_s or timeout_s, or use Cancel instead",
+            "WARNING: time limit overrun cap reached ({}): past it the soft limit acted as the hard one: {as_hard}; raise [run] timeout_overrun_s or timeout_s, or press Accept to stop by hand instead",
             cap_s.map_or("the caller's cap on its own clock".to_string(), |c| format!("[run] timeout_overrun_s = {c:.0} s past the {limit_s:.0} s limit, wall clock"))
         ));
     }
@@ -936,7 +936,7 @@ const DRAW_CUT: &str = "time limit reached before this connection was drawn";
 
 /// The reason of a connection a Cancel / OK left undrawn in a drawing that it ends (a whole-route
 /// cycle of `[optimize] loop = "cycles"`; the TopoR loop's one drawing runs through a Cancel).
-const DRAW_CANCEL: &str = "Cancel / OK came before this connection was drawn";
+const DRAW_CANCEL: &str = "Accept came before this connection was drawn";
 
 /// The start of the loud line when the time limit, acting as hard, cut a step of the drawing.
 pub const DRAWING_CUT_LINE: &str = "WARNING: the drawing was cut by the hard time limit";
@@ -1360,7 +1360,7 @@ impl DrawGate {
         let g = self.st.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let runs: Vec<String> = g.rows.as_ref().map(|m| m.keys().map(|r| (r + 1).to_string()).collect()).unwrap_or_default();
         if cancel {
-            format!("after Cancel / OK only the overall best of the variant table is drawn, by run {}", runs.join(", "))
+            format!("after Accept only the overall best of the variant table is drawn, by run {}", runs.join(", "))
         } else {
             format!("[drawing] candidates = {}: the rows of the variant table's four bests are drawn by run(s) {}", g.quota, runs.join(", "))
         }
@@ -1873,14 +1873,14 @@ impl Run {
             let why = if ro.skipped.is_some() {
                 "its TopoR loop pick not drawn: another run's is"
             } else if ro.nothing.is_some() {
-                "nothing kept to draw: Cancel / OK came before its initial routing ended"
+                "nothing kept to draw: Accept came before its initial routing ended"
             } else {
-                "Cancel / OK came first"
+                "Accept came first"
             };
             self.notes.push(match (&ro.skipped, &ro.nothing) {
                 (Some(w), _) => format!("{cycle}: its TopoR loop pick not drawn (another run's is: {w})"),
                 (_, Some(w)) => format!("{cycle}: nothing kept to draw ({w})"),
-                _ => format!("{cycle}: not judged (Cancel / OK came first)"),
+                _ => format!("{cycle}: not judged (Accept came first)"),
             });
             if !self.queue.is_empty() && ro.skipped.is_some() {
                 // TW3: its rows follow in draw-only rounds (the draw_test_drawonly test hook)
@@ -1915,11 +1915,11 @@ impl Run {
         let _judging = if cancel_cut {
             let mut g = coord.judge.lock().ok();
             if !g.as_ref().is_none_or(|j| coord.worth_judging(&ro.crit, j)) {
-                self.notes.push(format!("{cycle}: cut short by Cancel / OK and not better than the cycle another run judged: not judged"));
+                self.notes.push(format!("{cycle}: cut short by Accept and not better than the cycle another run judged: not judged"));
                 self.time_hit = self.stable_at.is_none();
                 self.done = true;
                 self.busy_s += t.elapsed().as_secs_f64();
-                coord.ended(self.k, |r| r.done = true, Some((cycle, RoundEnd::NotJudged("cut short by Cancel / OK, not better than a round another run judged"))));
+                coord.ended(self.k, |r| r.done = true, Some((cycle, RoundEnd::NotJudged("cut short by Accept, not better than a round another run judged"))));
                 return;
             }
             if let Some(j) = g.as_mut() {
@@ -1991,7 +1991,7 @@ impl Run {
                     stitch_cut.set(cut_before || this_cut);
                     // Only a stitching the limit did not cut ran to its end (verify-sl3 F1).
                     if ok_at_stable() && !this_cut {
-                        r.warnings.push("OK at Routes stable: the pour stitching ran to its end, as at a natural stable end (a Cancel before Routes stable ends it after the pass in progress)".into());
+                        r.warnings.push("Accept at Routes stable: the pour stitching ran to its end, as at a natural stable end (an Accept before Routes stable ends it after the pass in progress)".into());
                     }
                 }
                 (r, c)
@@ -2068,7 +2068,7 @@ impl Run {
         let stable = self.stable_at.is_some();
         let end = match judged {
             Some(j) => RoundEnd::Judged(j),
-            None if interrupted => RoundEnd::NotJudged("cut short by the time limit or Cancel / OK"),
+            None if interrupted => RoundEnd::NotJudged("cut short by the time limit or Accept"),
             None => RoundEnd::NotJudged("its pour stitching was cut short by the time limit"),
         };
         coord.ended(
@@ -3794,7 +3794,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         for &ci in &order {
             if cut_here() {
                 timed_out = true;
-                fail(&mut out, conn_of[ci], if stop_now() { "Cancel / OK came before this connection was routed" } else { "time limit reached before this connection was routed" });
+                fail(&mut out, conn_of[ci], if stop_now() { "Accept came before this connection was routed" } else { "time limit reached before this connection was routed" });
                 continue;
             }
             if !place(&mut st, ci, cap_p2, &mut wire_conn, &reg_p2) {
@@ -4302,7 +4302,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
     let plan_bounded = plan_over();
     plan_span.set(false);
     if plan_cut.get() {
-        let why = "Cancel / OK came during the initial routing, before every connection had its place in the plan";
+        let why = "Accept came during the initial routing, before every connection had its place in the plan";
         return RoundOut::not_drawn(model, opts, None, Some(why.to_string()), None);
     }
     if stop_now() {
@@ -5775,7 +5775,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             ctl.limit.note_cycle_dropped(); // a cycle the limit cut: the report names it whatever the wait
         }
         if rep.stop == "time limit" {
-            rep.stop = if stop_now() { "Cancel / OK" } else if ctl.over_limit() { "time limit" } else { "loop_time_share" }.into();
+            rep.stop = if stop_now() { "Accept" } else if ctl.over_limit() { "time limit" } else { "loop_time_share" }.into();
         }
         let pick = arch.pick(&obj).expect("the initial plan is always archived");
         // M2 (6.1 draw once): the runs' picks are judged by their predicted criteria; only the
@@ -7755,7 +7755,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             if undone_nets.is_empty() { String::new() } else { format!(" ({})", undone_nets.iter().cloned().collect::<Vec<_>>().join(", ")) },
             cur.len(),
             fusepour::new_pieces(&cur, &base).len(),
-            if pc_cut.get() { "; the time limit or Cancel cut its stitching: the moves not undone by then stay" } else { "" },
+            if pc_cut.get() { "; the time limit or Accept cut its stitching: the moves not undone by then stay" } else { "" },
             t_pc.elapsed().as_secs_f64()
         ));
     }
@@ -9643,7 +9643,7 @@ mod tests {
         assert!((p.last_delta + 30.0).abs() < 1e-9, "{}", p.last_delta);
         assert_eq!((p.best_run, p.best_round, p.best_length_mm), (2, 3, 7350.0));
         // A round not judged: a line, the last judged round stays on show.
-        coord.ended(0, |r| r.done = true, Some((3, RoundEnd::NotJudged("cut short by the time limit or Cancel / OK"))));
+        coord.ended(0, |r| r.done = true, Some((3, RoundEnd::NotJudged("cut short by the time limit or Accept"))));
         let p = ctl.snapshot();
         assert_eq!((p.last_run, p.last_round), (2, 3));
         assert_eq!(p.rounds_ended, 6);
@@ -9653,7 +9653,7 @@ mod tests {
         assert!(p.round_lines[2].ends_with(": worse than the best (run 1, round 1): vias +2"), "{}", p.round_lines[2]);
         assert!(p.round_lines[3].ends_with(": same score as the best (run 1, round 1): the earlier one stays"), "{}", p.round_lines[3]);
         assert!(p.round_lines[4].ends_with(": new best: length -0.030 m against run 1, round 1"), "{}", p.round_lines[4]);
-        assert_eq!(p.round_lines[5], "run 1, round 3: not judged (cut short by the time limit or Cancel / OK)");
+        assert_eq!(p.round_lines[5], "run 1, round 3: not judged (cut short by the time limit or Accept)");
         // Only the last ROUND_LINES lines stay; the count goes on.
         for i in 0..crate::control::ROUND_LINES {
             coord.ended(1, |_| {}, Some((10 + i, RoundEnd::NotJudged("test"))));
