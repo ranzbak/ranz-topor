@@ -1161,13 +1161,17 @@ fn seg_cross(a: Vec2, b: Vec2, c: Vec2, d: Vec2) -> bool {
     o(a, b, c) * o(a, b, d) < 0.0 && o(c, d, a) * o(c, d, b) < 0.0
 }
 
-/// The ERBS of stretch `si` (module documentation, steps 1-4). `items`: its cut items `(cut,
-/// item)`; `radius`: stack radius per (vertex, stretch, corner); `skip`: features at the ends of
-/// over-full cuts it is on. O(n log n) in the obstacle points.
-#[allow(clippy::too_many_arguments)]
+/// The ERBS of stretch `si` (module documentation, steps 1-4). From `ctx`: its cut items
+/// `(cut, item)`, the stack radius per (vertex, stretch, corner), the features at the ends of
+/// over-full cuts it is on (skipped), the feature grid. O(n log n) in the obstacle points.
 /// `walls` (draw-absorb A3): segments of other stretches' ERBS the band keeps their pitch from,
 /// on the side where they lie (none in the first realise).
-fn erbs_stretch(sh: &LayerSheet, fg: &Grid, fclear: f64, s: &Stretch, si: usize, o: &LayerOrder, items: &[(usize, usize)], radius: &BTreeMap<(usize, usize, usize), f64>, skip: &BTreeSet<usize>, opts: &ErbsOpts, walls: &[Wall]) -> Result<Erbs, String> {
+fn erbs_stretch(sh: &LayerSheet, ctx: &LayerCtx, s: &Stretch, si: usize, o: &LayerOrder, opts: &ErbsOpts, walls: &[Wall]) -> Result<Erbs, String> {
+    // GE-7: the stretch's share of the layer's inputs ([`LayerCtx`]).
+    let (fg, fclear, radius) = (&ctx.fg, ctx.fclear, &ctx.radius);
+    let items: &[(usize, usize)] = ctx.per.get(&si).map_or(&[], |v| v);
+    let no_skip = BTreeSet::new();
+    let skip = ctx.squeezed.get(&si).unwrap_or(&no_skip);
     let band = &s.band;
     let (c0, c1) = (band[0], band[band.len() - 1]);
     let (dirs, grow) = norm_dirs(sh.norm, opts.arc_step_deg);
@@ -1600,12 +1604,10 @@ fn layer_ctx(sh: &LayerSheet, o: &LayerOrder) -> LayerCtx {
 
 /// [`erbs_layer`] with the stretches whose sleeve failed and the count the time limit cut.
 pub fn erbs_layer_with(sh: &LayerSheet, sts: &[Stretch], mine: &[usize], o: &LayerOrder, opts: &ErbsOpts) -> LayerErbs {
-    let LayerCtx { per, radius, squeezed, fg, fclear } = layer_ctx(sh, o);
+    let ctx = layer_ctx(sh, o);
     let mut own: Vec<usize> = mine.to_vec();
     own.sort_unstable();
     own.dedup();
-    let none = Vec::new();
-    let no_skip = BTreeSet::new();
     let time = crate::dbg::on("TOPO_ERBS_TIME");
     let ids: Vec<usize> = own.into_iter().filter(|&si| sts[si].band.len() >= 2).collect();
     // par-draw phase A: every stretch is a pure unit (its obstacles come from the plan, never from
@@ -1622,7 +1624,7 @@ pub fn erbs_layer_with(sh: &LayerSheet, sts: &[Stretch], mine: &[usize], o: &Lay
         let r = if opts.fail_first && k == 0 {
             Err("injected sleeve failure (test hook)".to_string())
         } else {
-            erbs_stretch(sh, &fg, fclear, &sts[si], si, o, per.get(&si).unwrap_or(&none), &radius, squeezed.get(&si).unwrap_or(&no_skip), opts, &[])
+            erbs_stretch(sh, &ctx, &sts[si], si, o, opts, &[])
         };
         Ok((r, t.elapsed().as_secs_f64()))
     });
@@ -1638,7 +1640,7 @@ pub fn erbs_layer_with(sh: &LayerSheet, sts: &[Stretch], mine: &[usize], o: &Lay
         if crate::dbg::val("TOPO_ERBS_SLEEVE").is_some_and(|v| v == "bad") && r.as_ref().map_or(true, |e| e.len > 1.3 * e.band_len) {
             eprintln!("ERBS bad st {si} wire {} net {} layer {}: {}", s.wire, s.net, sh.l, r.as_ref().map_or_else(|m| m.clone(), |e| format!("len {:.3} mm band {:.3} mm", e.len / 1e6, e.band_len / 1e6)));
             SLEEVE_AGAIN.with(|c| c.set(true));
-            let _ = erbs_stretch(sh, &fg, fclear, s, si, o, per.get(&si).unwrap_or(&none), &radius, squeezed.get(&si).unwrap_or(&no_skip), opts, &[]);
+            let _ = erbs_stretch(sh, &ctx, s, si, o, opts, &[]);
             SLEEVE_AGAIN.with(|c| c.set(false));
         }
         if time {
@@ -1709,8 +1711,6 @@ pub fn band_passes(sh: &LayerSheet, sts: &[Stretch], o: &LayerOrder, opts: &Erbs
     let mut st = PassStats { gaps_before: gap_pairs(vs).len(), ..PassStats::default() };
     if opts.band_passes > 0 && st.gaps_before > 0 {
         let ctx = layer_ctx(sh, o);
-        let none = Vec::new();
-        let no_skip = BTreeSet::new();
         let price = |es: &[Erbs], at: &BTreeMap<usize, usize>, vs: &[Violation], si: usize| -> f64 {
             let len = at.get(&si).map_or(0.0, |&i| es[i].len);
             let v: f64 = vs.iter().filter(|v| v.stretch == si || v.other == Party::Stretch(si)).map(|v| v.amount).sum();
@@ -1768,7 +1768,7 @@ pub fn band_passes(sh: &LayerSheet, sts: &[Stretch], o: &LayerOrder, opts: &Erbs
             if jobs.is_empty() {
                 break;
             }
-            let res: Vec<Option<Erbs>> = super::par::map(&jobs, |_, (y, walls)| erbs_stretch(sh, &ctx.fg, ctx.fclear, &sts[*y], *y, o, ctx.per.get(y).unwrap_or(&none), &ctx.radius, ctx.squeezed.get(y).unwrap_or(&no_skip), opts, walls).ok());
+            let res: Vec<Option<Erbs>> = super::par::map(&jobs, |_, (y, walls)| erbs_stretch(sh, &ctx, &sts[*y], *y, o, opts, walls).ok());
             // The topology stays (design note §4 rules): the walls only add obstacles, so the
             // shortest path of the band's class can only get longer; a shorter one, or one that
             // runs through a feature the first did not, left the class and is not taken.
