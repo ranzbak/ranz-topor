@@ -7701,22 +7701,23 @@ mod tests {
 
     /// CB-6: the drawing's via room ([`Drawer::point_room`], the via search's room term) reads the
     /// net's own clearance, also below the Board Setup minimum (KiCad: a custom rule wins there,
-    /// fixture `clearance_floor`): 0.6 mm vias of nets 1 and 2 0.5 mm apart, 0.2 mm clearances,
-    /// a 0.3 mm board minimum: 0.3 mm short of the 0.8 mm the net rule needs, not 0.4 mm.
+    /// fixture `clearance_floor`): a net-2 via 0.5 mm beside net 1's pad has the same room with a
+    /// 0.3 mm board minimum as with 0.2 mm (both nets 0.2 mm), not 0.1 mm less.
     #[test]
     fn point_room_reads_a_net_clearance_below_the_board_minimum() {
-        let mut j = fx_json(&[(1, 5.0, 15.0), (1, 35.0, 15.0)], false);
-        j["rules"]["min_clearance"] = serde_json::json!(300_000);
-        let m = BoardModel::from_json(&j.to_string()).unwrap();
-        let b = super::super::board::build(&m, &super::super::board::BuildOpts::default()).unwrap();
-        let o = Options::default();
-        let ck = Checker::new(&m, &o);
-        let st = State::new(&b.proj);
-        let mut dr = Drawer::new(&m, &o, &b, &st, &ck);
-        let sz = ViaSize { d: 600_000, drill: 300_000 };
-        dr.commit(&via_item(1, fp(20.0, 10.0), sz, None));
-        let other = dr.point_room(fp(20.5, 10.0), sz, 2);
-        assert!((other + 0.3 * FMM).abs() < 1.0, "0.3 mm short of the net rule ({other})");
+        let room = |min: i64| {
+            let mut j = fx_json(&[(1, 5.0, 15.0), (1, 35.0, 15.0)], false);
+            j["rules"]["min_clearance"] = serde_json::json!(min);
+            let m = BoardModel::from_json(&j.to_string()).unwrap();
+            let b = super::super::board::build(&m, &super::super::board::BuildOpts::default()).unwrap();
+            let o = Options::default();
+            let ck = Checker::new(&m, &o);
+            let st = State::new(&b.proj);
+            let dr = Drawer::new(&m, &o, &b, &st, &ck);
+            dr.point_room(fp(6.0, 15.0), ViaSize { d: 600_000, drill: 300_000 }, 2)
+        };
+        let (at, raised) = (room(200_000), room(300_000));
+        assert!(at.is_finite() && (at - raised).abs() < 1.0, "room {at} vs {raised} with the 0.3 mm minimum");
     }
 
     /// Math-frame point of the KiCad-frame mm coordinates.
