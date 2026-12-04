@@ -1417,6 +1417,18 @@ pub fn angle_deg(a: Vec2, o: Vec2, b: Vec2) -> f64 {
     (u.dot(v) / d).clamp(-1.0, 1.0).acos().to_degrees()
 }
 
+/// draw-loss-shorts D (r6, lead 2026-11-28: reserve planned room, graded, never a free reuse): the
+/// short a via of diameter `dv` adds by taking free room `room` (nm, [`draw::Drawer::via_room`]:
+/// drawn copper and the planned chords of the wires through its triangle) below 0: a violation as
+/// deep as the deficit over the via's diameter, ramped from 0 at room 0 ([`super::viaopt::short_ramp`]).
+/// The undrawn wire whose room it takes is then forced across or into it. O(1).
+pub(crate) fn room_short(room: f64, dv: f64) -> f64 {
+    if room >= 0.0 {
+        return 0.0;
+    }
+    super::viaopt::short_ramp(-room, super::factors::violation_amount(-room, dv))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

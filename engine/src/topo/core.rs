@@ -202,18 +202,6 @@ pub(crate) fn whole_supply_neck(w: f64, to: f64, neck_len: f64, wire_len: f64, d
     to < w - 0.5 && neck_len >= wire_len - 1_000.0 && w > dflt_w + 0.5
 }
 
-/// draw-loss-shorts D (r6, lead 2026-11-28: reserve planned room, graded, never a free reuse): the
-/// short a via of diameter `dv` adds by taking free room `room` (nm, [`draw::Drawer::via_room`]:
-/// drawn copper and the planned chords of the wires through its triangle) below 0: a violation as
-/// deep as the deficit over the via's diameter, ramped from 0 at room 0 ([`super::viaopt::short_ramp`]).
-/// The undrawn wire whose room it takes is then forced across or into it. O(1).
-pub(crate) fn room_short(room: f64, dv: f64) -> f64 {
-    if room >= 0.0 {
-        return 0.0;
-    }
-    super::viaopt::short_ramp(-room, super::factors::violation_amount(-room, dv))
-}
-
 /// draw-loss-shorts r5 (lead 2026-11-27: report per net which vias shrink and why): the vias of
 /// the drawn wires smaller than their net's class via ([`crate::vias::via_sizes`]'s first), per
 /// net and reason ([`draw::Drawer::shrink_why`]), as one warning line; `None` without such a via.
@@ -1501,7 +1489,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
     // M-C: the plan necks a wire where its nominal width does not fit (width in P2).
     if opts.neck_to_pad {
         for c in &conns {
-            let f = draw::Drawer::neck_floor(&model.rules, c.net, c.w);
+            let f = super::pack::neck_floor(&model.rules, c.net, c.w);
             if f < c.w {
                 let e = st.floors.entry(c.net).or_insert(f);
                 *e = e.min(f);
@@ -6485,7 +6473,7 @@ mod tests {
     /// a few um in, deeper and wider costs more).
     #[test]
     fn room_short_is_graded_in_the_planned_room_deficit() {
-        use super::room_short as r;
+        use super::super::viaopt::room_short as r;
         assert_eq!(r(1e5, 8e5), 0.0, "room to spare: no short");
         assert_eq!(r(0.0, 8e5), 0.0, "room 0: no short");
         let (a, b, c) = (r(-1.0, 8e5), r(-2e4, 8e5), r(-1e5, 8e5));
