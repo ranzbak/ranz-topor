@@ -112,6 +112,28 @@ fn no_via_keepout_closes_the_via_sites_over_it() {
     assert!(pk.via_site(outside, 1, 0.3 * MM, 0.2 * MM));
 }
 
+/// CH-13 (DU-6, one via-site test): a no-tracks rule area that allows vias (a `Src::Keepout`
+/// obstacle, [`Projection::rule_area`]) next to a via site is counted by both the site test
+/// (`Packer::site_room`) and the point test (`cutflow::point_free`): a via keeps its clearance to
+/// it, as the checker does; only the shortfall measure (`Packer::measured_room`) leaves it out.
+#[test]
+fn a_no_tracks_rule_area_bounds_both_via_site_tests() {
+    use topor_engine::topo::cutflow::point_free;
+    let ko = format!(r#","keepouts":[{{"name":"k","layers":[2],"poly":{},"no_tracks":true,"no_vias":false}}]"#, rect(10.0, 5.0, 30.0, 20.0));
+    let m = board(&[("A1", 1, 3.0, 3.0, 1.0, 1.0, 0), ("B1", 1, 37.0, 22.0, 1.0, 1.0, 0)], &ko);
+    let b = board::build(&m, &opts()).unwrap();
+    assert!(b.proj.no_via.is_empty() && b.proj.rule_area.iter().any(|&a| a), "a rule area, no via keepout");
+    let pk = Packer::for_model(&m, &Options::default(), &b.proj);
+    let s = 0.2 * MM;
+    // 0.3 mm left of the area: the area binds (room <= 0.3 - clearance), the next copper is mm away.
+    let q = Vec2 { x: 9.7 * MM, y: -12.5 * MM };
+    let pf = point_free(&b.proj, &pk, q, 1, s);
+    assert!(pf <= 0.3 * MM - s, "point_free counts the rule area: {pf}");
+    let t = (0..b.proj.tris.len()).find(|&t| point_in_poly(q, &b.proj.tris[t].map(|v| b.proj.pos[v]))).unwrap();
+    let (site, measured) = (pk.site_room(t, 1, s), pk.measured_room(t, 1, s));
+    assert!(site.is_finite() && site < measured - 0.1 * MM, "site_room counts the rule area, measured_room not: {site} vs {measured}");
+}
+
 #[test]
 fn smd_wire_under_a_foreign_pad_on_the_other_layer_needs_no_via() {
     // R (net A, B.Cu) under M (net K, F.Cu); the wire R -> U stays on B.Cu: the layer pin prices no
