@@ -37,6 +37,40 @@ pub const NO_OBS: ObsId = usize::MAX;
 /// passage (M-C, [`State::refit_wire`]).
 const NECK_JOIN: usize = 2;
 
+/// The bottleneck clusters of one wire (CB-4, the one cluster rule of [`State::refit_wire`]'s
+/// neck and depth): the ascending pass indices `ks` grouped where at most [`NECK_JOIN`]
+/// full-width passes lie between two of them (one passage, e.g. the triangles of a slot);
+/// `(i, j)` = the cluster `ks[i..=j]`. O(ks).
+fn neck_clusters(ks: &[usize]) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < ks.len() {
+        let mut j = i;
+        while j + 1 < ks.len() && ks[j + 1] - ks[j] <= NECK_JOIN + 1 {
+            j += 1;
+        }
+        out.push((i, j));
+        i = j + 1;
+    }
+    out
+}
+
+/// CB-4, the one neck-extent rule: the end a bottleneck cluster of passes `lo..=hi` (of `n`)
+/// necks back to, with the passes that takes from that end: the pad end (`pa` / `pb`) giving
+/// the shorter stretch, ties `a`. `None` for a wire without a pad end (a node terminal: the
+/// cluster stays a mid neck; shortcut: PL-5's "back to the T split" changes routing, a later
+/// [RT] step). O(1).
+fn neck_end(lo: usize, hi: usize, n: usize, pa: bool, pb: bool) -> Option<(usize, usize)> {
+    let (from_a, from_b) = (hi + 1, n - lo);
+    if pa && (!pb || from_a <= from_b) {
+        Some((0, from_a))
+    } else if pb {
+        Some((1, from_b))
+    } else {
+        None
+    }
+}
+
 /// neck-regrow: the long axis of an elongated pad outline `poly` about `c` (second moments of
 /// its vertices; elongated = long side over 1.2 x the short side, the drawing's `pad_exit` test
 /// in [`super::octi`]) as the unit vector pointing along `toward`, with the outline's extent from
@@ -864,14 +898,19 @@ impl<'p> State<'p> {
     /// The necked stretches of wire `w` as counts of passes: from end `a`, from end `b`, and the
     /// necked passes in between that belong to neither (only without `neck_from_pad`).
     pub fn neck_runs(&self, w: WireId) -> (usize, usize, Vec<usize>) {
+        self.neck_runs_by(w, |p| self.necked(p))
+    }
+
+    /// [`State::neck_runs`] with `nk` telling which passes are necked. O(passes).
+    fn neck_runs_by(&self, w: WireId, nk: impl Fn(PassId) -> bool) -> (usize, usize, Vec<usize>) {
         let ps = &self.wires[w].passes;
         let n = ps.len();
-        let na = ps.iter().take_while(|&&p| self.necked(p)).count();
+        let na = ps.iter().take_while(|&&p| nk(p)).count();
         if na == n {
             return (n, 0, Vec::new());
         }
-        let nb = ps.iter().rev().take_while(|&&p| self.necked(p)).count();
-        let mid = (na..n - nb).filter(|&k| self.necked(ps[k])).collect();
+        let nb = ps.iter().rev().take_while(|&&p| nk(p)).count();
+        let mid = (na..n - nb).filter(|&k| nk(ps[k])).collect();
         (na, nb, mid)
     }
 
@@ -945,20 +984,12 @@ impl<'p> State<'p> {
             // them: one passage, e.g. the triangles of a slot); a cluster necks from the pad end
             // that gives the shorter stretch (ties: `a`), so no full-width piece is left inside.
             let ks: Vec<usize> = (0..n).filter(|&k| neck[k]).collect();
-            let mut i = 0;
-            while i < ks.len() {
-                let mut j = i;
-                while j + 1 < ks.len() && ks[j + 1] - ks[j] <= NECK_JOIN + 1 {
-                    j += 1;
+            for (i, j) in neck_clusters(&ks) {
+                match neck_end(ks[i], ks[j], n, pa, pb) {
+                    Some((0, m)) => na = na.max(m),
+                    Some((_, m)) => nb = nb.max(m),
+                    None => {}
                 }
-                let (lo, hi) = (ks[i], ks[j]);
-                let (from_a, from_b) = (hi + 1, n - lo);
-                if pa && (!pb || from_a <= from_b) {
-                    na = na.max(from_a);
-                } else if pb {
-                    nb = nb.max(from_b);
-                }
-                i = j + 1;
             }
             // neck-regrow (user 2026-11-26, option a): necks at both ends stay two in the plan,
             // the middle keeps its full-width room (neighbours laid out as before); the drawing
@@ -986,15 +1017,9 @@ impl<'p> State<'p> {
         // where only the floor fits, no cutoff (TopoR 6.3 manual p. 56: the minimum width only
         // "unless a different path is available").
         let ks: Vec<usize> = (0..n).filter(|&k| dk[k] > 0.0).collect();
-        let mut i = 0;
-        while i < ks.len() {
-            let mut j = i;
-            while j + 1 < ks.len() && ks[j + 1] - ks[j] <= NECK_JOIN + 1 {
-                j += 1;
-            }
+        for (i, j) in neck_clusters(&ks) {
             let d = ks[i..=j].iter().map(|&k| dk[k]).fold(0.0, f64::max);
             self.pass_d[self.wires[w].passes[ks[i]]] = d * d;
-            i = j + 1;
         }
     }
 
@@ -1263,15 +1288,11 @@ impl<'p> State<'p> {
     /// them from [`State::neck_runs`]: one per necked end run, one per run of necked passes in
     /// between) with the passes of `extra` necked too. O(passes).
     pub fn neck_stretches_with(&self, w: WireId, extra: &BTreeMap<PassId, f64>) -> usize {
-        let ps = &self.wires[w].passes;
-        let n = ps.len();
-        let nk = |p: PassId| self.necked(p) || extra.contains_key(&p);
-        let na = ps.iter().take_while(|&&p| nk(p)).count();
+        let n = self.wires[w].passes.len();
+        let (na, nb, mid) = self.neck_runs_by(w, |p| self.necked(p) || extra.contains_key(&p));
         if na == n {
             return usize::from(n > 0);
         }
-        let nb = ps.iter().rev().take_while(|&&p| nk(p)).count();
-        let mid: Vec<usize> = (na..n - nb).filter(|&k| nk(ps[k])).collect();
         usize::from(na > 0) + usize::from(nb > 0) + mid.iter().enumerate().filter(|&(i, &k)| i == 0 || mid[i - 1] + 1 != k).count()
     }
 
