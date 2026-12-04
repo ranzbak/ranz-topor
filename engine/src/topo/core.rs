@@ -8120,8 +8120,9 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         // FF-2: every wire never drop drew by force, by name, with its violations (one drawing each)
         if !forced_list.is_empty() {
             let name = |ci: usize| {
-                let c = &dec.connections[ci];
-                format!("{} ({} -> {})", name_of(c.net), c.from.label, c.to.label)
+                // the report's labels (the ones result.json connections and violations carry), not the plan's ends
+                let (c, r) = (&dec.connections[ci], &reports[ci]);
+                format!("{} ({} -> {})", name_of(c.net), r.from.label, r.to.label)
             };
             warnings.push(format!("never drop, forced wires: {}", forced_list.iter().map(|&(ci, n)| format!("{} {n} violations", name(ci))).collect::<Vec<_>>().join("; ")));
         }

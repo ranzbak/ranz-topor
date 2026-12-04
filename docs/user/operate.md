@@ -468,7 +468,7 @@ drawn*), and the pour stitching after a cut drawing is
 cut too (pour pieces it had not joined stay apart: open in KiCad's DRC). The warning
 [`TIME_DRAWING_CUT`](troubleshoot.md#time_drawing_cut) says *the drawing was cut by the hard time limit: N of M
 connections drawn* and what to change; `result.json` has `time_limit.cut = "drawing"` and `time_limit.cut_steps`
-(`drawing`, `via_reduction`, `stitching`; `plan` and `plane_stubs` for the planning steps). For a complete board keep `timeout_scope = "optimizing"` (the
+(`drawing`, `stitching`; `plan` and `plane_stubs` for the planning steps). For a complete board keep `timeout_scope = "optimizing"` (the
 default), or use `soft` (the drawing always runs to its end) or a longer `timeout_s`. This is the behaviour as decided on 2026-11-13; whether a hard limit should
 spare a drawing that has begun is an open question.
 
@@ -508,7 +508,7 @@ idle machine. When the limit fires, the best result so far is kept either way an
 **Optimizing time: the one clock the limit counts** (user 2026-11-22: *3600 s = 3600 s optimizing, the drawing
 afterwards is constant for a board so doesn't count*). `timeout_s` counts optimizing time: the initial routing and the
 TopoR loop of every run (best of N runs), up to the moment all runs have ended their loop; drawing rounds inside the run
-count. The final drawing of the picked variants that follows (copper, via reduction, pour stitching) is not counted
+count. The final drawing of the picked variants that follows (copper, pour stitching) is not counted
 (`[run] timeout_scope = "optimizing"`, the default): its clock stops, the limit neither cuts nor bounds it, and a run so
 takes the limit plus that drawing. The progress dialog shows **Optimizing** *x / limit*, **Optimizing ends** (the clock
 time: simply the limit, now plus what is left of it; with the CPU clock at the CPU rate so far) and **Drawing** on its

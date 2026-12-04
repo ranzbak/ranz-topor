@@ -482,11 +482,11 @@ pub struct LimitReport {
     /// What the limit cut when it acted as hard (`hard`, or past the overrun cap; user
     /// 2026-11-13: one path for both): `"plan"` = a planning step was cut and the kept plan drawn
     /// in full; `"drawing"` = the drawing was the step that ran and was cut (connections left
-    /// unrouted, or its via reduction or pour stitching cut); `"none"` = nothing (the soft limit,
+    /// unrouted, or its pour stitching cut); `"none"` = nothing (the soft limit,
     /// or it passed after the steps it stops).
     pub cut: String,
     /// The steps the limit cut, as the stop tests noted them (`crate::control::CutStep::name`:
-    /// `plan`, `plane_stubs`, `drawing`, `via_reduction`, `stitching`); empty when `cut` is `"none"`.
+    /// `plan`, `plane_stubs`, `drawing`, `stitching`); empty when `cut` is `"none"`.
     pub cut_steps: Vec<String>,
     /// `[run] limit_grace_s` (`None` = no bound): seconds past the limit the TopoR loop step may run.
     pub grace_s: Option<f64>,
@@ -498,7 +498,7 @@ pub struct LimitReport {
     /// A TopoR loop cycle was cut by the limit (grace or cap) and dropped: the best variant so far was drawn.
     pub cycle_dropped: bool,
     /// `[run] drawing_grace_s` (`None` = no bound, or hard mode): seconds the drawing may run past the
-    /// later of the limit and its start before its optional passes (via reduction, ERBS) stop.
+    /// later of the limit and its start before its optional passes (straightening, fuse, polish, ERBS) stop.
     pub draw_grace_s: Option<f64>,
     /// The drawing bound ran out: an optional pass stopped (every wire still drawn).
     pub draw_grace_hit: bool,

@@ -300,6 +300,8 @@ fn a_forced_run_keeps_the_plan_width_and_its_violations() {
     assert!(!r.warnings.iter().any(|w| w.contains("necked from")), "no draw-time neck: {:?}", r.warnings);
     let forced: Vec<&String> = r.warnings.iter().filter(|w| w.starts_with("never drop, forced wires:")).collect();
     assert!(forced.len() == 1 && forced[0].contains(" 2 violations"), "{:?}", r.warnings);
+    // FF-2 r2: every named wire carries the labels of a result.json connection
+    assert!(r.connections.iter().any(|c| forced[0].contains(&format!("({} -> {})", c.from.label, c.to.label))), "{:?} vs {:?}", forced, r.connections.iter().map(|c| (&c.from.label, &c.to.label)).collect::<Vec<_>>());
     assert_eq!(topor_engine::topo::tidy::off_centre_pad_ends(&m, &r.items).0, 0);
 }
 

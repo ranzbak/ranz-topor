@@ -135,8 +135,8 @@ pub struct Progress {
     #[serde(default)]
     pub best_round: u32,
     /// The round judged last (any run): run and round (1-based; 0 = none yet) and the criteria the
-    /// variant table judges it by (the better of its variants, as drawn and after the via
-    /// reduction, with the pour stitching counted).
+    /// variant table judges it by (the better of its variants, as drawn, with the pour
+    /// stitching counted).
     #[serde(default)]
     pub last_run: u32,
     #[serde(default)]
@@ -922,7 +922,7 @@ impl TimeLimit {
     }
 
     /// `[run] drawing_grace_s`: seconds the drawing may run past the later of the limit and its own
-    /// start before its optional passes (via reduction, ERBS) stop; `< 0` / non-finite = no bound,
+    /// start before its optional passes (straightening, fuse, polish, ERBS) stop; `< 0` / non-finite = no bound,
     /// `0` = they stop at their first check past the limit. O(1).
     pub fn set_draw_grace(&self, seconds: f64) {
         let ns = if seconds.is_finite() && seconds >= 0.0 { ((seconds * 1e9) as u64).min(LIMIT_NONE - 1) } else { LIMIT_NONE };
@@ -1073,8 +1073,8 @@ impl TimeLimit {
 
     /// time-limit-fix r2: the optimizing phase has ended and the final drawing begins now (the
     /// TopoR loop's draw gate opened: every run has ended its loop). The limit's clock stops and
-    /// the limit no longer applies to what follows (the drawing of the picked variants, their via
-    /// reduction and pour stitching): the drawing is not counted. The first call counts. O(1).
+    /// the limit no longer applies to what follows (the drawing of the picked variants, their
+    /// pour stitching): the drawing is not counted. The first call counts. O(1).
     pub fn enter_drawing(&self) {
         let ns = self.clock_ns().clamp(1, LIMIT_NONE - 1);
         let _ = self.draw_ns.compare_exchange(LIMIT_NONE, ns, Ordering::Relaxed, Ordering::Relaxed);

@@ -314,10 +314,11 @@ fn omega_formula() {
 
 /// M3 end sites (`site_planned` on, `site_lanes` off, `site_slack` 0) and ω off: only the end site (via 3, between F4 and B2
 /// in one traversal) is measured on the taut tracks; it has no room there (predicted), so the
-/// TopoR loop reroutes P (its via 3 moves above the crossers' ends of room): 1 drawn clearance
-/// item (B2 against P, 0.05 mm) instead of main's 6 (2 shorts). Without the option and with the
-/// draw-via-neck keys off (main's drawing): main's 6. The control arm pins the
-/// draw-via-neck keys off; the on arm keeps the defaults (FF-2: forced at full width, see the end).
+/// TopoR loop reroutes P (its via 3 moves above the crossers' ends of room). Control arm
+/// (option off, draw-via-neck keys off): 2 items, 2 shorts. With the option and the keys off
+/// (`on_main`): fewer items, 0 shorts. The on arm keeps the defaults and, since FF-2 (forced at
+/// full width, no draw-time shrink), draws 12 items / 4 shorts: the default-on drawing keys make
+/// this case worse than `on_main` (input for CB-2 / CB-4, see the end).
 #[test]
 fn thick_dive_grouping_end_sites_only() {
     let m = thick_dive_grouping();
