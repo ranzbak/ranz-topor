@@ -3,8 +3,10 @@
 //!
 //! Method (Bast, Brosi & Storandt 2020, "Metro Maps on Octilinear Grid Graphs", EuroVis, sections
 //! 3-4: a path in a graph whose nodes have 8 ports, bends priced per angle, obstacles excluded,
-//! solved greedily per line in line order): the wire's own corridor is the sleeve of its
-//! topology (the triangle strip with its pockets, [`super::exact`]); the nodes are the taut path's
+//! solved greedily per line in line order): the wire's own corridor is its sleeve opened by
+//! rings of triangles round it ([`Drawer::open_strip`]: a wall only where an undrawn wire on the
+//! layer crosses, or where the region ends; the any-angle repair's sleeve, `exact::strip`, keeps
+//! only own-net pockets and walls every other side); the nodes are the taut path's
 //! own vertices (the TopoR minimum-length wire, Popov & Popov 2012 pp. 117-122) plus the vertices
 //! of the *octagons* around every obstacle corner near it (the octagon clearance metric: the
 //! circumscribed octagon of the clearance circle, edges at 0/45/90 degrees, so a wire that hugs
@@ -18,7 +20,7 @@
 //! leg shorter than `L_min = min(L_pref, 2 (w + s))` pays more the shorter the leg), plus the
 //! `acute_bend` factor for a turn sharper than 90 degrees, plus a pad exit / entry that does not
 //! follow the pad's long axis (graded by its angle; a leg along the axis to just past the pad's
-//! tip is a connector of its own). Every connector leg must stay inside the sleeve (no wall
+//! tip is a connector of its own). Every connector leg must stay inside that corridor (no wall
 //! crossed: the topology is kept) and keep every clearance to the board and to the copper drawn
 //! so far. The original taut segments are always available as drawn, without the leg test
 //! (first-draw-45 P1: an octilinear one too, so one piece the leg test refuses no longer leaves

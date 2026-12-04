@@ -6264,7 +6264,7 @@ impl<'a> Drawer<'a> {
                     continue;
                 };
                 let (lo, hi) = self.tight_span(pid).unwrap_or((f64::NAN, f64::NAN));
-                // The lane of the pass's own layer (a feedback redraw may have relabelled it).
+                // The lane of the pass's own layer.
                 let Some(lane) = self.lanes.get(&(e, sl)) else { continue };
                 let nb: Vec<String> = lane
                     .pids
