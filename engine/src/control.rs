@@ -447,7 +447,7 @@ pub fn test_mark(point: &str) {
 /// prices, M0). Cheap: one atomic load, and a clock read only with a limit set. O(1).
 pub fn stop_requested() -> bool {
     // pause-button: wait at the pause gate first (hold() touches no thread-local)
-    STOP.with(|c| c.borrow().as_ref().is_some_and(|(f, l, always, _)| { l.hold(); f.load(Ordering::Relaxed) || ((*always || l.is_hard()) && l.passed() && l.note_cut()) || (LOOP_SCOPE.with(|s| s.get()) && l.grace_over()) }))
+    STOP.with(|c| c.borrow().as_ref().is_some_and(|(f, l, always, _)| { l.hold(); f.load(Ordering::Relaxed) || ((*always || l.is_hard()) && l.passed() && l.note_cut_in(CutStep::Plan)) || (LOOP_SCOPE.with(|s| s.get()) && l.grace_over() && l.note_grace()) }))
 }
 
 thread_local! {
@@ -663,7 +663,7 @@ mod tests {
         assert_eq!(ctl.limit.elapsed_s(), at, "the clock stands still");
         assert!(ctl.limit.wall_s() >= at + 0.03 && ctl.limit.drawing_s() >= 0.03);
         assert!(!ctl.limit.passed() && ctl.limit.deadline().is_none(), "the limit does not apply in the drawing");
-        assert!(!ctl.limit.cuts_in(CutStep::Drawing), "nothing is cut in the drawing");
+        assert!(!ctl.limit.cuts(), "nothing is cut in the drawing");
         ctl.limit.set(at + 1.0);
         ctl.limit.reach();
         assert!((ctl.limit.seconds().unwrap_or(0.0) - (at + 1.0)).abs() < 1e-6, "reach does nothing in the drawing");
@@ -923,6 +923,33 @@ mod tests {
         assert!(with_control_mode(&cpu, false, stop_requested));
     }
 
+    /// CH-14 (OP-6): the reads a report or the dialog's poll makes note nothing: past the limit, its
+    /// grace, the drawing bound and the overrun cap, no read records a cut or a grace hit; only the
+    /// stop test that acts does. A fired cap stays fired when the limit is raised after it.
+    #[test]
+    fn report_reads_leave_the_log_unchanged() {
+        let ctl = RunControl::new();
+        ctl.limit.init(0.01);
+        ctl.limit.set_grace(0.0);
+        ctl.limit.set_draw_grace(0.0);
+        ctl.limit.set_overrun_cap(0.001);
+        ctl.stage(1, 1, "TopoR loop on the topology");
+        let t = Instant::now();
+        std::thread::sleep(Duration::from_millis(30));
+        for _ in 0..2 {
+            assert!(ctl.limit.passed() && ctl.limit.cap_hit() && ctl.limit.is_hard() && ctl.limit.cuts());
+            assert!(ctl.limit.grace_over() && ctl.limit.draw_grace_over(t));
+            let p = ctl.snapshot();
+            assert!(p.limit_reached && p.notice.starts_with("time limit overrun cap reached"), "{p:?}");
+        }
+        let l = &ctl.limit;
+        assert!(!l.grace_hit() && !l.draw_grace_hit() && !l.cut_any() && !l.cut_in_wait() && l.cut_steps().is_empty(), "a read noted something");
+        assert!(in_loop_scope(|| with_control_mode(&ctl, false, stop_requested)));
+        assert!(l.cut_any() && l.cut_in_wait(), "the stop test that stopped the moves noted the cut");
+        ctl.set_time_limit(3600.0);
+        assert!(!l.passed() && l.cap_hit(), "a fired cap stays fired when the limit is raised");
+    }
+
     #[test]
     fn huge_limits_saturate() {
         let t = TimeLimit::default();
@@ -941,8 +968,9 @@ mod tests {
         assert!(ctl.limit.passed() && !ctl.limit.grace_over(), "inside the grace");
         assert!(!in_loop_scope(|| with_control_mode(&ctl, false, stop_requested)), "inside the grace the loop runs on");
         std::thread::sleep(Duration::from_millis(300));
-        assert!(ctl.limit.grace_over() && ctl.limit.grace_hit());
+        assert!(ctl.limit.grace_over() && !ctl.limit.grace_hit(), "a read notes nothing (CH-14)");
         assert!(in_loop_scope(|| with_control_mode(&ctl, false, stop_requested)), "grace over: the loop's moves stop");
+        assert!(ctl.limit.grace_hit(), "the stop test that stopped the moves noted it");
         assert!(!with_control_mode(&ctl, false, stop_requested), "outside the loop (initial routing, drawing) nothing stops");
         assert!(!stop_requested(), "outside any control nothing is installed");
         // the scope is restored, also on a panic
@@ -1111,7 +1139,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(100));
         assert!(!ctl.limit.draw_grace_over(t), "past the limit, not past limit + grace");
         std::thread::sleep(Duration::from_millis(80));
-        assert!(ctl.limit.draw_grace_over(t) && ctl.limit.draw_grace_hit(), "start + 0.05 + 0.1 s passed");
+        assert!(ctl.limit.draw_grace_over(t) && !ctl.limit.draw_grace_hit(), "start + 0.05 + 0.1 s passed; a read notes nothing");
         for (limit, grace) in [(0.0, 0.0), (0.01, -1.0)] {
             let c = RunControl::new();
             c.limit.init(limit);
@@ -1133,7 +1161,7 @@ mod tests {
         assert!(!ctl.limit.draw_grace_over(early), "inside the bound");
         let late = Instant::now(); // a drawing that begins after the limit gets the whole bound
         std::thread::sleep(Duration::from_millis(90));
-        assert!(ctl.limit.draw_grace_over(early) && ctl.limit.draw_grace_hit(), "limit + 0.1 s passed");
+        assert!(ctl.limit.draw_grace_over(early) && !ctl.limit.draw_grace_hit(), "limit + 0.1 s passed; a read notes nothing");
         assert!(!ctl.limit.draw_grace_over(late), "late start + 0.1 s not yet");
         std::thread::sleep(Duration::from_millis(40));
         assert!(ctl.limit.draw_grace_over(late));

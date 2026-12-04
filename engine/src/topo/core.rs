@@ -1260,7 +1260,7 @@ impl<'a> RoundStop<'a> {
     }
     /// The plan's grace is over ([`RoundStop::plan_span`]).
     pub(super) fn plan_over(&self) -> bool {
-        self.plan_span.get() && self.soft() && self.ctl.limit.grace_over()
+        self.plan_span.get() && self.soft() && self.ctl.limit.grace_over() && self.ctl.limit.note_grace()
     }
     /// The dialog's Cancel (request_discard) ends every step, the drawing too: nothing is taken.
     pub(super) fn expired(&self) -> bool {
@@ -1600,7 +1600,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         // `[run] limit_grace_s`: past the limit and its grace the step stops at its next check (the
         // cycle it cut is not offered; the archive's best variant is kept). Read only after the limit
         // passed, so a run without a limit takes the same moves in the same order.
-        let mut inner = || ctl.test_point("loop move") || rstop.stop_now() || ctl.limit.cuts() || ctl.limit.grace_over() || (!rstop.soft() && loop_over());
+        let mut inner = || ctl.test_point("loop move") || rstop.stop_now() || (ctl.limit.cuts() && ctl.limit.note_cut_in(CutStep::Plan)) || (ctl.limit.grace_over() && ctl.limit.note_grace()) || (!rstop.soft() && loop_over());
         let clock = || t_loop.elapsed().as_secs_f64();
         // M0: the progress dialog names the loop (tests/cancel_latency.rs waits for it).
         ctl.stage(rnd, rnds, "TopoR loop on the topology");

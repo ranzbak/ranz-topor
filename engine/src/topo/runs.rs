@@ -671,7 +671,7 @@ impl Run {
             // drawn only in part, never "stable", and the stitching did not run to its end).
             let stitch_cut = std::cell::Cell::new(false);
             let cut = || {
-                let c = !exempt && ctl.limit.cuts_in(CutStep::Stitching);
+                let c = !exempt && ctl.limit.cuts() && ctl.limit.note_cut_in(CutStep::Stitching);
                 if c {
                     stitch_cut.set(true);
                 }

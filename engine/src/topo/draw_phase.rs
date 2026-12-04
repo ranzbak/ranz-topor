@@ -37,7 +37,7 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
     // draw-bound (user 2026-12-02): the stop test of the optional passes that had none (straightening,
     // fuse, octilinear polish): the drawing bound of the final drawing off the clock only, so a
     // drawing the limit counts (timeout_scope = "all") runs them as before
-    let off_clock_stop = || ctl.limit.in_drawing() && ctl.limit.draw_grace_over(t_draw_c);
+    let off_clock_stop = || ctl.limit.in_drawing() && ctl.limit.draw_grace_over(t_draw_c) && ctl.limit.note_draw_grace();
     // par-draw phase A: the drawing's order-free units run on `[drawing] draw_lanes` lanes (results
     // folded in unit order: the copper does not depend on the lanes), until this round returns.
     let _par = super::super::par::set_mode(Some(super::super::refine_par::lanes::mode_of(opts.draw_lanes)), opts.draw_test_reverse);

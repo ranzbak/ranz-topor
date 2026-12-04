@@ -329,6 +329,20 @@ impl Clock {
 }
 
 impl LimitLog {
+    /// A stop test of the TopoR loop (or the plan's span) stopped its step at the grace
+    /// ([`TimeLimit::grace_over`]). Always true (it ends a stop test's chain). O(1).
+    pub fn note_grace(&self) -> bool {
+        self.grace_hit.store(true, Ordering::Relaxed);
+        true
+    }
+
+    /// An optional pass of the drawing stopped at the drawing bound ([`TimeLimit::draw_grace_over`]).
+    /// Always true. O(1).
+    pub fn note_draw_grace(&self) -> bool {
+        self.draw_grace_hit.store(true, Ordering::Relaxed);
+        true
+    }
+
     /// Some run's step ended after the limit passed ([`TimeLimit::note_step_end`]). O(1).
     pub fn step_end_noted(&self) -> bool {
         self.wait_runs.load(Ordering::Relaxed) != 0
@@ -475,6 +489,7 @@ impl TimeLimit {
     /// F3 `[run] timeout_overrun_s`: seconds the soft limit may be overrun before it acts as the
     /// hard one (`<= 0` / non-finite = no cap; on this limit's clock, the wall clock). O(1).
     pub fn set_overrun_cap(&self, seconds: f64) {
+        self.latch_cap();
         self.lim.cap_ns.store(Self::encode(seconds), Ordering::Relaxed);
     }
 
@@ -507,17 +522,18 @@ impl TimeLimit {
     }
 
     /// The limit passed and so did its grace: the stop test of the TopoR loop step ends the step
-    /// now (a cycle it cuts is not offered). Noted for the report when true ([`TimeLimit::grace_hit`]).
-    /// Only read inside the loop ([`in_loop_scope`]); the initial routing and the drawing never ask. O(1).
+    /// now (a cycle it cuts is not offered; it notes that, [`TimeLimit::note_grace`]). A read: notes
+    /// nothing. Only asked inside the loop ([`super::in_loop_scope`]) and the plan's span. O(1).
     pub fn grace_over(&self) -> bool {
-        let over = match (self.seconds(), self.grace_s()) {
+        match (self.seconds(), self.grace_s()) {
             (Some(l), Some(g)) => self.elapsed_s() >= l + g,
             _ => false,
-        };
-        if over {
-            self.log.grace_hit.store(true, Ordering::Relaxed);
         }
-        over
+    }
+
+    /// [`LimitLog::note_grace`].
+    pub fn note_grace(&self) -> bool {
+        self.log.note_grace()
     }
 
     /// The soft step that ran when the limit passed has ended (the run went on to its next soft
@@ -595,39 +611,34 @@ impl TimeLimit {
         self.log.grace_hit()
     }
 
-    /// The overrun cap fired (the limit plus the cap passed, noted once), or the caller hardened
-    /// the limit ([`TimeLimit::harden`]). O(1).
+    /// The overrun cap fired (the limit plus the cap passed; it stays fired, also when the limit or
+    /// the cap is raised later: [`TimeLimit::latch_cap`]), or the caller hardened the limit
+    /// ([`TimeLimit::harden`]). A read. O(1).
     pub fn cap_hit(&self) -> bool {
-        if self.log.capped.load(Ordering::Relaxed) {
-            return true;
-        }
-        let hit = match (self.seconds(), self.overrun_cap_s()) {
+        self.log.capped.load(Ordering::Relaxed) || self.cap_passed()
+    }
+
+    /// The limit plus the overrun cap passed, as both stand now. O(1).
+    fn cap_passed(&self) -> bool {
+        match (self.seconds(), self.overrun_cap_s()) {
             (Some(l), Some(c)) => self.elapsed_s() >= l + c,
             _ => false,
-        };
-        if hit {
+        }
+    }
+
+    /// Before the limit or the cap moves: a cap that has fired stays fired (the soft limit keeps
+    /// acting as hard). O(1).
+    fn latch_cap(&self) {
+        if self.cap_passed() {
             self.log.capped.store(true, Ordering::Relaxed);
         }
-        hit
     }
 
     /// The limit stops the step that runs now: it passed and acts as hard (`[run] timeout_mode =
-    /// "hard"`, or the overrun cap fired, [`TimeLimit::is_hard`]). When true it is noted
-    /// ([`TimeLimit::cut_any`]) as a cut of a planning step: the stop test that asked stops its
-    /// step there. O(1).
+    /// "hard"`, or the overrun cap fired, [`TimeLimit::is_hard`]). A read: the stop test that acts
+    /// on it notes the cut ([`TimeLimit::note_cut_in`]). O(1).
     pub fn cuts(&self) -> bool {
-        self.cuts_in(CutStep::Plan)
-    }
-
-    /// [`TimeLimit::cuts`] for the stop test of `step`. O(1).
-    pub fn cuts_in(&self, step: CutStep) -> bool {
-        self.is_hard() && self.passed() && self.note_cut_in(step)
-    }
-
-    /// A planning step's stop test with its own condition (the round's 1 s floor) found the limit
-    /// cutting its step: noted for the report ([`TimeLimit::cut_any`]). Always true. O(1).
-    pub fn note_cut(&self) -> bool {
-        self.note_cut_in(CutStep::Plan)
+        self.is_hard() && self.passed()
     }
 
     /// [`LimitLog::note_cut_in`].
@@ -672,13 +683,15 @@ impl TimeLimit {
     }
 
     /// The stop test of an optional pass of the drawing: the limit passed and the drawing bound
-    /// ([`TimeLimit::draw_bound`]) with it; noted for the report when true. O(1).
+    /// ([`TimeLimit::draw_bound`]) with it. A read: the pass that stops notes it
+    /// ([`TimeLimit::note_draw_grace`]). O(1).
     pub fn draw_grace_over(&self, draw_start: Instant) -> bool {
-        let over = (self.passed() || self.in_drawing()) && self.draw_bound(draw_start).is_some_and(|b| self.now() >= b);
-        if over {
-            self.log.draw_grace_hit.store(true, Ordering::Relaxed);
-        }
-        over
+        (self.passed() || self.in_drawing()) && self.draw_bound(draw_start).is_some_and(|b| self.now() >= b)
+    }
+
+    /// [`LimitLog::note_draw_grace`].
+    pub fn note_draw_grace(&self) -> bool {
+        self.log.note_draw_grace()
     }
 
     /// [`LimitLog::draw_grace_hit`].
@@ -741,6 +754,7 @@ impl TimeLimit {
 
     /// Change the limit (seconds since the start; `0` = no limit). O(1), any thread.
     pub fn set(&self, seconds: f64) {
+        self.latch_cap();
         self.lim.ns.store(Self::encode(seconds), Ordering::Relaxed);
         self.lim.changed.store(true, Ordering::Relaxed);
     }
@@ -824,6 +838,7 @@ impl TimeLimit {
         }
         if seconds > 0.0 && seconds.is_finite() {
             let add = (seconds * 1e9) as u64;
+            self.latch_cap();
             let _ = self.lim.ns.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |ns| (ns < LIMIT_NONE).then(|| ns.saturating_add(add).min(LIMIT_NONE - 1)));
         }
     }

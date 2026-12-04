@@ -28,7 +28,7 @@ pub(super) fn place_plane_stubs(model: &BoardModel, opts: &Options, ctl: &RunCon
     // follows sees the same stop. The time limit ends it only with `[run] timeout_mode = "hard"`:
     // the soft limit (M2.TL, default) cuts no step, and the initial routing that follows needs every
     // stub to give a complete plan (verify-m2 F2); past the overrun cap (F3) it acts as hard.
-    let stop = || ctl.is_cancelled() || ctl.limit.cuts_in(CutStep::PlaneStubs);
+    let stop = || ctl.is_cancelled() || (ctl.limit.cuts() && ctl.limit.note_cut_in(CutStep::PlaneStubs));
     let signal: Vec<u32> = model.layers.iter().filter(|l| l.routable).map(|l| l.id).collect();
     if signal.len() < 2 {
         return PlaneStubs::default();
