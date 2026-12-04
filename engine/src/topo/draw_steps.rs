@@ -9,15 +9,13 @@ use super::*;
 /// Returns the report lines.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn relocate_plan_vias(model: &BoardModel, opts: &Options, st: &State, b: &board::Board, packer: &Packer, bottom: i32, lr: &layers::LayerReport, plans: &mut BTreeMap<WireId, Plan>, dr: &mut Drawer) -> Vec<String> {
-    let proj = &b.proj;
     let mut lines = Vec::new();
-    let outline = super::super::board::outline_segments(model);
     // 5.4 task 1: the via's room is the real rule ([`crate::vias::via_reach`],
     // [`crate::vias::via_via_need`]: copper, hole clearance, hole to hole), plus the margin.
     let first = |net: i32| crate::vias::via_sizes(&model.rules, net, opts).first().copied();
     let via_r = |net: i32| first(net).map_or(0.0, |s| crate::vias::via_reach(&model.rules, net, s));
     let margin = opts.margin_nm as f64;
-    let clear = |net: i32| model.rules.net_rule(net).clearance.max(model.rules.min_clearance) as f64 + margin;
+    let clear = |net: i32| crate::vias::net_clear(&model.rules, net) + margin;
     let via_via = |a: i32, b: i32| match (first(a), first(b)) {
         (Some(sa), Some(sb)) => crate::vias::via_via_need(&model.rules, a, sa, b, sb, margin),
         _ => 0.0,
@@ -31,7 +29,7 @@ pub(super) fn relocate_plan_vias(model: &BoardModel, opts: &Options, st: &State,
     let pair_net = |n: i32| model.rules.pair_disc(n);
     // via-room-split: the drill's hole-to-hole reach to the board's drills, per size.
     let via_hole = |net: i32, k: usize| crate::vias::via_sizes(&model.rules, net, opts).get(k).map_or(f64::NEG_INFINITY, |&s| crate::vias::via_hole_need(&model.rules, s, margin));
-    let cx = super::super::viaopt::ViaCtx { st, outline: &outline, edge_clear: proj.edge_clear + margin, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: opts.via_pair_room, grid: super::super::gridsnap::via_grid(opts), site_slack: if packer.site_planned { packer.site_slack } else { 0.0 }, window_taut: packer.site_window_taut, graded: opts.via_relocate_cost == ViaRelocateCost::Graded, alt_r: &alt_r, via_via_k: &via_via_k, pair_net: &pair_net, via_hole: &via_hole };
+    let cx = super::super::viaopt::ViaCtx { st, margin, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: opts.via_pair_room, grid: super::super::gridsnap::via_grid(opts), site_slack: if packer.site_planned { packer.site_slack } else { 0.0 }, window_taut: packer.site_window_taut, graded: opts.via_relocate_cost == ViaRelocateCost::Graded, alt_r: &alt_r, via_via_k: &via_via_k, pair_net: &pair_net, via_hole: &via_hole };
     let (mut sites, rr) = super::super::viaopt::relocate_vias(&cx, plans, &lr.events);
     // grid-snap r2: a via moved onto the grid must not change the plan's pour cut-offs (the
     // pour term the plan priced, [`super::super::pourplan`]): with the grid moves the plan copper

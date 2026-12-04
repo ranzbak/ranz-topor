@@ -329,30 +329,52 @@ fn points_room(pr: &Projection, eps: f64, t: super::state::TriId, net: i32, s: f
     via_free_at(pr, eps, &tri_site_points(a, b, c), net, s, hk, rv, areas).iter().copied().fold(f64::NEG_INFINITY, f64::max)
 }
 
+/// CB-2 (via-room-one): one static neighbour of a via site, measured by [`static_free`].
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Nb {
+    /// Obstacle `o` (of another net, or of the via's diff-pair net) at [`Projection::via_clear`].
+    Obs(usize),
+    /// The board edge at its copper-to-edge clearance.
+    Edge,
+    /// Board drill `h` ([`Projection::holes`], any net's) at the hole-to-hole distance (`hk`).
+    Hole(usize),
+    /// Via keepout `k` ([`Projection::no_via`]): the via may not touch it.
+    NoVia(usize),
+}
+
+/// CB-2 (via-room-one, docs/dev/design/via-room-one.md): the free radius (nm) of a via centre `q`
+/// at clearance `s` (`hk`, `rv` as in [`site_room_of`]) against one static neighbour `nb`, before
+/// the margin: the one static via term of the plan ([`via_free_at`]), the relocation
+/// (`viaopt::gap_at`, `deficit_cost_k`) and the drawing ([`super::draw::Drawer::point_room`]).
+/// O(corners), O(holes) or O(outline).
+pub(super) fn static_free(pr: &Projection, q: Vec2, nb: Nb, s: f64, hk: f64, rv: f64) -> f64 {
+    match nb {
+        // the polygon lies inside the copper by its sagitta (round shapes; the drawing's `grow`)
+        Nb::Obs(o) => super::cutflow::signed_free(q, &pr.obstacles[o].poly) - pr.obstacles[o].sag - pr.via_clear(q, rv, o, s),
+        Nb::Edge => pr.edge_dist(q) - pr.edge_clear,
+        Nb::Hole(h) => (q - pr.holes[h].0).len() - pr.holes[h].1 - hk,
+        // a via keepout bounds the via but takes no room around it (tracks may pass): free until
+        // the via's reach touches it (via_fold: it squeezed a legal via at its edge away); graded
+        // to the whole disc (-rv: a deficit of the full via) and no deeper (a keepout may be a large
+        // area: a depth gradient led the relocation along the wire to the keepout's nearer side,
+        // away from the legal site)
+        Nb::NoVia(k) => Some(super::cutflow::signed_free(q, &pr.no_via[k]).max(-rv)).filter(|&f| f < rv).unwrap_or(f64::INFINITY),
+    }
+}
+
 /// The one via-site test (DU-6): the free radius of a via centre at each of `pts` for `net` at
-/// clearance `s` (`hk`, `rv` as in [`site_room_of`]), less the margin `eps`: every other net's
-/// obstacle at [`Projection::via_clear`] (`areas`: the rule areas too), the board edge at its
-/// clearance, the board's drills at the hole-to-hole distance and the via keepouts (negative
-/// inside one). [`points_room`] and [`super::cutflow::point_free`] read it. O(N x (obstacles +
-/// holes + outline)).
+/// clearance `s` (`hk`, `rv` as in [`site_room_of`]), less the margin `eps`, over every static
+/// neighbour ([`static_free`]): every other net's obstacle (`areas`: the rule areas too), the
+/// board edge, the board's drills and the via keepouts (negative inside one). [`points_room`] and
+/// [`super::cutflow::point_free`] read it. O(N x (obstacles + holes + outline)).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn via_free_at<const N: usize>(pr: &Projection, eps: f64, pts: &[Vec2; N], net: i32, s: f64, hk: f64, rv: f64, areas: bool) -> [f64; N] {
     let mut free = [f64::INFINITY; N];
     let area = |oi: usize| pr.rule_area.get(oi).copied().unwrap_or(false);
-    for (oi, o) in pr.obstacles.iter().enumerate().filter(|&(oi, o)| pr.via_foreign(o, net) && (areas || !area(oi))) {
+    let nbs = (0..pr.obstacles.len()).filter(|&oi| pr.via_foreign(&pr.obstacles[oi], net) && (areas || !area(oi))).map(Nb::Obs);
+    for nb in nbs.chain([Nb::Edge]).chain((0..pr.holes.len()).map(Nb::Hole)).chain((0..pr.no_via.len()).map(Nb::NoVia)) {
         for (q, f) in pts.iter().zip(free.iter_mut()) {
-            *f = f.min(super::cutflow::signed_free(*q, &o.poly) - pr.via_clear(*q, rv, oi, s) - eps);
-        }
-    }
-    // via-room-split: the board edge at the copper-to-edge clearance, and the board's drills at
-    // the hole-to-hole distance, any net's (KiCad Board Setup -> Constraints).
-    for (q, f) in pts.iter().zip(free.iter_mut()) {
-        *f = f.min(pr.edge_dist(*q) - pr.edge_clear - eps).min(super::cutflow::hole_free(pr, *q, hk) - eps);
-    }
-    // A keepout that forbids vias: the disc may not touch it (a hard rule, D6a).
-    for k in &pr.no_via {
-        for (q, f) in pts.iter().zip(free.iter_mut()) {
-            *f = f.min(super::cutflow::signed_free(*q, k) - eps);
+            *f = f.min(static_free(pr, *q, nb, s, hk, rv) - eps);
         }
     }
     free
@@ -424,7 +446,7 @@ pub struct Packer<'a> {
     via_d0: f64,
     /// via-room-split: per net, how far the first via size's drill reaches past its reach radius
     /// under KiCad's hole-to-hole rule (`hole_to_hole + drill / 2 - reach`, nm;
-    /// [`super::cutflow::hole_free`]); nets not listed use `via_hk0`; `-inf` = no drill (a packer
+    /// `Nb::Hole`); nets not listed use `via_hk0`; `-inf` = no drill (a packer
     /// built without a board model).
     via_hk: FxHashMap<i32, f64>,
     via_hk0: f64,
@@ -623,7 +645,7 @@ impl<'a> Packer<'a> {
     /// ([`tri_site_points`]) against every other net's obstacle (its clearance, at least `s`; a
     /// custom clearance region's where one matches, [`Projection::via_clear`]), the via
     /// keepouts, every drill of the board at the hole-to-hole distance
-    /// ([`super::cutflow::hole_free`]) and the board edge at its clearance
+    /// (`Nb::Hole`) and the board edge at its clearance
     /// ([`Projection::edge_dist`]); `-inf` outside the board or with an obstacle inside. One
     /// measure for the plan ([`Packer::via_site`] = room >= r, the graded site price), the drawing
     /// and the pad exits' via term. Cached per (triangle, net, s). O(obstacles + holes + outline)

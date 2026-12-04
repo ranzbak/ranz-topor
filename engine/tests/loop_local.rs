@@ -84,7 +84,7 @@ fn conn(m: &BoardModel, b: &Board, net: i32, ra: &str, rb: &str) -> Conn {
 
 /// The parts of a report the stretch pass writes, as exact text (Debug of f64 round-trips).
 fn stretch_text(r: &LayerReport) -> String {
-    format!("{:?}|{:?}|{:?}|{:?}|{}|{}", r.stretches, r.events, r.via_pts, r.slots, r.vias, r.vias_no_site)
+    format!("{:?}|{:?}|{:?}|{:?}|{}", r.stretches, r.events, r.via_pts, r.slots, r.vias)
 }
 
 /// Random labels on the events of `base` (seeded): every event gets layer 0 or 1.
@@ -146,11 +146,11 @@ fn stretch_cache_equals_no_cache_over_mutations() {
     let mut checked = 0usize;
     let mut prev: Vec<Vec<(usize, f64, i32)>> = Vec::new();
     let mut check = |st: &State, rng: &mut ChaCha8Rng, prev: &mut Vec<Vec<(usize, f64, i32)>>| {
-        for (between, r) in [(true, 0.5e6), (false, 0.5e6), (true, 0.05e6), (true, 3.0e6), (true, 0.5e6)] {
-            let p = LayerParams { via_between: between, via_site_r: r, ..LayerParams::default() };
+        for between in [true, false, true, false, true] {
+            let p = LayerParams { via_between: between, ..LayerParams::default() };
             let base = layers::assign(st, &smd, &p);
             let cached = layers::assign_cached(st, &smd, &p, None, Some(&cache));
-            assert_eq!(stretch_text(&base), stretch_text(&cached), "assign: between {between} r {r}");
+            assert_eq!(stretch_text(&base), stretch_text(&cached), "assign: between {between}");
             // The previous state's labels where they still fit the wire (same pass count).
             let old: Vec<Vec<(usize, f64, i32)>> = (0..st.wires.len())
                 .map(|w| match prev.get(w) {
@@ -166,10 +166,9 @@ fn stretch_cache_equals_no_cache_over_mutations() {
                 let (mut a, mut c) = (base.clone(), base.clone());
                 layers::relabel(st, evl, &p, &mut a);
                 layers::relabel_cached(st, evl, &p, &mut c, Some(&cache));
-                assert_eq!(stretch_text(&a), stretch_text(&c), "relabel: between {between} r {r}");
+                assert_eq!(stretch_text(&a), stretch_text(&c), "relabel: between {between}");
                 // The counts agree with the lists (every via has its point and slot).
                 assert_eq!((a.vias, a.via_pts.len()), (a.slots.len(), a.slots.len()));
-                assert!(a.vias_no_site <= a.vias);
                 checked += 1;
             }
             *prev = base.events.clone();
@@ -201,8 +200,7 @@ fn stretch_cache_equals_no_cache_over_mutations() {
 }
 
 /// Step A (Rule 9b): each input the cache keys on, changed alone on one wire of a state the cache
-/// has seen (its net, one triangle, a turn, one label, the polyline under unchanged events, the
-/// via size), changes the uncached result for at least one wire, and the cached pass then still
+/// has seen (one label, the parameters, the polyline under unchanged events), changes the uncached result for at least one wire, and the cached pass then still
 /// equals the uncached one (so the key holds that input).
 #[test]
 fn stretch_cache_sees_each_input_alone() {
@@ -213,7 +211,7 @@ fn stretch_cache_sees_each_input_alone() {
         st.route_conn(&conn(&m, &b, net, ra, rb), &wt, 1.0).expect("routed");
     }
     let smd = |o: usize| b.smd_layer(o);
-    let p = LayerParams { via_between: true, via_site_r: 0.5e6, ..LayerParams::default() };
+    let p = LayerParams { via_between: true, ..LayerParams::default() };
     let base = layers::assign(&st, &smd, &p);
     let mut rng = ChaCha8Rng::seed_from_u64(11);
     let evl = shuffled(&base, &mut rng, 0.5);
@@ -233,37 +231,8 @@ fn stretch_cache_sees_each_input_alone() {
     let differs_at = |st2: &State, evl2: &[Vec<(usize, f64, i32)>], p0: &LayerParams, p2: &LayerParams| differs_full(&evl, st2, evl2, p0, p2);
     let differs = |st2: &State, evl2: &[Vec<(usize, f64, i32)>], p2: &LayerParams| differs_at(st2, evl2, &p, p2);
     let mut found: Vec<&str> = Vec::new();
-    // Net: another net's obstacles become own ones (the free radius changes).
-    let radii = [0.05e6, 0.2e6, 0.5e6, 1.0e6, 1.5e6, 2.0e6, 3.0e6];
-    if live.iter().any(|&w| [8, 1, 2, 3].iter().any(|&n| n != st.wires[w].net && radii.iter().any(|&r| {
-        let mut s2 = st.clone();
-        s2.wires[w].net = n;
-        let pr = LayerParams { via_site_r: r, ..p };
-        differs_at(&s2, &evl, &pr, &pr)
-    }))) {
-        found.push("net");
-    }
-    // One triangle of the wire (a site centroid, an end-site triangle).
-    let nt = b.proj.tris.len();
-    if live.iter().any(|&w| (0..st.wires[w].tris.len()).any(|k| (1..4).any(|d| {
-        let mut s2 = st.clone();
-        s2.wires[w].tris[k] = (s2.wires[w].tris[k] + d * 7) % nt;
-        differs(&s2, &evl, &p)
-    }))) {
-        found.push("tris");
-    }
-    // A turn in a traversal (an end site skips it): a via between two events inside neighbouring
-    // traversals (no traversal strictly between, so its site is an end site).
-    if live.iter().any(|&w| (0..st.wires[w].tris.len().saturating_sub(1)).any(|k| {
-        let mut e = evl.clone();
-        e[w] = vec![(k, 0.5, 0), (k + 1, 0.5, 1)];
-        let mut s2 = st.clone();
-        s2.wires[w].turns = vec![(k, st.wires[w].a), (k + 1, st.wires[w].a)];
-        let pr = LayerParams { via_site_r: 0.05e6, ..p };
-        differs_full(&e, &s2, &e, &pr, &pr)
-    })) {
-        found.push("turns");
-    }
+    // CB-2: the net, the triangles and the turns fed only the deleted copper-only site count: no
+    // longer keyed.
     // One label.
     if live.iter().any(|&w| (0..evl[w].len()).any(|i| {
         let mut e2 = evl.clone();
@@ -272,8 +241,8 @@ fn stretch_cache_sees_each_input_alone() {
     })) {
         found.push("ev");
     }
-    // The via size (the cache's parameters).
-    if [0.05e6, 3.0e6].iter().any(|&r| differs(&st, &evl, &LayerParams { via_site_r: r, ..p })) {
+    // The cache's parameters ([vias] between_crossings).
+    if differs(&st, &evl, &LayerParams { via_between: false, ..p }) {
         found.push("params");
     }
     // The polyline under unchanged events: D laid along A moves A's passes.
@@ -286,7 +255,7 @@ fn stretch_cache_sees_each_input_alone() {
             found.push("poly");
         }
     }
-    assert_eq!(found, ["net", "tris", "turns", "ev", "params", "poly"], "inputs whose change was seen");
+    assert_eq!(found, ["ev", "params", "poly"], "inputs whose change was seen");
 }
 
 /// The fan's wires laid (A, B, C, F, E, G) on `n_layers`.
@@ -379,7 +348,7 @@ fn local_layering_holds_the_rest_and_equals_global_when_all_free() {
     for n_layers in [2, 4] {
         let (m, b, mut st) = laid(n_layers);
         let smd = |o: usize| b.smd_layer(o);
-        let p = LayerParams { via_between: true, via_site_r: 0.5e6, ..LayerParams::default() };
+        let p = LayerParams { via_between: true, ..LayerParams::default() };
         let prev = layers::assign(&st, &smd, &p);
         let wb = (0..st.wires.len()).find(|&w| st.wires[w].alive && st.wires[w].net == 2).unwrap();
         topor_engine::topo::tree::remove_wire(&mut st, wb);
@@ -410,7 +379,7 @@ fn local_layering_of_a_null_move_changes_nothing() {
     for n_layers in [2, 4] {
         let (_m, b, st) = laid(n_layers);
         let smd = |o: usize| b.smd_layer(o);
-        let p = LayerParams { via_between: true, via_site_r: 0.5e6, ..LayerParams::default() };
+        let p = LayerParams { via_between: true, ..LayerParams::default() };
         let prev = layers::assign(&st, &smd, &p);
         let mut links = 0;
         for w in (0..st.wires.len()).filter(|&w| st.wires[w].alive) {
@@ -477,7 +446,7 @@ fn local_layering_keeps_off_the_held_layer() {
     for n_layers in [2, 4] {
         let (m, b, mut st) = laid(n_layers);
         let smd = |o: usize| b.smd_layer(o);
-        let p = LayerParams { via_between: true, via_site_r: 0.5e6, ..LayerParams::default() };
+        let p = LayerParams { via_between: true, ..LayerParams::default() };
         let mut prev = layers::assign(&st, &smd, &p);
         for ev in &mut prev.events {
             for e in ev.iter_mut() {
@@ -509,7 +478,7 @@ fn local_layering_keeps_the_held_unlayerable_crossings() {
     for n_layers in [2, 4] {
         let (_m, b, st) = laid(n_layers);
         let smd = |o: usize| b.smd_layer(o);
-        let p = LayerParams { via_between: true, via_site_r: 0.5e6, ..LayerParams::default() };
+        let p = LayerParams { via_between: true, ..LayerParams::default() };
         let mut prev = layers::assign(&st, &smd, &p);
         let live: Vec<WireId> = (0..st.wires.len()).filter(|&w| st.wires[w].alive).collect();
         let (w, h1, h2) = (live[0], live[live.len() - 2], live[live.len() - 1]);
@@ -628,7 +597,7 @@ fn drill_relocated_site(holes: Vec<(topor_engine::geom::Vec2, f64)>) -> (BoardMo
         st.route_conn(&conn(&m, &b, net, ra, rb), &wt, 1.0).expect("routed");
     }
     let smd = |o: usize| b.smd_layer(o);
-    let base = layers::assign(&st, &smd, &LayerParams { via_between: true, via_site_r: 0.5e6, ..LayerParams::default() });
+    let base = layers::assign(&st, &smd, &LayerParams { via_between: true, ..LayerParams::default() });
     let w = (0..st.wires.len()).find(|&w| st.wires[w].alive && st.wires[w].net == 1).expect("W");
     let ev = &base.events[w];
     let mut evl = base.events.clone();
@@ -642,8 +611,7 @@ fn drill_relocated_site(holes: Vec<(topor_engine::geom::Vec2, f64)>) -> (BoardMo
     let (rv, c) = (0.5 * rule.via_d as f64, rule.clearance.max(m.rules.min_clearance) as f64);
     let (via_r, clear, via_via, alt_r, via_via_k) = (|_: i32| rv, |_: i32| c, |_: i32, _: i32| 2.0 * rv + c, |_: i32| Vec::new(), |_: i32, _: usize, _: i32| 2.0 * rv + c);
     let vh = 0.5 * rule.via_drill as f64 + m.rules.hole_to_hole as f64;
-    let outline = board::outline_segments(&m);
-    let cx = ViaCtx { st: &st, outline: &outline, edge_clear: b.proj.edge_clear, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: false, grid: None, site_slack: 0.0, window_taut: false, graded: true, alt_r: &alt_r, via_via_k: &via_via_k, pair_net: &|_| false, via_hole: &|_, _| vh };
+    let cx = ViaCtx { st: &st, margin: 0.0, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: false, grid: None, site_slack: 0.0, window_taut: false, graded: true, alt_r: &alt_r, via_via_k: &via_via_k, pair_net: &|_| false, via_hole: &|_, _| vh };
     let mut plans = std::collections::BTreeMap::from([(w, pl)]);
     let (sites, rep) = relocate_vias(&cx, &mut plans, &evl);
     (m, sites[&(w, 0)].1, rep.tight.contains(&(w, 0)))

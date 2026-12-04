@@ -39,10 +39,12 @@ fn lengths(r: &RouteResult) -> Vec<(String, f64, usize)> {
     r.connections.iter().map(|c| (c.name.clone(), c.length_nm as f64 / 1e6, c.violations)).collect()
 }
 
-/// The disc pair term: none for the own net or when the discs keep their clearance; else one
-/// counted violation plus the deficit over the pitch, growing with the overlap (no step above 0).
+/// The disc pair term: none when the discs keep their clearance; else one counted violation plus
+/// the deficit over the pitch, growing with the overlap (no step above 0). CB-2 (DU-4, user
+/// 2026-11-30 "hole to hole ... same-net vias too"): the own net's discs may touch, but its drills
+/// keep `hole_to_hole` (qm MAX_I2S0: two own-net vias 0.34 mm apart, KiCad hole_to_hole).
 #[test]
-fn disc_over_is_graded_and_own_net_free() {
+fn disc_over_is_graded_and_own_net_keeps_hole_to_hole() {
     let p = Vec2 { x: 0.0, y: 0.0 };
     let at = |d: f64| Vec2 { x: d * MM, y: 0.0 };
     let a = Item { net: 1, w: 0.6 * MM, s: 0.15 * MM };
@@ -52,6 +54,10 @@ fn disc_over_is_graded_and_own_net_free() {
     assert_eq!(disc_over(p, a, at(0.8), b, none, 0.0), None);
     assert_eq!(disc_over(p, a, at(1.5), b, none, 0.0), None);
     assert_eq!(disc_over(p, a, at(0.37), Item { net: 1, ..b }, none, 0.0), None, "the own net's discs are no obstacle");
+    // own net, 0.3 mm drills, hole_to_hole 0.25: the centres keep 0.55 mm
+    let (fo, co) = disc_over(p, a, at(0.37), Item { net: 1, ..b }, 0.55 * MM, 0.0).expect("own net: 0.18 mm short of hole_to_hole");
+    assert!(co && (fo - (1.0 + 0.18 / 0.8)).abs() < 1e-6, "{fo}");
+    assert_eq!(disc_over(p, a, at(0.56), Item { net: 1, ..b }, 0.55 * MM, 0.0), None, "own net past hole_to_hole");
     let (f1, c1) = disc_over(p, a, at(0.75), b, none, 0.0).expect("0.05 mm short");
     let (f2, c2) = disc_over(p, a, at(0.37), b, none, 0.0).expect("0.43 mm short (the qmtech DDC pair)");
     assert!(c1 && c2);
@@ -260,7 +266,9 @@ fn hole_clearance_binds_the_via_reach() {
     assert!((pk.via_d(2) - 0.44 * MM).abs() < 1.0, "reach diameter {}", pk.via_d(2));
     let q = Vec2 { x: 16.0 * MM, y: -10.0 * MM };
     let f = point_free(&b.proj, &pk, q, 2, 0.2 * MM);
-    assert!(f < 0.5 * pk.via_d(2) && f > 0.2 * MM - 0.01 * MM, "copper room {f} below the drill's reach");
+    // CB-2: less T's sagitta (its 16-gon lies inside the ring, the drawing and the checker see the ring)
+    let sag = t_sag(&b.proj);
+    assert!(f < 0.5 * pk.via_d(2) && f > 0.2 * MM - sag - 0.01 * MM, "copper room {f} below the drill's reach");
 }
 
 /// via-site-truth r11 (KiCad Board Setup -> Constraints `copper_edge_clearance`): the plan's via
@@ -292,6 +300,14 @@ fn the_via_room_keeps_the_board_edge() {
     assert!(room(&pk) < room(&pk0), "the edge bounds the site room along it ({} vs {})", room(&pk), room(&pk0));
 }
 
+/// The sagitta (nm) of [`hole_board`]'s THT pad T (round ring at (15, 10) mm): how far its
+/// polygon lies inside the copper; the plan's via room counts it (CB-2, `pack::static_free`).
+fn t_sag(pr: &topor_engine::topo::state::Projection) -> f64 {
+    let sag = pr.obstacles.iter().filter(|o| (o.center - Vec2 { x: 15.0 * MM, y: -10.0 * MM }).len() < 1e3).map(|o| o.sag).fold(0.0, f64::max);
+    assert!(sag > 1e3, "a round pad's polygon has a sagitta: {sag}");
+    sag
+}
+
 /// via-site-truth r11 (KiCad custom rules, `A.intersectsArea` / courtyard rules, the checker's
 /// `regime`): a clearance region round the THT pad T (net 1, ring 1.2 mm at (15, 10) mm) replaces
 /// the nets' 0.2 mm on its layers, and a through via meets T on every layer, so the largest binds.
@@ -318,7 +334,8 @@ fn a_layer_bound_clearance_region_sets_the_via_room() {
         let b = board::build(&m, &opts).expect("builds");
         let pk = Packer::for_model(&m, &Options::default(), &b.proj);
         let t = (0..b.proj.tris.len()).find(|&t| topor_engine::topo::state::point_in_poly(Vec2 { x: 15.0 * MM, y: -10.8 * MM }, &b.proj.tris[t].map(|v| b.proj.pos[v]))).expect("a triangle by T");
-        (point_free(&b.proj, &pk, q, 2, 0.2 * MM) + pk.eps(), pk.site_room(t, 2, 0.2 * MM))
+        // CB-2: the room is to the ring, not to its 16-gon (T's sagitta)
+        (point_free(&b.proj, &pk, q, 2, 0.2 * MM) + pk.eps() + t_sag(&b.proj), pk.site_room(t, 2, 0.2 * MM))
     };
     let (none, wide, narrow, narrow_b) = (free(None), free(Some((0.5, vec![2]))), free(Some((0.1, vec![]))), free(Some((0.1, vec![2]))));
     assert!((none.0 - 0.2 * MM).abs() < 1.0 && (wide.0 + 0.1 * MM).abs() < 1.0 && (narrow.0 - 0.3 * MM).abs() < 1.0, "{none:?} {wide:?} {narrow:?}");
