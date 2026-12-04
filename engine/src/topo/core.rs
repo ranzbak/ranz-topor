@@ -1546,55 +1546,19 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         packer.lead_ends = b.kept_ends.iter().filter(|k| k.lead.is_some() && k.via_end.is_some()).cloned().collect();
     }
     let packer = packer;
-    // P3 with the junctions' tee rule: the trunk keeps one layer through a junction and the
-    // branch ends on it. Two layers: inside P3, a tee is one layer domain (D6b); more layers: a
-    // fix-up after P3 (D5).
-    // `ties` != 0: a random choice among the equal layerings (the TopoR loop, 5.2); 0 = as before.
-    // loop-local Step A (profile F9): the untouched wires' stretches and via sites are taken from
-    // the last layering instead of searched again (exact, [`layers::StretchCache`]).
-    let scache = layers::StretchCache::default();
-    let scache_ref = Some(&scache);
-    // loop-local: the deterministic work counters of the TopoR loop (whole-board layerings and
-    // measures, local layerings and their sizes), read per cycle.
-    let lctr = LoopCtr::default();
     let n_sig = layers::n_sig(b.n_signal, proj.n_layers);
     let bottom = n_sig as i32 - 1;
-    // The junction fix-up after a layering (on the trees of the `free` wires; None = every tree).
-    let fix_tees = |st: &State, lp: &LayerParams, lr: &mut layers::LayerReport, free: Option<&[bool]>| {
-        let mut evl = lr.events.clone();
-        evl.resize(st.wires.len(), Vec::new());
-        lr.mask.resize(st.wires.len(), Vec::new());
-        lr.partner.resize(st.wires.len(), Vec::new());
-        tree::fix_layers_only(st, &mut evl, &mut lr.mask, &mut lr.partner, bottom, free);
-        layers::relabel_cached(st, &evl, lp, lr, scache_ref);
-    };
-    let assign_t = |st: &State, ties: u64| {
-        lctr.layer_global.set(lctr.layer_global.get() + 1);
-        let lp = LayerParams { ties, ..lp };
-        let mut lr = layers::assign_cached(st, &|ob| b.smd_layer(ob), &lp, Some(&packer), scache_ref);
-        if tree_free && proj.n_layers != 2 && st.wires.iter().any(|w| w.alive && !w.turns.is_empty()) {
-            fix_tees(st, &lp, &mut lr, None);
-        }
-        lr
-    };
-    // loop-local Step B: the layering of a state whose wires outside `held.free` keep the layers of
-    // `held.prev` ([`layers::assign_local`]); the junction fix-up only on the free trees.
-    let assign_l = |st: &State, ties: u64, held: &layers::Held| {
-        lctr.layer_local.set(lctr.layer_local.get() + 1);
-        let lp = LayerParams { ties, ..lp };
-        let mut lr = layers::assign_local(st, &|ob| b.smd_layer(ob), &lp, Some(&packer), scache_ref, held);
-        if tree_free && proj.n_layers != 2 && st.wires.iter().enumerate().any(|(w, wi)| wi.alive && !wi.turns.is_empty() && held.is_free(w)) {
-            fix_tees(st, &lp, &mut lr, Some(held.free));
-        }
-        lr
-    };
+    let layerer = Layerer { lp, packer, scache: layers::StretchCache::default(), lctr: LoopCtr::default(), bottom, tree_free, b };
+    let (packer, scache_ref, lctr) = (&layerer.packer, Some(&layerer.scache), &layerer.lctr);
+    let assign_t = |st: &State, ties: u64| layerer.assign_t(st, ties);
+    let assign_l = |st: &State, ties: u64, held: &layers::Held| layerer.assign_l(st, ties, held);
     let assign = |st: &State| assign_t(st, 0);
     // Crossing directions for the capacity model's oblique factor: the taut paths (pack.rs).
     let dirs_of = |st: &State| -> Vec<Vec<Vec2>> { packer.taut_dirs(st) };
     let mut lr = assign(&st);
     if let Some(r) = crep.as_mut() {
         r.static_sheets(proj, p2_s);
-        r.stage("after P3", &st, &lr.events, &packer, bottom, &|w| conn_of_wire(&wire_conn, conn_of, w));
+        r.stage("after P3", &st, &lr.events, packer, bottom, &|w| conn_of_wire(&wire_conn, conn_of, w));
     }
     tlog("P2 + P3", t0);
     let t_p4 = Instant::now();
@@ -1617,7 +1581,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
     // M0: the over-full edge-layers are priced, never a hard gate.
     let score = |st: &State, lr: &layers::LayerReport| -> Score {
         let dirs = dirs_of(st);
-        let cm = CapModel::new(st, &packer, &dirs, &lr.events, bottom, overflow_mm);
+        let cm = CapModel::new(st, packer, &dirs, &lr.events, bottom, overflow_mm);
         let (mut len_mm, mut area_mm) = (0.0, 0.0);
         for w in (0..st.wires.len()).filter(|&w| st.wires[w].alive) {
             let l = st.wire_len(w) / MM;
@@ -1766,7 +1730,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             break;
         }
         let dirs = dirs_of(&st);
-        let cm = CapModel::new(&st, &packer, &dirs, &lr.events, bottom, 1.0);
+        let cm = CapModel::new(&st, packer, &dirs, &lr.events, bottom, 1.0);
         let Some(victims) = p4_victims(&st, &cm, &rank, &wire_conn, &BTreeSet::new(), Some(&mut history)) else { break };
         let victims: BTreeSet<WireId> = victims.into_keys().collect();
         let alive = st.wires.iter().filter(|w| w.alive).count();
@@ -1810,7 +1774,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         lr = assign(&st);
         p4_rounds += 1;
         if let Some(r) = crep.as_mut() {
-            r.stage(&format!("after P4 round {p4_rounds}"), &st, &lr.events, &packer, bottom, &|w| conn_of_wire(&wire_conn, conn_of, w));
+            r.stage(&format!("after P4 round {p4_rounds}"), &st, &lr.events, packer, bottom, &|w| conn_of_wire(&wire_conn, conn_of, w));
         }
         let sc = score(&st, &lr);
         if p4_better(&sc, &best_p4.3) {
@@ -1861,7 +1825,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             tight: {
                 let dirs = dirs_of(&st);
                 let mut t = vec![false; proj.edges.len()];
-                let cm = CapModel::new(&st, &packer, &dirs, &lr.events, bottom, overflow_mm);
+                let cm = CapModel::new(&st, packer, &dirs, &lr.events, bottom, overflow_mm);
                 for (e, _) in cm.overfull_list() {
                     t[e] = true;
                 }
@@ -1909,7 +1873,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         }
         // Label moves against the drawing's packer: flips, via shifts, segment lifting.
         let dirs = dirs_of(&st);
-        let cm = CapModel::new(&st, &packer, &dirs, &lr.events, bottom, overflow_mm);
+        let cm = CapModel::new(&st, packer, &dirs, &lr.events, bottom, overflow_mm);
         let (v0, o0) = (lr.vias, cm.overfull());
         let (mask, partner) = (lr.mask.clone(), lr.partner.clone());
         let mut lb = Labels {
@@ -1996,7 +1960,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         // price, state and labels ([`super::refine::FinalCap`]); otherwise the model is built.
         let reused = |st: &State, lr: &layers::LayerReport| -> Option<((usize, f64), f64)> {
             let f = lr.fin_cap.filter(|_| opts.measure_reuse)?;
-            (f.packer == &packer as *const Packer as usize && f.bottom == bottom && f.price == overflow_mm.to_bits() && f.key == super::refine::cap_key(st, &lr.events)).then_some((f.viol, f.depth))
+            (f.packer == packer as *const Packer as usize && f.bottom == bottom && f.price == overflow_mm.to_bits() && f.key == super::refine::cap_key(st, &lr.events)).then_some((f.viol, f.depth))
         };
         // graded-nosite-pick (`[optimize] nosite_depth`): the weight of the vias' shortfall
         // ([`CapModel::nosite_depth`]); 0 = every via without a site counts 1 (main before it).
@@ -2010,7 +1974,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         let pour_base = opts.pour_cuts.then(|| super::pourplan::PourBase::new(model, opts.pour_cut_cells));
         let pour_of = |st: &State, evl: &[Vec<(usize, f64, i32)>]| -> (usize, f64) {
             match pour_base.as_ref() {
-                Some(pb) if pb.any => super::pourplan::pour_cuts(model, &super::pourplan::plan_items(st, &packer, b, evl, bottom), pb),
+                Some(pb) if pb.any => super::pourplan::pour_cuts(model, &super::pourplan::plan_items(st, packer, b, evl, bottom), pb),
                 _ => (0, 0.0),
             }
         };
@@ -2018,7 +1982,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         // places of its predicted violations).
         let pour_comps_fn = |st: &State, evl: &[Vec<(usize, f64, i32)>]| -> Vec<super::pourplan::CutComp> {
             match pour_base.as_ref() {
-                Some(pb) if pb.any => super::pourplan::cut_components(model, &super::pourplan::plan_items(st, &packer, b, evl, bottom), pb),
+                Some(pb) if pb.any => super::pourplan::cut_components(model, &super::pourplan::plan_items(st, packer, b, evl, bottom), pb),
                 _ => Vec::new(),
             }
         };
@@ -2039,7 +2003,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             }
             LoopCtr::add(&lctr.measure_global, 1);
             let dirs = dirs_of(st);
-            let cm = CapModel::new(st, &packer, &dirs, &lr.events, bottom, overflow_mm);
+            let cm = CapModel::new(st, packer, &dirs, &lr.events, bottom, overflow_mm);
             pred(cm.violations(), depth_of(&cm, &lr.events))
         };
         // plan-dots: the places of a plan's predicted violations, for its sketch (built only while
@@ -2049,7 +2013,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         let places = |st: &State, lr: &layers::LayerReport| -> super::compass::PlanPlaces {
             super::refine::meter::suspended(|| {
                 let dirs = dirs_of(st);
-                let cm = CapModel::new(st, &packer, &dirs, &lr.events, bottom, overflow_mm);
+                let cm = CapModel::new(st, packer, &dirs, &lr.events, bottom, overflow_mm);
                 super::compass::plan_places(st, lr, &cm, bottom, forced.borrow().len(), &pour_comps_fn(st, &lr.events))
             })
         };
@@ -2206,9 +2170,9 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                 let dirs = packer.taut_dirs_only(st, only);
                 let cm = if opts.via_cuts {
                     let fo: Vec<bool> = (0..st.wires.len()).map(|w| vfocus.get(w).copied().unwrap_or(false)).collect();
-                    CapModel::new_only_focus(st, &packer, &dirs, evl, bottom, overflow_mm, only, &fo)
+                    CapModel::new_only_focus(st, packer, &dirs, evl, bottom, overflow_mm, only, &fo)
                 } else {
-                    CapModel::new_only(st, &packer, &dirs, evl, bottom, overflow_mm, only)
+                    CapModel::new_only(st, packer, &dirs, evl, bottom, overflow_mm, only)
                 };
                 (cm.violations(), depth_of(&cm, evl))
             };
@@ -2219,7 +2183,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                 let only = &wm[..st.wires.len().min(wm.len())];
                 let dirs = packer.taut_dirs_only(st, only);
                 let fo = vec![true; st.wires.len()];
-                CapModel::new_only_focus(st, &packer, &dirs, evl, bottom, overflow_mm, only, &fo).violations()
+                CapModel::new_only_focus(st, packer, &dirs, evl, bottom, overflow_mm, only, &fo).violations()
             };
             let all_b = if focus_check { cap_all(st, &prev.events) } else { (0, 0.0) };
             let nd_b = if neck_k > 0.0 { st.neck_depth(Some(&wm)) } else { 0.0 };
@@ -2345,7 +2309,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             max_ripped: opts.max_ripped,
             max_moves: opts.max_moves,
             cut_vias: opts.cut_vias,
-            packer: &packer,
+            packer,
             forced,
             place: place_ref,
             assign_t: assign_ref,
@@ -2359,7 +2323,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             scache: scache_ref,
             local: judge_local.then_some(local_ref),
             pred_local: false,
-            lctr: &lctr,
+            lctr,
             dbg: crate::dbg::on("TOPO_LOOPDBG"),
             dbg_tag: opts.seed,
             detour_k: opts.detour_k.max(0.0),
@@ -2553,7 +2517,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         drop(sp);
         if crate::dbg::on("TOPO_LOOPDBG") {
             let dirs = dirs_of(&st);
-            let cm = CapModel::new(&st, &packer, &dirs, &lr.events, bottom, overflow_mm);
+            let cm = CapModel::new(&st, packer, &dirs, &lr.events, bottom, overflow_mm);
             eprintln!("LOOPDBG[{}] pick: violations {:?} nosite {} overfull {} unlayerable {} forced {}", opts.seed, cm.violations(), cm.nosite(), cm.overfull(), lr.unlayerable.len(), forced.borrow().len());
             for w in (0..st.wires.len()).filter(|&w| st.wires[w].alive && w < lr.events.len() && !lr.events[w].is_empty()) {
                 eprintln!("LOOPDBG[{}] pick via {}", opts.seed, cm.nosite_debug(w, &lr.events[w]));
@@ -2577,13 +2541,13 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             let cs: Vec<usize> = rep.restart_from.iter().map(|r| r.0).collect();
             (0..cs.len()).filter(|&i| t.accepted_in(gate.0, cs[i], cs.get(i + 1).copied().unwrap_or(usize::MAX)) > 0).count()
         });
-        let lf = LoopFacts { rep: &rep, arch: &arch, pick, pc, table: &table, opts, ctl, run: gate.0, loop_s, restarts_new_row, viol_mm, judge_local, local_check, lctr: &lctr, time_hit, share };
+        let lf = LoopFacts { rep: &rep, arch: &arch, pick, pc, table: &table, opts, ctl, run: gate.0, loop_s, restarts_new_row, viol_mm, judge_local, local_check, lctr, time_hit, share };
         let (lines, judge) = loop_report_lines(&lf);
         loop_counts.push(judge);
         warnings.extend(lines);
         loop_json = Some(loop_report_json(&lf));
         if let Some(r) = crep.as_mut() {
-            r.stage("after the TopoR loop", &st, &lr.events, &packer, bottom, &|w| conn_of_wire(&wire_conn, conn_of, w));
+            r.stage("after the TopoR loop", &st, &lr.events, packer, bottom, &|w| conn_of_wire(&wire_conn, conn_of, w));
         }
         tlog("TopoR loop", t_loop);
         // TW7 A (`TOPO_PATDBG`, debug): per wire of the loop's pick with a projected detour over
@@ -2692,7 +2656,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
     }
     if crate::dbg::on("TOPO_VIADBG") {
         let dirs = dirs_of(&st);
-        let cm = CapModel::new(&st, &packer, &dirs, &lr.events, bottom, 1.0);
+        let cm = CapModel::new(&st, packer, &dirs, &lr.events, bottom, 1.0);
         eprintln!("PLANDRAW round {round}: before the unlayerable drops ({} wires): over-full edge-layers {}, vias without a site {}", dropped.len(), cm.overfull_list().len(), cm.nosite());
     }
     // A dropped trunk takes the branches on its junctions with it (D5 net trees).
@@ -2752,9 +2716,9 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
     // The plan's capacity model: where P3/P4 put each via in its interval (the drawing tries
     // that triangle first) and, after the drawing, which edge-layers it planned over-full.
     let dirs_plan = dirs_of(&st);
-    let cm_plan = CapModel::new(&st, &packer, &dirs_plan, &lr.events, bottom, 1.0);
+    let cm_plan = CapModel::new(&st, packer, &dirs_plan, &lr.events, bottom, 1.0);
     if let Some(r) = crep.as_mut() {
-        r.final_plan(&st, &lr.events, &cm_plan.via_k, &packer, bottom, &|w| conn_of_wire(&wire_conn, conn_of, w), &cm_plan.overfull_list());
+        r.final_plan(&st, &lr.events, &cm_plan.via_k, packer, bottom, &|w| conn_of_wire(&wire_conn, conn_of, w), &cm_plan.overfull_list());
         if let Some(e) = r.write() {
             eprintln!("{e}");
         }
@@ -2867,7 +2831,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
     }
     if opts.via_relocate && opts.search_length == "taut" {
         let t_vr = Instant::now();
-        warnings.extend(relocate_plan_vias(model, opts, &st, b, &packer, bottom, &lr, &mut plans, &mut dr));
+        warnings.extend(relocate_plan_vias(model, opts, &st, b, packer, bottom, &lr, &mut plans, &mut dr));
         tlog("via relocation", t_vr);
     }
     // 5.4 `[search] branch_relocate`: the junctions of the net trees to the Fermat point of their
@@ -3129,7 +3093,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             via_band_side: opts.via_band_side,
             ..super::erbs::ErbsOpts::default()
         };
-        match super::erbs::realise(&st, &lr.events, &packer, bottom, &conn, &pts, &dr.pad_end, &super::board::outline_segments(model), &mo, &layers, &live, stops) {
+        match super::erbs::realise(&st, &lr.events, packer, bottom, &conn, &pts, &dr.pad_end, &super::board::outline_segments(model), &mo, &layers, &live, stops) {
             Ok(r) => {
                 use super::erbs::ErbsStop;
                 // `[run] drawing_grace_s` (soft limit): the stretches the drawing bound cut, for the report: only when
@@ -4176,7 +4140,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         let layers: Vec<usize> = (0..b.n_signal).collect();
         let conn = |w: WireId| conn_of_wire(&wire_conn, conn_of, w);
         let mo = super::cutflow::MeasureOpts::from_options(opts);
-        let _ = super::erbs::realise(&st, &lr.events, &packer, bottom, &conn, &pts, &dr.pad_end, &super::board::outline_segments(model), &mo, &layers, &live, super::erbs::ErbsOpts::default());
+        let _ = super::erbs::realise(&st, &lr.events, packer, bottom, &conn, &pts, &dr.pad_end, &super::board::outline_segments(model), &mo, &layers, &live, super::erbs::ErbsOpts::default());
     }
     if let Some(d) = crate::dbg::val("TOPO_ERBS_DUMP") {
         let nets: serde_json::Map<String, serde_json::Value> = model.nets.iter().map(|n| (n.code.to_string(), serde_json::Value::from(n.name.clone()))).collect();

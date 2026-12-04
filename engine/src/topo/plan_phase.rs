@@ -388,3 +388,61 @@ impl Placer<'_> {
         }
     }
 }
+
+/// P3's layer assignment (code-health CH-9, RA-15): the whole-board and the local layering with the
+/// junction fix-up, with the context their closures captured. Owns the packer, the stretch cache and
+/// the loop's work counters.
+pub(super) struct Layerer<'a> {
+    pub(super) lp: LayerParams,
+    pub(super) packer: Packer<'a>,
+    /// loop-local Step A (profile F9): the untouched wires' stretches and via sites are taken from
+    /// the last layering instead of searched again (exact, [`layers::StretchCache`]).
+    pub(super) scache: layers::StretchCache,
+    /// loop-local: the deterministic work counters of the TopoR loop (whole-board layerings and
+    /// measures, local layerings and their sizes), read per cycle.
+    pub(super) lctr: LoopCtr,
+    pub(super) bottom: i32,
+    pub(super) tree_free: bool,
+    pub(super) b: &'a board::Board,
+}
+
+impl Layerer<'_> {
+    /// The junction fix-up after a layering (on the trees of the `free` wires; None = every tree).
+    fn fix_tees(&self, st: &State, lp: &LayerParams, lr: &mut layers::LayerReport, free: Option<&[bool]>) {
+        let (bottom, scache_ref) = (self.bottom, Some(&self.scache));
+        let mut evl = lr.events.clone();
+        evl.resize(st.wires.len(), Vec::new());
+        lr.mask.resize(st.wires.len(), Vec::new());
+        lr.partner.resize(st.wires.len(), Vec::new());
+        tree::fix_layers_only(st, &mut evl, &mut lr.mask, &mut lr.partner, bottom, free);
+        layers::relabel_cached(st, &evl, lp, lr, scache_ref);
+    }
+    /// P3 with the junctions' tee rule: the trunk keeps one layer through a junction and the
+    /// branch ends on it. Two layers: inside P3, a tee is one layer domain (D6b); more layers: a
+    /// fix-up after P3 (D5).
+    /// `ties` != 0: a random choice among the equal layerings (the TopoR loop, 5.2); 0 = as before.
+    pub(super) fn assign_t(&self, st: &State, ties: u64) -> layers::LayerReport {
+        let Layerer { lp, ref packer, ref lctr, b, tree_free, .. } = *self;
+        let (scache_ref, proj) = (Some(&self.scache), &b.proj);
+        lctr.layer_global.set(lctr.layer_global.get() + 1);
+        let lp = LayerParams { ties, ..lp };
+        let mut lr = layers::assign_cached(st, &|ob| b.smd_layer(ob), &lp, Some(packer), scache_ref);
+        if tree_free && proj.n_layers != 2 && st.wires.iter().any(|w| w.alive && !w.turns.is_empty()) {
+            self.fix_tees(st, &lp, &mut lr, None);
+        }
+        lr
+    }
+    /// loop-local Step B: the layering of a state whose wires outside `held.free` keep the layers of
+    /// `held.prev` ([`layers::assign_local`]); the junction fix-up only on the free trees.
+    pub(super) fn assign_l(&self, st: &State, ties: u64, held: &layers::Held) -> layers::LayerReport {
+        let Layerer { lp, ref packer, ref lctr, b, tree_free, .. } = *self;
+        let (scache_ref, proj) = (Some(&self.scache), &b.proj);
+        lctr.layer_local.set(lctr.layer_local.get() + 1);
+        let lp = LayerParams { ties, ..lp };
+        let mut lr = layers::assign_local(st, &|ob| b.smd_layer(ob), &lp, Some(packer), scache_ref, held);
+        if tree_free && proj.n_layers != 2 && st.wires.iter().enumerate().any(|(w, wi)| wi.alive && !wi.turns.is_empty() && held.is_free(w)) {
+            self.fix_tees(st, &lp, &mut lr, Some(held.free));
+        }
+        lr
+    }
+}
