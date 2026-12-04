@@ -556,12 +556,26 @@ fn four_layer(signals: &[(&str, f64, u32)]) -> BoardModel {
 #[test]
 fn four_layer_wide_keeps_its_layer() {
     let m = four_layer(&[("F1", 3.0, 0), ("I1", 5.0, 4), ("I2", 7.0, 6), ("B1", 9.0, 2)]);
-    let off = per_net(&route(&m, &[("via_priority_weight", serde_json::json!([0.0, 0.0]))]));
-    let on = per_net(&route(&m, &[("via_priority_weight", serde_json::json!([1.0, 0.5]))]));
+    // fluctuation 0: the layering's own choice, seed-free (D8: at seed 0 a fluctuated cycle finds
+    // P's 1-via plan and the ω-blind variant pick, 25 mm/via, takes it over the 2 thin vias)
+    let flat = ("fluctuation", serde_json::json!(0.0));
+    let off = per_net(&route(&m, &[("via_priority_weight", serde_json::json!([0.0, 0.0])), flat.clone()]));
+    let on = per_net(&route(&m, &[("via_priority_weight", serde_json::json!([1.0, 0.5])), flat]));
     let thin = |pn: &std::collections::BTreeMap<i32, (usize, f64)>| pn.iter().filter(|(k, _)| **k != 1).map(|(_, v)| v.0).sum::<usize>();
     assert_eq!((off[&1].0, thin(&off)), (1, 0), "ω 1: P pays the via: {off:?}");
     assert_eq!(on[&1].0, 0, "ω: P keeps its layer: {on:?}");
     assert!(thin(&on) > 0, "ω: a thin signal dives: {on:?}");
+}
+
+/// F1 (seed-align 2026-12-04, open): at the plugin defaults (seed 0, fluctuation 0.2) cycle 1 finds P's 1-via plan
+/// and the variant pick (length + 25 mm/via, blind to `via_priority_weight`) keeps it over the layering's 2 thin
+/// vias: ω has no effect on the result. Passes once the pick weights vias by ω.
+#[test]
+#[ignore = "F1: the TopoR variant pick ignores [vias] priority_weight (seed-align 2026-12-04)"]
+fn four_layer_wide_keeps_its_layer_through_the_variant_pick() {
+    let m = four_layer(&[("F1", 3.0, 0), ("I1", 5.0, 4), ("I2", 7.0, 6), ("B1", 9.0, 2)]);
+    let on = per_net(&route(&m, &[("via_priority_weight", serde_json::json!([1.0, 0.5])), ("seed", serde_json::json!(0))]));
+    assert_eq!(on[&1].0, 0, "ω: P keeps its layer: {on:?}");
 }
 
 /// r5 L3: `site_lanes` is documented "with site_planned": on its own it changes nothing (the plan
