@@ -471,6 +471,53 @@ fn own_net_via_pairs_keep_hole_to_hole_in_the_plan() {
     assert!(far > near + 0.5, "15 mm: one own-net via leaves the other's neighbourhood ({far} vs {near} mm)");
 }
 
+/// The plan (one CapModel, default options) of the connections `conns` (pad refs) on `m`, laid
+/// in that order: per wire its first planned via point and the first via_report row's deficit.
+fn plan_of(m: &BoardModel, conns: &[(&str, &str)]) -> (Vec<Option<topor_engine::geom::Vec2>>, Vec<Option<f64>>) {
+    use topor_engine::topo::board::{self as tb, BuildOpts};
+    use topor_engine::topo::init::{Conn, InitWeights};
+    use topor_engine::topo::layers::{self, LayerParams};
+    use topor_engine::topo::pack::Packer;
+    use topor_engine::topo::refine::CapModel;
+    use topor_engine::topo::state::State;
+    let o = Options::default();
+    let b = tb::build(m, &BuildOpts::default()).unwrap();
+    let ob = |r: &str| b.pad_of.iter().position(|&x| x == m.pads.iter().position(|p| p.ref_ == r).unwrap()).unwrap();
+    let c0 = b.connections(m)[0];
+    let mut st = State::new(&b.proj);
+    for &(ra, rb) in conns {
+        let (pa, pb) = (ob(ra), ob(rb));
+        let c = Conn { pa, pb, a: b.centre[pa].unwrap(), b: b.centre[pb].unwrap(), ..c0 };
+        st.route_conn(&c, &InitWeights::default(), (c.w + c.s) / 400_000.0).expect("routes");
+    }
+    let packer = Packer::for_model(m, &o, &b.proj);
+    let smd = |ob: usize| b.smd_layer(ob);
+    let lr = layers::assign_with(&st, &smd, &LayerParams::default(), Some(&packer));
+    let dirs = packer.taut_dirs(&st);
+    let cm = CapModel::new(&st, &packer, &dirs, &lr.events, 1, 1.0);
+    let n = conns.len();
+    let vias = (0..n).map(|w| cm.planned_via_points(w).first().copied().flatten()).collect();
+    let rows = (0..n).map(|w| cm.via_report(w, &lr.events[w]).first().map(|r| r.deficit)).collect();
+    (vias, rows)
+}
+
+/// CB-2 (DU-4, verifier mutant pairroom): the plan report's deficit of two own-net vias is their
+/// drills' hole_to_hole overlap only: their copper discs may touch. Two short net-1 wires
+/// 0.6 mm apart plan their vias closer than the other-net need (0.6 + 0.2 mm) but not within
+/// hole_to_hole (0.3 + 0.25 mm): no deficit.
+#[test]
+fn the_plan_report_lets_own_net_via_discs_touch() {
+    let m = gap_with(&[("A1", 1, 3.0, 4.7, 0.4, 0.4, 0), ("A2", 1, 5.0, 4.7, 0.3, 0.3, 2), ("B1", 1, 3.0, 5.3, 0.4, 0.4, 0), ("B2", 1, 5.0, 5.3, 0.3, 0.3, 2)]);
+    let (v, rows) = plan_of(&m, &[("A1", "A2"), ("B1", "B2")]);
+    let (a, b) = (v[0].expect("a via"), v[1].expect("a via"));
+    let apart = (a - b).len() / MM;
+    assert!(apart < 0.8 - 0.01, "precondition: closer than the copper need ({apart} mm)");
+    let want = (0.55 - apart).max(0.0) * MM;
+    for r in [rows[0], rows[1]] {
+        assert!((r.expect("a row") - want).abs() < 1.0, "deficit {r:?} vs hole_to_hole overlap {want} ({apart} mm apart)");
+    }
+}
+
 /// plan-via-overlap (docs/dev/design/plan-via-overlap.md): the plan report's via deficit is the
 /// real overlap with another net's planned via, whichever triangle it is in: per via
 /// `clamp(need - |pq|, 0, d)` with `need` the larger of the discs plus clearance and the

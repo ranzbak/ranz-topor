@@ -319,6 +319,15 @@ pub fn disc_over(p: Vec2, a: Item, q: Vec2, b: Item, hh: f64, ramp: f64) -> Opti
     price(copper.max(hh - dist), (0.5 * (a.w + b.w) + s).max(1.0), ramp)
 }
 
+/// CB-2 (DU-4, 3-E): the price of a planned via pair: the drills' need `disc`
+/// ([`disc_over`]) and, for two nets only, the cut across the copper between the two vias
+/// (`cut`, [`pair_over`], evaluated only then); the [`worse`] of the two counts. An own-net pair
+/// keeps hole_to_hole only, no cut (lead 2026-12-04: kept as built; pricing the cut across a
+/// foreign track between two own-net vias is on the Found list). O(the cut).
+pub fn pair_price(same_net: bool, cut: impl FnOnce() -> Option<(f64, bool)>, disc: Option<(f64, bool)>) -> Option<(f64, bool)> {
+    worse(if same_net { None } else { cut() }, disc)
+}
+
 /// CB-2 (3-E): the worse of two prices of one via pair (the cut with the wires between and the
 /// discs' / drills' own need), so neither hides the other. O(1).
 pub fn worse(a: Option<(f64, bool)>, b: Option<(f64, bool)>) -> Option<(f64, bool)> {
@@ -529,6 +538,18 @@ mod tests {
         assert_eq!(worse(disc, cut), disc);
         assert_eq!(worse(None, cut), cut);
         assert_eq!(worse(cut, None), cut);
+    }
+
+    /// CB-2 (verifier mutants refcut, worsewire): an own-net pair prices the drills only, the
+    /// cut not even evaluated; two nets the worse of the cut and the drills, whichever is deeper.
+    #[test]
+    fn an_own_net_pair_prices_the_drills_only() {
+        let (cut, disc) = (Some((1.1, false)), Some((1.4, true)));
+        assert_eq!(pair_price(true, || panic!("an own-net pair prices no cut"), disc), disc);
+        assert_eq!(pair_price(true, || panic!("an own-net pair prices no cut"), None), None);
+        assert_eq!(pair_price(false, || cut, disc), disc, "the deeper drills win over a priced cut");
+        assert_eq!(pair_price(false, || disc, cut), disc, "the deeper cut wins");
+        assert_eq!(pair_price(false, || cut, None), cut);
     }
 
     /// tw4-r2 (2): the via-to-via cut takes the ramp too: topo_reroute52's pair 0.09 mm over is the

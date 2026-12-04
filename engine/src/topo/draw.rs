@@ -7456,6 +7456,37 @@ mod tests {
         assert_eq!(dr.chord_room(w, 0, p, 0.6 * FMM, false), f64::INFINITY, "drawn: its copper, not its chord");
     }
 
+    /// CB-2 (via-room-one, verifier mutant chordreach): the room a via takes of the chords through
+    /// its triangle is its reach disc, not its copper disc: a hole-dominated via (0.45 / 0.3 mm,
+    /// 0.3 mm hole clearance: the drill's clearance reaches past the copper's) next to a net-2
+    /// chord has the chord room of its reach diameter ([`Drawer::via_room`]), less than its copper
+    /// diameter's.
+    #[test]
+    fn a_hole_dominated_via_takes_chord_room_by_its_reach() {
+        let mut j = fx_json(&[(1, 5.0, 15.0), (1, 35.0, 15.0), (2, 20.0, 5.0), (2, 20.0, 25.0)], false);
+        j["rules"]["via_hole_clearance"] = serde_json::json!(300_000);
+        let m = BoardModel::from_json(&j.to_string()).unwrap();
+        let b = super::super::board::build(&m, &super::super::board::BuildOpts::default()).unwrap();
+        let pr = &b.proj;
+        let o = Options::default();
+        let ck = Checker::new(&m, &o);
+        let mut st = State::new(&b.proj);
+        let obs = |x: f64, y: f64| (0..pr.obstacles.len()).find(|&i| (pr.obstacles[i].center - fp(x, y)).len() < 1e3).unwrap();
+        let w = fx_wire(&mut st, &b, obs(5.0, 15.0), obs(35.0, 15.0));
+        let (a, z) = (b.centre[obs(20.0, 5.0)].unwrap(), b.centre[obs(20.0, 25.0)].unwrap());
+        let t = st.wires[w].tris[0];
+        st.insert(super::super::state::Wire { net: 2, w: 0.25 * FMM, s: 0.2 * FMM, a, b: z, pa: obs(20.0, 5.0), pb: obs(20.0, 25.0), turns: vec![], passes: vec![], tris: vec![], alive: true }, &[], vec![t]);
+        let dr = Drawer::new(&m, &o, &b, &st, &ck);
+        let sz = ViaSize { d: 450_000, drill: 300_000 };
+        let reach = crate::vias::via_reach(&m.rules, 1, sz);
+        assert!(reach > 0.5 * sz.d as f64 + 1e4, "hole-dominated: reach {reach}");
+        // 1 mm beside the chord: the reach disc's room is the copper disc's less the difference
+        let p = fp(21.0, 15.0);
+        let (by_reach, by_d) = (dr.chord_room(w, 0, p, 2.0 * reach, false), dr.chord_room(w, 0, p, sz.d as f64, false));
+        assert!(by_reach < by_d - 1e4 && by_reach < dr.point_room(p, sz, 1), "reach {by_reach} copper {by_d}");
+        assert_eq!(dr.via_room(w, 0, p, sz), by_reach);
+    }
+
     /// draw-loss-shorts r10 (mutant W5, det qm DDCSCL via 1): the way to a site off the plan's
     /// chord is the lower of the reach from the chord and the straight run from the previous
     /// anchor: a net-3 track between the chord and the site crosses the reach only, so a run

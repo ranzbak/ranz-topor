@@ -1860,8 +1860,8 @@ impl<'a> Frame<'a> {
                         let disc = if !self.packer.dp_pair.contains(&(via.net, b.net)) { viacut::disc_over(g.at, via, q, b, hh, ramp) } else { None };
                         // CB-2 (DU-4): an own-net pair keeps hole_to_hole only, no cut between;
                         // 3-E: the cut and the drills' need both count, the worse wins
-                        let cut = if ui.net != wi.net { viacut::pair_over(g, via, q, b, norm, ramp, &on1, &item) } else { None };
-                        if let Some((f, counted)) = viacut::worse(cut, disc) {
+                        let cut = || viacut::pair_over(g, via, q, b, norm, ramp, &on1, &item);
+                        if let Some((f, counted)) = viacut::pair_price(ui.net == wi.net, cut, disc) {
                             o.count += counted as usize;
                             o.graded += f;
                         }
