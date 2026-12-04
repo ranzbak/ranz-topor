@@ -1,9 +1,9 @@
 //! Board evaluation (plan "Board evaluation" and `[optimize] objective`): the Pareto archive of
 //! result variants over TopoR's four criteria and the pick of the variant that goes to KiCad.
 //!
-//! * A variant is a complete result (every whole-route round gives two: as drawn, and after the
-//!   via reduction) with its [`Criteria`]: errors (connections not routed, which includes every
-//!   violation the core refuses to emit), vias, total length and shrinkages (necked stretches).
+//! * A variant is a complete result (one per whole-route round, as drawn) with its
+//!   [`Criteria`]: errors (connections not routed, which includes every violation the core
+//!   refuses to emit), vias, total length and shrinkages (necked stretches).
 //! * The archive keeps every non-dominated variant: a new one is refused when an archived one is
 //!   at least as good on all four criteria; it removes the archived ones it dominates. On top,
 //!   the fewest-warnings variant is kept even when the four criteria dominate it (plan: warnings
