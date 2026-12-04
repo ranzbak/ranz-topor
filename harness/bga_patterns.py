@@ -54,6 +54,7 @@ from shapely.geometry import LineString, Point, box
 
 from harness.fit_patterns import LAYER_IDS, Fp, Pad, Track, Via, build_board
 from harness.fixtures import write_project_file
+from harness.patkit import drc_of, plen
 
 MM = 1_000_000
 SQ2 = math.sqrt(2.0)
@@ -104,10 +105,6 @@ def r4(x):
 
 def rp(p):
     return [r4(p[0]), r4(p[1])]
-
-
-def plen(pts):
-    return sum(math.dist(a, b) for a, b in zip(pts, pts[1:]))
 
 
 def dedup(pts):
@@ -906,17 +903,6 @@ def write_pat(pat: BPat, sol: Sol | None, path: Path, *, dru: bool = True) -> Pa
     elif d.exists():
         d.unlink()
     return path
-
-
-def drc_of(path: Path) -> dict:
-    from harness.kicad_env import run_drc
-    from toporlib.kicad_cli import kicad_cli
-
-    if not kicad_cli().exists():
-        return {"available": False}
-    r = run_drc(path, path.with_name("drc.json"))
-    return {"available": True, "violations": len(r.violations), "unconnected": len(r.unconnected),
-            "types": sorted({v.type for v in r.violations})}
 
 
 # ----------------------------------------------------------------------------------------------- png
