@@ -118,7 +118,8 @@ In core.rs:8625-8628, when a wire fails in the main pass, its **track** ids are 
   short. A tie keeps the via-key order. qm real r25: DDCSDA's forced run on the fresh vias crossed ADV_INT.
 
 This replaces a silent loss (a neighbour takes the room, then the forced via shorts) with a priced, visible one.
-Option: `[drawing] keep_failed_vias = true`.
+Option: `[drawing] keep_failed_vias = true`. **Removed in FF-2 (2026-12-04, user "clean slate"):** never drop places
+the failed wire's vias once and draws it once by force; no kept vias, no trial drawings.
 
 ### E. Relocation prices the deficit (graded, very high); no hard refusal
 

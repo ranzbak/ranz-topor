@@ -1410,7 +1410,7 @@ pub struct Drawer<'a> {
     /// [`Drawer::draw_wire`] releases them). Always false in real runs.
     pub test_fail_via_wire: bool,
     /// Test-only (hook "fail via wire in main pass"): as `test_fail_via_wire`, but only outside
-    /// force mode, so never drop redraws the wire (draw-loss-shorts D: kept vias).
+    /// force mode, so never drop draws the wire once by force.
     pub test_fail_via_wire_main: bool,
     /// Test-only (hook "joint conflict"): the joint check sees a conflict between every two bands
     /// next in the draw order ([`Drawer::reserve_bands`]), so bands it rejects reach the octilinear
@@ -3029,34 +3029,11 @@ impl<'a> Drawer<'a> {
         vs
     }
 
-    /// draw-loss-shorts r5: the vias placed for wires (`place_vias`, [`Drawer::commit_vias`]) that
-    /// are still in the copper while their wire is not drawn (`drawn(w)` false): an invariant 0
-    /// after never drop (a kept via left committed would be an obstacle no wire owns). O(vias).
+    /// draw-loss-shorts r5: the vias placed for wires (`place_vias`) that are still in the copper
+    /// while their wire is not drawn (`drawn(w)` false): an invariant 0 after never drop (a via
+    /// left committed would be an obstacle no wire owns). O(vias).
     pub fn orphan_vias(&self, drawn: &dyn Fn(WireId) -> bool) -> usize {
         self.via_marks.iter().filter(|m| !drawn(m.0) && self.handles.get(m.5).is_some_and(|h| self.ents.get(h.1).is_some_and(|e| e.live))).count()
-    }
-
-    /// draw-loss-shorts r5 (`[drawing] keep_failed_vias`): commit the vias `vs` of wire `w` (plan
-    /// `plan`) again, as [`Drawer::place_vias`] commits them (the via marks with the plan's layers
-    /// on either side), their handles appended to `ids`; `viols` (their violations now,
-    /// [`Drawer::via_site_viols`]) are recorded with the wire like a forced via's. Never drop's
-    /// fallback when the vias kept from the wire's failed drawing are cheaper than a fresh
-    /// placement. O(vias).
-    pub fn commit_vias(&mut self, w: WireId, plan: &Plan, vs: &[(usize, Vec2, ViaSize)], viols: Vec<Viol>, ids: &mut Vec<usize>) {
-        let net = self.st.wires[w].net;
-        for (i, &(k, p, sz)) in vs.iter().enumerate() {
-            let id = self.commit(&via_item(net, p, sz, Some(w)));
-            let (la, lb) = (plan.layers.get(i).copied().unwrap_or(0), plan.layers.get(i + 1).copied().unwrap_or(0));
-            self.via_marks.push((w, k, p, la, lb, id));
-            ids.push(id);
-        }
-        self.via_viol.remove(&w);
-        if !viols.is_empty() {
-            let mut viols = viols;
-            let base = ViolSrc { mech: "kept_via", cand: "via", w_nm: self.st.wires[w].w, w_min_nm: self.st.w_min(net, self.st.wires[w].w), ..ViolSrc::default() };
-            self.tag_viols(&mut viols, &base);
-            self.via_viol.insert(w, viols);
-        }
     }
 
     /// `[vias] reach_price` (Options `via_reach_price`, default off): the price a via site pays for
@@ -7445,42 +7422,6 @@ mod tests {
         let vias = dr.place_vias(w, &plan, &mut ids).expect("never drop: a via");
         assert_eq!((vias.len(), vias[0].2.d), (1, 400_000), "{vias:?} {:?}", dr.stats);
         assert_eq!((dr.stats.via_forced, dr.stats.via_out_of_class), (1, 0), "{:?}", dr.stats);
-    }
-
-    /// draw-loss-shorts r9 (verifier mutant A4): a wire drawn beside kept via sets
-    /// ([`super::super::core::draw_beside_kept`]) leaves every set its copper does not touch in the
-    /// copper again (the reservation stays), and the set it runs over gives way.
-    #[test]
-    fn kept_vias_beside_a_drawn_wire_stay_committed() {
-        let j = fx_json(&[(1, 5.0, 15.0), (1, 35.0, 15.0), (2, 5.0, 25.0), (2, 35.0, 25.0)], false);
-        let m = BoardModel::from_json(&j.to_string()).unwrap();
-        let b = super::super::board::build(&m, &super::super::board::BuildOpts::default()).unwrap();
-        let pr = &b.proj;
-        let o = Options::default();
-        let ck = Checker::new(&m, &o);
-        let mut st = State::new(&b.proj);
-        let obs = |x: f64, y: f64| (0..pr.obstacles.len()).find(|&i| (pr.obstacles[i].center - fp(x, y)).len() < 1e3).unwrap();
-        let w = fx_wire(&mut st, &b, obs(5.0, 15.0), obs(35.0, 15.0));
-        let (a, z) = (b.centre[obs(5.0, 25.0)].unwrap(), b.centre[obs(35.0, 25.0)].unwrap());
-        let mk = |st: &mut State| st.insert(super::super::state::Wire { net: 2, w: 0.25 * FMM, s: 0.2 * FMM, a, b: z, pa: obs(5.0, 25.0), pb: obs(35.0, 25.0), turns: vec![], passes: vec![], tris: vec![], alive: true }, &[], vec![b.proj.vert_tris[a][0]]);
-        let (f, g) = (mk(&mut st), mk(&mut st));
-        let sz = ViaSize { d: 600_000, drill: 300_000 };
-        let plans: BTreeMap<WireId, Plan> = [(w, Plan { layers: vec![0], vias: vec![], at: vec![] }), (f, Plan { layers: vec![0, 1], vias: vec![(0, 0)], at: vec![0] }), (g, Plan { layers: vec![0, 1], vias: vec![(0, 0)], at: vec![0] })].into_iter().collect();
-        let mut dr = Drawer::new(&m, &o, &b, &st, &ck);
-        let mut kept = BTreeMap::new();
-        // f's kept via far from w's track, g's on it
-        for (x, at) in [(f, fp(20.0, 25.0)), (g, fp(20.0, 15.0))] {
-            let vs = vec![(0, at, sz)];
-            let mut hs = Vec::new();
-            dr.commit_vias(x, &plans[&x], &vs, Vec::new(), &mut hs);
-            kept.insert(x, (vs, hs));
-        }
-        let (mut ids, mut yielded) = (Vec::new(), 0);
-        let wo = super::super::core::draw_beside_kept(&mut dr, w, &plans, &[], &mut ids, &mut kept, &mut yielded);
-        assert!(wo.ok, "{:?}", wo.reason);
-        assert_eq!((yielded, kept.keys().copied().collect::<Vec<_>>()), (1, vec![f]), "g's via was on w's copper");
-        assert_eq!(kept[&f].1.len(), 1);
-        assert_eq!(dr.orphan_vias(&|x| x == w), 1, "f's kept via is in the copper again");
     }
 
     /// Math-frame point of the KiCad-frame mm coordinates.

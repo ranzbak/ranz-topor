@@ -1,5 +1,6 @@
 //! draw-loss-shorts (docs/dev/design/via-band-side.md): a via keeps the plan's side of every
-//! track, and a failed wire keeps its vias.
+//! track; FF-2 (2026-12-04): a wire whose drawing fails is drawn once more by never drop, by force,
+//! without kept vias or trial drawings.
 //!
 //! Fixture: the user-approved pattern M1 `via_band_side` (2026-11-27; model JSON of its problem
 //! board in `tests/fixtures/drcpat`, harness/dls_patterns.py). S (0.2 mm) and the wide Q (0.5 mm)
@@ -40,12 +41,7 @@ fn violations(r: &RouteResult) -> usize {
 
 fn summary(r: &RouteResult) -> String {
     let conns: Vec<String> = r.connections.iter().map(|c| format!("{} {} viol {}", c.net, c.status, c.violations)).collect();
-    format!("vias {:?}; {conns:?}; warnings {:?}", vias(r), r.warnings.iter().filter(|w| w.contains("never drop") || w.contains("kept failed vias")).collect::<Vec<_>>())
-}
-
-#[test]
-fn keep_failed_vias_is_the_default() {
-    assert!(Options::default().keep_failed_vias);
+    format!("vias {:?}; {conns:?}; warnings {:?}", vias(r), r.warnings.iter().filter(|w| w.contains("never drop")).collect::<Vec<_>>())
 }
 
 /// The pattern routes clean with the graded site price: every connection, one via, no violation.
@@ -62,106 +58,21 @@ fn no_orphan_vias(r: &RouteResult) {
     assert!(!r.warnings.iter().any(|w| w.contains("vias left in the copper without their wire drawn")), "{:?}", r.warnings);
 }
 
-/// D: A's drawing fails in the main pass (hook), before S and Q are drawn. Its via stays reserved,
-/// S and Q are drawn round it, and never drop places A's via again, legal sites first (r5): the
-/// reserved site is free again and legal, so the copper is the clean answer, the via where the
-/// hook-free run has it.
+/// The never-drop line naming the forced wires (FF-2), if any.
+fn forced_line(r: &RouteResult) -> Option<&String> {
+    r.warnings.iter().find(|w| w.starts_with("never drop, forced wires: "))
+}
+
+/// FF-2: A's drawing fails in the main pass (hook), before S and Q are drawn; its via goes with it.
+/// Never drop places its via once more and draws it once, by force: every connection routed, A
+/// named in the forced-wires line with its violation count, no via left without its wire.
 #[test]
-fn a_failed_wire_keeps_its_via_for_never_drop() {
-    let clean = route(&[], &[]);
+fn a_failed_wire_is_drawn_once_by_never_drop() {
     let r = route(&[], &["fail via wire in main pass"]);
-    let line = r.warnings.iter().find(|w| w.contains("kept failed vias")).unwrap_or_else(|| panic!("no kept-vias line: {}", summary(&r)));
-    assert!(line.contains("never drop placed 1 again on a legal site, redrew 0 on the kept vias"), "{line}");
-    assert!(line.contains("left 0 undrawn"), "{line}");
     assert!(r.connections.iter().all(|c| c.status == "routed"), "{}", summary(&r));
-    assert_eq!(vias(&r), vias(&clean), "{}", summary(&r));
-    assert_eq!(violations(&r), 0, "{}", summary(&r));
-    no_orphan_vias(&r);
-}
-
-/// r8 (costly not failed): never drop draws on both via sets and keeps the cheaper drawing. The
-/// fresh placement is legal and first by the via keys, but its drawing crosses drawn copper (hook:
-/// one short more), so A is redrawn on its kept via (legal), the clean answer.
-#[test]
-fn never_drop_draws_on_the_via_set_whose_drawing_is_cheaper() {
-    let clean = route(&[], &[]);
-    let r = route(&[], &["fail via wire in main pass", "never drop: the fresh drawing crosses drawn copper"]);
-    let line = r.warnings.iter().find(|w| w.contains("kept failed vias")).unwrap_or_else(|| panic!("no kept-vias line: {}", summary(&r)));
-    assert!(line.contains("never drop placed 0 again on a legal site, redrew 1 on the kept vias"), "{line}");
-    assert!(r.connections.iter().all(|c| c.status == "routed"), "{}", summary(&r));
-    assert_eq!(vias(&r), vias(&clean), "{}", summary(&r));
-    assert_eq!(violations(&r), 0, "{}", summary(&r));
-    no_orphan_vias(&r);
-}
-
-/// D (r5): where never drop's fresh placement has no site (hook), the kept vias are the fallback:
-/// A is redrawn on its kept via (legal: S and Q were drawn round it), the clean answer again.
-#[test]
-fn kept_vias_are_the_fallback_without_a_fresh_site() {
-    let clean = route(&[], &[]);
-    let r = route(&[], &["fail via wire in main pass", "never drop: no fresh via site"]);
-    let line = r.warnings.iter().find(|w| w.contains("kept failed vias")).unwrap_or_else(|| panic!("no kept-vias line: {}", summary(&r)));
-    assert!(line.contains("never drop placed 0 again on a legal site, redrew 1 on the kept vias"), "{line}");
-    assert!(r.connections.iter().all(|c| c.status == "routed"), "{}", summary(&r));
-    assert_eq!(vias(&r), vias(&clean), "{}", summary(&r));
-    assert_eq!(violations(&r), 0, "{}", summary(&r));
-    no_orphan_vias(&r);
-}
-
-/// D (r5): where never drop's fresh placement has to force its via (hook: it counts a clearance
-/// deficit) and the kept via is legal, the kept via is cheaper and wins: A is redrawn on it, the
-/// clean answer, with no violation (the fresh placement's forced deficit went with it).
-#[test]
-fn kept_vias_win_over_a_forced_fresh_via() {
-    let clean = route(&[], &[]);
-    let r = route(&[], &["fail via wire in main pass", "never drop: fresh via forced"]);
-    let line = r.warnings.iter().find(|w| w.contains("kept failed vias")).unwrap_or_else(|| panic!("no kept-vias line: {}", summary(&r)));
-    assert!(line.contains("never drop placed 0 again on a legal site, redrew 1 on the kept vias"), "{line}");
-    assert_eq!(vias(&r), vias(&clean), "{}", summary(&r));
-    assert_eq!(violations(&r), 0, "{}", summary(&r));
-    no_orphan_vias(&r);
-}
-
-/// r9 (verifier mutant H7): where never drop's two trial drawings cost the same (hook), the via
-/// keys' order stands: the forced fresh via (hook) loses to the legal kept via, as without the
-/// trial drawings.
-#[test]
-fn a_tie_of_the_trial_drawings_keeps_the_via_order() {
-    let clean = route(&[], &[]);
-    let r = route(&[], &["fail via wire in main pass", "never drop: fresh via forced", "never drop: the probe drawings tie"]);
-    let line = r.warnings.iter().find(|w| w.contains("kept failed vias")).unwrap_or_else(|| panic!("no kept-vias line: {}", summary(&r)));
-    assert!(line.contains("never drop placed 0 again on a legal site, redrew 1 on the kept vias"), "{line}");
-    assert_eq!(vias(&r), vias(&clean), "{}", summary(&r));
-    no_orphan_vias(&r);
-}
-
-/// D (r6, lead 2026-11-28: reserve planned room, never a free reuse): the same forced fresh via,
-/// but the kept via sits 0.1 mm deep in an undrawn wire's planned room (hook): that counts as a
-/// short, the forced fresh via's clearance deficit does not, so the fresh placement wins and the
-/// kept via is not reused.
-#[test]
-fn kept_vias_in_planned_room_lose_to_a_forced_fresh_via() {
-    let r = route(&[], &["fail via wire in main pass", "never drop: fresh via forced", "never drop: kept vias take planned room"]);
-    let line = r.warnings.iter().find(|w| w.contains("kept failed vias")).unwrap_or_else(|| panic!("no kept-vias line: {}", summary(&r)));
-    assert!(line.contains("never drop placed 1 again on a legal site, redrew 0 on the kept vias"), "{line}");
-    assert!(r.connections.iter().all(|c| c.status == "routed"), "{}", summary(&r));
-    no_orphan_vias(&r);
-}
-
-/// D (r7, lead 2026-11-28: reserve planned room, adapt on conflict): A fails in the main pass
-/// (hook) and keeps its via; the next wire's first drawing beside it fails too (hook). The kept via
-/// steps aside, that wire is drawn again without it, and the via comes back where the new copper
-/// leaves it legal (S and Q bend round it in the plan): the copper is the clean answer, every
-/// connection routed, no via left without its wire.
-#[test]
-fn kept_vias_step_aside_for_a_failed_later_wire() {
-    let clean = route(&[], &[]);
-    let r = route(&[], &["fail via wire in main pass", "main pass: a wire beside kept vias fails once"]);
-    let line = r.warnings.iter().find(|w| w.contains("kept failed vias")).unwrap_or_else(|| panic!("no kept-vias line: {}", summary(&r)));
-    assert!(r.connections.iter().all(|c| c.status == "routed"), "{}", summary(&r));
-    assert_eq!(vias(&r), vias(&clean), "{}", summary(&r));
-    assert_eq!(violations(&r), 0, "{}", summary(&r));
-    assert!(line.contains("never drop placed 1 again on a legal site") && line.contains("; 0 more gave"), "{line}");
+    let line = forced_line(&r).unwrap_or_else(|| panic!("no forced-wires line: {}", summary(&r)));
+    let a = r.connections.iter().find(|c| c.vias > 0).unwrap_or_else(|| panic!("the via wire: {}", summary(&r)));
+    assert!(line.contains(&format!("{} violations", a.violations)) && line.matches(" violations").count() == 1, "{line}\n{}", summary(&r));
     no_orphan_vias(&r);
 }
 
@@ -202,25 +113,21 @@ fn vias_of_wires_the_limit_cuts_before_drawing_are_released() {
     no_orphan_vias(&r);
 }
 
-/// D: a wire whose redraw fails on a fresh placement and on its kept vias too (hook: every drawing
-/// of a via wire fails) has both released (verifier r1 mutant D3): no via is left in the copper
-/// without its wire.
+/// FF-2: a wire whose every drawing fails (hook), in never drop too, stays unrouted with its vias
+/// released (no via is left in the copper without its wire) and is not named as forced.
 #[test]
-fn kept_vias_of_a_wire_never_drawn_are_released() {
+fn a_wire_never_drop_cannot_draw_stays_unrouted_without_vias() {
     let r = route(&[], &["fail via wire"]);
-    let line = r.warnings.iter().find(|w| w.contains("kept failed vias")).unwrap_or_else(|| panic!("no kept-vias line: {}", summary(&r)));
-    assert!(line.contains("never drop placed 0 again on a legal site, redrew 0 on the kept vias (no legal site, the kept vias cheaper) and left 1 undrawn"), "{line}");
     assert!(r.connections.iter().any(|c| c.status != "routed"), "{}", summary(&r));
     assert!(vias(&r).is_empty(), "{}", summary(&r));
+    assert!(forced_line(&r).is_none(), "{}", summary(&r));
     no_orphan_vias(&r);
 }
 
-/// D (verifier r1 mutant D2): the limit passes before never drop reaches the failed wire: its
-/// kept vias are released all the same (no via without its wire), and the line counts it. r7: in
-/// this setup a later wire's drawing fails beside A's kept via, so the
-/// via steps aside for it and gives its room up (counted as such) before the cut.
+/// The limit passes before never drop reaches the failed wire: it stays unrouted, its vias went
+/// with its failed drawing (no via without its wire).
 #[test]
-fn kept_vias_are_released_when_never_drop_is_cut() {
+fn a_failed_wire_stays_unrouted_when_never_drop_is_cut() {
     let path = format!("{}/tests/fixtures/drcpat/model-via_band_side.json", env!("CARGO_MANIFEST_DIR"));
     let m = BoardModel::from_json(&std::fs::read_to_string(&path).unwrap()).unwrap();
     let mut val = serde_json::to_value(Options::default()).unwrap();
@@ -247,8 +154,7 @@ fn kept_vias_are_released_when_never_drop_is_cut() {
         _ => false,
     });
     let r = topor_engine::route::route_with(&m, &o, &ctl);
-    let line = r.warnings.iter().find(|w| w.contains("kept failed vias")).unwrap_or_else(|| panic!("no kept-vias line: {}", summary(&r)));
-    assert!(line.contains("never drop placed 0 again on a legal site, redrew 0 on the kept vias (no legal site, the kept vias cheaper) and left 0 undrawn (their kept vias released); 1 more gave"), "{line}");
+    assert!(r.connections.iter().any(|c| c.status != "routed"), "{}", summary(&r));
     assert!(vias(&r).is_empty(), "{}", summary(&r));
     no_orphan_vias(&r);
 }

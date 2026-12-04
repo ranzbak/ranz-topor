@@ -189,18 +189,6 @@ pub(crate) fn whole_supply_neck(w: f64, to: f64, neck_len: f64, wire_len: f64, d
     to < w - 0.5 && neck_len >= wire_len - 1_000.0 && w > dflt_w + 0.5
 }
 
-/// draw-loss-shorts D (r5, `[drawing] keep_failed_vias`): never drop takes the vias kept from a
-/// wire's failed drawing over a fresh placement only when the fresh one has no legal site (`fresh`:
-/// the [`draw::viol_key`] of its forced vias' violations, `None`: no site at all) and the kept vias
-/// (their key now, `kept`) are cheaper: shorts first, then the total violation amount; a tie keeps
-/// the fresh placement, so a fresh legal placement (key 0) always wins. O(1).
-pub(crate) fn kept_vias_win(kept: (f64, f64), fresh: Option<(f64, f64)>) -> bool {
-    match fresh {
-        None => true,
-        Some(f) => kept.0 < f.0 || (kept.0 <= f.0 && kept.1 < f.1),
-    }
-}
-
 /// draw-loss-shorts D (r6, lead 2026-11-28: reserve planned room, graded, never a free reuse): the
 /// short a via of diameter `dv` adds by taking free room `room` (nm, [`draw::Drawer::via_room`]:
 /// drawn copper and the planned chords of the wires through its triangle) below 0: a violation as
@@ -211,16 +199,6 @@ pub(crate) fn room_short(room: f64, dv: f64) -> f64 {
         return 0.0;
     }
     super::viaopt::short_ramp(-room, super::factors::violation_amount(-room, dv))
-}
-
-/// draw-loss-shorts D (r6): never drop's key of a via placement `vs` of wire `w` with violations
-/// `viols`: [`draw::viol_key`] plus, as shorts, the [`room_short`] of every via, its free room
-/// lowered by `extra` (nm; a test hook's), the same price for the kept vias and the fresh
-/// placement, so a kept via in an undrawn wire's planned room pays for it. O(vias x objects nearby).
-fn via_set_key(dr: &draw::Drawer, w: WireId, vs: &[(usize, Vec2, crate::vias::ViaSize)], viols: &[draw::Viol], extra: f64) -> (f64, f64) {
-    let (s, t) = draw::viol_key(viols);
-    let r: f64 = vs.iter().map(|&(k, p, sz)| room_short(dr.via_room(w, k, p, sz.d as f64) - extra, sz.d as f64)).sum();
-    (s + r, t + r)
 }
 
 /// draw-loss-shorts r5 (lead 2026-11-27: report per net which vias shrink and why): the vias of
@@ -252,51 +230,6 @@ fn shrunk_text(n: usize, per: &BTreeMap<(String, i64, i64, &'static str), usize>
     let nets: BTreeSet<&String> = per.keys().map(|k| &k.0).collect();
     let items: Vec<String> = per.iter().map(|((net, dc, d, why), c)| format!("{net} {:.2}->{:.2} mm x{c} ({why})", *dc as f64 / 1e6, *d as f64 / 1e6)).collect();
     format!("vias smaller than the net class via ([drawing] via_size_room, via_search_room, via_shrink_price): {n} on {} nets: {}", nets.len(), items.join("; "))
-}
-
-/// draw-loss-shorts D (r7, lead 2026-11-28: reserve planned room, adapt on conflict, price not
-/// gate): wire `w` failed in the main pass beside the vias `kept` from earlier failed wires. They
-/// step aside: `w` is drawn again without them; a kept via set its copper now takes (a violation
-/// of one of its vias against `w`'s new copper) gives way for good, its wire placing its vias
-/// afresh in never drop (counted in `yielded`); every other set goes back as it was. The
-/// reservation keeps a failed wire's site only where no later wire needs it (qm real r25: kept
-/// vias forced ADV_SDA over DDCSCL's via and DDCSDA across ADV_INT). O(kept vias x checker query
-/// + one drawing).
-#[allow(clippy::type_complexity)]
-pub(super) fn draw_beside_kept(dr: &mut draw::Drawer, w: WireId, plans: &BTreeMap<WireId, draw::Plan>, vias: &[(usize, Vec2, crate::vias::ViaSize)], ids: &mut Vec<usize>, kept: &mut BTreeMap<WireId, (Vec<(usize, Vec2, crate::vias::ViaSize)>, Vec<usize>)>, yielded: &mut usize) -> WireOut {
-    for (_, hs) in kept.values() {
-        for &h in hs {
-            dr.uncommit(h);
-        }
-    }
-    let wo = dr.draw_wire(w, &plans[&w], vias, ids);
-    let mine: BTreeSet<usize> = if wo.ok { wo.handles.iter().map(|&h| dr.handles[h].0).collect() } else { BTreeSet::new() };
-    let held: Vec<WireId> = kept.keys().copied().collect();
-    for f in held {
-        let vs = kept[&f].0.clone();
-        let viols: Vec<draw::Viol> = vs.iter().flat_map(|&(_, p, sz)| dr.via_site_viols(f, p, sz)).collect();
-        if viols.iter().any(|v| draw::against_item(&v.against).is_some_and(|i| mine.contains(&i))) {
-            kept.remove(&f);
-            *yielded += 1;
-            continue;
-        }
-        let mut hs = Vec::new();
-        dr.commit_vias(f, &plans[&f], &vs, Vec::new(), &mut hs);
-        kept.insert(f, (vs, hs));
-    }
-    wo
-}
-
-/// The warning line of `[drawing] keep_failed_vias` (draw-loss-shorts D, r5): of the wires whose
-/// drawing failed in the main pass with their vias kept, how many never drop placed again on a
-/// legal site (`repicked`), redrew on the kept vias (`reused`: the placement had no legal site
-/// and the kept vias were cheaper) and left undrawn (`released`: no drawing on either, or never
-/// drop did not reach the wire); r7: `yielded` of them gave their kept vias up to a later wire
-/// whose drawing needed the room ([`draw_beside_kept`]; not in the other three). O(1).
-pub(crate) fn kept_vias_line(repicked: usize, reused: usize, released: usize, yielded: usize) -> String {
-    format!(
-        "kept failed vias ([drawing] keep_failed_vias): of the wires whose drawing failed with their vias kept, never drop placed {repicked} again on a legal site, redrew {reused} on the kept vias (no legal site, the kept vias cheaper) and left {released} undrawn (their kept vias released); {yielded} more gave their kept vias up to a later trace that needed the room (placed afresh in never drop)"
-    )
 }
 
 /// `octi`: the octilinear style is on; every stretch not at 0/45/90 degrees and every acute bend
@@ -6795,10 +6728,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
     let octi_on = dr.octi.on;
     let mut drawn: BTreeMap<WireId, WireOut> = BTreeMap::new();
     let mut via_h: BTreeMap<WireId, Vec<usize>> = BTreeMap::new();
-    // draw-loss-shorts D (`[drawing] keep_failed_vias`): the placed vias (sites, handles) of each
-    // wire whose drawing failed in the main pass, still committed until never drop redraws it.
-    let mut kept_vias: BTreeMap<WireId, (Vec<(usize, Vec2, crate::vias::ViaSize)>, Vec<usize>)> = BTreeMap::new();
-    let mut kept_yielded = 0usize;
     dline(format!("drawing {} wires", live.len()));
     for (i, &w) in live.iter().enumerate() {
         if i > 0 && i % 25 == 0 {
@@ -6829,18 +6758,10 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         if let Some((key, q)) = joint_of(w, &drawn, &plans) {
             dr.end_at.insert(key, q);
         }
-        // test-only: the first drawing of a wire beside kept vias fails (the adapt step below)
-        let mut wo = if !kept_vias.is_empty() && ctl.test_point("main pass: a wire beside kept vias fails once") {
-            WireOut { reason: "drawing: injected by the test hook (beside kept vias)".into(), ..WireOut::default() }
-        } else {
-            dr.draw_wire(w, &plans[&w], &placed[&w], &mut ids)
-        };
+        let mut wo = dr.draw_wire(w, &plans[&w], &placed[&w], &mut ids);
         if !wo.ok && dr.split_at.remove(&w).is_some() {
             // 5.4: the moved junction did not draw; the wire as before.
             wo = dr.draw_wire(w, &plans[&w], &placed[&w], &mut ids);
-        }
-        if !wo.ok && !kept_vias.is_empty() {
-            wo = draw_beside_kept(&mut dr, w, &plans, &placed[&w], &mut ids, &mut kept_vias, &mut kept_yielded);
         }
         if wo.ok {
             via_h.insert(w, vh);
@@ -6848,17 +6769,9 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             settle(octi_on, &mut out, &mut necking, ci, w, &wo, b, &st, model.rules.default.width as f64);
             drawn.insert(w, wo);
         } else {
-            // draw-loss-shorts D: the failed wire's placed vias stay committed (its planned room,
-            // reserved for never drop); only its run copper goes.
-            let nv = vh.len();
-            let keep = opts.keep_failed_vias && opts.allow_violations && nv > 0;
-            for (j, id) in ids.into_iter().enumerate() {
-                if !keep || j >= nv {
-                    dr.uncommit(id);
-                }
-            }
-            if keep {
-                kept_vias.insert(w, (placed[&w].clone(), vh));
+            // its copper and placed vias go (no copper without a drawn wire)
+            for id in ids {
+                dr.uncommit(id);
             }
             fail(&mut out, ci, wo.reason);
         }
@@ -6874,10 +6787,14 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         dr.release_bands(w);
     }
     // ---- Never drop (M-B1): every wire still without copper (its drawing found no legal
-    // geometry) is drawn on its best geometry against all copper
-    // drawn so far; the rules it breaks are recorded with it and priced by the `violation` factor.
+    // geometry) is drawn once more, in force mode, against all copper drawn so far: its vias
+    // placed once (legal sites first, else the least violating one) and the wire drawn once on its
+    // best geometry; the rules it breaks are recorded with it and priced by the `violation` factor
+    // (costly, not failed). FF-2 (user 2026-12-03 "clean slate"): no probe drawings, no kept vias,
+    // no second drawing; a wire this one drawing cannot place stays unrouted.
     let mut n_forced = 0usize;
-    let (mut kept_reused, mut kept_repicked, mut kept_released) = (0usize, 0usize, 0usize);
+    // the forced wires (connection, violations), named in the report
+    let mut forced_list: Vec<(usize, usize)> = Vec::new();
     if opts.allow_violations {
         dr.force = true;
         ctl.test_point("never drop");
@@ -6898,163 +6815,27 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             if !out[ci].reason.starts_with("drawing:") {
                 continue;
             }
-            // draw-loss-shorts D (r5): the vias it kept from its failed drawing held their room
-            // until now; they are released and the vias placed again, legal sites first (main's
-            // never drop). Only where that placement has no legal site (it forces a via, or finds
-            // none) do the kept vias come back, as the fallback, when their violations against the
-            // copper now ([`Drawer::via_site_viols`]) are cheaper ([`viol_key`]: shorts first,
-            // then the total; a tie keeps the fresh placement). A kept via was itself a search
-            // pick that could take a neighbour's planned room (qm MAX_LRCLK: room -0.337 mm); a
-            // forced redraw pinned on it ran over ADV_SDA's via where a fresh placement had a
-            // legal site (verifier r1). r6 (lead 2026-11-28): both sides of that comparison also
-            // pay, as shorts, the planned room of undrawn wires their vias take ([`via_set_key`],
-            // graded): a kept via is never reused for free (qm real r25: a kept via in that room
-            // won once and forced DDCSDA across ADV_INT).
-            let mut fallback: Option<(Vec<(usize, Vec2, crate::vias::ViaSize)>, Vec<super::draw::Viol>, (f64, f64))> = None;
-            let mut kept_extra = 0.0;
-            if let Some((vs, hs)) = kept_vias.remove(&w) {
-                for h in hs {
-                    dr.uncommit(h);
-                }
-                let viols: Vec<super::draw::Viol> = vs.iter().flat_map(|&(_, p, sz)| dr.via_site_viols(w, p, sz)).collect();
-                // r6: a kept via in an undrawn wire's planned room pays that as a short (test hook:
-                // every kept via 0.1 mm deeper in planned room)
-                let extra = if ctl.test_point("never drop: kept vias take planned room") { 100_000.0 } else { 0.0 };
-                kept_extra = extra;
-                let key = via_set_key(&dr, w, &vs, &viols, extra);
-                fallback = Some((vs, viols, key));
-            }
-            let stats0 = dr.stats;
             let mut ids: Vec<usize> = Vec::new();
             dr.via_viol.remove(&w);
-            let mut fresh = dr.place_vias(w, &plans[&w], &mut ids);
-            if fallback.is_some() && ctl.test_point("never drop: no fresh via site") {
-                // test-only: the fresh placement finds no site (the kept vias' fallback)
-                for id in ids.drain(..) {
+            let Ok(vs) = dr.place_vias(w, &plans[&w], &mut ids) else {
+                for id in ids {
                     dr.uncommit(id);
                 }
                 dr.via_viol.remove(&w);
-                fresh = Err("test hook: no fresh via site".into());
+                continue;
+            };
+            let vh = ids[..vs.len().min(ids.len())].to_vec();
+            if let Some((key, q)) = joint_of(w, &drawn, &plans) {
+                dr.end_at.insert(key, q);
             }
-            if fallback.is_some() && fresh.is_ok() && ctl.test_point("never drop: fresh via forced") {
-                // test-only: the fresh placement counts as forced (a clearance deficit at its first via)
-                let at = fresh.as_ref().ok().and_then(|v| v.first()).map_or(Vec2::default(), |v| v.1);
-                dr.via_viol.entry(w).or_default().push(super::draw::Viol { kind: "clearance", at, layer: u32::MAX, depth_nm: 50_000.0, len_nm: 600_000.0, against: "test hook".into(), via: true, src: super::draw::ViolSrc::default() });
-            }
-            let fresh_key = fresh.as_ref().ok().map(|vs| via_set_key(&dr, w, vs, dr.via_viol.get(&w).map_or(&[][..], |v| &v[..]), 0.0));
-            let had_kept = fallback.is_some();
-            let mut kept_first = fallback.as_ref().is_some_and(|(_, _, kk)| kept_vias_win(*kk, fresh_key));
-            let mut fresh = Some((fresh, ids));
-            // r8 (lead 2026-11-28, costly not failed): with both via sets at hand, the forced drawing
-            // on each is priced ([`via_set_key`] of the run's violations: a crossing of drawn copper
-            // is a short) and the cheaper is drawn (qm real r25: DDCSDA's forced run on the fresh
-            // vias crossed ADV_INT, the vias alone could not tell). A tie keeps the via-key order.
-            if let (Some((kvs, kv, _)), Some((Ok(fvs), _))) = (fallback.as_ref(), fresh.as_ref()) {
-                let (kvs, kv, fvs) = (kvs.clone(), kv.clone(), fvs.clone());
-                let once = dr.drawn_once[w];
-                // r9: the probe drawings leave no count behind (the joint's too: erbs.forced_shrunk)
-                let joint0 = dr.joint.clone();
-                let probe = |dr: &mut draw::Drawer, vs: &[(usize, Vec2, crate::vias::ViaSize)], ids: &mut Vec<usize>, extra: f64| -> Option<(f64, f64)> {
-                    if let Some((key, q)) = joint_of(w, &drawn, &plans) {
-                        dr.end_at.insert(key, q);
-                    }
-                    let wo = dr.draw_wire(w, &plans[&w], vs, ids);
-                    let k = wo.ok.then(|| via_set_key(dr, w, vs, &wo.viol, extra));
-                    for id in ids.drain(..) {
-                        dr.uncommit(id);
-                    }
-                    dr.via_viol.remove(&w);
-                    k
-                };
-                let Some((_, mut fids)) = fresh.take() else { unreachable!() };
-                let fk = probe(&mut dr, &fvs, &mut fids, 0.0);
-                // test-only: the forced drawing on the fresh vias crosses drawn copper (one short more)
-                let fk = fk.map(|k| if ctl.test_point("never drop: the fresh drawing crosses drawn copper") { (k.0 + 1.0, k.1 + 1.0) } else { k });
-                let mut kids = Vec::new();
-                dr.commit_vias(w, &plans[&w], &kvs, kv, &mut kids);
-                let kk = probe(&mut dr, &kvs, &mut kids, kept_extra);
-                // test-only: both drawings cost the same (the via keys' order stands)
-                let kk = if ctl.test_point("never drop: the probe drawings tie") { fk } else { kk };
-                dr.stats = stats0;
-                dr.joint = joint0;
-                dr.drawn_once[w] = once;
-                if let (Some(k), Some(f)) = (kk, fk) {
-                    if k != f {
-                        kept_first = kept_vias_win(k, Some(f));
-                    }
+            let wo = dr.draw_wire(w, &plans[&w], &vs, &mut ids);
+            if !wo.ok {
+                for id in ids {
+                    dr.uncommit(id);
                 }
+                dr.via_viol.remove(&w);
+                continue;
             }
-            let mut drawn_w: Option<(Vec<(usize, Vec2, crate::vias::ViaSize)>, Vec<usize>, WireOut)> = None;
-            let mut on_kept = false;
-            for kept_try in if kept_first { [true, false] } else { [false, true] } {
-                if kept_try {
-                    let Some((vs, kv, _)) = fallback.take() else { continue };
-                    if let Some((_, ids)) = fresh.take() {
-                        // the fresh placement goes: the kept vias take their sites back
-                        for id in ids {
-                            dr.uncommit(id);
-                        }
-                        dr.stats = stats0;
-                    }
-                    let mut ids: Vec<usize> = Vec::new();
-                    dr.commit_vias(w, &plans[&w], &vs, kv, &mut ids);
-                    let vh = ids.clone();
-                    if let Some((key, q)) = joint_of(w, &drawn, &plans) {
-                        dr.end_at.insert(key, q);
-                    }
-                    let wo = dr.draw_wire(w, &plans[&w], &vs, &mut ids);
-                    if wo.ok {
-                        drawn_w = Some((vs, vh, wo));
-                        on_kept = true;
-                        break;
-                    }
-                    for id in ids {
-                        dr.uncommit(id);
-                    }
-                    dr.via_viol.remove(&w);
-                } else {
-                    let (res, mut ids) = match fresh.take() {
-                        Some(x) => x,
-                        None => {
-                            let mut ids: Vec<usize> = Vec::new();
-                            dr.via_viol.remove(&w);
-                            (dr.place_vias(w, &plans[&w], &mut ids), ids)
-                        }
-                    };
-                    let vs = match res {
-                        Ok(v) => v,
-                        Err(_) => {
-                            for id in ids {
-                                dr.uncommit(id);
-                            }
-                            dr.via_viol.remove(&w);
-                            continue;
-                        }
-                    };
-                    let vh = ids[..vs.len().min(ids.len())].to_vec();
-                    if let Some((key, q)) = joint_of(w, &drawn, &plans) {
-                        dr.end_at.insert(key, q);
-                    }
-                    let wo = dr.draw_wire(w, &plans[&w], &vs, &mut ids);
-                    if wo.ok {
-                        drawn_w = Some((vs, vh, wo));
-                        break;
-                    }
-                    for id in ids {
-                        dr.uncommit(id);
-                    }
-                    dr.via_viol.remove(&w);
-                }
-            }
-            if had_kept {
-                // the wire had kept vias: drawn on them, re-placed (the fresh placement won), or neither
-                match (&drawn_w, on_kept) {
-                    (Some(_), true) => kept_reused += 1,
-                    (Some(_), false) => kept_repicked += 1,
-                    (None, _) => kept_released += 1,
-                }
-            }
-            let Some((vs, vh, wo)) = drawn_w else { continue };
             n_forced += 1;
             if out[ci].cause.is_empty() {
                 out[ci].cause = out[ci].reason.clone();
@@ -7062,17 +6843,10 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             placed.insert(w, vs);
             via_h.insert(w, vh);
             settle(octi_on, &mut out, &mut necking, ci, w, &wo, b, &st, model.rules.default.width as f64);
+            forced_list.push((ci, out[ci].viol.len()));
             drawn.insert(w, wo);
         }
         dr.force = false;
-    }
-    // draw-loss-shorts D: kept vias of wires never drop did not redraw (time limit, a reason other
-    // than the drawing) go now: no copper without a drawn wire.
-    for (_, (_, hs)) in std::mem::take(&mut kept_vias) {
-        kept_released += 1;
-        for h in hs {
-            dr.uncommit(h);
-        }
     }
     // r8 RCA (`TOPO_VIAFINAL`, copper-neutral): every placed via's violations against the final
     // copper, as the drawing's checker sees them (det qm: a via KiCad finds on C22.1).
@@ -7084,9 +6858,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                 eprintln!("VIAFINAL wire {w} net {} k {k} at ({:.4},{:.4}) d {} viols {} deepest {:.0} [{}]", st.wires[w].net, p.x / 1e6, -p.y / 1e6, sz.d, v.len(), deep, v.iter().map(|x| format!("{} {} {:.0}", x.kind, x.against, x.depth_nm)).collect::<Vec<_>>().join("; "));
             }
         }
-    }
-    if kept_reused + kept_repicked + kept_released + kept_yielded > 0 {
-        warnings.push(kept_vias_line(kept_repicked, kept_reused, kept_released, kept_yielded));
     }
     // draw-loss-shorts r5 (invariant 0): no via is left in the drawing's copper without its wire
     // drawn (a kept via not released would be an obstacle no wire owns).
@@ -8392,6 +8163,14 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         if let Some(line) = forced_free_line(octi_on, &forced_stats) {
             warnings.push(line);
         }
+        // FF-2: every wire never drop drew by force, by name, with its violations (one drawing each)
+        if !forced_list.is_empty() {
+            let name = |ci: usize| {
+                let c = &dec.connections[ci];
+                format!("{} ({} -> {})", name_of(c.net), c.from.label, c.to.label)
+            };
+            warnings.push(format!("never drop, forced wires: {}", forced_list.iter().map(|&(ci, n)| format!("{} {n} violations", name(ci))).collect::<Vec<_>>().join("; ")));
+        }
         // Q14b: a trace whose copper overlaps copper of another net (a pad, an existing via, a
         // copper shape, a routed track or via) or runs inside a no-tracks rule area is a short
         // the optimiser could not take out; like a crossing on one layer (above), the user sees it
@@ -9099,23 +8878,6 @@ mod tests {
         assert_eq!(a.tot_vias, 1, "and it counts once");
     }
 
-    /// draw-loss-shorts r5 (verifier r1 fix 1): the kept vias win only where the fresh placement
-    /// has no legal site and they are cheaper, shorts first; a tie and a legal placement keep the
-    /// fresh one.
-    #[test]
-    fn kept_vias_are_never_drop_fallback_only() {
-        use super::kept_vias_win as k;
-        assert!(!k((0.0, 0.0), Some((0.0, 0.0))), "a legal fresh placement wins over legal kept vias (tie)");
-        assert!(!k((0.0, 0.5), Some((0.0, 0.0))), "a legal fresh placement wins over kept vias with clearance deficits");
-        assert!(!k((1.0, 1.0), Some((0.0, 0.0))), "a legal fresh placement wins over shorting kept vias");
-        assert!(k((0.0, 0.0), Some((0.0, 0.3))), "kept legal vias win over a forced fresh via");
-        assert!(k((0.0, 0.2), Some((0.0, 0.3))), "the smaller total wins");
-        assert!(!k((0.0, 0.3), Some((0.0, 0.3))), "a tie keeps the fresh placement");
-        assert!(k((0.0, 9.0), Some((0.1, 0.1))), "shorts first: less short wins whatever the total");
-        assert!(!k((0.1, 0.1), Some((0.0, 9.0))), "shorts first, the other way");
-        assert!(k((5.0, 5.0), None), "no fresh site: the kept vias");
-    }
-
     /// draw-loss-shorts D (r6): a via in planned room pays a graded short: 0 with room to spare
     /// and at room 0, growing with the deficit (continuous from 0, near a full violation's amount
     /// a few um in, deeper and wider costs more).
@@ -9129,17 +8891,6 @@ mod tests {
         assert!(a < b && b < c, "grows with the deficit: {a} {b} {c}");
         assert!(c > 0.99 * crate::topo::factors::violation_amount(1e5, 8e5), "a 0.1 mm deficit is a full short: {c}");
         assert!(r(-1e5, 9e5) > c, "a larger via over the same deficit costs more");
-    }
-
-    /// draw-loss-shorts r5: the kept-vias line names the three outcomes with their counts.
-    #[test]
-    fn kept_vias_line_counts_each_outcome() {
-        let l = super::kept_vias_line(3, 2, 1, 4);
-        assert!(l.ends_with("; 4 more gave their kept vias up to a later trace that needed the room (placed afresh in never drop)"), "{l}");
-        assert!(l.starts_with("kept failed vias ([drawing] keep_failed_vias): "), "{l}");
-        assert!(l.contains("never drop placed 3 again on a legal site"), "{l}");
-        assert!(l.contains("redrew 2 on the kept vias (no legal site, the kept vias cheaper)"), "{l}");
-        assert!(l.contains("left 1 undrawn (their kept vias released)"), "{l}");
     }
 
     /// draw-loss-shorts r5 (lead 2026-11-27: report per net which vias shrink and why): one entry

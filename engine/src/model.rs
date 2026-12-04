@@ -1551,16 +1551,6 @@ pub struct Options {
     /// true (default since defaults-flip-a1, user-approved 2026-11-27); false = such places stay
     /// violations at full width (the copper before the flip).
     pub forced_shrink: bool,
-    /// draw-loss-shorts D (`[drawing] keep_failed_vias`, docs/dev/design/via-band-side.md §3 D):
-    /// a wire whose drawing fails in the main pass keeps its placed vias committed (reserved
-    /// planned room, owned by the wire) until never drop redraws it on those vias; they go only
-    /// when that redraw fails (it is then tried once more on freshly placed vias, as before) or
-    /// when the wire is not redrawn (time limit, allow_violations off). Without it a neighbour
-    /// drawn later could take the via's site, and the forced redraw put its via onto that
-    /// neighbour (qm ADV_BGVDD). With fresh and kept vias at hand, never drop draws the wire on
-    /// both as a trial and keeps the cheaper drawing (r8). true (default); false = the failed
-    /// wire's vias go with it.
-    pub keep_failed_vias: bool,
     /// draw-loss-shorts B+C (`[drawing] via_band_side`, docs/dev/design/via-band-side.md §3 B, C):
     /// a planned via keeps the plan's side of every track in the drawing. The ERBS takes a via
     /// disc its band runs through as an obstacle on the plan's side (no side-less "through"
@@ -1951,7 +1941,6 @@ impl Default for Options {
             straighten_passes: 4,
             erbs_gap_keep_max_mm: 0.15,
             forced_shrink: true,
-            keep_failed_vias: true,
             via_band_side: true,
             via_size_room: true,
             via_search_room: true,
