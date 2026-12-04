@@ -1723,6 +1723,12 @@ mod tests {
         assert!(grids > 150 && hits > 20_000, "{grids} {hits}");
     }
 
+    /// GE-25: the tests' one call of the octilinear DP (wire 0 from its first pass, no neck): a
+    /// signature change of [`Drawer::octilinear`] touches this line only.
+    pub(super) fn octi_form(dr: &Drawer, k1: usize, layer: usize, pts: &[Vec2], exits: [Option<super::super::octi::Exit>; 2], forced: Option<f64>) -> Option<super::super::octi::OctiOut> {
+        dr.octilinear(0, 0, k1, layer, pts, None, exits, forced)
+    }
+
     /// Fields like [`with_fields`], the drawn copper of nets 2 and 3 octilinear (0 / 45 / 90
     /// degree tracks, the bundle neighbours `follow` prices) and any angle.
     fn with_octi_fields(f: &mut dyn FnMut(&mut Drawer, &mut Rng)) {
@@ -1804,7 +1810,7 @@ mod tests {
                 let set_bands = |b: &[Corridor]| OCTI_TEST_BANDS.with(|x| *x.borrow_mut() = b.to_vec());
                 set_bands(&test_bands);
                 OCTI_REF.with(|f| f.set(false));
-                let got = dr.octilinear(0, 0, k1, layer, &pts, None, exits, forced);
+                let got = octi_form(dr, k1, layer, &pts, exits, forced);
                 // par-draw: every node's successors on 1/2/4/8 lanes (pair rule 1, the reverse
                 // hook: the first successors finish last). The test switch and the node counts are
                 // thread-locals of the thread that calls `octilinear`: the pool's worker.
@@ -1817,7 +1823,7 @@ mod tests {
                             set_bands(&test_bands);
                             OCTI_LANE_MIN.with(|f| f.set(1));
                             OCTI_NODE_SPLIT.with(|c| c.set([0, 0]));
-                            let r = super::super::par::with_mode(Some(super::super::refine_par::lanes::Mode::Fixed(k)), true, || dr.octilinear(0, 0, k1, layer, &pts, None, exits, forced));
+                            let r = super::super::par::with_mode(Some(super::super::refine_par::lanes::Mode::Fixed(k)), true, || octi_form(dr, k1, layer, &pts, exits, forced));
                             let c = OCTI_NODE_SPLIT.with(|c| c.get());
                             OCTI_LANE_MIN.with(|f| f.set(0));
                             split[ki] = [split[ki][0] + c[0], split[ki][1] + c[1]];
@@ -1826,7 +1832,7 @@ mod tests {
                     })
                     .collect();
                 OCTI_REF.with(|f| f.set(true));
-                let want = dr.octilinear(0, 0, k1, layer, &pts, None, exits, forced);
+                let want = octi_form(dr, k1, layer, &pts, exits, forced);
                 OCTI_REF.with(|f| f.set(false));
                 set_bands(&[]);
                 runs += 1;
@@ -1966,7 +1972,7 @@ mod tests {
                 let wi = &dr.st.wires[0];
                 let wp = Wp { wire: 0, net: wi.net, w: wi.w, s: wi.s, layer, own: [wi.pa, wi.pb], neck: None, relax: 0.0, relax_on: None };
                 let region = bbox_of(&pts).grow(2.0 * MM + 4.0 * (wi.w + wi.s));
-                let form = |dr: &Drawer| dr.octilinear(0, 0, k1, layer, &pts, None, [None, None], Some(dr.octi.viol_nm)).map_or(pts.clone(), |o| o.pts);
+                let form = |dr: &Drawer| octi_form(dr, k1, layer, &pts, [None, None], Some(dr.octi.viol_nm)).map_or(pts.clone(), |o| o.pts);
                 let f1 = form(dr);
                 let keep = dr.octi;
                 dr.octi.viol_nm = 0.0;
@@ -2249,7 +2255,7 @@ mod tests {
                 (1..segs.len().saturating_sub(1)).filter(|&k| super::super::octi::turn_deg(segs[k], segs[k + 1]) > 0.5 && segs[k].len() < leff - 1_000.0 && segs[k - 1].len() < leff - 1_000.0).count()
             };
             let pts = vec![a, b];
-            let form = |dr: &Drawer| dr.octilinear(0, 0, k1, 0, &pts, None, [None, None], None).map_or(pts.clone(), |o| o.pts);
+            let form = |dr: &Drawer| octi_form(dr, k1, 0, &pts, [None, None], None).map_or(pts.clone(), |o| o.pts);
             let keep = dr.octi;
             assert!(keep.short_leg_nm > 0.0, "the default weight is on");
             dr.octi.short_leg_nm = 0.0;
@@ -2332,7 +2338,7 @@ mod tests {
                 let k1 = dr.st.wires[0].passes.len();
                 let pts = vec![a, b];
                 let dr: &Drawer = dr;
-                let o = dr.octilinear(0, 0, k1, 0, &pts, None, [None, None], None).expect("a form");
+                let o = octi_form(dr, k1, 0, &pts, [None, None], None).expect("a form");
                 assert!(o.pts.windows(2).all(|x| super::super::octi::octi_dir(x[1] - x[0]).is_some()), "range {range}: free-angle in {:?}", o.pts);
                 // the longest horizontal leg at the hug level (the track's clearance line, KiCad y = ny - need)
                 let hug_y = -(ny * MM - need);
@@ -2378,7 +2384,7 @@ mod tests {
                 let wp = Wp { wire: 0, net: 1, w: wi.w, s: wi.s, layer: 0, own: [wi.pa, wi.pb], neck: None, relax: 0.0, relax_on: None };
                 let nr = dr.near(dr.local_ents(&wp, bbox_of(&pts).grow(4.0 * MM)), &wp);
                 assert!(!dr.seg_clear_near(&nr, a, m) && dr.seg_deficit_near(&nr, a, m) > 0.0, "case {case}: A-M must be below the rule");
-                let o = dr.octilinear(0, 0, k1, 0, &pts, None, [None, None], None);
+                let o = octi_form(dr, k1, 0, &pts, [None, None], None);
                 let o = o.unwrap_or_else(|| panic!("case {case}: no octilinear form"));
                 let octi_legs = o.pts.windows(2).all(|x| super::super::octi::octi_dir(x[1] - x[0]).is_some());
                 assert!(octi_legs, "case {case}: free-angle left in {:?}", o.pts);
@@ -2409,7 +2415,7 @@ mod tests {
             let wi = &dr.st.wires[0];
             let wp = Wp { wire: 0, net: 1, w: wi.w, s: wi.s, layer: 0, own: [wi.pa, wi.pb], neck: None, relax: 0.0, relax_on: None };
             let nr = dr.near(dr.local_ents(&wp, bbox_of(&pts).grow(4.0 * MM)), &wp);
-            let o = dr.octilinear(0, 0, k1, 0, &pts, None, [None, None], None).expect("case 3: a form");
+            let o = octi_form(dr, k1, 0, &pts, [None, None], None).expect("case 3: a form");
             let below = o.pts.windows(2).any(|x| dr.seg_deficit_near(&nr, x[0], x[1]) > 0.0);
             assert!(!below && o.asis == 0, "case 3: the priced piece must lose to the legal form: {:?} (asis {})", o.pts, o.asis);
         });
@@ -2505,7 +2511,7 @@ mod tests {
                     assert!(!wall_at(inside), "edge {e}: a wall in the free room short of the spacing limit {lim}");
                     limit_checked += 1;
                 }
-                some += usize::from(dr.octilinear(0, 0, k1, 0, &pts, None, [None, None], None).is_some());
+                some += usize::from(octi_form(dr, k1, 0, &pts, [None, None], None).is_some());
             }
         });
         eprintln!("P2: dropped {why:?}; {cases} runs with an own portal, spacing limit checked in {limit_checked}, DP form in {some}");
@@ -2617,7 +2623,7 @@ mod tests {
             let (a, b) = (poly[0], poly[poly.len() - 1]);
             // the taut run: the straight chord (the empty board's taut path)
             let pts = vec![a, b];
-            let f0 = dr.octilinear(0, 0, k1, 0, &pts, None, [None, None], None).expect("an octilinear form").pts;
+            let f0 = octi_form(dr, k1, 0, &pts, [None, None], None).expect("an octilinear form").pts;
             assert!(f0.len() >= 3, "{f0:?}");
             // a short band across the first leg at 80 %, on its side of the chord, not reaching it
             let (p0, p1) = (f0[0], f0[1]);
@@ -2633,7 +2639,7 @@ mod tests {
             assert!(!pts.windows(2).any(|x| super::super::draw::seg_proper(x[0], x[1], path[0], path[1])), "the band crosses the taut run");
             assert!(!band_crossings(std::slice::from_ref(&band), &f0).is_empty(), "the form without the band crosses it: {f0:?}");
             OCTI_TEST_BANDS.with(|x| *x.borrow_mut() = vec![band.clone()]);
-            let f1 = dr.octilinear(0, 0, k1, 0, &pts, None, [None, None], None).map(|o| o.pts);
+            let f1 = octi_form(dr, k1, 0, &pts, [None, None], None).map(|o| o.pts);
             OCTI_TEST_BANDS.with(|x| x.borrow_mut().clear());
             let f1 = f1.expect("an octilinear form with the band");
             assert!(band_crossings(std::slice::from_ref(&band), &f1).is_empty(), "the DP crosses the band: {f1:?} (without it {f0:?})");
@@ -2657,7 +2663,7 @@ mod tests {
             let poly = dr.st.polyline(0);
             let (a, b) = (poly[0], poly[poly.len() - 1]);
             let pts = vec![a, b];
-            let f0 = dr.octilinear(0, 0, k1, 0, &pts, None, [None, None], None).expect("an octilinear form").pts;
+            let f0 = octi_form(dr, k1, 0, &pts, [None, None], None).expect("an octilinear form").pts;
             // the elbow's corner farthest from the chord, and the via 1 mm off the chord towards it
             let u = (b - a).unit().expect("A != B");
             let n = Vec2 { x: -u.y, y: u.x };
@@ -2680,10 +2686,10 @@ mod tests {
             };
             assert!(side(&f0) != side(&pts), "the elbow passes the via spot on the other side than the chord: {f0:?}");
             dr.commit(&super::super::draw::via_item(2, c, crate::vias::ViaSize { d: 600_000, drill: 300_000 }, None));
-            let on = dr.octilinear(0, 0, k1, 0, &pts, None, [None, None], None).map_or(pts.clone(), |o| o.pts);
+            let on = octi_form(dr, k1, 0, &pts, [None, None], None).map_or(pts.clone(), |o| o.pts);
             assert_eq!(side(&on), side(&pts), "with the via wall the form keeps the chord's side of the via: {on:?}");
             dr.opts = off;
-            let o2 = dr.octilinear(0, 0, k1, 0, &pts, None, [None, None], None).map_or(pts.clone(), |o| o.pts);
+            let o2 = octi_form(dr, k1, 0, &pts, [None, None], None).map_or(pts.clone(), |o| o.pts);
             assert!(side(&o2) != side(&pts), "main (option off) keeps the elbow round the via's far side: {o2:?}");
         });
     }
@@ -2861,7 +2867,7 @@ mod tests {
                 let pts = vec![a, b];
                 let k1 = dr.st.wires[0].passes.len();
                 let short = |dr: &Drawer, q: &[Vec2]| -> f64 { dr.forced_leg_deficits(0, 0, q, None).iter().map(|x| x[1]).sum() };
-                let form = |sh: f64| dr.octilinear(0, 0, k1, 0, &pts, None, [None, None], Some(sh)).map_or(pts.clone(), |o| o.pts);
+                let form = |sh: f64| octi_form(&dr, k1, 0, &pts, [None, None], Some(sh)).map_or(pts.clone(), |o| o.pts);
                 let st0 = short(&dr, &pts);
                 let s1 = short(&dr, &form(dr.octi.short_nm));
                 let s0 = short(&dr, &form(dr.octi.viol_nm));
@@ -2909,7 +2915,7 @@ mod tests {
         let (a, j, b) = (Vec2 { x: 2.0 * MM, y: -12.0 * MM }, Vec2 { x: 2.0 * MM, y: -11.8 * MM }, Vec2 { x: 8.0 * MM, y: -11.8 * MM });
         let pts = vec![a, j, b];
         assert_eq!(dr.run_pad_stubs(0, 0, k1, &pts), [true, false], "the fixture's first leg is an in-pad stub");
-        let o = dr.octilinear(0, 0, k1, 0, &pts, None, [None, None], None).expect("an all-octilinear run with an in-pad stub is repriced, not kept as it is");
+        let o = octi_form(&dr, k1, 0, &pts, [None, None], None).expect("an all-octilinear run with an in-pad stub is repriced, not kept as it is");
         assert!(o.pts.windows(2).all(|q| crate::topo::octi::octi_dir(q[1] - q[0]).is_some()), "octilinear: {:?}", o.pts);
         assert_eq!(dr.run_pad_stubs(0, 0, k1, &o.pts), [false, false], "the form's first leg leaves the pad: {:?}", o.pts);
         assert!((o.pts[0] - a).len() < 1.0 && (o.pts[o.pts.len() - 1] - b).len() < 1.0, "same ends: {:?}", o.pts);
@@ -2950,7 +2956,7 @@ mod tests {
             assert_eq!(dr.own_pad_end(0, 0, true, false, a).is_some(), priced, "{arm}");
             assert_eq!(dr.run_pad_stubs(0, 0, k1, &pts), [priced, false], "{arm}");
             // the DP: priced -> repriced form; else the all-octilinear run stays as it is
-            assert_eq!(dr.octilinear(0, 0, k1, 0, &pts, None, [None, None], None).is_some(), priced, "{arm}");
+            assert_eq!(octi_form(&dr, k1, 0, &pts, [None, None], None).is_some(), priced, "{arm}");
             if arm == "base" {
                 assert!(dr.own_pad_end(0, 0, false, false, a).is_none(), "not at the run's end");
                 assert!(dr.own_pad_end(0, 0, true, true, a).is_none(), "continued lead");
@@ -3003,37 +3009,37 @@ mod tests {
         let len = |p: &[Vec2]| p.windows(2).map(|x| (x[1] - x[0]).len()).sum::<f64>();
         let off_bends = |p: &[Vec2]| p[1..p.len() - 1].iter().filter(|&&q| !lat.on(q)).count();
         dr.octi = crate::topo::octi::OctiCfg { on: true, ..dr.octi };
-        let plain = dr.octilinear(0, 0, k1, 0, &taut, None, [None, None], None).map_or(taut.clone(), |o| o.pts);
+        let plain = octi_form(&dr, k1, 0, &taut, [None, None], None).map_or(taut.clone(), |o| o.pts);
         assert!(plain.len() > 2 && off_bends(&plain) > 0, "the plain form bends off the grid: {plain:?}");
         // a lattice in the config but grid_snap off: the plain form
         dr.octi = crate::topo::octi::OctiCfg { grid: Some(lat), grid_mode: Mode::Off, grid_nm: 0.15 * MM, ..dr.octi };
-        assert_eq!(dr.octilinear(0, 0, k1, 0, &taut, None, [None, None], None).map_or(taut.clone(), |o| o.pts), plain, "off = the plain form");
+        assert_eq!(octi_form(&dr, k1, 0, &taut, [None, None], None).map_or(taut.clone(), |o| o.pts), plain, "off = the plain form");
         dr.octi = crate::topo::octi::OctiCfg { grid_mode: Mode::Prefer, ..dr.octi };
-        let g = dr.octilinear(0, 0, k1, 0, &taut, None, [None, None], None).expect("a grid form").pts;
+        let g = octi_form(&dr, k1, 0, &taut, [None, None], None).expect("a grid form").pts;
         assert!(g.windows(2).all(|q| crate::topo::octi::octi_dir(q[1] - q[0]).is_some()), "octilinear: {g:?}");
         assert!((g[0] - a).len() < 1.0 && (g[g.len() - 1] - b).len() < 1.0, "the pad centres stay the ends: {g:?}");
         assert_eq!(off_bends(&g), 0, "every interior bend on the grid: {g:?} (plain {plain:?})");
         assert!(len(&g) <= len(&plain) + 4.0 * 0.15 * MM, "at most the saved grid price longer: {} vs {}", len(&g), len(&plain));
         // the reference loop (every shape priced per arrival state) prices the grid the same (mutant G7)
         crate::topo::octi::OCTI_REF.with(|f| f.set(true));
-        let gref = dr.octilinear(0, 0, k1, 0, &taut, None, [None, None], None).expect("a grid form (reference loop)").pts;
+        let gref = octi_form(&dr, k1, 0, &taut, [None, None], None).expect("a grid form (reference loop)").pts;
         crate::topo::octi::OCTI_REF.with(|f| f.set(false));
         assert_eq!(gref, g, "reference loop = cached loop with the grid");
         // an all-octilinear run with a bend off the grid (the plain form itself) is repriced with
         // the grid on (mutant G3: the early return keeps it), kept as it is without
-        let again = dr.octilinear(0, 0, k1, 0, &plain, None, [None, None], None).expect("repriced with the grid on").pts;
+        let again = octi_form(&dr, k1, 0, &plain, [None, None], None).expect("repriced with the grid on").pts;
         assert_eq!(off_bends(&again), 0, "{again:?}");
         let keep = crate::topo::octi::OctiCfg { grid_mode: Mode::Off, ..dr.octi };
         let saved = std::mem::replace(&mut dr.octi, keep);
-        assert!(dr.octilinear(0, 0, k1, 0, &plain, None, [None, None], None).is_none(), "off: an all-octilinear run stays as it is");
+        assert!(octi_form(&dr, k1, 0, &plain, [None, None], None).is_none(), "off: an all-octilinear run stays as it is");
         dr.octi = saved;
         // the fallback mode: the plain form has no any-angle stretch, so it stays
         dr.octi = crate::topo::octi::OctiCfg { grid_mode: Mode::Fallback, ..dr.octi };
-        assert_eq!(dr.octilinear(0, 0, k1, 0, &taut, None, [None, None], None).map_or(taut.clone(), |o| o.pts), plain, "fallback without a stretch = plain");
+        assert_eq!(octi_form(&dr, k1, 0, &taut, [None, None], None).map_or(taut.clone(), |o| o.pts), plain, "fallback without a stretch = plain");
         // a zero price: the grid nodes alone do not pull the form off its shortest shape by more
         // than they gain (no price, no reason to move): never longer than the plain form
         dr.octi = crate::topo::octi::OctiCfg { grid_mode: Mode::Prefer, grid_nm: 0.0, ..dr.octi };
-        let z = dr.octilinear(0, 0, k1, 0, &taut, None, [None, None], None).map_or(taut.clone(), |o| o.pts);
+        let z = octi_form(&dr, k1, 0, &taut, [None, None], None).map_or(taut.clone(), |o| o.pts);
         assert!(len(&z) <= len(&plain) + 1.0, "price 0: no longer than plain ({} vs {})", len(&z), len(&plain));
     }
 
@@ -3061,10 +3067,10 @@ mod tests {
         let taut = vec![a, Vec2 { x: 10.5 * MM, y: -(11.6 * MM - r) }, Vec2 { x: 11.5 * MM, y: -(11.6 * MM - r) }, b];
         let lat = Lattice::new([254_000, 254_000], [0, 0]).unwrap();
         dr.octi = crate::topo::octi::OctiCfg { on: true, ..dr.octi };
-        let plain = dr.octilinear(0, 0, k1, 0, &taut, None, [None, None], None).map_or(taut.clone(), |o| o.pts);
+        let plain = octi_form(&dr, k1, 0, &taut, [None, None], None).map_or(taut.clone(), |o| o.pts);
         dr.octi = crate::topo::octi::OctiCfg { grid: Some(lat), grid_mode: Mode::Prefer, grid_nm: 5.0 * MM, ..dr.octi };
         // plain is all octilinear: the plain pass returns none for it
-        let free = dr.octilinear(0, 0, k1, 0, &plain, None, [None, None], None).expect("free: onto the grid").pts;
+        let free = octi_form(&dr, k1, 0, &plain, [None, None], None).expect("free: onto the grid").pts;
         // a band (room only) on a grid-form bend that the plain run does not touch
         let v = free[1..free.len() - 1].iter().copied().max_by(|p, q| {
             let d = |x: &Vec2| plain.windows(2).map(|s| crate::topo::draw::seg_dist(*x, s[0], s[1])).fold(f64::INFINITY, f64::min);
@@ -3079,7 +3085,7 @@ mod tests {
         let room = |p: &[Vec2]| p.windows(2).map(|s| corridor_room(std::slice::from_ref(&band), pitch, s[0], s[1])).sum::<f64>();
         assert!(room(&plain) <= 0.0 && room(&free) > 0.0, "the band is on the grid form only: plain {} grid {}", room(&plain), room(&free));
         crate::topo::octi::OCTI_TEST_BANDS.with(|x| *x.borrow_mut() = vec![band.clone()]);
-        let kept = dr.octilinear(0, 0, k1, 0, &plain, None, [None, None], None);
+        let kept = octi_form(&dr, k1, 0, &plain, [None, None], None);
         crate::topo::octi::OCTI_TEST_BANDS.with(|x| x.borrow_mut().clear());
         match kept {
             None => {}
@@ -3098,6 +3104,7 @@ mod pad_off_dp {
     use crate::topo::board::{self, BuildOpts};
     use crate::topo::init::InitWeights;
     use crate::topo::state::State;
+    use super::tests::octi_form;
 
     fn js(x0: f64, g: f64) -> String {
         let p = |v: f64| (v * MM) as i64;
@@ -3136,7 +3143,7 @@ mod pad_off_dp {
             let mut dr = Drawer::new(&m, &opts, &bd, &st, &checker);
             dr.octi = crate::topo::octi::OctiCfg { on: true, pad_off_nm: wt * MM, ..dr.octi };
             let k1 = dr.st.wires[0].passes.len();
-            dr.octilinear(0, 0, k1, 0, &[a, b], None, [None, None], None).expect("a DP shape").pts
+            octi_form(&dr, k1, 0, &[a, b], [None, None], None).expect("a DP shape").pts
         };
         let (p0, p5) = (draw(0.0), draw(5.0));
         assert!(end_off(&p0) > 0.25, "weight 0 (main): {p0:?} ends {} mm off", end_off(&p0));
