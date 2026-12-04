@@ -153,6 +153,19 @@ fn pair_move_and_reroute_keep_by_one_price() {
     assert!(pair_moves_kept(&r.warnings) > 0, "{:?}", r.warnings.iter().find(|w| w.contains("[vias] pair_move;")));
 }
 
+/// RA-5 (CB-3 S2e): the stretch's graded price is part of the pair move's keep. With `[vias]
+/// pair_max_mm` at 0.5 mm A's stretch costs hundreds of vias: no pair move is kept and A keeps its
+/// two vias (at the default 10 mm the move is kept, [`pair_move_frees_the_short_wire`]). Mutant
+/// e_no_stretch_price (extra without `c.price`) kept it.
+#[test]
+fn a_long_stretch_pays_its_price() {
+    let m = pair_move_board();
+    let r = route_with(&m, &Options { via_pair_max_mm: 0.5, ..opts58(false, true, 0) }, &RunControl::new());
+    assert_eq!(r.failed, 0, "{:?}", r.warnings);
+    assert_eq!(pair_moves_kept(&r.warnings), 0, "{:?}", r.warnings.iter().find(|w| w.contains("[vias] pair_move;")));
+    assert_eq!(vias(&r.items).len(), 2, "A keeps its vias: {:?}", vias(&r.items));
+}
+
 /// The same board with steiner on: the correct result is the same (no via, A straight, clean
 /// copper). PARKED, not 5.8 (Steiner-vertex edge room): an edge from A2's pad corner to a free
 /// Steiner vertex 0.85 mm away is unlimited room for the search but over-full for the per-edge

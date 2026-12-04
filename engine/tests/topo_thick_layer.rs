@@ -606,3 +606,67 @@ fn site_lanes_needs_site_planned() {
     };
     assert_eq!(vias(true), vias(false));
 }
+
+/// P of [`thick_dive_grouping`] between SMD pads on F.Cu (PA) and B.Cu (PB): P needs one layer change
+/// whatever its layering; `signals` as [`thick_dive_grouping_layers`].
+fn p_across_layers(signals: &[(&str, f64, u32)]) -> BoardModel {
+    let m = thick_dive_grouping_layers(signals, 2, true);
+    let mut v = serde_json::to_value(&m).unwrap();
+    let pb = &mut v["pads"][1];
+    assert_eq!(pb["ref"], "PB");
+    pb["layers"] = serde_json::json!([2]);
+    let s = pb["shapes"]["0"].take();
+    pb["shapes"] = serde_json::json!({"2": s});
+    BoardModel::from_json(&v.to_string()).expect("fixture parses")
+}
+
+/// The PICKED row of the TopoR variant table (the plan's criteria): (vias, length mm, necking, pick value).
+fn picked_plan_row(r: &RouteResult) -> (f64, f64, f64, f64) {
+    let t = r.warnings.iter().find(|w| w.contains("TopoR variant table (one for all")).expect("the variant table");
+    let row = &t[t.find("[PICKED").expect("a picked row")..];
+    let row = &row[row.find("] ").unwrap() + 2..row.find(';').unwrap()];
+    let f: Vec<&str> = row.split(" / ").collect();
+    let num = |k: usize| f[k].split_whitespace().next().unwrap().parse::<f64>().unwrap();
+    (num(1), num(2), num(4), num(9))
+}
+
+/// PL-7 (CB-3 S2f): the pick prices a via at the priority weight ω of its wire, in the plan's
+/// criteria (the variant table) and in the drawn ones (the run's variants): P (1.0 mm, ω 5.5 at
+/// `priority_weight [1, 0.5]`) must change layer once, the thin signals need none, so the pick
+/// value is length + 25 x (1 + 4.5). Mutants f_plan_no_om / f_drawn_no_om (omega_extra 0) priced
+/// P's via at 25 mm.
+#[test]
+fn the_pick_prices_a_via_at_its_priority_weight() {
+    let m = p_across_layers(&[("F1", 5.0, 0), ("B1", 10.0, 2)]);
+    let r = route(&m, &[("via_priority_weight", serde_json::json!([1.0, 0.5]))]);
+    let pn = per_net(&r);
+    assert_eq!((pn[&1].0, pn.values().map(|v| v.0).sum::<usize>()), (1, 1), "set-up: only P's one via: {pn:?}");
+    let om = 1.0 + (1.0 / 0.2 - 1.0) + 0.5;
+    let d = r.variants.iter().find(|v| v.picked).expect("the picked drawn variant");
+    assert_eq!(d.vias, 1);
+    let want = d.length_mm + 25.0 * om + d.necking;
+    assert!((d.score - want).abs() < 0.01, "drawn: pick value {} vs {want}", d.score);
+    let (vias, len, necking, value) = picked_plan_row(&r);
+    assert_eq!(vias, 1.0, "set-up: the plan has P's one via");
+    let want = len + 25.0 * om + necking;
+    assert!((value - want).abs() < 0.11, "plan: pick value {value} vs {want}");
+}
+
+/// CB-3 S2d (lead decision 3): the plan's evaluation prices the labelling's via squeeze at its own
+/// mm. P's via sits beside the thin signals: the plan predicts no violation, but its squeeze is a
+/// graded price in the predicted penalty; with the `via_squeeze` factor at 0 it is gone. Mutant
+/// d_sq_off (squeeze weight 0 in the judge) left the penalty at 0.
+#[test]
+fn the_plan_prices_the_via_squeeze() {
+    let m = p_across_layers(&[("F1", 5.0, 0), ("B1", 10.0, 2)]);
+    let predicted = |extra: &[(&str, serde_json::Value)]| {
+        let r = route(&m, extra);
+        let b = r.bests.iter().find(|b| b["row"].as_str().is_some_and(|x| x.contains("cycle 1"))).unwrap_or_else(|| panic!("a cycle-1 row: {:?}", r.bests)).clone();
+        (b["predicted"]["errors"].as_u64().unwrap(), b["predicted"]["penalty"].as_f64().unwrap())
+    };
+    let (errors, penalty) = predicted(&[]);
+    assert_eq!(errors, 0);
+    assert!(penalty > 1.0, "the squeeze is priced: {penalty}");
+    let (errors, penalty) = predicted(&[("factors", serde_json::json!({"weight": {"via_squeeze": 0.0}}))]);
+    assert_eq!((errors, penalty), (0, 0.0), "without the squeeze price nothing is left");
+}

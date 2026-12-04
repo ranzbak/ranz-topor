@@ -12,6 +12,7 @@ use topo_d6b::{board, conn, opts};
 use topor_engine::topo::board as tb;
 use topor_engine::topo::factors::{standard_factors, FactorConfig, Registry};
 use topor_engine::topo::init::{Conn, InitWeights, TreeEnd};
+use topor_engine::topo::layers::Omega;
 use topor_engine::topo::moves::{Topo, PRICE_MISS};
 use topor_engine::topo::state::State;
 
@@ -157,4 +158,54 @@ fn an_overflow_pass_is_priced_once() {
     let mut topo = Topo::new(reg, vec![c], vec![3], vec![0], vec![0], c.w + c.s, 2_000_000);
     let nw = topo.try_reroute(&mut st, w).expect("the keep takes the path the search prefers");
     assert!(through_gap(&st, nw), "the new wire goes through the gap");
+}
+
+/// PL-7 (CB-3 S2f): the search prices a layer change of a wire at `via x ω` of its width. A on
+/// F.Cu, B on B.Cu: every path changes layer once; at ω 2 (`priority_weight [1, 0]`, a 0.4 mm wire
+/// over the 0.2 mm default) the path costs one via price more than at ω 1. Mutant f_search_om1
+/// (ω 1 in the search) priced both the same.
+#[test]
+fn the_search_prices_a_via_at_its_priority_weight() {
+    let pads = vec![("A", 1, 3.0, 15.0, 1.0, 1.0, 0), ("B", 1, 27.0, 15.0, 1.0, 1.0, 2)];
+    let m = board(30.0, 30.0, 2, &pads);
+    let b = tb::build(&m, &opts()).unwrap();
+    let c = wide(conn(&m, &b, 1, "A", "B"));
+    let wt = InitWeights::from_registry(&Registry::standard(), &Default::default());
+    let cost = |om: Omega| {
+        let mut st = State::new(&b.proj);
+        st.omega = om;
+        st.search_priced(&c, &wt, 1.0).expect("a path").1
+    };
+    let one = cost(Omega::default());
+    let two = cost(Omega { a_w: 1.0, a_t: 0.0, w_def: 0.2 * MM });
+    assert!((two - one - wt.forced_layer_mm).abs() < 1e-6, "one via at ω 2: {one} -> {two} (via {})", wt.forced_layer_mm);
+}
+
+/// S2a: the corridor walk prices a path to its own end, never an earlier one. The search's path
+/// A -> B, extended by one more pass across a spoke of B's fan (still in a triangle of B), costs
+/// more than the path itself: the walk may not end in the triangle the extension passes through.
+/// Mutant a_corridor_end (end anywhere in the corridor) priced the extended path as the shorter one.
+#[test]
+fn a_path_is_priced_to_its_own_end() {
+    let pads = vec![("A", 1, 3.0, 15.0, 1.0, 1.0, 0), ("B", 1, 27.0, 15.0, 1.0, 1.0, 0)];
+    let m = board(30.0, 30.0, 2, &pads);
+    let b = tb::build(&m, &opts()).unwrap();
+    let st = State::new(&b.proj);
+    let c = conn(&m, &b, 1, "A", "B");
+    let wt = InitWeights::default();
+    let ((path, tris), _) = st.search_priced(&c, &wt, 1.0).expect("a path");
+    let pr = &b.proj;
+    let t = *tris.last().unwrap();
+    let entry = path.last().map(|x| x.0);
+    let (e, nt) = (0..pr.edges.len())
+        .filter(|&e| Some(e) != entry && pr.edges[e].contains(&c.b) && pr.edge_tris[e].contains(&Some(t)))
+        .find_map(|e| pr.edge_tris[e].iter().flatten().copied().find(|&x| x != t).map(|nt| (e, nt)))
+        .expect("set-up: a spoke of B's fan out of the last triangle");
+    let (mut p2, mut t2) = (path.clone(), tris.clone());
+    p2.push((e, 0));
+    t2.push(nt);
+    let (a, z) = (TreeEnd::plain(c.a, c.pa), TreeEnd::plain(c.b, c.pb));
+    let own = st.path_cost(&c, &a, &z, &path, &tris, &wt, 1.0).expect("the path is priced");
+    let longer = st.path_cost(&c, &a, &z, &p2, &t2, &wt, 1.0).expect("the extended path is priced");
+    assert!(longer > own + 1e-6, "the extended path is priced to its own end: {own} -> {longer}");
 }
