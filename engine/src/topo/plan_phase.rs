@@ -936,7 +936,7 @@ impl PlanCtx<'_, '_> {
             max_evals: opts.max_moves.max(1),
             ripped: *ripped_total,
             max_ripped: opts.max_ripped,
-            ..Topo::new(reg.fluctuated(seed_of(opts.seed, round, 2000 + stage), opts.fluctuation), conns.clone(), tiers.clone(), wire_conn.clone(), reroutes.clone(), ws0, cap, overflow_mm)
+            ..Topo::new(reg.fluctuated(seed_of(opts.seed, round, 2000 + stage), opts.fluctuation), conns.clone(), tiers.clone(), wire_conn.clone(), reroutes.clone(), ws0, cap)
         };
         let mut resolved = 0usize;
         let mut moved: BTreeSet<WireId> = BTreeSet::new();
@@ -1104,16 +1104,7 @@ pub(super) fn p4_phase<'a>(cx: &PlanCtx<'a, '_>, p: PlanState<'a>, warnings: &mu
             max_evals: opts.max_moves,
             ripped: ripped_total,
             max_ripped: opts.max_ripped,
-            tight: {
-                let dirs = dirs_of(&st);
-                let mut t = vec![false; proj.edges.len()];
-                let cm = CapModel::new(&st, packer, &dirs, &lr.events, bottom, overflow_mm);
-                for (e, _) in cm.overfull_list() {
-                    t[e] = true;
-                }
-                t
-            },
-            ..Topo::new(reg.clone(), conns.clone(), tiers.clone(), wire_conn.clone(), reroutes.clone(), ws0, cap, overflow_mm)
+            ..Topo::new(reg.clone(), conns.clone(), tiers.clone(), wire_conn.clone(), reroutes.clone(), ws0, cap)
         };
         let mut st2 = st.clone();
         let tt = descend_topo(&mut st2, &mut topo, reg, seed_of(opts.seed, round, 1000), opts.fluctuation);

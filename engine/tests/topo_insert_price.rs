@@ -97,7 +97,7 @@ fn a_move_the_search_prefers_is_never_refused_by_the_keep() {
     st.reattach(w, &path);
     // A crossing no layer assignment separates is a short when drawn: the violation price.
     assert_eq!(wt.same_layer_mm, 1000.0);
-    let mut topo = Topo::new(reg, vec![c], vec![3], vec![0], vec![0], c.w + c.s, 2_000_000, 0.0);
+    let mut topo = Topo::new(reg, vec![c], vec![3], vec![0], vec![0], c.w + c.s, 2_000_000);
     let miss = PRICE_MISS.load(Ordering::Relaxed);
     let nw = topo.try_reroute(&mut st, w).expect("the keep takes the path the search prefers");
     assert!(!through_gap(&st, nw), "the new wire goes round the wall");
@@ -126,4 +126,35 @@ fn relay_keeps_by_the_search_price() {
     assert!(!through_gap(&st, new), "the new lay goes round the wall");
     // Laid again at the same weights, the path the search found is not replaced by itself.
     assert!(st.relay(&[new], 1, &|_| Some((c, wt, 1.0))).is_empty());
+}
+
+/// S2c: an over-room pass is priced once, at the `overflow` weight inside the path's price. The
+/// gap is 0.6 mm (no neck floor: a 0.25 mm trace with its clearances over-fills it; the search
+/// prices its passes at 4 x `overflow`); with `overflow` at 3 mm the search goes through it
+/// (25.5 mm + 12) rather than round the wall (38.8 mm), and the reroute keeps that. On S2b the keep added `over_mm` per over-room or unsafe pass on
+/// top of the price and refused it.
+#[test]
+fn an_overflow_pass_is_priced_once() {
+    let pads = vec![
+        ("A", 1, 3.0, 15.0, 1.0, 1.0, 0),
+        ("B", 1, 27.0, 15.0, 1.0, 1.0, 0),
+        ("WN", 2, 15.0, 9.85, 1.0, 9.7, 99),
+        ("WS", 2, 15.0, 20.15, 1.0, 9.7, 99),
+    ];
+    let m = board(30.0, 30.0, 2, &pads);
+    let b = tb::build(&m, &opts()).unwrap();
+    let mut st = State::new(&b.proj);
+    let c = conn(&m, &b, 1, "A", "B");
+    let reg_of = |over: f64| Registry::from_config(standard_factors(), &FactorConfig { weight: BTreeMap::from([("overflow".to_string(), over)]), ..FactorConfig::default() }).0;
+    let w = st.route_conn(&c, &InitWeights::from_registry(&reg_of(1000.0), &Default::default()), 1.0).expect("routed").0;
+    assert!(!through_gap(&st, w), "set-up: at a dear overflow the wire goes round the wall");
+    let reg = reg_of(3.0);
+    let wt = InitWeights::from_registry(&reg, &Default::default());
+    let path = st.detach(w);
+    let (_, cost) = st.search_priced(&c, &wt, 1.0).expect("a path");
+    assert!((cost - 37.5).abs() < 0.1, "set-up: through the gap, 4 overflow prices: {cost}");
+    st.reattach(w, &path);
+    let mut topo = Topo::new(reg, vec![c], vec![3], vec![0], vec![0], c.w + c.s, 2_000_000);
+    let nw = topo.try_reroute(&mut st, w).expect("the keep takes the path the search prefers");
+    assert!(through_gap(&st, nw), "the new wire goes through the gap");
 }

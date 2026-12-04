@@ -15,12 +15,11 @@
 //! * [`Topo::try_joint`] takes two crossing wires out and routes them again in the other order;
 //! * the double-crossing swap is [`State::uncross_all`] (reused).
 //!
-//! Capacity price of a topological move: a pass is unsafe when its cut is over-full now (by the
-//! drawing's packer, [`Topo::tight`]) or when the passes of the cut, itself included, do not fit on
-//! the narrowest layer (the demand model: only then can no layer assignment over-fill it); a move
-//! pays the `overflow` weight per unsafe or over-room pass (the `overflow` events) of its new
-//! path ([`Topo::over_mm`]) and is kept on that price alone (M0: one price S = sum k_i x_i,
-//! Polubasov 2010 «Оптимизация разводки»; costly, not refused).
+//! Price of a topological move: the search's own cost of the old and the new path
+//! ([`insert_price`], CB-3), over-room passes at the `overflow` weight inside it (once); a move is
+//! kept on that price alone (M0: one price S = sum k_i x_i, Polubasov 2010 «Оптимизация
+//! разводки»; costly, not refused). The board's measured capacity judges the moves as a whole
+//! (the P4 keep).
 //!
 //! Label moves (on the P3 labelling, against the drawing's packer [`CapModel`]): the crossing
 //! flip of the capacity refinement ([`refine::try_move`], reused), shifting a via interval over
@@ -117,12 +116,6 @@ pub struct Topo {
     /// Wires taken out and routed again so far and their cap.
     pub ripped: usize,
     pub max_ripped: usize,
-    /// Edges that are over-full on some layer under the current labelling (the drawing's packer):
-    /// a move may not add passes through them (empty = no such test).
-    pub tight: Vec<bool>,
-    /// The price of one over-room or unsafe pass (the `overflow` weight); a move is kept on its
-    /// price alone, these passes priced in.
-    pub over_mm: f64,
     pub tally: Tally,
 }
 
@@ -130,11 +123,10 @@ pub struct Topo {
 pub type Path = (Vec<(EdgeId, usize)>, Vec<TriId>);
 
 impl Topo {
-    /// No move or rip cap, no tight edges, nothing counted yet; a caller sets its caps by struct
+    /// No move or rip cap, nothing counted yet; a caller sets its caps by struct
     /// update (`Topo { max_evals, ..Topo::new(..) }`).
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(reg: Registry, conns: Vec<Conn>, tiers: Vec<u8>, wire_conn: Vec<usize>, reroutes: Vec<u32>, ws0: f64, cap: usize, over_mm: f64) -> Topo {
-        Topo { reg, conns, tiers, wire_conn, reroutes, ws0, cap, evals: 0, max_evals: usize::MAX, ripped: 0, max_ripped: usize::MAX, tight: Vec::new(), over_mm, tally: Tally::default() }
+    pub fn new(reg: Registry, conns: Vec<Conn>, tiers: Vec<u8>, wire_conn: Vec<usize>, reroutes: Vec<u32>, ws0: f64, cap: usize) -> Topo {
+        Topo { reg, conns, tiers, wire_conn, reroutes, ws0, cap, evals: 0, max_evals: usize::MAX, ripped: 0, max_ripped: usize::MAX, tally: Tally::default() }
     }
     fn ctx(&self, ci: usize) -> WireCtx {
         WireCtx { net: self.conns[ci].net, tier: self.tiers[ci] }
@@ -159,24 +151,10 @@ impl Topo {
     fn wire_of(c: &Conn) -> Wire {
         Wire { net: c.net, w: c.w, s: c.s, a: c.a, b: c.b, pa: c.pa, pb: c.pb, turns: Vec::new(), passes: Vec::new(), tris: Vec::new(), alive: true }
     }
-    /// Price (mm) and capacity count of `wire` inserted along `path` into `st` (which must not
-    /// hold it): passes over the room of their cut plus passes through a [`Topo::tight`] edge.
-    /// O(path x traversals).
-    pub fn path_cost(&self, st: &State, wire: &Wire, path: &[(EdgeId, usize)], tris: &[TriId], ci: usize) -> (f64, usize) {
-        let mv = Move::Insert { wire, path, tris, scale: self.scale(ci) };
-        let evs = super::factors::events(st, &mv);
-        let price = self.path_price(st, wire, path, tris, ci, &self.reg);
-        let me = super::demand::Item { net: wire.net, w: wire.w, s: wire.s };
-        let pr = st.proj;
-        // A pass is safe when all passes of its cut, itself included, fit on the narrowest layer
-        // (then no layer split can over-fill it); an unsafe pass counts, and so does a pass
-        // through an edge that is over-full now.
-        let unsafe_pass = |&(e, g): &(EdgeId, usize)| {
-            let room = (0..pr.n_layers).map(|l| pr.room_for(e, l, wire.net)).fold(f64::INFINITY, f64::min);
-            self.tight.get(e).copied().unwrap_or(false) || (room.is_finite() && st.edge_need(e, Some((g, me))) > room)
-        };
-        let over = evs.iter().filter(|e| matches!(e, Event::Overflow { .. })).count() + path.iter().filter(|x| unsafe_pass(x)).count();
-        (price, over)
+    /// Price (mm) of `wire` inserted along `path` into `st` (which must not hold it): its
+    /// [`Topo::path_price`] under [`Topo::reg`]. O(path x traversals).
+    pub fn path_cost(&self, st: &State, wire: &Wire, path: &[(EdgeId, usize)], tris: &[TriId], ci: usize) -> f64 {
+        self.path_price(st, wire, path, tris, ci, &self.reg)
     }
     /// Price (mm) of `wire` inserted along `path` into `st` (which must not hold it) under the
     /// registry `reg`: the search's own cost of that path with the plain pad ends this move's
@@ -218,7 +196,7 @@ impl Topo {
     pub fn wire_cost(&self, st: &mut State, w: WireId) -> f64 {
         let path = st.detach(w);
         let wire = st.wires[w].clone();
-        let c = self.path_cost(st, &wire, &path, &wire.tris, self.wire_conn[w]).0;
+        let c = self.path_cost(st, &wire, &path, &wire.tris, self.wire_conn[w]);
         st.reattach(w, &path);
         c
     }
@@ -237,18 +215,10 @@ impl Topo {
         id
     }
 
-    /// Whether a change from price `oc` with `oo` over-room / unsafe passes to `nc` with `no`
-    /// (plus `extra`, the `reroute` price) is kept: cheaper with those passes priced in
-    /// ([`Topo::over_mm`]).
-    fn keeps(&self, nc: f64, no: usize, oc: f64, oo: usize, extra: f64) -> bool {
-        let p = self.over_mm;
-        nc + p * no as f64 + extra < oc + p * oo as f64 - EPS
-    }
-
-    /// The price of a candidate path for the choice among several: its price plus its priced
-    /// over-room passes.
-    fn rank_of(&self, cost: f64, over: usize) -> f64 {
-        cost + self.over_mm * over as f64
+    /// Whether a change from price `oc` to `nc` (plus `extra`, the `reroute` price) is kept:
+    /// cheaper.
+    fn keeps(&self, nc: f64, oc: f64, extra: f64) -> bool {
+        nc + extra < oc - EPS
     }
 
     /// Route `w` again on the current state; kept when its price drops by more than the
@@ -261,12 +231,12 @@ impl Topo {
         let ci = self.wire_conn[w];
         let old_path = st.detach(w);
         let old = st.wires[w].clone();
-        let (oc, oo) = self.path_cost(st, &old, &old_path, &old.tris, ci);
+        let oc = self.path_cost(st, &old, &old_path, &old.tris, ci);
         let found = st.search(&self.conns[ci], &self.weights(ci), self.scale(ci));
         if let Some((path, tris)) = found {
             if path != old_path || tris != old.tris {
-                let (nc, no) = self.path_cost(st, &Self::wire_of(&self.conns[ci]), &path, &tris, ci);
-                if self.keeps(nc, no, oc, oo, self.reroute_price(ci)) {
+                let nc = self.path_cost(st, &Self::wire_of(&self.conns[ci]), &path, &tris, ci);
+                if self.keeps(nc, oc, self.reroute_price(ci)) {
                     self.tally.applied[Kind::Reroute as usize] += 1;
                     return Some(self.insert_new(st, ci, (path, tris)));
                 }
@@ -332,8 +302,8 @@ impl Topo {
         }
         let old_path = st.detach(w);
         let old = st.wires[w].clone();
-        let (oc, oo) = self.path_cost(st, &old, &old_path, &old.tris, ci);
-        let mut best: Option<(f64, Conn, Path, usize)> = None;
+        let oc = self.path_cost(st, &old, &old_path, &old.tris, ci);
+        let mut best: Option<(f64, Conn, Path)> = None;
         for &(_, x, y) in &cands {
             if !self.budget() {
                 break;
@@ -345,13 +315,13 @@ impl Topo {
             let found = st.search(&nc, &self.weights(ci), self.scale(ci));
             self.conns[ci] = c;
             let Some((path, tris)) = found else { continue };
-            let (cost, over) = self.path_cost(st, &Self::wire_of(&nc), &path, &tris, ci);
-            if best.as_ref().is_none_or(|b| self.rank_of(cost, over) < self.rank_of(b.0, b.3) - EPS) {
-                best = Some((cost, nc, (path, tris), over));
+            let cost = self.path_cost(st, &Self::wire_of(&nc), &path, &tris, ci);
+            if best.as_ref().is_none_or(|b| cost < b.0 - EPS) {
+                best = Some((cost, nc, (path, tris)));
             }
         }
-        if let Some((cost, nc, p, over)) = best {
-            if self.keeps(cost, over, oc, oo, self.reroute_price(ci)) {
+        if let Some((cost, nc, p)) = best {
+            if self.keeps(cost, oc, self.reroute_price(ci)) {
                 self.conns[ci] = nc;
                 self.tally.applied[Kind::Attach as usize] += 1;
                 return Some(self.insert_new(st, ci, p));
@@ -367,9 +337,9 @@ impl Topo {
         self.tally.tried[kind as usize] += 1;
         let wire = st.wires[w].clone();
         let ci = self.wire_conn[w];
-        let (oc, oo) = self.path_cost(st, &wire, old, &wire.tris, ci);
-        let (nc, no) = self.path_cost(st, &wire, new, &wire.tris, ci);
-        if self.keeps(nc, no, oc, oo, 0.0) {
+        let oc = self.path_cost(st, &wire, old, &wire.tris, ci);
+        let nc = self.path_cost(st, &wire, new, &wire.tris, ci);
+        if self.keeps(nc, oc, 0.0) {
             st.reattach(w, new);
             self.tally.applied[kind as usize] += 1;
             true
@@ -518,20 +488,10 @@ impl Topo {
         grow(&mut self.wire_conn, wb, cb);
         grow(&mut self.wire_conn, wa, ca);
         let new = self.wire_cost(st, wa) + self.wire_cost(st, wb);
-        let over = |t: &Topo, st: &mut State, w: WireId| {
-            let p = st.detach(w);
-            let wi = st.wires[w].clone();
-            let o = t.path_cost(st, &wi, &p, &wi.tris, t.wire_conn[w]).1;
-            st.reattach(w, &p);
-            o
-        };
-        let new_over = over(self, st, wa) + over(self, st, wb);
-        // The old pair's over-room passes, measured the same way.
         st.remove(wa);
         st.remove(wb);
         restore(st);
-        let old_over = over(self, st, a) + over(self, st, b);
-        if self.keeps(new, new_over, old, old_over, self.reroute_price(ca) + self.reroute_price(cb)) {
+        if self.keeps(new, old, self.reroute_price(ca) + self.reroute_price(cb)) {
             st.remove(a);
             st.remove(b);
             let wb2 = self.insert_new(st, cb, nb);
@@ -685,19 +645,13 @@ impl<'a> Labels<'a> {
 mod tests {
     use super::*;
 
-    fn topo(over_mm: f64) -> Topo {
-        Topo { max_evals: 0, max_ripped: 0, ..Topo::new(Registry::standard(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), 1.0, 1, over_mm) }
-    }
-
     #[test]
-    fn the_capacity_test_of_a_move_is_a_price_with_the_cut_model() {
-        // 10 mm cheaper with one more over-room pass: kept when a pass costs 5, refused when it
-        // costs 20; one pass fewer at 3 mm dearer: kept when a pass costs 5.
-        let (cheap, dear) = (topo(5.0), topo(20.0));
-        assert!(cheap.keeps(90.0, 2, 100.0, 1, 0.0));
-        assert!(!dear.keeps(90.0, 2, 100.0, 1, 0.0));
-        assert!(cheap.keeps(103.0, 0, 100.0, 1, 0.0));
+    fn a_move_is_kept_on_its_price_alone() {
+        let t = Topo { max_evals: 0, max_ripped: 0, ..Topo::new(Registry::standard(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), 1.0, 1) };
+        assert!(t.keeps(90.0, 100.0, 0.0));
+        assert!(!t.keeps(100.0, 90.0, 0.0));
+        assert!(!t.keeps(100.0, 100.0, 0.0), "equal: not kept");
         // The reroute price counts.
-        assert!(!cheap.keeps(99.0, 1, 100.0, 1, 2.0));
+        assert!(!t.keeps(99.0, 100.0, 2.0));
     }
 }

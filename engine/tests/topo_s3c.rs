@@ -64,8 +64,6 @@ fn topo(conns: Vec<Conn>, wire_conn: Vec<usize>) -> Topo {
         max_evals: 1000,
         ripped: 0,
         max_ripped: 1000,
-        tight: Vec::new(),
-        over_mm: 50.0,
         tally: Tally::default(),
     }
 }
