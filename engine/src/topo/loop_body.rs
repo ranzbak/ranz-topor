@@ -705,26 +705,9 @@ impl<'p> Sp<'_, 'p> {
         let ids: Vec<WireId> = (0..self.st.wires.len()).filter(|&w| self.st.wires[w].alive && self.wire_conn.get(w).is_some_and(|&ci| ci != usize::MAX)).collect();
         let mut ws: Vec<(f64, WireId)> = ids.into_iter().map(|w| (topo.potential(self.st, w), w)).collect();
         ws.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-        let n = ws.len().max(1);
         super::super::prof::lap(&mut plap, super::super::prof::K::TopoSetup);
         let mut ripped = 0usize;
-        for (j, &(_, w)) in ws.iter().enumerate() {
-            if ripped >= self.max_ripped || stop() {
-                break;
-            }
-            if !self.st.wires[w].alive {
-                continue;
-            }
-            let via_w = c.emphasis.via_at(j as f64 / n as f64);
-            ripped += 1;
-            cs.tried += 1;
-            let k = self.reroute(&mut topo, w, c.seed, c.amp, via_w);
-            cs.kept += usize::from(k);
-        }
-        if self.dbg {
-            let t = self.dbg_crit();
-            eprintln!("LOOPDBG[{}] cycle {} after sweep ({}/{} kept): {t}", self.dbg_tag, c.cycle, cs.kept, cs.tried);
-        }
+        self.stage_sweep(c, stop, &mut topo, &ws, &mut cs, &mut ripped);
         // limit_grace_s: the cycle's later steps are not begun once the loop is to stop (the
         // caller drops a cycle cut short, so the state it leaves is never offered).
         super::super::prof::lap(&mut plap, super::super::prof::K::StSweep);
@@ -734,6 +717,60 @@ impl<'p> Sp<'_, 'p> {
             return cs;
         }
         self.ctl.test_point("loop stage 2 begin");
+        let (vias0, vias1) = self.stage_relayer(c, &mut cs);
+        super::super::prof::lap(&mut plap, super::super::prof::K::StUncrossReopt);
+        self.stage_via_rose(c, stop, &mut topo, &mut cs, &mut ripped, &vias0, &vias1);
+        super::super::prof::lap(&mut plap, super::super::prof::K::StViarose);
+        self.ctl.test_point("loop stage 2 check");
+        if stop() {
+            cs.busy_s = t0.elapsed().as_secs_f64();
+            return cs;
+        }
+        self.ctl.test_point("loop stage 3 begin");
+        self.stage_float(c, &mut cs);
+        super::super::prof::lap(&mut plap, super::super::prof::K::StFloat);
+        self.ctl.test_point("loop stage 3 check");
+        if stop() {
+            cs.busy_s = t0.elapsed().as_secs_f64();
+            return cs;
+        }
+        self.ctl.test_point("loop stage 4 begin");
+        self.stage_crossing(c, &mut cs);
+        super::super::prof::lap(&mut plap, super::super::prof::K::StCross);
+        self.stage_pair_move(c, stop, &mut cs, &mut ripped);
+        super::super::prof::lap(&mut plap, super::super::prof::K::StPairmove);
+        // loop-local: the variant this cycle offers carries the board's measure.
+        self.resync();
+        cs.busy_s = t0.elapsed().as_secs_f64();
+        if self.dbg {
+            let t = self.dbg_crit();
+            eprintln!("LOOPDBG[{}] cycle {} end (crossing passes {}, undone {}): {t}", self.dbg_tag, c.cycle, cs.cross_kept, cs.undone);
+        }
+        cs
+    }
+    /// Stage 1, the sweep: every wire of `ws` once (its order), the via weight rising over it.
+    fn stage_sweep(&mut self, c: &CycleCtx, stop: &mut dyn FnMut() -> bool, topo: &mut Topo, ws: &[(f64, WireId)], cs: &mut CycleStats, ripped: &mut usize) {
+        let n = ws.len().max(1);
+        for (j, &(_, w)) in ws.iter().enumerate() {
+            if *ripped >= self.max_ripped || stop() {
+                break;
+            }
+            if !self.st.wires[w].alive {
+                continue;
+            }
+            let via_w = c.emphasis.via_at(j as f64 / n as f64);
+            *ripped += 1;
+            cs.tried += 1;
+            let k = self.reroute(topo, w, c.seed, c.amp, via_w);
+            cs.kept += usize::from(k);
+        }
+        if self.dbg {
+            let t = self.dbg_crit();
+            eprintln!("LOOPDBG[{}] cycle {} after sweep ({}/{} kept): {t}", self.dbg_tag, c.cycle, cs.kept, cs.tried);
+        }
+    }
+    /// Stage 2a: uncrossing and the layer re-optimisation; the via counts before and after it.
+    fn stage_relayer(&mut self, c: &CycleCtx, cs: &mut CycleStats) -> (BTreeMap<usize, usize>, BTreeMap<usize, usize>) {
         if self.st.uncross_all(50) > 0 {
             let lr = (self.assign_t)(self.st, self.ties);
             self.set_lr(lr, None);
@@ -764,20 +801,24 @@ impl<'p> Sp<'_, 'p> {
         cs.layer_s += tl.elapsed().as_secs_f64();
         // The wires whose via count rose are laid again, at the end-of-cycle via weight.
         let vias1 = self.via_counts();
-        super::super::prof::lap(&mut plap, super::super::prof::K::StUncrossReopt);
+        (vias0, vias1)
+    }
+    /// Stage 2b: the wires whose via count rose in the re-layering laid again.
+    #[allow(clippy::too_many_arguments)]
+    fn stage_via_rose(&mut self, c: &CycleCtx, stop: &mut dyn FnMut() -> bool, topo: &mut Topo, cs: &mut CycleStats, ripped: &mut usize, vias0: &BTreeMap<usize, usize>, vias1: &BTreeMap<usize, usize>) {
         let rose: Vec<WireId> = (0..self.st.wires.len())
             .filter(|&w| self.st.wires[w].alive && self.wire_conn.get(w).is_some_and(|&ci| ci != usize::MAX && vias1.get(&ci).copied().unwrap_or(0) > vias0.get(&ci).copied().unwrap_or(0)))
             .collect();
         for w in rose {
-            if ripped >= self.max_ripped || stop() {
+            if *ripped >= self.max_ripped || stop() {
                 break;
             }
             if !self.st.wires[w].alive {
                 continue;
             }
             cs.relaid += 1;
-            ripped += 1;
-            if self.reroute(&mut topo, w, c.seed ^ 0xA5A5, c.amp, c.emphasis.via_at(1.0)) {
+            *ripped += 1;
+            if self.reroute(topo, w, c.seed ^ 0xA5A5, c.amp, c.emphasis.via_at(1.0)) {
                 cs.relaid_kept += 1;
             }
         }
@@ -797,13 +838,9 @@ impl<'p> Sp<'_, 'p> {
             cs.layer_runs += 1;
             cs.layer_s += tl.elapsed().as_secs_f64();
         }
-        super::super::prof::lap(&mut plap, super::super::prof::K::StViarose);
-        self.ctl.test_point("loop stage 2 check");
-        if stop() {
-            cs.busy_s = t0.elapsed().as_secs_f64();
-            return cs;
-        }
-        self.ctl.test_point("loop stage 3 begin");
+    }
+    /// Stage 3: floating up.
+    fn stage_float(&mut self, c: &CycleCtx, cs: &mut CycleStats) {
         // Floating up (Polubasov 2010 «всплытие»): the label moves (crossing flips, via
         // shifts, segment lifting), each kept when the price drops; the new labelling is
         // taken when the board's evaluation does not rise.
@@ -845,13 +882,9 @@ impl<'p> Sp<'_, 'p> {
             let t = self.dbg_crit();
             eprintln!("LOOPDBG[{}] cycle {} after floating up (kept {}, undone {}): {t}", self.dbg_tag, c.cycle, cs.float_kept, cs.undone);
         }
-        super::super::prof::lap(&mut plap, super::super::prof::K::StFloat);
-        self.ctl.test_point("loop stage 3 check");
-        if stop() {
-            cs.busy_s = t0.elapsed().as_secs_f64();
-            return cs;
-        }
-        self.ctl.test_point("loop stage 4 begin");
+    }
+    /// Stage 4: the crossing rules.
+    fn stage_crossing(&mut self, c: &CycleCtx, cs: &mut CycleStats) {
         // The crossing rules (clinches, double crossings, crossings no layer separates),
         // taken when the board's evaluation does not rise.
         let x0 = (self.xkept)();
@@ -871,7 +904,9 @@ impl<'p> Sp<'_, 'p> {
                 cs.undone += 1;
             }
         }
-        super::super::prof::lap(&mut plap, super::super::prof::K::StCross);
+    }
+    /// Stage 5: `[vias] pair_move`.
+    fn stage_pair_move(&mut self, c: &CycleCtx, stop: &mut dyn FnMut() -> bool, cs: &mut CycleStats, ripped: &mut usize) {
         // 5.8 `[vias] pair_move`, the obstructing-wire half (Luzin-Popov 2013 step 8.1):
         // per wire (id order) its obstructed via pairs, each tried once at the
         // end-of-cycle via weight; after a kept move the wire's pairs are read again from
@@ -885,14 +920,14 @@ impl<'p> Sp<'_, 'p> {
                 loop {
                     let pairs = self.obstructed_pairs(w, scale);
                     limit = limit.min(pairs.len());
-                    if tries >= limit || ripped >= self.max_ripped || stop() {
+                    if tries >= limit || *ripped >= self.max_ripped || stop() {
                         break;
                     }
                     let Some(pc) = pairs.into_iter().nth(skip) else { break };
                     tries += 1;
                     cs.pair_moved += 1;
                     cs.pair_moved_wires += pc.obs.len();
-                    ripped += pc.obs.len();
+                    *ripped += pc.obs.len();
                     let (t0, c0) = (Instant::now(), super::super::prof::cpu_ns());
                     let kept = self.pair_move(w, &pc, c.seed ^ 0x3C3C, c.amp, c.emphasis.via_at(1.0));
                     cs.pair_ns += t0.elapsed().as_nanos() as u64;
@@ -907,14 +942,5 @@ impl<'p> Sp<'_, 'p> {
                 w += 1;
             }
         }
-        super::super::prof::lap(&mut plap, super::super::prof::K::StPairmove);
-        // loop-local: the variant this cycle offers carries the board's measure.
-        self.resync();
-        cs.busy_s = t0.elapsed().as_secs_f64();
-        if self.dbg {
-            let t = self.dbg_crit();
-            eprintln!("LOOPDBG[{}] cycle {} end (crossing passes {}, undone {}): {t}", self.dbg_tag, c.cycle, cs.cross_kept, cs.undone);
-        }
-        cs
     }
 }
