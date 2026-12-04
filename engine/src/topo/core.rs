@@ -1349,7 +1349,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         warnings.push(format!("{PLAN_KEPT_LIMIT} ([run] limit_grace_s = {} s)", ctl.limit.grace_s().map_or("unbounded".to_string(), secs_text)));
     }
     {
-        use super::optimise::{layers_now, optimise_shared, LoopReport, Shared, Emphasis, Gen, LoopParams, Predicted, Space};
+        use super::optimise::{layers_now, optimise_shared, LoopReport, LoopStop, Shared, Emphasis, Gen, LoopParams, Predicted, Space};
         let t_loop = Instant::now();
         let t_loop_c = ctl.limit.now(); // pause-button: the loop's share counts on the run's clock
         // The loop's own emergency stop: a share of the time left at the loop's start (the rest is
@@ -1572,7 +1572,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         let compat = sp.pre.key();
         let port = gate.1.table.as_ref().filter(|_| draw_row.is_none()).map(|t| Port { table: t, k: gate.0, compat, slots: &gate.1.slots, note: &note });
         let mut rep = if draw_row.is_some() {
-            LoopReport { stop: "draw-only".into(), ..LoopReport::default() }
+            LoopReport { stop: LoopStop::DrawOnly, ..LoopReport::default() }
         } else {
             gate.1.slots.enter_loop();
             let rep = crate::control::in_loop_scope(|| optimise_shared(&mut sp, &mut arch, &params, &mut stop, &mut inner, &clock, &mut on_pick, port.as_ref().map(|p| p as &dyn Shared<LoopVar>)));
@@ -1603,8 +1603,8 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         if ctl.limit.passed() && rep.dropped && !rstop.stop_now() {
             ctl.limit.note_cycle_dropped(); // a cycle the limit cut: the report names it whatever the wait
         }
-        if rep.stop == "time limit" {
-            rep.stop = if rstop.stop_now() { "Accept" } else if ctl.over_limit() { "time limit" } else { "loop_time_share" }.into();
+        if rep.stop == LoopStop::TimeLimit {
+            rep.stop = if rstop.stop_now() { LoopStop::Accept } else if ctl.over_limit() { LoopStop::TimeLimit } else { LoopStop::LoopTimeShare };
         }
         let pick = arch.pick(&obj).expect("the initial plan is always archived");
         // M2 (6.1 draw once): the runs' picks are judged by their predicted criteria; only the
@@ -1664,8 +1664,8 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         st.site_rooms = None;
         st.site_k.clear();
         let loop_s = t_loop.elapsed().as_secs_f64();
-        let time_hit = rep.stop == "time limit" || rep.stop == "loop_time_share";
-        loop_end = Some(LoopEnd { stable: rep.stable_at.is_some(), stopped_stable: rep.stop == "stable", time_hit, relay_stop: rep.stop == "re-lay budget", share_stop: rep.stop == "loop_time_share", cycles: rep.cycles, at_s: ctl.limit.elapsed_s() });
+        let time_hit = matches!(rep.stop, LoopStop::TimeLimit | LoopStop::LoopTimeShare);
+        loop_end = Some(LoopEnd { stable: rep.stable_at.is_some(), stopped_stable: rep.stop == LoopStop::Stable, time_hit, relay_stop: rep.stop == LoopStop::RelayBudget, share_stop: rep.stop == LoopStop::LoopTimeShare, cycles: rep.cycles, at_s: ctl.limit.elapsed_s() });
         let pc = arch.items[pick].crit;
         let table = table_text(&arch.table(Some(pick), &obj), &obj);
         // TW3: the restarts whose descent then gave the shared table a new row (before the next
