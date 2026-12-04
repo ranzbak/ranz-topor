@@ -38,6 +38,7 @@ use super::sheet::SegScratch;
 use super::sheet::{JunctionFeat, LayerSheet, Norm, SheetInput, SheetOpts, SheetStats, ViaFeat};
 use super::state::{point_in_poly, Projection, State, VertId, VertKind, WireId, NO_OBS};
 use crate::geom::Vec2;
+use crate::geom::dist::seg_dist;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
@@ -264,15 +265,7 @@ pub fn via_point(pr: &Projection, packer: &Packer, t: usize, net: i32, r: f64, s
 /// either), every drill of the board at the hole-to-hole distance ([`hole_free`], r10), the board
 /// edge at its clearance (r11, [`Projection::edge_dist`]). O(obstacles + holes + outline).
 pub fn point_free(pr: &Projection, packer: &Packer, q: Vec2, net: i32, s: f64) -> f64 {
-    let rv = 0.5 * packer.via_d(net);
-    let mut f = pr.edge_dist(q) - pr.edge_clear - packer.eps();
-    for (oi, o) in pr.obstacles.iter().enumerate().filter(|(_, o)| pr.via_foreign(o, net)) {
-        f = f.min(signed_free(q, &o.poly) - pr.via_clear(q, rv, oi, s) - packer.eps());
-    }
-    for k in &pr.no_via {
-        f = f.min(signed_free(q, k) - packer.eps());
-    }
-    f.min(hole_free(pr, q, packer.via_hole_k(net)) - packer.eps())
+    super::pack::via_free_at(pr, packer.eps(), &[q], net, s, packer.via_hole_k(net), 0.5 * packer.via_d(net), true)[0]
 }
 
 /// via-site-truth r10 (user 2026-11-30: "hole to hole clearance is also a factor"): the free
@@ -541,13 +534,6 @@ pub fn band(sh: &LayerSheet, curve: &[Vec2]) -> Result<(Vec<Vec2>, Vec<Option<(u
         });
     }
     Ok((pts, wr))
-}
-
-fn seg_dist(p: Vec2, a: Vec2, b: Vec2) -> f64 {
-    let d = b - a;
-    let l2 = d.len2();
-    let t = if l2 > 0.0 { ((p - a).dot(d) / l2).clamp(0.0, 1.0) } else { 0.0 };
-    (p - (a + d * t)).len()
 }
 
 /// Clockwise angle from `a` to `b` in `[0, 2 pi)`.

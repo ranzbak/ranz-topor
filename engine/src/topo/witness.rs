@@ -14,6 +14,7 @@ use super::board::{self, Board, BuildOpts};
 use super::demand::{self, Bound, Item};
 use super::layers::{self, LayerParams};
 use super::state::{interleave, point_in_poly, EdgeId, ObsId, State, TriId, VertId, Wire, NO_OBS};
+use crate::geom::dist::seg_dist;
 use crate::geom::quant::TrackPrim;
 use crate::geom::{point_skeleton, Arc, Vec2};
 use crate::model::BoardModel;
@@ -1118,10 +1119,6 @@ impl Cut {
     }
 }
 
-fn seg_point_dist(p: Vec2, a: Vec2, b: Vec2) -> f64 {
-    (p - seg_point(p, a, b)).len()
-}
-
 fn seg_point(p: Vec2, a: Vec2, b: Vec2) -> Vec2 {
     let d = b - a;
     let l2 = d.len2();
@@ -1599,7 +1596,7 @@ pub fn crossings_report(
                         out.mismatch += 1;
                         let contact = geo[i].is_empty() || geo[j].is_empty() || geo[i].iter().any(|&(p, q, _)| {
                             geo[j].iter().any(|&(r, u, _)| {
-                                seg_point_dist(r, p, q).min(seg_point_dist(u, p, q)).min(seg_point_dist(p, r, u)).min(seg_point_dist(q, r, u)) < 1.0
+                                seg_dist(r, p, q).min(seg_dist(u, p, q)).min(seg_dist(p, r, u)).min(seg_dist(q, r, u)) < 1.0
                             })
                         });
                         if contact {
@@ -1607,7 +1604,7 @@ pub fn crossings_report(
                         }
                     }
                     let touching = geo[i].is_empty() || geo[j].is_empty() || geo[i].iter().any(|&(p, q, _)| {
-                        geo[j].iter().any(|&(r, u, _)| seg_point_dist(r, p, q).min(seg_point_dist(u, p, q)).min(seg_point_dist(p, r, u)).min(seg_point_dist(q, r, u)) < 1.0)
+                        geo[j].iter().any(|&(r, u, _)| seg_dist(r, p, q).min(seg_dist(u, p, q)).min(seg_dist(p, r, u)).min(seg_dist(q, r, u)) < 1.0)
                     });
                     if !near && !touching && crate::dbg::on("R0_DEBUG") {
                         let f = |g: &Pieces| g.iter().map(|s| format!("({:.4},{:.4})->({:.4},{:.4})L{}", s.0.x / MM, -s.0.y / MM, s.1.x / MM, -s.1.y / MM, s.2)).collect::<Vec<_>>().join(" ");

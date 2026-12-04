@@ -133,17 +133,7 @@ struct Region {
     kind: RegionKind,
 }
 
-pub(crate) fn point_in_poly(p: Vec2, poly: &[Vec2]) -> bool {
-    let n = poly.len();
-    let mut inside = false;
-    for i in 0..n {
-        let (a, b) = (poly[i], poly[(i + 1) % n]);
-        if (a.y > p.y) != (b.y > p.y) && p.x < a.x + (p.y - a.y) / (b.y - a.y) * (b.x - a.x) {
-            inside = !inside;
-        }
-    }
-    inside
-}
+pub(crate) use crate::geom::dist::point_in_poly;
 
 #[derive(Clone)]
 enum Geo {

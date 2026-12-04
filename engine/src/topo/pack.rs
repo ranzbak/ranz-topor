@@ -326,8 +326,18 @@ fn site_room_of(pr: &Projection, eps: f64, cache: &Mutex<FxHashMap<(usize, i32),
 #[allow(clippy::too_many_arguments)]
 fn points_room(pr: &Projection, eps: f64, t: super::state::TriId, net: i32, s: f64, hk: f64, rv: f64, areas: bool) -> f64 {
     let [a, b, c] = pr.tris[t].map(|v| pr.pos[v]);
-    let pts = tri_site_points(a, b, c);
-    let mut free = [f64::INFINITY; 9];
+    via_free_at(pr, eps, &tri_site_points(a, b, c), net, s, hk, rv, areas).iter().copied().fold(f64::NEG_INFINITY, f64::max)
+}
+
+/// The one via-site test (DU-6): the free radius of a via centre at each of `pts` for `net` at
+/// clearance `s` (`hk`, `rv` as in [`site_room_of`]), less the margin `eps`: every other net's
+/// obstacle at [`Projection::via_clear`] (`areas`: the rule areas too), the board edge at its
+/// clearance, the board's drills at the hole-to-hole distance and the via keepouts (negative
+/// inside one). [`points_room`] and [`super::cutflow::point_free`] read it. O(N x (obstacles +
+/// holes + outline)).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn via_free_at<const N: usize>(pr: &Projection, eps: f64, pts: &[Vec2; N], net: i32, s: f64, hk: f64, rv: f64, areas: bool) -> [f64; N] {
+    let mut free = [f64::INFINITY; N];
     let area = |oi: usize| pr.rule_area.get(oi).copied().unwrap_or(false);
     for (oi, o) in pr.obstacles.iter().enumerate().filter(|&(oi, o)| pr.via_foreign(o, net) && (areas || !area(oi))) {
         for (q, f) in pts.iter().zip(free.iter_mut()) {
@@ -345,7 +355,7 @@ fn points_room(pr: &Projection, eps: f64, t: super::state::TriId, net: i32, s: f
             *f = f.min(super::cutflow::signed_free(*q, k) - eps);
         }
     }
-    free.iter().copied().fold(f64::NEG_INFINITY, f64::max)
+    free
 }
 
 /// TW6 part B search (`[factors] via_site_social`): the packer's site rooms ([`Packer::site_room`],

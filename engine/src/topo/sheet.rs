@@ -52,6 +52,7 @@ use super::demand::Bound;
 use super::state::{point_in_poly, point_in_segments, ObsId, Projection};
 use crate::cdt::Cdt;
 use crate::geom::Vec2;
+use crate::geom::dist::seg_dist;
 use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_4, FRAC_PI_8};
 
 /// Most portals the visibility walk from one vertex may open (a guard; hits are counted).
@@ -1220,13 +1221,6 @@ impl LayerSheet {
     pub fn bound(&self, f: usize) -> Bound {
         self.feats[f].bound
     }
-}
-
-fn seg_dist(p: Vec2, a: Vec2, b: Vec2) -> f64 {
-    let d = b - a;
-    let l2 = d.len2();
-    let t = if l2 > 0.0 { ((p - a).dot(d) / l2).clamp(0.0, 1.0) } else { 0.0 };
-    (p - (a + d * t)).len()
 }
 
 #[cfg(test)]

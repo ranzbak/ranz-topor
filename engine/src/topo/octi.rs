@@ -34,7 +34,7 @@
 //! capped), connector window J: O(N x J x 8 x shapes) prices; each leg's clearance test is
 //! O(local objects) and cached. Deterministic (index order, `total_cmp`).
 
-use super::draw::{bbox_of, Core, Drawer};
+use super::draw::{bbox_of, graded, Core, Drawer};
 use super::exact::{Neck, Strip, Wp};
 use super::state::{point_in_poly, WireId, NO_OBS};
 use crate::geom::prim::Aabb;
@@ -166,8 +166,7 @@ pub struct OctiCfg {
 /// for a wire of pitch `pitch` (width + clearance, nm): `x + x^2`, `x = off / pitch` (0 at the
 /// centre, smooth and growing, no cutoff; the `planned_room` shape). O(1).
 pub fn pad_off_amount(off: f64, pitch: f64) -> f64 {
-    let x = off.max(0.0) / pitch.max(1.0);
-    x + x * x
+    graded(off.max(0.0) / pitch.max(1.0))
 }
 
 /// pad-centre-price: the DP's price of a first (last) leg from a run end at its own pad (outline
@@ -591,7 +590,7 @@ pub struct Exit {
     pub reach: f64,
 }
 
-impl Drawer<'_> {
+impl<'d> Drawer<'d> {
     /// The pad end of run `r` of wire `w` (`end` 0: its start, 1: its end) as an [`Exit`] when the
     /// pad is elongated (long side over 1.2 x the short side), `toward` = the next taut point.
     pub(super) fn pad_exit(&self, w: WireId, end: usize, toward: Vec2) -> Option<Exit> {
@@ -813,7 +812,68 @@ impl Drawer<'_> {
     #[allow(clippy::too_many_arguments)]
     /// `price`: set to the DP's price of its best form (INFINITY when the DP does not run or finds
     /// no form; the taut path kept then).
+    ///
+    /// GE-1: the phases are [`Drawer::octi_ctx`] (strip and walls, the planned room of undrawn
+    /// neighbours, the near set, the own-pad ends, the nodes), [`OctiCtx::dp`] (the node loop), then
+    /// here the back-track, the chosen form's prices and the form.
     fn octilinear_dp(&self, w: WireId, k0: usize, k1: usize, layer: usize, pts: &[Vec2], neck: Option<Neck>, exits: [Option<Exit>; 2], forced: Option<f64>, grid: bool, price: &mut [f64; 3]) -> Option<OctiOut> {
+        let ctx = self.octi_ctx(w, k0, k1, layer, pts, neck, exits, forced, grid)?;
+        ctx.debug_probe();
+        let mut memo = Memo::default();
+        let dp = run_dp(&ctx, &mut memo);
+        ctx.debug_whyf(&memo);
+        ctx.debug_nodes(&dp);
+        let Dp { dist, mut back, .. } = dp;
+        let n = ctx.n;
+        let (mut j, mut d) = (n - 1, (0..ND).min_by(|&a, &b| dist[n - 1][a].total_cmp(&dist[n - 1][b]))?);
+        if !dist[j][d].is_finite() {
+            return None;
+        }
+        price[0] = dist[j][d];
+        let mut chain: Vec<Vec<Leg>> = Vec::new();
+        while let Some((i, din, s)) = back[j][d].take() {
+            chain.push(s);
+            j = i;
+            d = din;
+        }
+        chain.reverse();
+        let taut = &ctx.taut;
+        // grid-snap r6: the planned-room price of the chosen form (its legs in undrawn
+        // neighbours' planned room, the DP's `room` term).
+        price[1] = 0.0;
+        // grid-snap r7 (F9): the taut path's own room, the plain pass's form when it returns None
+        // (all-octilinear early return, or the taut path as the best form). Grid pass only.
+        price[2] = 0.0;
+        if grid && !ctx.room_none {
+            price[2] = taut.windows(2).map(|x| ctx.room(x[0], x[1])).sum();
+        }
+        if !ctx.room_none {
+            let mut from = taut[0];
+            for s in &chain {
+                for &(e, _) in s {
+                    price[1] += ctx.room(from, e);
+                    from = e;
+                }
+            }
+        }
+        ctx.debug_legs(&chain);
+        let (asis, asis_below) = ctx.asis_count(&chain);
+        ctx.debug_free(&chain);
+        let out = form_points(taut[0], chain);
+        ctx.debug_band(&out);
+        if out == *taut {
+            return None;
+        }
+        Some(OctiOut { pts: out, asis, asis_below })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    /// GE-1, the set-up phases of [`Drawer::octilinear_dp`]: the taut run (`None` when an
+    /// all-octilinear run stays as it is), its strip with the walls, the planned room of the
+    /// undrawn neighbours (lane zones and gates, [`Drawer::lane_zones`]; corridors and P2 bands),
+    /// the near set, the own-pad ends and the leg price inputs, then the nodes
+    /// ([`OctiCtx::set_nodes`]).
+    fn octi_ctx<'a>(&'a self, w: WireId, k0: usize, k1: usize, layer: usize, pts: &[Vec2], neck: Option<Neck>, exits: [Option<Exit>; 2], forced: Option<f64>, grid: bool) -> Option<OctiCtx<'a, 'd>> {
         let cfg = self.octi;
         // grid-snap: the track grid of this pass (None: the plain pass, no grid node, no price).
         let lat = if grid { cfg.grid } else { None };
@@ -832,41 +892,160 @@ impl Drawer<'_> {
         }
         let wi = &self.st.wires[w];
         let wp = Wp { wire: w, net: wi.net, w: wi.w, s: wi.s, layer, own: [wi.pa, wi.pb], neck, relax: 0.0, relax_on: None };
-        let (mut strip, own_gates, bands) = self.open_strip(w, k0, k1, layer, &taut);
-        #[cfg(test)]
-        let bands = {
-            let mut b = bands;
-            OCTI_TEST_BANDS.with(|x| b.extend(x.borrow().iter().cloned()));
-            b
-        };
+        let (mut strip, mut gates, bands) = self.open_strip(w, k0, k1, layer, &taut);
+        let bands = test_bands(bands);
         strip.walls.extend(self.via_walls(w, k0, k1, layer));
         if self.opts.via_band_side {
             let vw = self.via_side_walls(w, layer, &taut, &strip);
             strip.walls.extend(vw);
         }
-        // The wire's own lane on every edge it crosses (Bast et al.: the grid restricted to the
-        // line's corridor): the parts of the edge outside the span its packing leaves it are
-        // walls, so the octilinear shape takes no room a wire not drawn yet needs to fit. That
-        // span is the tight span (the drawn neighbours plus the spacing of every undrawn pass
-        // between, or the lane end less it), widened to where the taut run crosses; the S2
-        // interval only where there is no lane. The planned room of an undrawn neighbour beyond
-        // that is not a wall but a price (`planned_room`, below).
-        //
-        // Per pass, towards a lane neighbour not drawn yet: the bound the plan keeps for it, its
-        // planned (taut) crossing less the lane spacing between the two. Two consecutive bounds
-        // on one side are joined across their triangle: the strip beyond that line is the
-        // neighbour's planned room inside the triangle (wiccon 3.3v J1.1 -> U1.3: the ADC trace
-        // drawn first bulged into it, GPIO16 then followed ADC at the clearance, and 3.3v, drawn
-        // last, had no legal geometry left). A leg pays for its length in that strip, graded by
-        // depth (Bast, Brosi & Storandt 2020 section 4.3, p. 7: keep room for the lines routed
-        // later; Dayan 1997 pp. 15-16: spacing for every wire).
-        // (a, b, sign): the room lies where `sign * (b - a) x (p - a) > 0`.
-        // (a, b, sign, depth): priced to `depth` beyond the line (infinite between two bounds).
-        let mut zones: Vec<(Vec2, Vec2, f64, f64)> = Vec::new();
-        // P6 (b): per crossed edge (first end, unit direction, length, span lo, span hi): the
-        // lane slot outside `lo..hi` is priced (see below).
-        let mut gates: Vec<(Vec2, Vec2, f64, f64, f64)> = own_gates;
         let lane_walls = self.lane_order_walls(w, k0, k1, &taut);
+        let zones = self.lane_zones(w, k0, k1, &taut, &mut gates);
+        strip.walls.extend(lane_walls);
+        let pitch = wi.w + wi.s;
+        let region: Aabb = bbox_of(&taut).grow(2.0 * MM + 4.0 * pitch);
+        let mut cors = self.loser_corridors(w, layer, &taut, &region);
+        // fd45 r11: the P2 bands (room + crossing price); a band that is a loser corridor too
+        // gets the crossing price on that corridor (its room is priced once).
+        merge_bands(&mut cors, bands);
+        let ents = self.local_ents(&wp, region.grow(self.qgrow));
+        let nr = self.near(ents.clone(), &wp);
+        // exist-term r4 (the r3 I2C_SDA fold-back): a run that starts at a continued dangling
+        // end's lead end goes on from the hand track, so it arrives there along the lead: a first
+        // leg back along it is a full reversal (never), a sharp turn pays the bend and
+        // `acute_bend` prices like any other. Likewise a run that ends at a lead end goes on into
+        // the lead. (Both ends of the hand copper are one wire: Popov & Popov 2012 pp. 117-122,
+        // the wire's length and bends count from its terminal, here the hand track's end.)
+        let lead_dir = |end: usize, p: Vec2| -> Option<Vec2> {
+            let ob = if end == 0 { wi.pa } else { wi.pb };
+            let k = self.b.kept_ends.iter().find(|k| k.obs == ob && ob != NO_OBS)?;
+            let (q, d) = k.lead?;
+            if (p - q).len() < 1.0 {
+                (q - k.at).unit()
+            } else if !k.choices.is_empty() && k.lead_point_t(&self.b.proj, p).is_some() {
+                // tw4 T3: a run from a start point short of the lead's end goes on from the lead
+                Some(d)
+            } else {
+                None
+            }
+        };
+        let n_pass = wi.passes.len();
+        let lead_in = if k0 == 0 { lead_dir(0, taut[0]) } else { None };
+        let lead_out = if k1 == n_pass { lead_dir(1, taut[taut.len() - 1]) } else { None };
+        // pad-snap (A1b): the run's own pad at each end it starts / ends on a pad (not on existing
+        // copper, not from a continued lead): (outline, the run's end point, farthest outline
+        // point from it). A first (last) leg that leaves a stub wholly inside it pays
+        // [`stub_price`].
+        let merr = self.model.rules.max_error as f64;
+        let own_pad: [Option<(&[Vec2], Vec2, f64)>; 2] = [0usize, 1].map(|end| {
+            let (at_end, lead_cont) = if end == 0 { (k0 == 0, lead_in.is_some()) } else { (k1 == n_pass, lead_out.is_some()) };
+            let c = if end == 0 { taut[0] } else { taut[taut.len() - 1] };
+            self.own_pad_end(w, end, at_end, lead_cont, c)
+        });
+        // Drawn octilinear segments of other nets near the run, with the centre distance at which
+        // this wire would run beside them at the clearance (bundle following).
+        let side: Vec<(Vec2, Vec2, usize, f64)> = if cfg.pull > 0.0 {
+            ents.iter()
+                .filter(|&&id| id >= self.n_static && self.ents[id].net != Some(wp.net))
+                .filter_map(|&id| match self.ents[id].core {
+                    Core::Seg(a, b) => octi_dir(b - a).map(|k| (a, b, k % 4, self.need_of(id, &wp, wp.w))),
+                    _ => None,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        // `planned_room` price inputs (`OctiCtx::room`): none when there is no room to price.
+        let cross_none = !cors.iter().any(|c| c.viol_nm > 0.0);
+        let room_none = (zones.is_empty() && gates.is_empty() && cors.is_empty()) || (cfg.room <= 0.0 && cross_none);
+        // The two prices with the per-leg work cut, exactly (see `RoomPre`, `FollowIdx`); the
+        // cached loop's and the chosen form's (the scans are the reference loop's, `OCTI_REF`).
+        let rpre = RoomPre::new(&zones, &gates, &cors);
+        let fidx = FollowIdx::new(&side);
+        // pad-centre-price: the pad centre of each own-pad end (the off-centre distance of an end
+        // Cleanup leaves at the leg's far joint), and the cap of the end price.
+        let own_ctr: [Vec2; 2] = [0usize, 1].map(|end| {
+            let ob = if end == 0 { wi.pa } else { wi.pb };
+            if own_pad[end].is_some() { self.b.proj.obstacles[ob].center } else { Vec2::default() }
+        });
+        // pad-snap r2b (D3b): per own-pad end and octilinear direction `k`, the leave point: the
+        // nearest point on the ray from the run end whose round end sticks out of the pad by
+        // [`LEAVE_NM`] ([`leave_point`]). Every own pad, also one too short for an [`Exit`].
+        let leave8: [[Option<Vec2>; 8]; 2] = [0usize, 1].map(|end| match own_pad[end] {
+            Some((poly, c, _)) => std::array::from_fn(|k| leave_point(poly, c, dir(k), wi.w)),
+            None => [None; 8],
+        });
+        let mut ctx = OctiCtx {
+            dr: self,
+            w,
+            layer,
+            wi,
+            cfg,
+            lat,
+            forced,
+            short_nm,
+            exits,
+            pitch,
+            wp,
+            strip,
+            zones,
+            gates,
+            cors,
+            region,
+            nr,
+            lead_in,
+            lead_out,
+            merr,
+            own_pad,
+            own_ctr,
+            stub_nm: cfg.stub_nm(pitch),
+            end_cap: 2.0 * STUB_VIOL_SHARE * cfg.viol_nm,
+            leave8,
+            tol: 0.05 * pitch + 1_000.0,
+            pull_on: cfg.pull > 0.0 && !side.is_empty(),
+            side,
+            room_none,
+            rpre,
+            fidx,
+            leff: jog_leg(&cfg, pitch),
+            taut,
+            ents,
+            nodes: Vec::new(),
+            n: 0,
+            next_on: Vec::new(),
+            gnode: Vec::new(),
+        };
+        ctx.set_nodes();
+        Some(ctx)
+    }
+
+    /// GE-1, the lane phase of [`Drawer::octi_ctx`]: per pass `k0..k1` of `w`, the lane slot
+    /// beyond the span its packing leaves it (a gate pushed to `gates`) and the planned room of
+    /// its undrawn lane neighbours (the zones returned).
+    ///
+    /// The wire's own lane on every edge it crosses (Bast et al.: the grid restricted to the
+    /// line's corridor): the parts of the edge outside the span its packing leaves it are
+    /// walls, so the octilinear shape takes no room a wire not drawn yet needs to fit. That
+    /// span is the tight span (the drawn neighbours plus the spacing of every undrawn pass
+    /// between, or the lane end less it), widened to where the taut run crosses; the S2
+    /// interval only where there is no lane. The planned room of an undrawn neighbour beyond
+    /// that is not a wall but a price (`planned_room`, below).
+    ///
+    /// Per pass, towards a lane neighbour not drawn yet: the bound the plan keeps for it, its
+    /// planned (taut) crossing less the lane spacing between the two. Two consecutive bounds
+    /// on one side are joined across their triangle: the strip beyond that line is the
+    /// neighbour's planned room inside the triangle (wiccon 3.3v J1.1 -> U1.3: the ADC trace
+    /// drawn first bulged into it, GPIO16 then followed ADC at the clearance, and 3.3v, drawn
+    /// last, had no legal geometry left). A leg pays for its length in that strip, graded by
+    /// depth (Bast, Brosi & Storandt 2020 section 4.3, p. 7: keep room for the lines routed
+    /// later; Dayan 1997 pp. 15-16: spacing for every wire).
+    /// (a, b, sign): the room lies where `sign * (b - a) x (p - a) > 0`.
+    /// (a, b, sign, depth): priced to `depth` beyond the line (infinite between two bounds).
+    /// P6 (b): per crossed edge (first end, unit direction, length, span lo, span hi): the
+    /// lane slot outside `lo..hi` is priced (see below).
+    fn lane_zones(&self, w: WireId, k0: usize, k1: usize, taut: &[Vec2], gates: &mut Vec<(Vec2, Vec2, f64, f64, f64)>) -> Vec<(Vec2, Vec2, f64, f64)> {
+        let wi = &self.st.wires[w];
+        let mut zones: Vec<(Vec2, Vec2, f64, f64)> = Vec::new();
         {
             let (st, pr) = (self.st, &self.b.proj);
             let mut guard: Vec<(usize, [Option<Vec2>; 2])> = Vec::new();
@@ -888,7 +1067,7 @@ impl Drawer<'_> {
                     (lo, hi) = (a, b);
                 }
                 let nom = self.iv.nom.get(pid).copied().filter(|x| x.is_finite()).unwrap_or(0.5) * len;
-                if let Some(x) = super::draw::crossing(&taut, pp, pq, nom) {
+                if let Some(x) = super::draw::crossing(taut, pp, pq, nom) {
                     lo = lo.min(x - 1.0);
                     hi = hi.max(x + 1.0);
                 }
@@ -1001,978 +1180,7 @@ impl Drawer<'_> {
                 }
             }
         }
-        strip.walls.extend(lane_walls);
-        let pitch = wi.w + wi.s;
-        let region: Aabb = bbox_of(&taut).grow(2.0 * MM + 4.0 * pitch);
-        let mut cors = self.loser_corridors(w, layer, &taut, &region);
-        // fd45 r11: the P2 bands (room + crossing price); a band that is a loser corridor too
-        // gets the crossing price on that corridor (its room is priced once).
-        merge_bands(&mut cors, bands);
-        let ents = self.local_ents(&wp, region.grow(self.qgrow));
-        let nr = self.near(ents.clone(), &wp);
-        // Cumulative length of the taut path, for the node order.
-        let mut cum = vec![0.0];
-        for p in taut.windows(2) {
-            cum.push(cum.last().unwrap() + (p[1] - p[0]).len());
-        }
-        // Distance to the taut path, order along it, and the nearest point on it.
-        let proj = |p: Vec2| -> (f64, f64, Vec2) {
-            let mut best = (f64::INFINITY, 0.0, p);
-            for (i, s) in taut.windows(2).enumerate() {
-                let d = s[1] - s[0];
-                let l2 = d.len2();
-                let u = if l2 > 0.0 { ((p - s[0]).dot(d) / l2).clamp(0.0, 1.0) } else { 0.0 };
-                let f = s[0] + d * u;
-                let dist = (f - p).len();
-                if dist < best.0 {
-                    best = (dist, cum[i] + u * l2.sqrt(), f);
-                }
-            }
-            best
-        };
-        // exist-term r4 (the r3 I2C_SDA fold-back): a run that starts at a continued dangling
-        // end's lead end goes on from the hand track, so it arrives there along the lead: a first
-        // leg back along it is a full reversal (never), a sharp turn pays the bend and
-        // `acute_bend` prices like any other. Likewise a run that ends at a lead end goes on into
-        // the lead. (Both ends of the hand copper are one wire: Popov & Popov 2012 pp. 117-122,
-        // the wire's length and bends count from its terminal, here the hand track's end.)
-        let lead_dir = |end: usize, p: Vec2| -> Option<Vec2> {
-            let ob = if end == 0 { wi.pa } else { wi.pb };
-            let k = self.b.kept_ends.iter().find(|k| k.obs == ob && ob != NO_OBS)?;
-            let (q, d) = k.lead?;
-            if (p - q).len() < 1.0 {
-                (q - k.at).unit()
-            } else if !k.choices.is_empty() && k.lead_point_t(&self.b.proj, p).is_some() {
-                // tw4 T3: a run from a start point short of the lead's end goes on from the lead
-                Some(d)
-            } else {
-                None
-            }
-        };
-        let n_pass = wi.passes.len();
-        let lead_in = if k0 == 0 { lead_dir(0, taut[0]) } else { None };
-        let lead_out = if k1 == n_pass { lead_dir(1, taut[taut.len() - 1]) } else { None };
-        // pad-snap (A1b): the run's own pad at each end it starts / ends on a pad (not on existing
-        // copper, not from a continued lead): (outline, the run's end point, farthest outline
-        // point from it). A first (last) leg that leaves a stub wholly inside it pays
-        // [`stub_price`].
-        let merr = self.model.rules.max_error as f64;
-        let own_pad: [Option<(&[Vec2], Vec2, f64)>; 2] = [0usize, 1].map(|end| {
-            let (at_end, lead_cont) = if end == 0 { (k0 == 0, lead_in.is_some()) } else { (k1 == n_pass, lead_out.is_some()) };
-            let c = if end == 0 { taut[0] } else { taut[taut.len() - 1] };
-            self.own_pad_end(w, end, at_end, lead_cont, c)
-        });
-        // Nodes: (point, order, taut vertex index, on the taut path). A point on the taut path
-        // (its vertices, and the foot of every octagon node) may continue along it at any angle
-        // to the next such point: where 45 degrees does not fit, only that piece stays any-angle.
-        let mut nodes: Vec<(Vec2, f64, Option<usize>, bool)> = taut.iter().enumerate().map(|(i, &p)| (p, cum[i], Some(i), true)).collect();
-        // first-draw-45 P4, S-routes (Staepelaere 1992, PDF pp. 18-19): a long taut segment that is
-        // not octilinear gets nodes along it, at least a pitch apart (at most CHORD_NODES per
-        // segment), so the DP can build its octilinear staircase close to the chord: steps between
-        // chord nodes, one-sided where the neighbours leave room on one side only, as long as the
-        // bend and jog prices allow (a longer step is cheaper wherever it is legal). Nodes on the
-        // taut path: a piece between two of them may stay as drawn (P1).
-        for (i, sg) in taut.windows(2).enumerate() {
-            let d = sg[1] - sg[0];
-            let l = d.len();
-            if octi_dir(d).is_some() || l < 2.0 * pitch_of(wi) {
-                continue;
-            }
-            // r7: at least the jog leg apart (a step between neighbouring chord nodes then
-            // need not be a sub-jog leg; a thick wire keeps its pitch).
-            let step = pitch_of(wi).max(jog_leg(&cfg, pitch_of(wi))).max(l / CHORD_NODES as f64);
-            let m = (l / step).floor() as usize;
-            for j in 1..m {
-                let f = j as f64 * step / l;
-                if f >= 1.0 - 1e-9 {
-                    break;
-                }
-                // fd45 r10 (pad-snap): no chord node where a stub from the own pad's centre
-                // would lie wholly inside the pad (pad-snap's one predicate, `own_pad_end` +
-                // `stub_price`, at base 1: whatever the bend price). The run leaves its pad
-                // by the leave shapes (`leave8`); a chord node there gave the DP an in-pad
-                // joint that tidy and KiCad's Cleanup delete, an end off its centre (bend_mm
-                // 0 prices the stub at 0; topo_pad_snap side_exit).
-                let q = sg[0] + d * f;
-                if own_pad.iter().flatten().any(|&(poly, c, ext)| stub_price(poly, c, ext, wi.w, q, 1.0, merr) > 0.0) {
-                    continue;
-                }
-                nodes.push((q, cum[i] + f * l, None, true));
-            }
-        }
-        // An octagon node matters where the taut path wraps its corner (within a fraction of the
-        // corner's clearance radius of it) or runs next to it.
-        let near = 0.5 * pitch;
-        let mut extra: Vec<(f64, Vec2, f64, Vec2)> = Vec::new();
-        let mut cand = Vec::new();
-        for &id in &ents {
-            cand.clear();
-            self.octagon_nodes(id, &wp, &region, &mut cand);
-            // A drawn wire's corners further out too: the run may follow it (bundles), up to 2
-            // pitches past the clearance, and (r9, `[drawing] bundle_pull_range_mm`) no further
-            // from the taut path than the range (never below the reach of any other corner).
-            let need = self.need_of(id, &wp, wp.w);
-            let reach = if id >= self.n_static && cfg.pull > 0.0 { (need + 2.0 * pitch).min(cfg.pull_range.max(near + 0.15 * need)) } else { near + 0.15 * need };
-            for &p in &cand {
-                let (d, t, f) = proj(p);
-                if d <= reach && t > 0.0 && t < *cum.last().unwrap() {
-                    extra.push((d, p, t, f));
-                }
-            }
-        }
-        extra.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.2.total_cmp(&b.2)));
-        let foot_gap = 0.25 * pitch;
-        for (_, p, t, f) in extra {
-            if nodes.len() >= MAX_NODES {
-                break;
-            }
-            if nodes.iter().any(|n| (n.0 - p).len2() < 100.0) {
-                continue;
-            }
-            if strip.contains(p) && self.seg_clear_near(&nr, p, p) {
-                nodes.push((p, t, None, false));
-                if !nodes.iter().any(|n| n.3 && (n.1 - t).abs() < foot_gap) {
-                    nodes.push((f, t, None, true));
-                }
-            }
-        }
-        // grid-snap: per interior taut vertex off the grid, up to [`GRID_PER_NODE`] points of its grid
-        // cell (nearest first) that lie in the strip and keep every clearance, as extra nodes off
-        // the taut path (octilinear connectors only); at most [`GRID_NODES`] in all, on top of the
-        // nodes above (their set is unchanged). Connectors between two grid nodes bend on the
-        // grid (square grid), so a free stretch can lie on it; where the corridor is packed the
-        // cell points are not clear and the run keeps its tight nodes.
-        if let Some(l) = lat {
-            let base = nodes.len();
-            let mut added = 0usize;
-            'grid: for i in 0..base {
-                // r2 (cpu): taut vertices only (the run's real bends); the octagon extras get
-                // the grid through the grid Z connectors
-                let (p, _, ti, _) = nodes[i];
-                if ti.is_none() || ti == Some(0) || ti == Some(taut.len() - 1) || l.amount(p) <= 0.0 {
-                    continue;
-                }
-                let mut cell = l.cell(p);
-                cell.sort_by(|a, b| (*a - p).len2().total_cmp(&(*b - p).len2()));
-                let mut here = 0usize;
-                for q in cell {
-                    if here >= GRID_PER_NODE {
-                        break;
-                    }
-                    if added >= GRID_NODES {
-                        break 'grid;
-                    }
-                    let (_, t, _) = proj(q);
-                    if t <= 0.0 || t >= *cum.last().unwrap() || nodes.iter().any(|n| (n.0 - q).len2() < 100.0) {
-                        continue;
-                    }
-                    if strip.contains(q) && self.seg_clear_near(&nr, q, q) {
-                        nodes.push((q, t, None, false));
-                        here += 1;
-                        added += 1;
-                    }
-                }
-            }
-        }
-        nodes.sort_by(|a, b| a.1.total_cmp(&b.1).then(b.2.is_some().cmp(&a.2.is_some())).then(b.3.cmp(&a.3)));
-        // The two ends stay first and last.
-        let n = nodes.len();
-        let last_t = nodes.iter().position(|x| x.2 == Some(taut.len() - 1)).unwrap_or(n - 1);
-        if last_t != n - 1 {
-            let e = nodes.remove(last_t);
-            nodes.push(e);
-        }
-        let first_t = nodes.iter().position(|x| x.2 == Some(0)).unwrap_or(0);
-        if first_t != 0 {
-            let s = nodes.remove(first_t);
-            nodes.insert(0, s);
-        }
-        // The next node on the taut path after each node on it.
-        let next_on: Vec<Option<usize>> = (0..n).map(|i| if nodes[i].3 { (i + 1..n).find(|&j| nodes[j].3) } else { None }).collect();
-        let leff = jog_leg(&cfg, pitch);
-        // grid-snap: the `off_grid` price of a bend at `p` (0 in the plain pass), and of every
-        // node (the run's two ends never: a pad centre, a via or a T point wins over the grid).
-        let gprice = |p: Vec2| lat.map_or(0.0, |l| cfg.grid_nm * l.amount(p));
-        let gnode: Vec<f64> = (0..n).map(|i| if i == 0 || i == n - 1 { 0.0 } else { gprice(nodes[i].0) }).collect();
-        // Drawn octilinear segments of other nets near the run, with the centre distance at which
-        // this wire would run beside them at the clearance (bundle following).
-        let side: Vec<(Vec2, Vec2, usize, f64)> = if cfg.pull > 0.0 {
-            ents.iter()
-                .filter(|&&id| id >= self.n_static && self.ents[id].net != Some(wp.net))
-                .filter_map(|&id| match self.ents[id].core {
-                    Core::Seg(a, b) => octi_dir(b - a).map(|k| (a, b, k % 4, self.need_of(id, &wp, wp.w))),
-                    _ => None,
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let tol = 0.05 * pitch + 1_000.0;
-        // The leg prices and the legality below are pure functions of the leg (the board, the
-        // strip and the neighbours are fixed during the call); [`Memo`] memoises them per leg
-        // (par-draw: a lane reads the call's memo and writes its own overlay, merged after the
-        // node; the values do not depend on who computed them).
-        // Length of the leg `a-b` (direction `k`) that runs beside a drawn neighbour at its
-        // clearance (the overlap of their projections). The scan of every neighbour: the
-        // reference of `follow_x` below (tests, `OCTI_REF`).
-        let follow_f = |a: Vec2, b: Vec2, k: usize| -> f64 {
-            let u = dir(k);
-            let (t0, t1) = (0.0f64, (b - a).dot(u));
-            let mut best = 0.0f64;
-            for &(c, e, kk, need) in &side {
-                if kk != k % 4 {
-                    continue;
-                }
-                let off = u.cross(c - a).abs();
-                if (off - need).abs() > tol {
-                    continue;
-                }
-                let (s0, s1) = ((c - a).dot(u), (e - a).dot(u));
-                let ov = (t1.min(s0.max(s1)) - t0.max(s0.min(s1))).max(0.0);
-                best = best.max(ov);
-            }
-            best
-        };
-        // `planned_room` price of the leg `a-b`: its length inside the planned room of an undrawn
-        // lane neighbour (`zones`), each piece weighted by `x + x^2`, `x` = depth over the pitch
-        // (midpoint rule, pieces of at most a quarter pitch or 1/24 of the leg).
-        let cross_none = !cors.iter().any(|c| c.viol_nm > 0.0);
-        let room_none = (zones.is_empty() && gates.is_empty() && cors.is_empty()) || (cfg.room <= 0.0 && cross_none);
-        let room_f = |a: Vec2, b: Vec2| -> f64 {
-            let l = (b - a).len();
-            let mut tot = 0.0;
-            if l >= 1.0 {
-                for &(za, zb, sign, zd) in &zones {
-                    let zl = (zb - za).len();
-                    let zu = (zb - za) * (1.0 / zl);
-                    let d0 = sign * zu.cross(a - za);
-                    let d1 = sign * zu.cross(b - za);
-                    if d0 <= 0.0 && d1 <= 0.0 {
-                        continue;
-                    }
-                    let (t0, t1) = ((a - za).dot(zu), (b - za).dot(zu));
-                    if (t0 < 0.0 && t1 < 0.0) || (t0 > zl && t1 > zl) {
-                        continue;
-                    }
-                    let n = ((l / (0.25 * pitch)).ceil() as usize).clamp(2, 24);
-                    let ds = l / n as f64;
-                    for i in 0..n {
-                        let f = (i as f64 + 0.5) / n as f64;
-                        let (d, t) = (d0 + (d1 - d0) * f, t0 + (t1 - t0) * f);
-                        if d > 0.0 && d < zd && (0.0..=zl).contains(&t) {
-                            let x = d.min(zd - d) / pitch;
-                            tot += ds * (x + x * x);
-                        }
-                    }
-                }
-            }
-            tot += corridor_room(&cors, pitch, a, b);
-            // The lane slots beyond the span (P6 b): the depth of the crossing past it.
-            for &(gp, gu, glen, glo, ghi) in &gates {
-                let gq = gp + gu * glen;
-                if !super::draw::seg_proper(a, b, gp, gq) {
-                    continue;
-                }
-                let (d1, d2) = (b - a, gq - gp);
-                let den = d1.cross(d2);
-                if den.abs() < 1e-9 {
-                    continue;
-                }
-                let t = (gp - a).cross(d1) / den * glen;
-                let depth = (glo - t).max(t - ghi).max(0.0);
-                if depth > 0.0 {
-                    let x = depth / pitch;
-                    tot += pitch * (x + x * x);
-                }
-            }
-            cfg.room * tot + corridor_cross(&cors, a, b)
-        };
-        // The same two prices with the per-leg work cut, exactly (see `RoomPre`, `FollowIdx`);
-        // the cached loop's (the scans above are the reference loop's, `OCTI_REF`).
-        let rpre = RoomPre::new(&zones, &gates, &cors);
-        let fidx = FollowIdx::new(&side);
-        let follow_x = |a: Vec2, b: Vec2, k: usize| -> f64 {
-            let best = fidx.follow(&side, tol, a, b, k);
-            #[cfg(test)]
-            OCTI_HITS.with(|h| h.set([h.get()[0] + usize::from(best > 0.0), h.get()[1]]));
-            best
-        };
-        let room_x = |a: Vec2, b: Vec2| -> f64 {
-            let v = cfg.room * rpre.room(pitch, a, b) + rpre.cross(a, b);
-            #[cfg(test)]
-            OCTI_HITS.with(|h| h.set([h.get()[0], h.get()[1] + usize::from(v > 0.0)]));
-            v
-        };
-        let legal_f = |a: Vec2, b: Vec2| -> bool {
-            let bb = bbox_of(&[a, b]);
-            bb.min.x >= region.min.x
-                && bb.min.y >= region.min.y
-                && bb.max.x <= region.max.x
-                && bb.max.y <= region.max.y
-                && strip.contains(b)
-                && strip.contains((a + b) * 0.5)
-                && !strip.crosses_wall(a, b)
-                && (forced || self.seg_clear_near(&nr, a, b))
-        };
-        let stub_nm = cfg.stub_nm(pitch);
-        // pad-centre-price: the pad centre of each own-pad end (the off-centre distance of an end
-        // Cleanup leaves at the leg's far joint), and the cap of the end price.
-        let own_ctr: [Vec2; 2] = [0usize, 1].map(|end| {
-            let ob = if end == 0 { wi.pa } else { wi.pb };
-            if own_pad[end].is_some() { self.b.proj.obstacles[ob].center } else { Vec2::default() }
-        });
-        let end_cap = 2.0 * STUB_VIOL_SHARE * cfg.viol_nm;
-        let stub = |end: usize, j: Vec2| own_pad[end].map_or(0.0, |(poly, c, ext)| end_stub_price(poly, c, ext, own_ctr[end], wi.w, pitch, j, stub_nm, cfg.pad_off_nm, end_cap, self.model.rules.max_error as f64));
-        // pad-snap r2b (D3b): per own-pad end and octilinear direction `k`, the leave point: the
-        // nearest point on the ray from the run end whose round end sticks out of the pad by
-        // [`LEAVE_NM`] ([`leave_point`]). Every own pad, also one too short for an [`Exit`].
-        let leave8: [[Option<Vec2>; 8]; 2] = [0usize, 1].map(|end| match own_pad[end] {
-            Some((poly, c, _)) => std::array::from_fn(|k| leave_point(poly, c, dir(k), wi.w)),
-            None => [None; 8],
-        });
-        // forced-draw: the violation price of the leg `a-b` (0 in the first draw, where a leg keeps
-        // every clearance or is not taken): a short (copper over foreign copper) at `short_nm`,
-        // the rest at `viol_nm`.
-        let viol_x = |a: Vec2, b: Vec2| -> f64 {
-            if !forced {
-                return 0.0;
-            }
-            let [c, sh] = self.seg_deficit_parts_near(&nr, a, b);
-            cfg.viol_nm * c + short_nm * sh
-        };
-        // first-draw-45 P1: the price of a piece of the taut path taken as drawn (no leg test,
-        // see the shapes below) in the first draw: its clearance below the rule at the full rule,
-        // a short at `short_nm`, the rest at `viol_nm` ([`Drawer::seg_deficit_parts_near`]), the
-        // forced DP's scale. Costly, not failed: a legal connector wins wherever there is one,
-        // the piece stays where there is none, counted (`OctiOut::asis`). In a forced run every
-        // leg already pays `viol_x`.
-        let asis_x = |a: Vec2, b: Vec2| -> f64 {
-            if forced {
-                return 0.0;
-            }
-            let [c, sh] = self.seg_deficit_parts_near(&nr, a, b);
-            cfg.viol_nm * c + cfg.short_nm * sh
-        };
-        // bundle-turn RCA (`TOPO_OCTIPROBE=<wire>:x,y;x,y;...`, KiCad mm, copper-neutral): the leg
-        // tests and prices of a given polyline in this call of the DP.
-        if let Some(v) = crate::dbg::val("TOPO_OCTIPROBE") {
-            for spec in v.split('|') {
-                let Some((ws, pl)) = spec.split_once(':') else { continue };
-                if ws.trim().parse::<usize>().ok() != Some(w) {
-                    continue;
-                }
-                let pts: Vec<Vec2> = pl.split(';').filter_map(|p| p.split_once(',').and_then(|(x, y)| Some(Vec2 { x: x.trim().parse::<f64>().ok()? * MM, y: -y.trim().parse::<f64>().ok()? * MM }))).collect();
-                for s in pts.windows(2) {
-                    let (a, b) = (s[0], s[1]);
-                    let bb = bbox_of(&[a, b]);
-                    let in_region = bb.min.x >= region.min.x && bb.min.y >= region.min.y && bb.max.x <= region.max.x && bb.max.y <= region.max.y;
-                    let walls: Vec<String> = strip.walls.iter().filter(|&&(c, d)| super::draw::seg_proper(a, b, c, d)).map(|(c, d)| format!("({:.3},{:.3})-({:.3},{:.3})", c.x / MM, -c.y / MM, d.x / MM, -d.y / MM)).collect();
-                    eprintln!(
-                        "OCTIPROBE w{w} forced {forced} ({:.3},{:.3})->({:.3},{:.3}) region {in_region} strip_b {} strip_mid {} walls {:?} clear {} viol {:.3} room {:.3} legal {}",
-                        a.x / MM, -a.y / MM, b.x / MM, -b.y / MM,
-                        strip.contains(b), strip.contains((a + b) * 0.5), walls, self.seg_clear_near(&nr, a, b),
-                        viol_x(a, b) / MM, room_x(a, b) / MM, legal_f(a, b)
-                    );
-                }
-            }
-        }
-        let mut memo = Memo::default();
-        // DP state per node: arrival direction 0..7, or 8 (the start / an any-angle leg).
-        const ND: usize = 9;
-        let mut dist = vec![[f64::INFINITY; ND]; n];
-        // (previous node, previous state, shape id, legs)
-        #[allow(clippy::type_complexity)]
-        let mut back: Vec<[Option<(usize, usize, Vec<Leg>)>; ND]> = vec![std::array::from_fn(|_| None); n];
-        // Last leg of the state: unit direction and length.
-        let mut last: Vec<[(Vec2, f64, f64); ND]> = vec![[(Vec2::default(), f64::INFINITY, f64::INFINITY); ND]; n];
-        dist[0][8] = 0.0;
-        if let Some(u) = lead_in {
-            last[0][8] = (u, f64::INFINITY, f64::INFINITY);
-        }
-        let bend = |u: Vec2, l_in: f64, l_prev: f64, v: Vec2| -> f64 { bend_price_seq(&cfg, leff, u, l_in, l_prev, v) };
-        // Price of leaving / entering a pad off its axis (up to two bends' worth at 90 degrees),
-        // or along it but turning before the pad's tip is cleared (graded like the jog penalty):
-        // pad exit along the pad axis until clear of the neighbour pads.
-        let axis_price = |e: &Option<Exit>, d: Vec2, len: f64| -> f64 {
-            match e {
-                Some(x) => {
-                    let t = turn_deg(x.axis, d);
-                    let off = t.min(180.0 - t);
-                    if off < 0.5 {
-                        2.0 * cfg.bend_nm * (1.0 - len / x.reach.max(1.0)).max(0.0).powi(2)
-                    } else {
-                        cfg.bend_nm * 2.0 * (off / 45.0)
-                    }
-                }
-                None => 0.0,
-            }
-        };
-        // The pad-exit shapes of the node pair `i`-`j` (`p`-`q`). Mode 0: an axis leg out of the
-        // start pad to past its tip (`Exit::reach`), then a connector (`i` = 0), and a connector,
-        // then an axis leg into the end pad (`j` = the last node). Mode 3 (pad-snap, A1b/D3b): from
-        // every own-pad end, a leg in each of the 8 octilinear directions to its leave point
-        // ([`leave_point`]: the round end sticks out of the pad by [`LEAVE_NM`]), then a connector,
-        // where the run goes on forward from there: the axis leg to the leave point (r1) and the 45
-        // degree exit to the pad side (r2) are two of them, so a run whose next node is short of
-        // the full reach, or a pad too short for an [`Exit`], still leaves its pad centred.
-        let exit_shapes = |shapes: &mut Vec<Vec<Leg>>, i: usize, j: usize, p: Vec2, q: Vec2, mode: u8| {
-            // Mode 3 (pad-snap r2b, D3b): from an own-pad end, a leg in each octilinear direction to
-            // its leave point, then a connector, where the run goes on forward from there.
-            if mode == 3 {
-                for (end, ls) in leave8.iter().enumerate() {
-                    if (end == 0 && i != 0) || (end == 1 && j != n - 1) {
-                        continue;
-                    }
-                    let (from, to) = if end == 0 { (p, q) } else { (q, p) };
-                    for (k, m) in ls.iter().enumerate() {
-                        let Some(m) = *m else { continue };
-                        let d = m - from;
-                        if (to - m).dot(d) <= 0.0 || (to - m).len2() < 1.0 {
-                            continue;
-                        }
-                        for mut s in if end == 0 { connectors_g(m, to, lat.as_ref()) } else { connectors_g(to, m, lat.as_ref()) } {
-                            if end == 0 {
-                                s.insert(0, (m, Some(k)));
-                            } else {
-                                s.push((from, Some((k + 4) % 8)));
-                            }
-                            shapes.push(s);
-                        }
-                    }
-                }
-                return;
-            }
-            if i == 0 {
-                if let Some(t) = exits[0].as_ref().map(|x| (x.axis, x.reach)).filter(|&(u, t)| (q - p).dot(u) > t) {
-                    let p2 = p + t.0 * t.1;
-                    for mut s in connectors_g(p2, q, lat.as_ref()) {
-                        s.insert(0, (p2, octi_dir(t.0)));
-                        shapes.push(s);
-                    }
-                }
-            }
-            if j == n - 1 {
-                if let Some(t) = exits[1].as_ref().map(|x| (x.axis, x.reach)).filter(|&(u, t)| (p - q).dot(u) > t) {
-                    let q2 = q + t.0 * t.1;
-                    for mut s in connectors_g(p, q2, lat.as_ref()) {
-                        s.push((q, octi_dir(-t.0)));
-                        shapes.push(s);
-                    }
-                }
-            }
-        };
-        // The connector shapes of a node pair, their legs' lengths, directions, `planned_room`
-        // and bundle prices and their legality do not depend on the arrival state: built once
-        // per pair (on its first use) and shared by the states of node `i`, in the same order.
-        struct Shape {
-            s: Vec<Leg>,
-            // (leg index, length, unit direction, room price, follow length, direction, grid-snap:
-            // the `off_grid` price of a bend at the leg's start)
-            #[allow(clippy::type_complexity)]
-            legs: Vec<(usize, f64, Vec2, f64, f64, Option<usize>, f64)>,
-            legal: Option<bool>,
-        }
-        let pull_on = cfg.pull > 0.0 && !side.is_empty();
-        // Tests: the loop before the shape cache (the reference the cached loop must equal).
-        #[cfg(test)]
-        let reference = OCTI_REF.with(|f| f.get());
-        #[cfg(not(test))]
-        let reference = false;
-        if reference {
-            let mut room = |a: Vec2, b: Vec2| if room_none { 0.0 } else { memo_get(None, &mut memo.room, leg_key(a, b), || room_f(a, b)) };
-            let mut fmemo: FxHashMap<[u64; 4], f64> = crate::fxhash::map();
-            let mut follow = |a: Vec2, b: Vec2, k: usize| memo_get(None, &mut fmemo, leg_key(a, b), || follow_f(a, b, k));
-            let mut lmemo: FxHashMap<[u64; 4], bool> = crate::fxhash::map();
-            let mut vmemo: FxHashMap<[u64; 4], f64> = crate::fxhash::map();
-            let mut viol = |a: Vec2, b: Vec2| memo_get(None, &mut vmemo, leg_key(a, b), || viol_x(a, b));
-            let mut legal = |a: Vec2, b: Vec2| memo_get(None, &mut lmemo, leg_key(a, b), || legal_f(a, b));
-            for i in 0..n {
-                for din in 0..ND {
-                    let d0 = dist[i][din];
-                    if !d0.is_finite() {
-                        continue;
-                    }
-                    let (u_in, l_in, lp_in) = last[i][din];
-                    let mut js: Vec<usize> = (i + 1..n.min(i + 1 + WINDOW_MAX)).take_while(|&j| j < i + 1 + WINDOW || nodes[j].1 - nodes[i].1 <= REACH_MM * MM).collect();
-                    if let Some(j) = next_on[i] {
-                        if !js.contains(&j) {
-                            js.push(j);
-                        }
-                    }
-                    if !js.contains(&(n - 1)) && n - 1 > i {
-                        js.push(n - 1);
-                    }
-                    for &j in &js {
-                        let (p, q) = (nodes[i].0, nodes[j].0);
-                        let mut shapes: Vec<Vec<Leg>> = connectors_g(p, q, lat.as_ref());
-                        exit_shapes(&mut shapes, i, j, p, q, 0);
-                        // A piece of the taut path itself (any angle), between consecutive nodes on it.
-                        let taut_from = shapes.len();
-                        if next_on[i] == Some(j) && octi_dir(q - p).is_none() && !cfg.any_forbidden {
-                            shapes.push(vec![(q, None)]);
-                        }
-                        let taut_to = shapes.len();
-                        exit_shapes(&mut shapes, i, j, p, q, 3);
-                        // first-draw-45 P1: an octilinear piece of the taut path as drawn too.
-                        let oct_from = shapes.len();
-                        if next_on[i] == Some(j) && octi_dir(q - p).is_some() {
-                            shapes.push(vec![(q, octi_dir(q - p))]);
-                        }
-                        for (si, s) in shapes.into_iter().enumerate() {
-                            let asis = (taut_from..taut_to).contains(&si) || si >= oct_from;
-                            // Price.
-                            let mut c = 0.0;
-                            let (mut u, mut l, mut lp, mut from) = (u_in, l_in, lp_in, p);
-                            // One any-angle stretch pays its per-stretch price once, however many
-                            // pieces of the taut path it is made of.
-                            let mut prev_any = din == 8 && i != 0;
-                            let mut ok = true;
-                            for (k, &(e, dk)) in s.iter().enumerate() {
-                                let d = e - from;
-                                let len = d.len();
-                                if len < 1.0 {
-                                    continue;
-                                }
-                                let v = d * (1.0 / len);
-                                let b = bend(u, l, lp, v);
-                                if !b.is_finite() {
-                                    ok = false;
-                                    break;
-                                }
-                                c += len + b + room(from, e) + viol(from, e);
-                                if asis {
-                                    c += asis_x(from, e);
-                                }
-                                if b > 0.0 {
-                                    // grid-snap: the bend at `from` (node `i` or a connector bend)
-                                    c += if k == 0 { gnode[i] } else { gprice(from) };
-                                }
-                                if let (Some(kk), true) = (dk, cfg.pull > 0.0 && !side.is_empty()) {
-                                    c -= cfg.pull * follow(from, e, kk);
-                                }
-                                if dk.is_none() {
-                                    c += cfg.any_nm * (any_angle_amount(len) - if prev_any { 1.0 } else { 0.0 });
-                                }
-                                prev_any = dk.is_none();
-                                if i == 0 && k == 0 {
-                                    c += axis_price(&exits[0], v, len) + stub(0, e);
-                                }
-                                if j == n - 1 && k == s.len() - 1 {
-                                    c += axis_price(&exits[1], v, len) + stub(1, if k == 0 { p } else { s[k - 1].0 });
-                                    if let Some(ul) = lead_out {
-                                        // on into the lead (from its end back to the hand track)
-                                        c += bend(v, len, l, -ul);
-                                    }
-                                }
-                                lp = l;
-                                u = v;
-                                l = len;
-                                from = e;
-                            }
-                            if !ok {
-                                continue;
-                            }
-                            let dout = s.last().and_then(|x| x.1).unwrap_or(8);
-                            if d0 + c >= dist[j][dout] {
-                                continue;
-                            }
-                            // Legality (a piece of the taut path is legal as drawn).
-                            let mut from = p;
-                            let mut leg_ok = true;
-                            for &(e, dk) in &s {
-                                if !asis && (e - from).len2() >= 1.0 && dk.is_some() && !legal(from, e) {
-                                    leg_ok = false;
-                                    break;
-                                }
-                                from = e;
-                            }
-                            if !leg_ok {
-                                continue;
-                            }
-                            dist[j][dout] = d0 + c;
-                            last[j][dout] = (u, l, lp);
-                            back[j][dout] = Some((i, din, s));
-                        }
-                    }
-                }
-            }
-        } else {
-            // One successor `j` of node `i`: its shapes (built once, shared by the arrival
-            // states), then for every finite arrival state of `i` in order the relaxation of
-            // `dist[j]` as the serial loop did it (the prune against `j`'s row as updated so far,
-            // the lazy legality). It reads only `i`'s row (final: every edge goes from `i` to a
-            // later node) and its own copy of `j`'s row, so the successors of one node are
-            // independent units (par-draw, docs/dev/design/par-draw.md section 13); it returns
-            // the states of `j` it improved, (state, price, last leg, back pointer).
-            #[allow(clippy::type_complexity)]
-            let relax = |i: usize, j: usize, fin: &[(usize, f64, Vec2, f64, f64)], dj: [f64; ND], shared: Option<&Memo>, own: &mut Memo| -> Vec<(usize, f64, (Vec2, f64, f64), (usize, usize, Vec<Leg>))> {
-                let (p, q) = (nodes[i].0, nodes[j].0);
-                let (sh_room, sh_follow, sh_legal, sh_viol) = (shared.map(|m| &m.room), shared.map(|m| &m.follow), shared.map(|m| &m.legal), shared.map(|m| &m.viol));
-                let (own_room, own_follow, own_legal, own_viol) = (&mut own.room, &mut own.follow, &mut own.legal, &mut own.viol);
-                let mut shapes: Vec<Vec<Leg>> = connectors_g(p, q, lat.as_ref());
-                exit_shapes(&mut shapes, i, j, p, q, 0);
-                // A piece of the taut path itself (any angle), between consecutive nodes on it.
-                let taut_from = shapes.len();
-                if next_on[i] == Some(j) && octi_dir(q - p).is_none() && !cfg.any_forbidden {
-                    shapes.push(vec![(q, None)]);
-                }
-                let taut_to = shapes.len();
-                exit_shapes(&mut shapes, i, j, p, q, 3);
-                // first-draw-45 P1: an octilinear piece of the taut path as drawn too (legal as
-                // drawn like the any-angle one, priced by `asis_x`).
-                let oct_from = shapes.len();
-                if next_on[i] == Some(j) && octi_dir(q - p).is_some() {
-                    shapes.push(vec![(q, octi_dir(q - p))]);
-                }
-                let mut shapes: Vec<Shape> = shapes
-                    .into_iter()
-                    .enumerate()
-                    .map(|(si, s)| {
-                        let asis = (taut_from..taut_to).contains(&si) || si >= oct_from;
-                        let mut legs = Vec::with_capacity(s.len());
-                        let mut from = p;
-                        for (k, &(e, dk)) in s.iter().enumerate() {
-                            let d = e - from;
-                            let len = d.len();
-                            if len < 1.0 {
-                                continue;
-                            }
-                            let v = d * (1.0 / len);
-                            let rv = if room_none { 0.0 } else { memo_get(sh_room, own_room, leg_key(from, e), || room_x(from, e)) };
-                            let rv = if forced { rv + memo_get(sh_viol, own_viol, leg_key(from, e), || viol_x(from, e)) } else { rv };
-                            let rv = if asis { rv + asis_x(from, e) } else { rv };
-                            let fv = match (dk, pull_on) {
-                                (Some(kk), true) => memo_get(sh_follow, own_follow, leg_key(from, e), || follow_x(from, e, kk)),
-                                _ => 0.0,
-                            };
-                            let gv = if k == 0 { gnode[i] } else { gprice(from) };
-                            legs.push((k, len, v, rv, fv, dk, gv));
-                            from = e;
-                        }
-                        Shape { s, legs, legal: if asis { Some(true) } else { None } }
-                    })
-                    .collect();
-                let mut dj = dj;
-                let mut best: [Option<((Vec2, f64, f64), usize, usize)>; ND] = [None; ND];
-                for &(din, d0, u_in, l_in, lp_in) in fin {
-                    for (si, sh) in shapes.iter_mut().enumerate() {
-                        // Price.
-                        let mut c = 0.0;
-                        let (mut u, mut l, mut lp) = (u_in, l_in, lp_in);
-                        // One any-angle stretch pays its per-stretch price once, however many
-                        // pieces of the taut path it is made of.
-                        let mut prev_any = din == 8 && i != 0;
-                        let mut ok = true;
-                        let sn = sh.s.len();
-                        for &(k, len, v, rv, fv, dk, gv) in &sh.legs {
-                            let b = bend(u, l, lp, v);
-                            if !b.is_finite() {
-                                ok = false;
-                                break;
-                            }
-                            c += len + b + rv;
-                            if b > 0.0 {
-                                c += gv;
-                            }
-                            if let (Some(_), true) = (dk, pull_on) {
-                                c -= cfg.pull * fv;
-                            }
-                            if dk.is_none() {
-                                c += cfg.any_nm * (any_angle_amount(len) - if prev_any { 1.0 } else { 0.0 });
-                            }
-                            prev_any = dk.is_none();
-                            if i == 0 && k == 0 {
-                                c += axis_price(&exits[0], v, len) + stub(0, sh.s[0].0);
-                            }
-                            if j == n - 1 && k == sn - 1 {
-                                c += axis_price(&exits[1], v, len) + stub(1, if k == 0 { p } else { sh.s[k - 1].0 });
-                                if let Some(ul) = lead_out {
-                                    // on into the lead (from its end back to the hand track)
-                                    c += bend(v, len, l, -ul);
-                                }
-                            }
-                            lp = l;
-                            u = v;
-                            l = len;
-                        }
-                        if !ok {
-                            continue;
-                        }
-                        let dout = sh.s.last().and_then(|x| x.1).unwrap_or(8);
-                        if d0 + c >= dj[dout] {
-                            continue;
-                        }
-                        // Legality (a piece of the taut path is legal as drawn: set when built).
-                        let leg_ok = *sh.legal.get_or_insert_with(|| {
-                            let mut from = p;
-                            for &(e, dk) in &sh.s {
-                                if (e - from).len2() >= 1.0 && dk.is_some() && !memo_get(sh_legal, own_legal, leg_key(from, e), || legal_f(from, e)) {
-                                    return false;
-                                }
-                                from = e;
-                            }
-                            true
-                        });
-                        if !leg_ok {
-                            continue;
-                        }
-                        dj[dout] = d0 + c;
-                        best[dout] = Some(((u, l, lp), din, si));
-                    }
-                }
-                (0..ND).filter_map(|dout| best[dout].map(|(ul, din, si)| (dout, dj[dout], ul, (i, din, shapes[si].s.clone())))).collect()
-            };
-            #[cfg(test)]
-            let test_min = OCTI_LANE_MIN.with(|f| f.get());
-            #[cfg(not(test))]
-            let test_min = 0usize;
-            let (lane_min, crew_min) = if test_min > 0 { (test_min, 2) } else { (OCTI_LANE_MIN_PAIRS, OCTI_CREW_MIN_NODES) };
-            // One laned node's job: its successors in runs (about three per lane, one memo
-            // overlay each), their rows as the node found them, the call's memo (read only).
-            struct OJob {
-                i: usize,
-                fin: Vec<(usize, f64, Vec2, f64, f64)>,
-                js: Vec<usize>,
-                dj: Vec<[f64; ND]>,
-                runs: Vec<(usize, usize)>,
-                memo: Memo,
-            }
-            let unit = |jb: &OJob, r: usize| {
-                let (a, b) = jb.runs[r];
-                let mut own = Memo::default();
-                let ups: Vec<_> = (a..b).map(|x| relax(jb.i, jb.js[x], &jb.fin, jb.dj[x], Some(&jb.memo), &mut own)).collect();
-                (ups, own)
-            };
-            #[allow(clippy::type_complexity)]
-            let mut nodes_loop = |mut crew: Option<&mut super::par::Crew<'_, OJob, (Vec<Vec<(usize, f64, (Vec2, f64, f64), (usize, usize, Vec<Leg>))>>, Memo)>>| {
-                for i in 0..n {
-                    crate::control::pause_point(); // pause-button: the DP's node loop (the lanes idle between rounds)
-                    let fin: Vec<(usize, f64, Vec2, f64, f64)> = (0..ND).filter(|&d| dist[i][d].is_finite()).map(|d| (d, dist[i][d], last[i][d].0, last[i][d].1, last[i][d].2)).collect();
-                    if fin.is_empty() {
-                        continue;
-                    }
-                    let mut js: Vec<usize> = (i + 1..n.min(i + 1 + WINDOW_MAX)).take_while(|&j| j < i + 1 + WINDOW || nodes[j].1 - nodes[i].1 <= REACH_MM * MM).collect();
-                    if let Some(j) = next_on[i] {
-                        if !js.contains(&j) {
-                            js.push(j);
-                        }
-                    }
-                    if !js.contains(&(n - 1)) && n - 1 > i {
-                        js.push(n - 1);
-                    }
-                    // Work-size rule (never a timing rule): a node with few (state, successor)
-                    // pairs stays on this thread; the copper is the same either way.
-                    match crew.as_deref_mut() {
-                        Some(c) if fin.len() * js.len() >= lane_min => {
-                            let t_node = std::time::Instant::now();
-                            let nc = (3 * c.lanes()).min(js.len()).max(1);
-                            let runs: Vec<(usize, usize)> = (0..nc).map(|k| (k * js.len() / nc, (k + 1) * js.len() / nc)).collect();
-                            let dj: Vec<[f64; ND]> = js.iter().map(|&j| dist[j]).collect();
-                            let nr = runs.len();
-                            let (jb, res) = c.round(OJob { i, fin, js, dj, runs, memo: std::mem::take(&mut memo) }, nr);
-                            memo = jb.memo;
-                            for (&(a, b), (ups, own)) in jb.runs.iter().zip(res) {
-                                for (&j, up) in jb.js[a..b].iter().zip(ups) {
-                                    for (dout, d, ul, bk) in up {
-                                        dist[j][dout] = d;
-                                        last[j][dout] = ul;
-                                        back[j][dout] = Some(bk);
-                                    }
-                                }
-                                memo.merge(own);
-                            }
-                            OCTI_NODES_LANED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            #[cfg(test)]
-                            OCTI_NODE_SPLIT.with(|c| c.set([c.get()[0], c.get()[1] + 1]));
-                            super::par::meter::time(super::par::meter::OCTI_LANED, t_node);
-                        }
-                        _ => {
-                            #[cfg(test)]
-                            OCTI_NODE_SPLIT.with(|c| c.set([c.get()[0] + usize::from(!js.is_empty()), c.get()[1]]));
-                            for &j in &js {
-                                let mut own = std::mem::take(&mut memo);
-                                let up = relax(i, j, &fin, dist[j], None, &mut own);
-                                memo = own;
-                                for (dout, d, ul, bk) in up {
-                                    dist[j][dout] = d;
-                                    last[j][dout] = ul;
-                                    back[j][dout] = Some(bk);
-                                }
-                            }
-                        }
-                    }
-                }
-            };
-            // The crew (persistent lanes for the call) only for a call with enough nodes.
-            match if n >= crew_min { super::par::lease(n) } else { None } {
-                Some(lease) => super::par::crew(lease, unit, |c| nodes_loop(Some(c))),
-                None => nodes_loop(None),
-            }
-        }
-        // Debug (`TOPO_OCTIWHYF`, forced-draw): a forced run's (relax > 0) octilinear legs the
-        // legality refused, by the first test that failed (read only).
-        if forced && crate::dbg::on("TOPO_OCTIWHYF") {
-            let nr0 = self.near(ents.clone(), &wp);
-            let mut c = [0usize; 6];
-            for (k, &ok) in &memo.legal {
-                let (a, b) = (Vec2 { x: f64::from_bits(k[0]), y: f64::from_bits(k[1]) }, Vec2 { x: f64::from_bits(k[2]), y: f64::from_bits(k[3]) });
-                let bb = bbox_of(&[a, b]);
-                let i = if ok {
-                    if self.seg_clear_near(&nr0, a, b) { 0 } else { 1 }
-                } else if !(bb.min.x >= region.min.x && bb.min.y >= region.min.y && bb.max.x <= region.max.x && bb.max.y <= region.max.y) {
-                    2
-                } else if !(strip.contains(b) && strip.contains((a + b) * 0.5)) {
-                    3
-                } else if strip.crosses_wall(a, b) {
-                    4
-                } else {
-                    5
-                };
-                c[i] += 1;
-            }
-            eprintln!("OCTIWHYF w{w} L{layer} legs {}: legal {} (of them below the full rule {}), refused: region {} strip {} wall {} clearance {}", memo.legal.len(), c[0] + c[1], c[1], c[2], c[3], c[4], c[5]);
-        }
-        // TOPO_OCTINODES=<wire>: the nodes, their best price and the arrival state.
-        if octi_nodes_dbg(w) {
-            for (i, nd) in nodes.iter().enumerate() {
-                let (bd, bs) = (0..ND).map(|s| (dist[i][s], s)).fold((f64::INFINITY, 9), |m, x| if x.0 < m.0 { x } else { m });
-                eprintln!("OCTINODE w{w} {i} ({:.3},{:.3}) t {:.3} taut {:?} on {} best {:.3} st {bs} from {:?}", nd.0.x / MM, -nd.0.y / MM, nd.1 / MM, nd.2, nd.3, bd / MM, back[i].get(bs).and_then(|b| b.as_ref()).map(|b| b.0));
-            }
-        }
-        let (mut j, mut d) = (n - 1, (0..ND).min_by(|&a, &b| dist[n - 1][a].total_cmp(&dist[n - 1][b]))?);
-        if !dist[j][d].is_finite() {
-            return None;
-        }
-        price[0] = dist[j][d];
-        let mut chain: Vec<Vec<Leg>> = Vec::new();
-        while let Some((i, din, s)) = back[j][d].clone() {
-            chain.push(s);
-            j = i;
-            d = din;
-        }
-        chain.reverse();
-        // grid-snap r6: the planned-room price of the chosen form (its legs in undrawn
-        // neighbours' planned room, the DP's `room` term).
-        price[1] = 0.0;
-        // grid-snap r7 (F9): the taut path's own room, the plain pass's form when it returns None
-        // (all-octilinear early return, or the taut path as the best form). Grid pass only.
-        price[2] = 0.0;
-        if grid && !room_none {
-            price[2] = taut.windows(2).map(|x| room_f(x[0], x[1])).sum();
-        }
-        if !room_none {
-            let mut from = taut[0];
-            for s in &chain {
-                for &(e, _) in s {
-                    price[1] += room_f(from, e);
-                    from = e;
-                }
-            }
-        }
-        if octi_nodes_dbg(w) {
-            let mut from = taut[0];
-            for s in &chain {
-                for &(e, dk) in s {
-                    eprintln!("OCTILEG w{w} ({:.3},{:.3})->({:.3},{:.3}) dir {:?} len {:.3} room {:.3} zones {} gates {}", from.x / MM, -from.y / MM, e.x / MM, -e.y / MM, dk, (e - from).len() / MM, (if room_none { 0.0 } else { room_f(from, e) }) / MM, zones.len(), gates.len());
-                    from = e;
-                }
-            }
-            for z in &zones {
-                eprintln!("OCTIZONE w{w} ({:.3},{:.3})->({:.3},{:.3}) sign {}", z.0.x / MM, -z.0.y / MM, z.1.x / MM, -z.1.y / MM, z.2);
-            }
-            for g in &gates {
-                let q = g.0 + g.1 * g.2;
-                eprintln!("OCTIGATE w{w} ({:.3},{:.3})->({:.3},{:.3}) span {:.3}..{:.3}", g.0.x / MM, -g.0.y / MM, q.x / MM, -q.y / MM, g.3 / MM, g.4 / MM);
-            }
-        }
-        // first-draw-45 P1: the stretches of the taut path (consecutive octilinear legs the leg
-        // test refuses, one count each) the chain takes as drawn, and of those the ones below
-        // the clearance (priced by `asis_x`).
-        let (mut asis, mut asis_below) = (0usize, 0usize);
-        {
-            let mut from = taut[0];
-            let mut open: Option<bool> = None;
-            for s in &chain {
-                for &(e, dk) in s {
-                    if (e - from).len2() < 1.0 {
-                        continue;
-                    }
-                    if dk.is_some() && !legal_f(from, e) {
-                        let [c, sh] = self.seg_deficit_parts_near(&nr, from, e);
-                        let below = c + sh > 0.0;
-                        match open {
-                            None => {
-                                asis += 1;
-                                asis_below += usize::from(below);
-                                open = Some(below);
-                            }
-                            Some(false) if below => {
-                                asis_below += 1;
-                                open = Some(true);
-                            }
-                            Some(_) => {}
-                        }
-                    } else {
-                        open = None;
-                    }
-                    from = e;
-                }
-            }
-        }
-        // first-draw-45 r9 forensics (`TOPO_FREEDBG`, copper-neutral): every free-angle leg the chain
-        // takes, with the octilinear connectors between its ends whose legs all pass the leg test.
-        if crate::dbg::on("TOPO_FREEDBG") {
-            let mut from = taut[0];
-            for s in &chain {
-                for &(e, dk) in s {
-                    if dk.is_none() && (e - from).len2() >= 1.0 {
-                        let forms = connectors(from, e);
-                        let legal = forms
-                            .iter()
-                            .filter(|sh| {
-                                let mut a = from;
-                                sh.iter().all(|&(q, _)| {
-                                    let ok = (q - a).len2() < 1.0 || legal_f(a, q);
-                                    a = q;
-                                    ok
-                                })
-                            })
-                            .count();
-                        eprintln!("FREEDP w{w} L{layer} forced {forced} ({:.6}, {:.6}) ({:.6}, {:.6}) len {:.4} legal_octi_forms {legal}/{}", from.x / MM, -from.y / MM, e.x / MM, -e.y / MM, (e - from).len() / MM, forms.len());
-                    }
-                    from = e;
-                }
-            }
-        }
-        let mut out = vec![taut[0]];
-        for s in chain {
-            for (e, _) in s {
-                if (e - *out.last().unwrap()).len2() >= 1.0 {
-                    out.push(e);
-                }
-            }
-        }
-        // Merge collinear legs.
-        let mut i = 1;
-        while i + 1 < out.len() {
-            let (a, b, c) = (out[i - 1], out[i], out[i + 1]);
-            if (b - a).cross(c - b).abs() / (c - a).len().max(1.0) <= 0.5 && (b - a).dot(c - b) > 0.0 {
-                out.remove(i);
-            } else {
-                i += 1;
-            }
-        }
-        // fd45 r11 debug (`TOPO_BANDDBG`, copper-neutral): a form that crosses a P2 band, with the
-        // undrawn wire, the draw kind (first / forced) and the run's ends.
-        if crate::dbg::on("TOPO_BANDDBG") {
-            for (ow, nx) in band_crossings(&cors, &out) {
-                eprintln!("BANDX w{w} net {} L{layer} {} crosses w{ow} net {} x{nx} from ({:.3},{:.3}) to ({:.3},{:.3})", wi.net, if forced { "forced" } else { "first" }, self.st.wires[ow].net, out[0].x / MM, -out[0].y / MM, out[out.len() - 1].x / MM, -out[out.len() - 1].y / MM);
-            }
-        }
-        if out == taut {
-            return None;
-        }
-        Some(OctiOut { pts: out, asis, asis_below })
+        zones
     }
 
     /// first-draw-45 r4 (qmtech MAX_SCLK RCA): the lane order is the plan's topology. A leg crossing
@@ -2327,6 +1535,910 @@ impl Drawer<'_> {
     }
 }
 
+/// One DP node: (point, order along the taut path, taut vertex index, on the taut path).
+type Node = (Vec2, f64, Option<usize>, bool);
+
+/// DP state per node: arrival direction 0..7, or 8 (the start / an any-angle leg).
+const ND: usize = 9;
+
+/// A finite arrival state of a node: (state, price, last leg: unit direction, length, the length
+/// of the leg before).
+type Fin = (usize, f64, Vec2, f64, f64);
+
+/// A state of a successor one relaxation improved: (state, price, last leg, back pointer).
+type Up = (usize, f64, (Vec2, f64, f64), (usize, usize, Vec<Leg>));
+
+/// The DP's tables per node and state: best price, last leg (unit direction, length, the length
+/// of the leg before), back pointer (previous node, previous state, legs).
+struct Dp {
+    dist: Vec<[f64; ND]>,
+    last: Vec<[(Vec2, f64, f64); ND]>,
+    #[allow(clippy::type_complexity)]
+    back: Vec<[Option<(usize, usize, Vec<Leg>)>; ND]>,
+}
+
+impl Dp {
+    /// `n` nodes, the start at price 0 in state 8, arriving along `lead_in` (exist-term r4).
+    fn new(n: usize, lead_in: Option<Vec2>) -> Dp {
+        let mut dist = vec![[f64::INFINITY; ND]; n];
+        let back = vec![std::array::from_fn(|_| None); n];
+        let mut last = vec![[(Vec2::default(), f64::INFINITY, f64::INFINITY); ND]; n];
+        dist[0][8] = 0.0;
+        if let Some(u) = lead_in {
+            last[0][8] = (u, f64::INFINITY, f64::INFINITY);
+        }
+        Dp { dist, last, back }
+    }
+}
+
+/// The connector shapes of a node pair, their legs' lengths, directions, `planned_room` and
+/// bundle prices and their legality do not depend on the arrival state: built once per pair (on
+/// its first use) and shared by the states of node `i`, in the same order.
+struct Shape {
+    s: Vec<Leg>,
+    // (leg index, length, unit direction, room price, follow length, direction, grid-snap: the
+    // `off_grid` price of a bend at the leg's start)
+    #[allow(clippy::type_complexity)]
+    legs: Vec<(usize, f64, Vec2, f64, f64, Option<usize>, f64)>,
+    legal: Option<bool>,
+}
+
+// GE-2: the test switches production code reads, as functions; without `cfg(test)` each is a
+// constant the compiler folds away (no `cfg(test)` inside a production function body).
+/// fd45 r11 tests: the P2 bands plus [`OCTI_TEST_BANDS`].
+#[cfg(test)]
+fn test_bands(mut b: Vec<Corridor>) -> Vec<Corridor> {
+    OCTI_TEST_BANDS.with(|x| b.extend(x.borrow().iter().cloned()));
+    b
+}
+#[cfg(not(test))]
+fn test_bands(b: Vec<Corridor>) -> Vec<Corridor> {
+    b
+}
+/// Test coverage ([`OCTI_HITS`]): slot 0 a leg with a bundle length > 0, slot 1 a leg with a
+/// room price > 0 (cached loop).
+#[cfg(test)]
+fn test_hit(slot: usize, hit: bool) {
+    OCTI_HITS.with(|h| {
+        let mut v = h.get();
+        v[slot] += usize::from(hit);
+        h.set(v)
+    });
+}
+#[cfg(not(test))]
+fn test_hit(_: usize, _: bool) {}
+/// Tests: the lane rule's pair count ([`OCTI_LANE_MIN`], 0 = [`OCTI_LANE_MIN_PAIRS`]).
+#[cfg(test)]
+fn test_lane_min() -> usize {
+    OCTI_LANE_MIN.with(|f| f.get())
+}
+#[cfg(not(test))]
+fn test_lane_min() -> usize {
+    0
+}
+/// Tests ([`OCTI_NODE_SPLIT`]): `k` more nodes done on this thread alone (slot 0) or on the crew
+/// (slot 1).
+#[cfg(test)]
+fn test_node_split(slot: usize, k: usize) {
+    OCTI_NODE_SPLIT.with(|c| {
+        let mut v = c.get();
+        v[slot] += k;
+        c.set(v)
+    });
+}
+#[cfg(not(test))]
+fn test_node_split(_: usize, _: usize) {}
+/// The DP's node loop; tests ([`OCTI_REF`]): the loop before the shape cache, the reference
+/// the cached loop must equal (`tests::dp_reference`).
+#[cfg(test)]
+fn run_dp(ctx: &OctiCtx, memo: &mut Memo) -> Dp {
+    if OCTI_REF.with(|f| f.get()) {
+        tests::dp_reference(ctx, memo)
+    } else {
+        ctx.dp(memo)
+    }
+}
+#[cfg(not(test))]
+fn run_dp(ctx: &OctiCtx, memo: &mut Memo) -> Dp {
+    ctx.dp(memo)
+}
+
+/// The legs of a back-tracked chain as one polyline from `start`, collinear legs merged.
+fn form_points(start: Vec2, chain: Vec<Vec<Leg>>) -> Vec<Vec2> {
+    let mut out = vec![start];
+    for s in chain {
+        for (e, _) in s {
+            if (e - *out.last().unwrap()).len2() >= 1.0 {
+                out.push(e);
+            }
+        }
+    }
+    // Merge collinear legs.
+    let mut i = 1;
+    while i + 1 < out.len() {
+        let (a, b, c) = (out[i - 1], out[i], out[i + 1]);
+        if (b - a).cross(c - b).abs() / (c - a).len().max(1.0) <= 0.5 && (b - a).dot(c - b) > 0.0 {
+            out.remove(i);
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// GE-1: what one octilinear DP call ([`Drawer::octilinear_dp`]) fixes before its node loop
+/// ([`Drawer::octi_ctx`]): the run, its corridor and the planned room around it, the nodes, and
+/// the inputs of the leg prices; the prices and the legality of a leg are its methods (pure
+/// functions of the leg: the board, the strip and the neighbours are fixed during the call;
+/// [`Memo`] memoises them per leg, par-draw: a lane reads the call's memo and writes its own
+/// overlay, merged after the node; the values do not depend on who computed them).
+struct OctiCtx<'a, 'd> {
+    dr: &'a Drawer<'d>,
+    w: WireId,
+    layer: usize,
+    wi: &'a super::state::Wire,
+    cfg: OctiCfg,
+    /// grid-snap: the track grid of this pass (None: the plain pass, no grid node, no price).
+    lat: Option<super::gridsnap::Lattice>,
+    /// forced-draw: the clearance is a price ([`Drawer::octilinear`]), a short at `short_nm`.
+    forced: bool,
+    short_nm: f64,
+    exits: [Option<Exit>; 2],
+    /// The run (`pts` without repeated points).
+    taut: Vec<Vec2>,
+    pitch: f64,
+    wp: Wp,
+    strip: Strip,
+    /// Planned room of undrawn lane neighbours ([`Drawer::lane_zones`]): (a, b, sign, depth).
+    zones: Vec<(Vec2, Vec2, f64, f64)>,
+    /// Lane-slot gates (first end, unit direction, length, span lo, span hi), P2's own included.
+    gates: Vec<(Vec2, Vec2, f64, f64, f64)>,
+    /// Joint losers' corridors and P2 bands ([`merge_bands`]).
+    cors: Vec<Corridor>,
+    region: Aabb,
+    ents: Vec<usize>,
+    nr: super::exact::Near,
+    lead_in: Option<Vec2>,
+    lead_out: Option<Vec2>,
+    merr: f64,
+    /// pad-snap (A1b): (outline, the run's end point, farthest outline point from it) per own-pad end.
+    own_pad: [Option<(&'a [Vec2], Vec2, f64)>; 2],
+    own_ctr: [Vec2; 2],
+    stub_nm: f64,
+    end_cap: f64,
+    leave8: [[Option<Vec2>; 8]; 2],
+    /// Drawn octilinear segments of other nets near the run (bundle following).
+    side: Vec<(Vec2, Vec2, usize, f64)>,
+    tol: f64,
+    pull_on: bool,
+    room_none: bool,
+    rpre: RoomPre,
+    fidx: FollowIdx,
+    leff: f64,
+    nodes: Vec<Node>,
+    n: usize,
+    /// The next node on the taut path after each node on it.
+    next_on: Vec<Option<usize>>,
+    /// grid-snap: the `off_grid` price of a bend at each node (never at the run's two ends).
+    gnode: Vec<f64>,
+}
+
+impl OctiCtx<'_, '_> {
+    /// GE-1, the node phase: the nodes in path order (the two ends first and last), the next node
+    /// on the taut path, the grid price per node.
+    ///
+    /// Nodes: (point, order, taut vertex index, on the taut path). A point on the taut path
+    /// (its vertices, and the foot of every octagon node) may continue along it at any angle
+    /// to the next such point: where 45 degrees does not fit, only that piece stays any-angle.
+    fn set_nodes(&mut self) {
+        let (dr, wi, taut, cfg, pitch) = (self.dr, self.wi, &self.taut, self.cfg, self.pitch);
+        // Cumulative length of the taut path, for the node order.
+        let mut cum = vec![0.0];
+        for p in taut.windows(2) {
+            cum.push(cum.last().unwrap() + (p[1] - p[0]).len());
+        }
+        // Distance to the taut path, order along it, and the nearest point on it.
+        let proj = |p: Vec2| -> (f64, f64, Vec2) {
+            let mut best = (f64::INFINITY, 0.0, p);
+            for (i, s) in taut.windows(2).enumerate() {
+                let d = s[1] - s[0];
+                let l2 = d.len2();
+                let u = if l2 > 0.0 { ((p - s[0]).dot(d) / l2).clamp(0.0, 1.0) } else { 0.0 };
+                let f = s[0] + d * u;
+                let dist = (f - p).len();
+                if dist < best.0 {
+                    best = (dist, cum[i] + u * l2.sqrt(), f);
+                }
+            }
+            best
+        };
+        let mut nodes: Vec<(Vec2, f64, Option<usize>, bool)> = taut.iter().enumerate().map(|(i, &p)| (p, cum[i], Some(i), true)).collect();
+        // first-draw-45 P4, S-routes (Staepelaere 1992, PDF pp. 18-19): a long taut segment that is
+        // not octilinear gets nodes along it, at least a pitch apart (at most CHORD_NODES per
+        // segment), so the DP can build its octilinear staircase close to the chord: steps between
+        // chord nodes, one-sided where the neighbours leave room on one side only, as long as the
+        // bend and jog prices allow (a longer step is cheaper wherever it is legal). Nodes on the
+        // taut path: a piece between two of them may stay as drawn (P1).
+        for (i, sg) in taut.windows(2).enumerate() {
+            let d = sg[1] - sg[0];
+            let l = d.len();
+            if octi_dir(d).is_some() || l < 2.0 * pitch_of(wi) {
+                continue;
+            }
+            // r7: at least the jog leg apart (a step between neighbouring chord nodes then
+            // need not be a sub-jog leg; a thick wire keeps its pitch).
+            let step = pitch_of(wi).max(jog_leg(&cfg, pitch_of(wi))).max(l / CHORD_NODES as f64);
+            let m = (l / step).floor() as usize;
+            for j in 1..m {
+                let f = j as f64 * step / l;
+                if f >= 1.0 - 1e-9 {
+                    break;
+                }
+                // fd45 r10 (pad-snap): no chord node where a stub from the own pad's centre
+                // would lie wholly inside the pad (pad-snap's one predicate, `own_pad_end` +
+                // `stub_price`, at base 1: whatever the bend price). The run leaves its pad
+                // by the leave shapes (`leave8`); a chord node there gave the DP an in-pad
+                // joint that tidy and KiCad's Cleanup delete, an end off its centre (bend_mm
+                // 0 prices the stub at 0; topo_pad_snap side_exit).
+                let q = sg[0] + d * f;
+                if self.own_pad.iter().flatten().any(|&(poly, c, ext)| stub_price(poly, c, ext, wi.w, q, 1.0, self.merr) > 0.0) {
+                    continue;
+                }
+                nodes.push((q, cum[i] + f * l, None, true));
+            }
+        }
+        // An octagon node matters where the taut path wraps its corner (within a fraction of the
+        // corner's clearance radius of it) or runs next to it.
+        let near = 0.5 * pitch;
+        let mut extra: Vec<(f64, Vec2, f64, Vec2)> = Vec::new();
+        let mut cand = Vec::new();
+        for &id in &self.ents {
+            cand.clear();
+            dr.octagon_nodes(id, &self.wp, &self.region, &mut cand);
+            // A drawn wire's corners further out too: the run may follow it (bundles), up to 2
+            // pitches past the clearance, and (r9, `[drawing] bundle_pull_range_mm`) no further
+            // from the taut path than the range (never below the reach of any other corner).
+            let need = dr.need_of(id, &self.wp, self.wp.w);
+            let reach = if id >= dr.n_static && cfg.pull > 0.0 { (need + 2.0 * pitch).min(cfg.pull_range.max(near + 0.15 * need)) } else { near + 0.15 * need };
+            for &p in &cand {
+                let (d, t, f) = proj(p);
+                if d <= reach && t > 0.0 && t < *cum.last().unwrap() {
+                    extra.push((d, p, t, f));
+                }
+            }
+        }
+        extra.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.2.total_cmp(&b.2)));
+        let foot_gap = 0.25 * pitch;
+        for (_, p, t, f) in extra {
+            if nodes.len() >= MAX_NODES {
+                break;
+            }
+            if nodes.iter().any(|n| (n.0 - p).len2() < 100.0) {
+                continue;
+            }
+            if self.strip.contains(p) && dr.seg_clear_near(&self.nr, p, p) {
+                nodes.push((p, t, None, false));
+                if !nodes.iter().any(|n| n.3 && (n.1 - t).abs() < foot_gap) {
+                    nodes.push((f, t, None, true));
+                }
+            }
+        }
+        // grid-snap: per interior taut vertex off the grid, up to [`GRID_PER_NODE`] points of its grid
+        // cell (nearest first) that lie in the strip and keep every clearance, as extra nodes off
+        // the taut path (octilinear connectors only); at most [`GRID_NODES`] in all, on top of the
+        // nodes above (their set is unchanged). Connectors between two grid nodes bend on the
+        // grid (square grid), so a free stretch can lie on it; where the corridor is packed the
+        // cell points are not clear and the run keeps its tight nodes.
+        if let Some(l) = self.lat {
+            let base = nodes.len();
+            let mut added = 0usize;
+            'grid: for i in 0..base {
+                // r2 (cpu): taut vertices only (the run's real bends); the octagon extras get
+                // the grid through the grid Z connectors
+                let (p, _, ti, _) = nodes[i];
+                if ti.is_none() || ti == Some(0) || ti == Some(taut.len() - 1) || l.amount(p) <= 0.0 {
+                    continue;
+                }
+                let mut cell = l.cell(p);
+                cell.sort_by(|a, b| (*a - p).len2().total_cmp(&(*b - p).len2()));
+                let mut here = 0usize;
+                for q in cell {
+                    if here >= GRID_PER_NODE {
+                        break;
+                    }
+                    if added >= GRID_NODES {
+                        break 'grid;
+                    }
+                    let (_, t, _) = proj(q);
+                    if t <= 0.0 || t >= *cum.last().unwrap() || nodes.iter().any(|n| (n.0 - q).len2() < 100.0) {
+                        continue;
+                    }
+                    if self.strip.contains(q) && dr.seg_clear_near(&self.nr, q, q) {
+                        nodes.push((q, t, None, false));
+                        here += 1;
+                        added += 1;
+                    }
+                }
+            }
+        }
+        nodes.sort_by(|a, b| a.1.total_cmp(&b.1).then(b.2.is_some().cmp(&a.2.is_some())).then(b.3.cmp(&a.3)));
+        // The two ends stay first and last.
+        let n = nodes.len();
+        let last_t = nodes.iter().position(|x| x.2 == Some(taut.len() - 1)).unwrap_or(n - 1);
+        if last_t != n - 1 {
+            let e = nodes.remove(last_t);
+            nodes.push(e);
+        }
+        let first_t = nodes.iter().position(|x| x.2 == Some(0)).unwrap_or(0);
+        if first_t != 0 {
+            let s = nodes.remove(first_t);
+            nodes.insert(0, s);
+        }
+        // The next node on the taut path after each node on it.
+        let next_on: Vec<Option<usize>> = (0..n).map(|i| if nodes[i].3 { (i + 1..n).find(|&j| nodes[j].3) } else { None }).collect();
+        // grid-snap: the `off_grid` price of every node (the run's two ends never: a pad centre, a
+        // via or a T point wins over the grid).
+        let gnode: Vec<f64> = (0..n).map(|i| if i == 0 || i == n - 1 { 0.0 } else { self.gprice(nodes[i].0) }).collect();
+        self.next_on = next_on;
+        self.gnode = gnode;
+        self.nodes = nodes;
+        self.n = n;
+    }
+
+    /// grid-snap: the `off_grid` price of a bend at `p` (0 in the plain pass).
+    fn gprice(&self, p: Vec2) -> f64 {
+        self.lat.map_or(0.0, |l| self.cfg.grid_nm * l.amount(p))
+    }
+
+    /// Length of the leg `a-b` (direction `k`) that runs beside a drawn neighbour at its
+    /// clearance (the overlap of their projections), by [`FollowIdx`] (the scan of every
+    /// neighbour, `tests::follow_ref`, is the reference loop's).
+    fn follow_x(&self, a: Vec2, b: Vec2, k: usize) -> f64 {
+        let best = self.fidx.follow(&self.side, self.tol, a, b, k);
+        test_hit(0, best > 0.0);
+        best
+    }
+
+    /// `planned_room` price of the leg `a-b`: its length inside the planned room of an undrawn
+    /// lane neighbour (`zones`), each piece weighted by `x + x^2`, `x` = depth over the pitch
+    /// (midpoint rule, pieces of at most a quarter pitch or 1/24 of the leg), the lane slots
+    /// beyond the span (`gates`), the corridors, all times the `room` factor, plus the band
+    /// crossing price ([`RoomPre`]: the scan's expressions, bit-identical).
+    fn room(&self, a: Vec2, b: Vec2) -> f64 {
+        self.cfg.room * self.rpre.room(self.pitch, a, b) + self.rpre.cross(a, b)
+    }
+
+    /// [`OctiCtx::room`] in the cached loop (counted for the tests).
+    fn room_x(&self, a: Vec2, b: Vec2) -> f64 {
+        let v = self.room(a, b);
+        test_hit(1, v > 0.0);
+        v
+    }
+
+    /// The leg test: inside the search region and the strip, no wall crossed, and (first draw)
+    /// every clearance kept.
+    fn legal(&self, a: Vec2, b: Vec2) -> bool {
+        let (region, strip) = (&self.region, &self.strip);
+        let bb = bbox_of(&[a, b]);
+        bb.min.x >= region.min.x
+            && bb.min.y >= region.min.y
+            && bb.max.x <= region.max.x
+            && bb.max.y <= region.max.y
+            && strip.contains(b)
+            && strip.contains((a + b) * 0.5)
+            && !strip.crosses_wall(a, b)
+            && (self.forced || self.dr.seg_clear_near(&self.nr, a, b))
+    }
+
+    /// The end price of an own-pad end `end` whose first (last) leg ends at `j`
+    /// ([`end_stub_price`]; 0 off an own pad).
+    fn stub(&self, end: usize, j: Vec2) -> f64 {
+        self.own_pad[end].map_or(0.0, |(poly, c, ext)| end_stub_price(poly, c, ext, self.own_ctr[end], self.wi.w, self.pitch, j, self.stub_nm, self.cfg.pad_off_nm, self.end_cap, self.merr))
+    }
+
+    /// forced-draw: the violation price of the leg `a-b` (0 in the first draw, where a leg keeps
+    /// every clearance or is not taken): a short (copper over foreign copper) at `short_nm`,
+    /// the rest at `viol_nm`.
+    fn viol_x(&self, a: Vec2, b: Vec2) -> f64 {
+        if !self.forced {
+            return 0.0;
+        }
+        let [c, sh] = self.dr.seg_deficit_parts_near(&self.nr, a, b);
+        self.cfg.viol_nm * c + self.short_nm * sh
+    }
+
+    /// first-draw-45 P1: the price of a piece of the taut path taken as drawn (no leg test,
+    /// see the shapes below) in the first draw: its clearance below the rule at the full rule,
+    /// a short at `short_nm`, the rest at `viol_nm` ([`Drawer::seg_deficit_parts_near`]), the
+    /// forced DP's scale. Costly, not failed: a legal connector wins wherever there is one,
+    /// the piece stays where there is none, counted (`OctiOut::asis`). In a forced run every
+    /// leg already pays `viol_x`.
+    fn asis_x(&self, a: Vec2, b: Vec2) -> f64 {
+        if self.forced {
+            return 0.0;
+        }
+        let [c, sh] = self.dr.seg_deficit_parts_near(&self.nr, a, b);
+        self.cfg.viol_nm * c + self.cfg.short_nm * sh
+    }
+
+    /// The bend price ([`bend_price_seq`]) at the run's jog leg.
+    fn bend(&self, u: Vec2, l_in: f64, l_prev: f64, v: Vec2) -> f64 {
+        bend_price_seq(&self.cfg, self.leff, u, l_in, l_prev, v)
+    }
+
+    /// Price of leaving / entering a pad off its axis (up to two bends' worth at 90 degrees),
+    /// or along it but turning before the pad's tip is cleared (graded like the jog penalty):
+    /// pad exit along the pad axis until clear of the neighbour pads.
+    fn axis_price(&self, e: &Option<Exit>, d: Vec2, len: f64) -> f64 {
+        let cfg = &self.cfg;
+        match e {
+            Some(x) => {
+                let t = turn_deg(x.axis, d);
+                let off = t.min(180.0 - t);
+                if off < 0.5 {
+                    2.0 * cfg.bend_nm * (1.0 - len / x.reach.max(1.0)).max(0.0).powi(2)
+                } else {
+                    cfg.bend_nm * 2.0 * (off / 45.0)
+                }
+            }
+            None => 0.0,
+        }
+    }
+
+    /// The pad-exit shapes of the node pair `i`-`j` (`p`-`q`). Mode 0: an axis leg out of the
+    /// start pad to past its tip (`Exit::reach`), then a connector (`i` = 0), and a connector,
+    /// then an axis leg into the end pad (`j` = the last node). Mode 3 (pad-snap, A1b/D3b): from
+    /// every own-pad end, a leg in each of the 8 octilinear directions to its leave point
+    /// ([`leave_point`]: the round end sticks out of the pad by [`LEAVE_NM`]), then a connector,
+    /// where the run goes on forward from there: the axis leg to the leave point (r1) and the 45
+    /// degree exit to the pad side (r2) are two of them, so a run whose next node is short of
+    /// the full reach, or a pad too short for an [`Exit`], still leaves its pad centred.
+    #[allow(clippy::too_many_arguments)]
+    fn exit_shapes(&self, shapes: &mut Vec<Vec<Leg>>, i: usize, j: usize, p: Vec2, q: Vec2, mode: u8) {
+        let (n, lat, exits) = (self.n, &self.lat, &self.exits);
+        // Mode 3 (pad-snap r2b, D3b): from an own-pad end, a leg in each octilinear direction to
+        // its leave point, then a connector, where the run goes on forward from there.
+        if mode == 3 {
+            for (end, ls) in self.leave8.iter().enumerate() {
+                if (end == 0 && i != 0) || (end == 1 && j != n - 1) {
+                    continue;
+                }
+                let (from, to) = if end == 0 { (p, q) } else { (q, p) };
+                for (k, m) in ls.iter().enumerate() {
+                    let Some(m) = *m else { continue };
+                    let d = m - from;
+                    if (to - m).dot(d) <= 0.0 || (to - m).len2() < 1.0 {
+                        continue;
+                    }
+                    for mut s in if end == 0 { connectors_g(m, to, lat.as_ref()) } else { connectors_g(to, m, lat.as_ref()) } {
+                        if end == 0 {
+                            s.insert(0, (m, Some(k)));
+                        } else {
+                            s.push((from, Some((k + 4) % 8)));
+                        }
+                        shapes.push(s);
+                    }
+                }
+            }
+            return;
+        }
+        if i == 0 {
+            if let Some(t) = exits[0].as_ref().map(|x| (x.axis, x.reach)).filter(|&(u, t)| (q - p).dot(u) > t) {
+                let p2 = p + t.0 * t.1;
+                for mut s in connectors_g(p2, q, lat.as_ref()) {
+                    s.insert(0, (p2, octi_dir(t.0)));
+                    shapes.push(s);
+                }
+            }
+        }
+        if j == n - 1 {
+            if let Some(t) = exits[1].as_ref().map(|x| (x.axis, x.reach)).filter(|&(u, t)| (p - q).dot(u) > t) {
+                let q2 = q + t.0 * t.1;
+                for mut s in connectors_g(p, q2, lat.as_ref()) {
+                    s.push((q, octi_dir(-t.0)));
+                    shapes.push(s);
+                }
+            }
+        }
+    }
+
+    /// The successors of node `i`: the next [`WINDOW`] nodes, every node up to [`REACH_MM`]
+    /// further along the taut path (at most [`WINDOW_MAX`]), the next node on the taut path and
+    /// the last node.
+    fn succ(&self, i: usize) -> Vec<usize> {
+        let (nodes, n) = (&self.nodes, self.n);
+        let mut js: Vec<usize> = (i + 1..n.min(i + 1 + WINDOW_MAX)).take_while(|&j| j < i + 1 + WINDOW || nodes[j].1 - nodes[i].1 <= REACH_MM * MM).collect();
+        if let Some(j) = self.next_on[i] {
+            if !js.contains(&j) {
+                js.push(j);
+            }
+        }
+        if !js.contains(&(n - 1)) && n - 1 > i {
+            js.push(n - 1);
+        }
+        js
+    }
+
+    /// The shapes from node `i` to node `j`, each with "a piece of the taut path as drawn" (no
+    /// leg test, priced by `asis_x`): the connectors, the pad exits (mode 0), the piece of the
+    /// taut path itself at any angle, the own-pad leave shapes (mode 3), first-draw-45 P1: an
+    /// octilinear piece of the taut path as drawn.
+    fn shapes(&self, i: usize, j: usize) -> Vec<(Vec<Leg>, bool)> {
+        let (p, q) = (self.nodes[i].0, self.nodes[j].0);
+        let mut shapes: Vec<Vec<Leg>> = connectors_g(p, q, self.lat.as_ref());
+        self.exit_shapes(&mut shapes, i, j, p, q, 0);
+        // A piece of the taut path itself (any angle), between consecutive nodes on it.
+        let taut_from = shapes.len();
+        if self.next_on[i] == Some(j) && octi_dir(q - p).is_none() && !self.cfg.any_forbidden {
+            shapes.push(vec![(q, None)]);
+        }
+        let taut_to = shapes.len();
+        self.exit_shapes(&mut shapes, i, j, p, q, 3);
+        // first-draw-45 P1: an octilinear piece of the taut path as drawn too (legal as
+        // drawn like the any-angle one, priced by `asis_x`).
+        let oct_from = shapes.len();
+        if self.next_on[i] == Some(j) && octi_dir(q - p).is_some() {
+            shapes.push(vec![(q, octi_dir(q - p))]);
+        }
+        shapes.into_iter().enumerate().map(|(si, s)| (s, (taut_from..taut_to).contains(&si) || si >= oct_from)).collect()
+    }
+
+    /// One successor `j` of node `i`: its shapes (built once, shared by the arrival states), then
+    /// for every finite arrival state of `i` in order the relaxation of `dist[j]` as the serial
+    /// loop did it (the prune against `j`'s row as updated so far, the lazy legality). It reads
+    /// only `i`'s row (final: every edge goes from `i` to a later node) and its own copy of `j`'s
+    /// row, so the successors of one node are independent units (par-draw,
+    /// docs/dev/design/par-draw.md section 13); it returns the states of `j` it improved.
+    #[allow(clippy::type_complexity)]
+    fn relax(&self, i: usize, j: usize, fin: &[Fin], dj: [f64; ND], shared: Option<&Memo>, own: &mut Memo) -> Vec<Up> {
+        let (n, cfg, pull_on, exits) = (self.n, &self.cfg, self.pull_on, &self.exits);
+        let p = self.nodes[i].0;
+        let (sh_room, sh_follow, sh_legal, sh_viol) = (shared.map(|m| &m.room), shared.map(|m| &m.follow), shared.map(|m| &m.legal), shared.map(|m| &m.viol));
+        let (own_room, own_follow, own_legal, own_viol) = (&mut own.room, &mut own.follow, &mut own.legal, &mut own.viol);
+        let mut shapes: Vec<Shape> = self
+            .shapes(i, j)
+            .into_iter()
+            .map(|(s, asis)| {
+                let mut legs = Vec::with_capacity(s.len());
+                let mut from = p;
+                for (k, &(e, dk)) in s.iter().enumerate() {
+                    let d = e - from;
+                    let len = d.len();
+                    if len < 1.0 {
+                        continue;
+                    }
+                    let v = d * (1.0 / len);
+                    let rv = if self.room_none { 0.0 } else { memo_get(sh_room, own_room, leg_key(from, e), || self.room_x(from, e)) };
+                    let rv = if self.forced { rv + memo_get(sh_viol, own_viol, leg_key(from, e), || self.viol_x(from, e)) } else { rv };
+                    let rv = if asis { rv + self.asis_x(from, e) } else { rv };
+                    let fv = match (dk, pull_on) {
+                        (Some(kk), true) => memo_get(sh_follow, own_follow, leg_key(from, e), || self.follow_x(from, e, kk)),
+                        _ => 0.0,
+                    };
+                    let gv = if k == 0 { self.gnode[i] } else { self.gprice(from) };
+                    legs.push((k, len, v, rv, fv, dk, gv));
+                    from = e;
+                }
+                Shape { s, legs, legal: if asis { Some(true) } else { None } }
+            })
+            .collect();
+        let mut dj = dj;
+        let mut best: [Option<((Vec2, f64, f64), usize, usize)>; ND] = [None; ND];
+        for &(din, d0, u_in, l_in, lp_in) in fin {
+            for (si, sh) in shapes.iter_mut().enumerate() {
+                // Price.
+                let mut c = 0.0;
+                let (mut u, mut l, mut lp) = (u_in, l_in, lp_in);
+                // One any-angle stretch pays its per-stretch price once, however many
+                // pieces of the taut path it is made of.
+                let mut prev_any = din == 8 && i != 0;
+                let mut ok = true;
+                let sn = sh.s.len();
+                for &(k, len, v, rv, fv, dk, gv) in &sh.legs {
+                    let b = self.bend(u, l, lp, v);
+                    if !b.is_finite() {
+                        ok = false;
+                        break;
+                    }
+                    c += len + b + rv;
+                    if b > 0.0 {
+                        c += gv;
+                    }
+                    if let (Some(_), true) = (dk, pull_on) {
+                        c -= cfg.pull * fv;
+                    }
+                    if dk.is_none() {
+                        c += cfg.any_nm * (any_angle_amount(len) - if prev_any { 1.0 } else { 0.0 });
+                    }
+                    prev_any = dk.is_none();
+                    if i == 0 && k == 0 {
+                        c += self.axis_price(&exits[0], v, len) + self.stub(0, sh.s[0].0);
+                    }
+                    if j == n - 1 && k == sn - 1 {
+                        c += self.axis_price(&exits[1], v, len) + self.stub(1, if k == 0 { p } else { sh.s[k - 1].0 });
+                        if let Some(ul) = self.lead_out {
+                            // on into the lead (from its end back to the hand track)
+                            c += self.bend(v, len, l, -ul);
+                        }
+                    }
+                    lp = l;
+                    u = v;
+                    l = len;
+                }
+                if !ok {
+                    continue;
+                }
+                let dout = sh.s.last().and_then(|x| x.1).unwrap_or(8);
+                if d0 + c >= dj[dout] {
+                    continue;
+                }
+                // Legality (a piece of the taut path is legal as drawn: set when built).
+                let leg_ok = *sh.legal.get_or_insert_with(|| {
+                    let mut from = p;
+                    for &(e, dk) in &sh.s {
+                        if (e - from).len2() >= 1.0 && dk.is_some() && !memo_get(sh_legal, own_legal, leg_key(from, e), || self.legal(from, e)) {
+                            return false;
+                        }
+                        from = e;
+                    }
+                    true
+                });
+                if !leg_ok {
+                    continue;
+                }
+                dj[dout] = d0 + c;
+                best[dout] = Some(((u, l, lp), din, si));
+            }
+        }
+        (0..ND).filter_map(|dout| best[dout].map(|(ul, din, si)| (dout, dj[dout], ul, (i, din, shapes[si].s.clone())))).collect()
+    }
+
+    /// GE-1, the DP over the nodes in path order with the shape cache ([`OctiCtx::relax`] per
+    /// successor), on the drawing's lanes where a node has enough work (par-draw); `memo`: the
+    /// call's leg memo.
+    fn dp(&self, memo: &mut Memo) -> Dp {
+        let n = self.n;
+        let mut dp = Dp::new(n, self.lead_in);
+        let test_min = test_lane_min();
+        let (lane_min, crew_min) = if test_min > 0 { (test_min, 2) } else { (OCTI_LANE_MIN_PAIRS, OCTI_CREW_MIN_NODES) };
+        // One laned node's job: its successors in runs (about three per lane, one memo
+        // overlay each), their rows as the node found them, the call's memo (read only).
+        struct OJob {
+            i: usize,
+            fin: Vec<Fin>,
+            js: Vec<usize>,
+            dj: Vec<[f64; ND]>,
+            runs: Vec<(usize, usize)>,
+            memo: Memo,
+        }
+        let unit = |jb: &OJob, r: usize| {
+            let (a, b) = jb.runs[r];
+            let mut own = Memo::default();
+            let ups: Vec<_> = (a..b).map(|x| self.relax(jb.i, jb.js[x], &jb.fin, jb.dj[x], Some(&jb.memo), &mut own)).collect();
+            (ups, own)
+        };
+        let Dp { dist, last, back } = &mut dp;
+        #[allow(clippy::type_complexity)]
+        let mut nodes_loop = |mut crew: Option<&mut super::par::Crew<'_, OJob, (Vec<Vec<Up>>, Memo)>>| {
+            for i in 0..n {
+                crate::control::pause_point(); // pause-button: the DP's node loop (the lanes idle between rounds)
+                let fin: Vec<Fin> = (0..ND).filter(|&d| dist[i][d].is_finite()).map(|d| (d, dist[i][d], last[i][d].0, last[i][d].1, last[i][d].2)).collect();
+                if fin.is_empty() {
+                    continue;
+                }
+                let js = self.succ(i);
+                // Work-size rule (never a timing rule): a node with few (state, successor)
+                // pairs stays on this thread; the copper is the same either way.
+                match crew.as_deref_mut() {
+                    Some(c) if fin.len() * js.len() >= lane_min => {
+                        let t_node = std::time::Instant::now();
+                        let nc = (3 * c.lanes()).min(js.len()).max(1);
+                        let runs: Vec<(usize, usize)> = (0..nc).map(|k| (k * js.len() / nc, (k + 1) * js.len() / nc)).collect();
+                        let dj: Vec<[f64; ND]> = js.iter().map(|&j| dist[j]).collect();
+                        let nr = runs.len();
+                        let (jb, res) = c.round(OJob { i, fin, js, dj, runs, memo: std::mem::take(memo) }, nr);
+                        *memo = jb.memo;
+                        for (&(a, b), (ups, own)) in jb.runs.iter().zip(res) {
+                            for (&j, up) in jb.js[a..b].iter().zip(ups) {
+                                for (dout, d, ul, bk) in up {
+                                    dist[j][dout] = d;
+                                    last[j][dout] = ul;
+                                    back[j][dout] = Some(bk);
+                                }
+                            }
+                            memo.merge(own);
+                        }
+                        OCTI_NODES_LANED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        test_node_split(1, 1);
+                        super::par::meter::time(super::par::meter::OCTI_LANED, t_node);
+                    }
+                    _ => {
+                        test_node_split(0, usize::from(!js.is_empty()));
+                        for &j in &js {
+                            let mut own = std::mem::take(memo);
+                            let up = self.relax(i, j, &fin, dist[j], None, &mut own);
+                            *memo = own;
+                            for (dout, d, ul, bk) in up {
+                                dist[j][dout] = d;
+                                last[j][dout] = ul;
+                                back[j][dout] = Some(bk);
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        // The crew (persistent lanes for the call) only for a call with enough nodes.
+        match if n >= crew_min { super::par::lease(n) } else { None } {
+            Some(lease) => super::par::crew(lease, unit, |c| nodes_loop(Some(c))),
+            None => nodes_loop(None),
+        }
+        dp
+    }
+
+    /// first-draw-45 P1: the stretches of the taut path (consecutive octilinear legs the leg
+    /// test refuses, one count each) the chain takes as drawn, and of those the ones below
+    /// the clearance (priced by `asis_x`).
+    fn asis_count(&self, chain: &[Vec<Leg>]) -> (usize, usize) {
+        let (mut asis, mut asis_below) = (0usize, 0usize);
+        let mut from = self.taut[0];
+        let mut open: Option<bool> = None;
+        for s in chain {
+            for &(e, dk) in s {
+                if (e - from).len2() < 1.0 {
+                    continue;
+                }
+                if dk.is_some() && !self.legal(from, e) {
+                    let [c, sh] = self.dr.seg_deficit_parts_near(&self.nr, from, e);
+                    let below = c + sh > 0.0;
+                    match open {
+                        None => {
+                            asis += 1;
+                            asis_below += usize::from(below);
+                            open = Some(below);
+                        }
+                        Some(false) if below => {
+                            asis_below += 1;
+                            open = Some(true);
+                        }
+                        Some(_) => {}
+                    }
+                } else {
+                    open = None;
+                }
+                from = e;
+            }
+        }
+        (asis, asis_below)
+    }
+
+    /// bundle-turn RCA (`TOPO_OCTIPROBE=<wire>:x,y;x,y;...`, KiCad mm, copper-neutral): the leg
+    /// tests and prices of a given polyline in this call of the DP.
+    fn debug_probe(&self) {
+        let (w, region, strip, forced) = (self.w, &self.region, &self.strip, self.forced);
+        if let Some(v) = crate::dbg::val("TOPO_OCTIPROBE") {
+            for spec in v.split('|') {
+                let Some((ws, pl)) = spec.split_once(':') else { continue };
+                if ws.trim().parse::<usize>().ok() != Some(w) {
+                    continue;
+                }
+                let pts: Vec<Vec2> = pl.split(';').filter_map(|p| p.split_once(',').and_then(|(x, y)| Some(Vec2 { x: x.trim().parse::<f64>().ok()? * MM, y: -y.trim().parse::<f64>().ok()? * MM }))).collect();
+                for s in pts.windows(2) {
+                    let (a, b) = (s[0], s[1]);
+                    let bb = bbox_of(&[a, b]);
+                    let in_region = bb.min.x >= region.min.x && bb.min.y >= region.min.y && bb.max.x <= region.max.x && bb.max.y <= region.max.y;
+                    let walls: Vec<String> = strip.walls.iter().filter(|&&(c, d)| super::draw::seg_proper(a, b, c, d)).map(|(c, d)| format!("({:.3},{:.3})-({:.3},{:.3})", c.x / MM, -c.y / MM, d.x / MM, -d.y / MM)).collect();
+                    eprintln!(
+                        "OCTIPROBE w{w} forced {forced} ({:.3},{:.3})->({:.3},{:.3}) region {in_region} strip_b {} strip_mid {} walls {:?} clear {} viol {:.3} room {:.3} legal {}",
+                        a.x / MM, -a.y / MM, b.x / MM, -b.y / MM,
+                        strip.contains(b), strip.contains((a + b) * 0.5), walls, self.dr.seg_clear_near(&self.nr, a, b),
+                        self.viol_x(a, b) / MM, self.room_x(a, b) / MM, self.legal(a, b)
+                    );
+                }
+            }
+        }
+    }
+
+    /// Debug (`TOPO_OCTIWHYF`, forced-draw): a forced run's (relax > 0) octilinear legs the
+    /// legality refused, by the first test that failed (read only).
+    fn debug_whyf(&self, memo: &Memo) {
+        let (w, layer, region, strip) = (self.w, self.layer, &self.region, &self.strip);
+        if self.forced && crate::dbg::on("TOPO_OCTIWHYF") {
+            let nr0 = self.dr.near(self.ents.clone(), &self.wp);
+            let mut c = [0usize; 6];
+            for (k, &ok) in &memo.legal {
+                let (a, b) = (Vec2 { x: f64::from_bits(k[0]), y: f64::from_bits(k[1]) }, Vec2 { x: f64::from_bits(k[2]), y: f64::from_bits(k[3]) });
+                let bb = bbox_of(&[a, b]);
+                let i = if ok {
+                    if self.dr.seg_clear_near(&nr0, a, b) { 0 } else { 1 }
+                } else if !(bb.min.x >= region.min.x && bb.min.y >= region.min.y && bb.max.x <= region.max.x && bb.max.y <= region.max.y) {
+                    2
+                } else if !(strip.contains(b) && strip.contains((a + b) * 0.5)) {
+                    3
+                } else if strip.crosses_wall(a, b) {
+                    4
+                } else {
+                    5
+                };
+                c[i] += 1;
+            }
+            eprintln!("OCTIWHYF w{w} L{layer} legs {}: legal {} (of them below the full rule {}), refused: region {} strip {} wall {} clearance {}", memo.legal.len(), c[0] + c[1], c[1], c[2], c[3], c[4], c[5]);
+        }
+    }
+
+    /// TOPO_OCTINODES=<wire>: the nodes, their best price and the arrival state.
+    fn debug_nodes(&self, dp: &Dp) {
+        let w = self.w;
+        if octi_nodes_dbg(w) {
+            for (i, nd) in self.nodes.iter().enumerate() {
+                let (bd, bs) = (0..ND).map(|s| (dp.dist[i][s], s)).fold((f64::INFINITY, 9), |m, x| if x.0 < m.0 { x } else { m });
+                eprintln!("OCTINODE w{w} {i} ({:.3},{:.3}) t {:.3} taut {:?} on {} best {:.3} st {bs} from {:?}", nd.0.x / MM, -nd.0.y / MM, nd.1 / MM, nd.2, nd.3, bd / MM, dp.back[i].get(bs).and_then(|b| b.as_ref()).map(|b| b.0));
+            }
+        }
+    }
+
+    /// TOPO_OCTINODES=<wire>: the chosen form's legs with their room price, the zones and gates.
+    fn debug_legs(&self, chain: &[Vec<Leg>]) {
+        let w = self.w;
+        if octi_nodes_dbg(w) {
+            let mut from = self.taut[0];
+            for s in chain {
+                for &(e, dk) in s {
+                    eprintln!("OCTILEG w{w} ({:.3},{:.3})->({:.3},{:.3}) dir {:?} len {:.3} room {:.3} zones {} gates {}", from.x / MM, -from.y / MM, e.x / MM, -e.y / MM, dk, (e - from).len() / MM, (if self.room_none { 0.0 } else { self.room(from, e) }) / MM, self.zones.len(), self.gates.len());
+                    from = e;
+                }
+            }
+            for z in &self.zones {
+                eprintln!("OCTIZONE w{w} ({:.3},{:.3})->({:.3},{:.3}) sign {}", z.0.x / MM, -z.0.y / MM, z.1.x / MM, -z.1.y / MM, z.2);
+            }
+            for g in &self.gates {
+                let q = g.0 + g.1 * g.2;
+                eprintln!("OCTIGATE w{w} ({:.3},{:.3})->({:.3},{:.3}) span {:.3}..{:.3}", g.0.x / MM, -g.0.y / MM, q.x / MM, -q.y / MM, g.3 / MM, g.4 / MM);
+            }
+        }
+    }
+
+    /// first-draw-45 r9 forensics (`TOPO_FREEDBG`, copper-neutral): every free-angle leg the chain
+    /// takes, with the octilinear connectors between its ends whose legs all pass the leg test.
+    fn debug_free(&self, chain: &[Vec<Leg>]) {
+        let (w, layer, forced) = (self.w, self.layer, self.forced);
+        if crate::dbg::on("TOPO_FREEDBG") {
+            let mut from = self.taut[0];
+            for s in chain {
+                for &(e, dk) in s {
+                    if dk.is_none() && (e - from).len2() >= 1.0 {
+                        let forms = connectors(from, e);
+                        let legal = forms
+                            .iter()
+                            .filter(|sh| {
+                                let mut a = from;
+                                sh.iter().all(|&(q, _)| {
+                                    let ok = (q - a).len2() < 1.0 || self.legal(a, q);
+                                    a = q;
+                                    ok
+                                })
+                            })
+                            .count();
+                        eprintln!("FREEDP w{w} L{layer} forced {forced} ({:.6}, {:.6}) ({:.6}, {:.6}) len {:.4} legal_octi_forms {legal}/{}", from.x / MM, -from.y / MM, e.x / MM, -e.y / MM, (e - from).len() / MM, forms.len());
+                    }
+                    from = e;
+                }
+            }
+        }
+    }
+
+    /// fd45 r11 debug (`TOPO_BANDDBG`, copper-neutral): a form that crosses a P2 band, with the
+    /// undrawn wire, the draw kind (first / forced) and the run's ends.
+    fn debug_band(&self, out: &[Vec2]) {
+        let (w, layer, forced, wi) = (self.w, self.layer, self.forced, self.wi);
+        if crate::dbg::on("TOPO_BANDDBG") {
+            for (ow, nx) in band_crossings(&self.cors, out) {
+                eprintln!("BANDX w{w} net {} L{layer} {} crosses w{ow} net {} x{nx} from ({:.3},{:.3}) to ({:.3},{:.3})", wi.net, if forced { "forced" } else { "first" }, self.dr.st.wires[ow].net, out[0].x / MM, -out[0].y / MM, out[out.len() - 1].x / MM, -out[out.len() - 1].y / MM);
+            }
+        }
+    }
+}
+
 /// The `planned_room` zones (a, b, sign, depth) and lane-slot gates (first end, unit direction,
 /// length, span lo, span hi) of one octilinear run with what every leg needs of them computed
 /// once: the zone's length and unit direction, the gate's far end (the same expressions as the
@@ -2460,7 +2572,7 @@ pub(super) fn corridor_room(cors: &[Corridor], pitch: f64, a: Vec2, b: Vec2) -> 
             let d = c.reach - dist;
             if d > 0.0 {
                 let x = d / c.pitch;
-                tot += ds * (x + x * x);
+                tot += ds * graded(x);
             }
         }
     }
@@ -2508,7 +2620,7 @@ impl RoomPre {
                     let (d, t) = (d0 + (d1 - d0) * f, t0 + (t1 - t0) * f);
                     if d > 0.0 && d < zd && (0.0..=zl).contains(&t) {
                         let x = d.min(zd - d) / pitch;
-                        tot += ds * (x + x * x);
+                        tot += ds * graded(x);
                     }
                 }
             }
@@ -2528,7 +2640,7 @@ impl RoomPre {
             let depth = (glo - t).max(t - ghi).max(0.0);
             if depth > 0.0 {
                 let x = depth / pitch;
-                tot += pitch * (x + x * x);
+                tot += pitch * graded(x);
             }
         }
         tot
@@ -2692,524 +2804,6 @@ fn connectors_g(p: Vec2, q: Vec2, lat: Option<&super::gridsnap::Lattice>) -> Vec
         }
     }
     out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// fuse-octi r2: the jog penalty and its leg (`jog_leg` = min(L_pref, 2 pitch)) in `style_price`.
-    #[test]
-    fn style_price_pays_the_jog_penalty_on_the_pitch_scale() {
-        let mm = 1e6;
-        let cfg = OctiCfg { on: true, bend_nm: 1.0 * mm, spacing_nm: 2.0 * mm, any_nm: 15.0 * mm, ..Default::default() };
-        let v = |x: f64, y: f64| Vec2 { x: x * mm, y: y * mm };
-        // 0.5 mm leg, then a 45 degree turn.
-        let pts = [v(0.0, 0.0), v(0.5, 0.0), v(1.5, 1.0)];
-        // pitch 0.5 mm: leff = min(2, 1) = 1 mm: bend 1 + jog 2 (1 - 0.5)^2 = 1.5 mm.
-        assert!((style_price(&cfg, 0.5 * mm, &pts) / mm - 1.5).abs() < 1e-9);
-        // pitch 2 mm: leff = min(2, 4) = 2 mm: 1 + 2 (1 - 0.25)^2 = 2.125 mm.
-        assert!((style_price(&cfg, 2.0 * mm, &pts) / mm - 2.125).abs() < 1e-9);
-        // pitch 0.2 mm: leff 0.4 mm < the leg: no jog penalty.
-        assert!((style_price(&cfg, 0.2 * mm, &pts) / mm - 1.0).abs() < 1e-9);
-        assert!((jog_leg(&cfg, 0.5 * mm) / mm - 1.0).abs() < 1e-9 && (jog_leg(&cfg, 2.0 * mm) / mm - 2.0).abs() < 1e-9);
-    }
-
-
-    fn v(x: f64, y: f64) -> Vec2 {
-        Vec2 { x, y }
-    }
-
-    struct Rng(u64);
-    impl Rng {
-        fn next(&mut self) -> u64 {
-            self.0 ^= self.0 >> 12;
-            self.0 ^= self.0 << 25;
-            self.0 ^= self.0 >> 27;
-            self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
-        }
-        fn f(&mut self) -> f64 {
-            (self.next() >> 11) as f64 / (1u64 << 53) as f64
-        }
-        fn int(&mut self, lo: i64, hi: i64) -> i64 {
-            lo + (self.next() % (hi - lo + 1) as u64) as i64
-        }
-    }
-
-    /// The `room` scan of `octilinear` before `RoomPre` (its `tot`), verbatim.
-    fn room_ref(zones: &[(Vec2, Vec2, f64, f64)], gates: &[(Vec2, Vec2, f64, f64, f64)], pitch: f64, a: Vec2, b: Vec2) -> f64 {
-        let l = (b - a).len();
-        let mut tot = 0.0;
-        if l >= 1.0 {
-            for &(za, zb, sign, zd) in zones {
-                let zl = (zb - za).len();
-                let zu = (zb - za) * (1.0 / zl);
-                let d0 = sign * zu.cross(a - za);
-                let d1 = sign * zu.cross(b - za);
-                if d0 <= 0.0 && d1 <= 0.0 {
-                    continue;
-                }
-                let (t0, t1) = ((a - za).dot(zu), (b - za).dot(zu));
-                if (t0 < 0.0 && t1 < 0.0) || (t0 > zl && t1 > zl) {
-                    continue;
-                }
-                let n = ((l / (0.25 * pitch)).ceil() as usize).clamp(2, 24);
-                let ds = l / n as f64;
-                for i in 0..n {
-                    let f = (i as f64 + 0.5) / n as f64;
-                    let (d, t) = (d0 + (d1 - d0) * f, t0 + (t1 - t0) * f);
-                    if d > 0.0 && d < zd && (0.0..=zl).contains(&t) {
-                        let x = d.min(zd - d) / pitch;
-                        tot += ds * (x + x * x);
-                    }
-                }
-            }
-        }
-        for &(gp, gu, glen, glo, ghi) in gates {
-            let gq = gp + gu * glen;
-            if !super::super::draw::seg_proper(a, b, gp, gq) {
-                continue;
-            }
-            let (d1, d2) = (b - a, gq - gp);
-            let den = d1.cross(d2);
-            if den.abs() < 1e-9 {
-                continue;
-            }
-            let t = (gp - a).cross(d1) / den * glen;
-            let depth = (glo - t).max(t - ghi).max(0.0);
-            if depth > 0.0 {
-                let x = depth / pitch;
-                tot += pitch * (x + x * x);
-            }
-        }
-        tot
-    }
-
-    /// The `follow` scan of `octilinear` before `FollowIdx`, verbatim.
-    fn follow_ref(side: &[(Vec2, Vec2, usize, f64)], tol: f64, a: Vec2, b: Vec2, k: usize) -> f64 {
-        let u = dir(k);
-        let (t0, t1) = (0.0f64, (b - a).dot(u));
-        let mut best = 0.0f64;
-        for &(c, e, kk, need) in side {
-            if kk != k % 4 {
-                continue;
-            }
-            let off = u.cross(c - a).abs();
-            if (off - need).abs() > tol {
-                continue;
-            }
-            let (s0, s1) = ((c - a).dot(u), (e - a).dot(u));
-            let ov = (t1.min(s0.max(s1)) - t0.max(s0.min(s1))).max(0.0);
-            best = best.max(ov);
-        }
-        best
-    }
-
-    /// `RoomPre::room` and `FollowIdx::follow` equal the scans bit for bit on random runs:
-    /// zones and gates crossed, touched and missed, zero-length and sub-nm legs, gates parallel
-    /// to the leg, gate spans open on one side; neighbours exactly at clearance +- tol, at the
-    /// window edge (widest clearance + tol), of every direction class, collinear with the leg.
-    #[test]
-    fn room_and_follow_indexes_match_the_scans() {
-        let mut g = Rng(0x6a09_e667_f3bc_c909);
-        let (mut room_hits, mut follow_hits) = (0usize, 0usize);
-        const MM: f64 = 1e6;
-        for _ in 0..300 {
-            let o = v(1e8 * g.f(), -1e8 * g.f());
-            let sc = [0.2, 2.0, 10.0][g.int(0, 2) as usize] * MM;
-            let rp = |g: &mut Rng| o + v(g.f() * sc, g.f() * sc);
-            let pitch = (0.1 + 0.5 * g.f()) * MM;
-            // bundle-turn r2: half of them with a finite depth (the fork zones' tent).
-            let zones: Vec<(Vec2, Vec2, f64, f64)> = (0..g.int(0, 12)).map(|_| (rp(&mut g), rp(&mut g), if g.int(0, 1) == 0 { 1.0 } else { -1.0 }, if g.int(0, 1) == 0 { f64::INFINITY } else { g.f() * sc })).collect();
-            let gates: Vec<(Vec2, Vec2, f64, f64, f64)> = (0..g.int(0, 12))
-                .map(|_| {
-                    let (p, q) = (rp(&mut g), rp(&mut g));
-                    let len = (q - p).len().max(1.0);
-                    let lo = if g.int(0, 2) == 0 { f64::NEG_INFINITY } else { len * 0.5 * g.f() };
-                    let hi = if g.int(0, 2) == 0 { f64::INFINITY } else { len * (0.5 + 0.5 * g.f()) };
-                    (p, (q - p) * (1.0 / len), len, lo, hi)
-                })
-                .collect();
-            let tol = 0.05 * pitch + 1_000.0;
-            let mut side: Vec<(Vec2, Vec2, usize, f64)> = Vec::new();
-            for _ in 0..g.int(0, 30) {
-                let kk = g.int(0, 7) as usize;
-                let c = rp(&mut g);
-                side.push((c, c + dir(kk) * sc * g.f(), kk % 4, pitch * (0.5 + g.f())));
-            }
-            let rpre = RoomPre::new(&zones, &gates, &[]);
-            let fidx = FollowIdx::new(&side);
-            for _ in 0..60 {
-                let a = match g.int(0, 3) {
-                    0 if !side.is_empty() => side[g.int(0, side.len() as i64 - 1) as usize].0,
-                    1 if !gates.is_empty() => gates[g.int(0, gates.len() as i64 - 1) as usize].0,
-                    _ => rp(&mut g),
-                };
-                let k = g.int(0, 7) as usize;
-                let b = match g.int(0, 4) {
-                    0 => a,
-                    1 => a + dir(k) * 0.5,
-                    2 if !gates.is_empty() => {
-                        let gt = gates[g.int(0, gates.len() as i64 - 1) as usize];
-                        a + gt.1 * sc * g.f()
-                    }
-                    _ => a + dir(k) * sc * g.f(),
-                };
-                let r0 = room_ref(&zones, &gates, pitch, a, b);
-                assert_eq!(rpre.room(pitch, a, b).to_bits(), r0.to_bits(), "room a {a:?} b {b:?}");
-                room_hits += usize::from(r0 > 0.0);
-                // A leg next to a neighbour: offset exactly at its clearance, +- tol, the window edge.
-                let (a2, k2) = if !side.is_empty() && g.int(0, 1) == 0 {
-                    let (c, _, kk, need) = side[g.int(0, side.len() as i64 - 1) as usize];
-                    let k2 = kk + 4 * g.int(0, 1) as usize;
-                    let nmax = side.iter().map(|x| x.3).fold(0.0, f64::max);
-                    let off = [need, need + tol, need - tol, need + tol + 1e-3, nmax + tol, nmax + tol + 1.0, 0.0][g.int(0, 6) as usize];
-                    let u = dir(k2);
-                    (c + v(-u.y, u.x) * off * if g.int(0, 1) == 0 { 1.0 } else { -1.0 } - u * sc * g.f(), k2)
-                } else {
-                    (a, k)
-                };
-                let b2 = a2 + dir(k2) * sc * (0.2 + g.f());
-                let f0 = follow_ref(&side, tol, a2, b2, k2);
-                assert_eq!(fidx.follow(&side, tol, a2, b2, k2).to_bits(), f0.to_bits(), "follow a {a2:?} k {k2}");
-                follow_hits += usize::from(f0 > 0.0);
-            }
-        }
-        assert!(room_hits > 500 && follow_hits > 500, "room {room_hits} follow {follow_hits}");
-    }
-
-    #[test]
-    fn directions_are_recognised() {
-        assert_eq!(octi_dir(v(5.0, 0.0)), Some(0));
-        assert_eq!(octi_dir(v(3.0, 3.0)), Some(1));
-        assert_eq!(octi_dir(v(0.0, -2e6)), Some(6));
-        assert_eq!(octi_dir(v(-1e6, 1e6 + 0.5)), Some(3));
-        assert_eq!(octi_dir(v(2e6, 1e6)), None);
-    }
-
-    fn stub_price_d(poly: &[Vec2], c: Vec2, ext: f64, w: f64, j: Vec2) -> f64 {
-        stub_price(poly, c, ext, w, j, STUB_NM, 5_000.0)
-    }
-
-    /// pad-snap: the stub price is 0 for a joint outside the pad, on its outline or within half the
-    /// width of it (the stub's round end sticks out: kept by tidy and Cleanup), and at the centre;
-    /// deeper inside it is STUB_NM graded by the distance from the centre.
-    /// fd45 r10 (mechanism C): a leg inside a joint loser's corridor pays for its length there,
-    /// graded by the depth (`x + x^2`, `x` = depth / pitch), 0 outside the reach.
-    #[test]
-    fn loser_corridor_prices_the_room_by_depth() {
-        let v = |x: f64, y: f64| Vec2 { x: x * MM, y: y * MM };
-        let path = vec![v(0.0, 0.0), v(10.0, 0.0)];
-        let c = Corridor { bb: bbox_of(&path).grow(0.45 * MM), path, reach: 0.45 * MM, pitch: 0.45 * MM, viol_nm: 0.0, wire: 1 };
-        assert_eq!(corridor_cross(std::slice::from_ref(&c), v(5.0, -1.0), v(5.0, 1.0)), 0.0, "a loser corridor has no crossing price");
-        let at = |y: f64| corridor_room(std::slice::from_ref(&c), 0.45 * MM, v(2.0, y), v(6.0, y));
-        assert_eq!(at(0.5), 0.0);
-        assert_eq!(corridor_room(std::slice::from_ref(&c), 0.45 * MM, v(12.0, 0.0), v(14.0, 0.0)), 0.0);
-        let (shallow, deep, on) = (at(0.4), at(0.2), at(0.0));
-        assert!(0.0 < shallow && shallow < deep && deep < on, "{shallow} {deep} {on}");
-        // On the path: 4 mm at depth 1 pitch, x + x^2 = 2.
-        assert!((on - 8.0 * MM).abs() < 1e-3 * MM, "{on}");
-    }
-
-    /// fd45 r11: a leg across a P2 band's centre line pays the undrawn wire's clearance violation
-    /// there, `violation x violation_amount(reach, crossed length)`: at least one violation unit
-    /// (far above any length or bend price, far below a short), more at a shallower angle and for
-    /// a wider band; a leg that only enters the band, or crosses no band, pays no crossing price;
-    /// one leg crossing a bent path three times pays three times.
-    #[test]
-    fn band_crossing_is_priced_as_the_undrawn_wires_violation() {
-        let v = |x: f64, y: f64| Vec2 { x: x * MM, y: y * MM };
-        let viol = OctiCfg::default().viol_nm;
-        let band = |reach: f64| {
-            let path = vec![v(0.0, 0.0), v(10.0, 0.0)];
-            Corridor { bb: bbox_of(&path).grow(reach), path, reach, pitch: reach, viol_nm: viol, wire: 1 }
-        };
-        let c = [band(0.3 * MM)];
-        let square = corridor_cross(&c, v(5.0, -1.0), v(5.0, 1.0));
-        let diag = corridor_cross(&c, v(4.0, -1.0), v(6.0, 1.0));
-        let want = viol * super::super::factors::violation_amount(0.3 * MM, 0.6 * MM);
-        assert!((square - want).abs() < 1e-6 * want, "{square} {want}");
-        assert!(square >= viol && square < OctiCfg::default().short_nm, "{square}");
-        assert!(diag > square, "a shallower crossing is longer in the band: {diag} {square}");
-        assert!(corridor_cross(&[band(0.5 * MM)], v(5.0, -1.0), v(5.0, 1.0)) > square, "a wider band costs more");
-        assert_eq!(corridor_cross(&c, v(2.0, 0.2), v(6.0, 0.2)), 0.0, "entering without crossing: room only");
-        assert!(corridor_room(&c, 0.3 * MM, v(2.0, 0.2), v(6.0, 0.2)) > 0.0);
-        assert_eq!(corridor_cross(&c, v(12.0, -1.0), v(12.0, 1.0)), 0.0, "past the band's end");
-        // a leg almost along the path: the crossed length is the leg's own (capped), not 2 reach / sin
-        let along = corridor_cross(&c, v(0.5, -0.01), v(9.5, 0.01));
-        let cap = viol * super::super::factors::violation_amount(0.3 * MM, (v(9.5, 0.01) - v(0.5, -0.01)).len());
-        assert!((along - cap).abs() < 1e-6 * cap, "{along} {cap}");
-        let bent = Corridor { path: vec![v(0.0, 0.0), v(5.0, 0.0), v(5.0, 5.0), v(10.0, 5.0)], bb: Aabb { min: v(-1.0, -1.0), max: v(11.0, 6.0) }, ..band(0.3 * MM) };
-        // (3,-1)-(7,6) crosses y = 0, x = 5 and y = 5: three times, each at a shallower angle than 90
-        let thrice = corridor_cross(std::slice::from_ref(&bent), v(3.0, -1.0), v(7.0, 6.0));
-        let once = corridor_cross(std::slice::from_ref(&bent), v(3.0, -1.0), v(3.0, 1.0));
-        assert!(thrice > 3.0 * once, "{thrice} {once}");
-        assert_eq!(band_crossings(std::slice::from_ref(&bent), &[v(3.0, -1.0), v(7.0, 6.0)]), vec![(1, 3)]);
-    }
-
-    /// fd45 r11 (verifier r11 finding 5): the degenerate crossings of a band's centre line. Real
-    /// copper through such a point violates the undrawn wire's clearance like any crossing, so a
-    /// DP vertex exactly on the centre line (two legs sharing it) pays the square crossing once
-    /// in all, a leg on the centre line pays for its length there, a pass through a band corner
-    /// pays once.
-    #[test]
-    fn band_crossing_degenerate_cases_are_priced() {
-        let v = |x: f64, y: f64| Vec2 { x: x * MM, y: y * MM };
-        let viol = OctiCfg::default().viol_nm;
-        let path = vec![v(0.0, 0.0), v(10.0, 0.0)];
-        let reach = 0.3 * MM;
-        let c = [Corridor { bb: bbox_of(&path).grow(reach), path, reach, pitch: reach, viol_nm: viol, wire: 1 }];
-        let square = corridor_cross(&c, v(5.0, -1.0), v(5.0, 1.0));
-        let halves = corridor_cross(&c, v(5.0, -1.0), v(5.0, 0.0)) + corridor_cross(&c, v(5.0, 0.0), v(5.0, 1.0));
-        assert!(square > 0.0 && (halves - square).abs() < 1e-6 * square, "vertex on the centre line: {halves} vs {square}");
-        let slant = corridor_cross(&c, v(4.0, -1.0), v(5.0, 0.0)) + corridor_cross(&c, v(5.0, 0.0), v(6.0, 1.0));
-        assert!(slant > 0.0, "{slant}");
-        let along = corridor_cross(&c, v(2.0, 0.0), v(6.0, 0.0));
-        let want = viol * super::super::factors::violation_amount(reach, 4.0 * MM);
-        assert!((along - want).abs() < 1e-6 * want && want > 0.0, "{along} {want}");
-        assert_eq!(corridor_cross(&c, v(2.0, 0.5), v(6.0, 0.5)), 0.0, "parallel off the line");
-        assert_eq!(corridor_cross(&c, v(11.0, 0.0), v(14.0, 0.0)), 0.0, "collinear past the end");
-        let bent = Corridor { path: vec![v(0.0, 0.0), v(5.0, 0.0), v(5.0, 5.0)], bb: Aabb { min: v(-1.0, -1.0), max: v(6.0, 6.0) }, ..c[0].clone() };
-        let corner = corridor_cross(std::slice::from_ref(&bent), v(4.0, -1.0), v(6.0, 1.0));
-        assert!(corner > 0.0, "{corner}");
-    }
-
-    /// fd45 r11 (verifier r11 finding 1): a P2 band that is also a joint loser's corridor (same
-    /// wire, same path) merges into one corridor carrying the crossing price; other bands are
-    /// added. Without the merge the loser corridor keeps `viol_nm = 0` and the crossing is free.
-    #[test]
-    fn band_that_is_a_loser_corridor_gets_the_crossing_price() {
-        let v = |x: f64, y: f64| Vec2 { x: x * MM, y: y * MM };
-        let mk = |wire: usize, y: f64, viol: f64| {
-            let path = vec![v(0.0, y), v(10.0, y)];
-            Corridor { bb: bbox_of(&path).grow(0.3 * MM), path, reach: 0.3 * MM, pitch: 0.3 * MM, viol_nm: viol, wire }
-        };
-        let viol = OctiCfg::default().viol_nm;
-        let mut cors = vec![mk(1, 0.0, 0.0), mk(2, 5.0, 0.0)];
-        merge_bands(&mut cors, vec![mk(1, 0.0, viol), mk(3, 9.0, viol)]);
-        assert_eq!(cors.len(), 3, "the loser corridor is not doubled");
-        assert_eq!(cors[0].viol_nm, viol, "the loser corridor now carries the crossing price");
-        assert_eq!(cors[1].viol_nm, 0.0);
-        assert!(corridor_cross(&cors, v(5.0, -1.0), v(5.0, 1.0)) > 0.0);
-        assert!(corridor_cross(&cors[1..2], v(5.0, 4.0), v(5.0, 6.0)) == 0.0, "an unrelated loser stays unpriced");
-    }
-
-    /// fd45 r10 (verifier F8): at `bend_mm = 0` ("only length counts") a staircase still costs
-    /// more than its elbow (the bend tie floor), and a bend after a tiny leg more than one after
-    /// a long leg (the jog floor): the side-exit staircase of long legs and 0.03-0.07 mm legs
-    /// (P4 chord nodes) is no longer a tie the node order decides. Both floors stay far below a
-    /// length the copper can tell (1 um per 45 degrees, 2 um per jog).
-    #[test]
-    fn staircase_costs_more_than_its_elbow_when_only_length_counts() {
-        let cfg = OctiCfg { on: true, bend_nm: 0.0, ..Default::default() };
-        let pitch = 0.45 * MM;
-        let v = |x: f64, y: f64| Vec2 { x: x * MM, y: y * MM };
-        // A 45 degree stair of long 0 degree legs and tiny 45 degree legs against its elbow.
-        let mut stair = vec![v(0.0, 0.0)];
-        for i in 0..5 {
-            let (x, y) = (i as f64 * 1.05, i as f64 * 0.05);
-            stair.extend([v(x + 1.0, y), v(x + 1.05, y + 0.05)]);
-        }
-        let end = *stair.last().unwrap();
-        let elbow = vec![v(0.0, 0.0), Vec2 { x: end.x - (end.y - 0.0), y: 0.0 }, end];
-        let (ps, pe) = (style_price(&cfg, pitch, &stair), style_price(&cfg, pitch, &elbow));
-        assert!(ps > pe && pe > 0.0, "stair {ps} elbow {pe}");
-        let leff = jog_leg(&cfg, pitch);
-        let (e, d) = (v(1.0, 0.0), v(1.0, 1.0) * std::f64::consts::FRAC_1_SQRT_2);
-        let (tiny, long) = (bend_price(&cfg, leff, d, 0.05 * MM, e), bend_price(&cfg, leff, d, 2.0 * MM, e));
-        assert!(tiny > long && long > 0.0 && tiny < 4.0 * BEND_TIE_NM, "tiny {tiny} long {long}");
-    }
-
-    #[test]
-    fn stub_price_ranks_below_one_violation() {
-        // pad-snap r2 (rule order short > clearance > off-centre stub): the dearest stub (an end
-        // at the pad's far side, 2 x STUB_NM) is cheaper than the least clearance violation the
-        // forced DP prices (one violation unit at the default weight)
-        let pitch = 0.4 * MM;
-        assert_eq!(OctiCfg::default().stub_nm(pitch), STUB_NM, "4 x bend_nm at the defaults");
-        // fd45 r10: never free with the bend price: at least the pitch (bend_mm 0), unless the
-        // violation weight caps it
-        let free_bends = OctiCfg { bend_nm: 0.0, ..OctiCfg::default() };
-        assert_eq!(free_bends.stub_nm(pitch), pitch, "bend_mm 0: the pitch");
-        assert_eq!(free_bends.stub_nm(2.0 * pitch), 2.0 * pitch, "the pitch, whatever it is");
-        // every violation weight the config accepts (>= 0) and a range of bend prices and pitches
-        for wt in [0.0, 0.01, 0.5, 1.0, 1.9, 2.0, 5.0, 1000.0] {
-            for bend in [0.0, 0.1, 0.25, 1.0, 5.0] {
-                for pitch in [0.0, 0.25 * MM, 0.4 * MM, 1.0 * MM] {
-                    let cfg = OctiCfg { viol_nm: wt * MM, short_nm: wt * MM * SHORT_FIRST, bend_nm: bend * MM, ..OctiCfg::default() };
-                    let dearest = 2.0 * cfg.stub_nm(pitch);
-                    assert!(dearest <= 0.8 * cfg.viol_nm + 1e-9 && (dearest < cfg.viol_nm || wt == 0.0), "w {wt} bend {bend}: {dearest} vs {}", cfg.viol_nm);
-                    assert!(wt == 0.0 || cfg.stub_nm(pitch) >= (4.0 * cfg.bend_nm).max(pitch).min(0.4 * cfg.viol_nm) - 1e-9);
-                    assert!(cfg.viol_nm <= cfg.short_nm);
-                }
-            }
-        }
-    }
-
-    /// pad-centre-price: the end price is pad-snap's stub price at weight 0 (bit for bit), and
-    /// with a weight adds `x + x^2` of the leg's far joint's distance from the PAD centre where
-    /// Cleanup deletes the leg; nothing for a leg that leaves the pad or at the centre; graded
-    /// (more off, more price); capped for every weight.
-    #[test]
-    fn end_stub_price_grades_the_off_centre_end() {
-        let poly = vec![v(-0.3e6, -0.975e6), v(0.3e6, -0.975e6), v(0.3e6, 0.975e6), v(-0.3e6, 0.975e6)];
-        let (c, w, pitch) = (v(0.0, 0.0), 0.2e6, 0.4e6);
-        let ext = (0.3e6f64).hypot(0.975e6);
-        let cap = 0.8 * 1000.0 * MM;
-        let p = |j: Vec2, wt: f64| end_stub_price(&poly, c, ext, c, w, pitch, j, STUB_NM, wt, cap, 5_000.0);
-        for j in [v(0.0, 0.3e6), v(0.0, 0.5e6), v(0.1e6, 0.4e6), v(0.0, 1.2e6), c] {
-            assert_eq!(p(j, 0.0).to_bits(), stub_price(&poly, c, ext, w, j, STUB_NM, 5_000.0).to_bits(), "weight 0 = pad-snap's price at {j:?}");
-        }
-        assert_eq!(p(c, 5.0 * MM), 0.0, "at the centre");
-        assert_eq!(p(v(0.0, 1.2e6), 5.0 * MM), 0.0, "a leg that leaves the pad");
-        let (a, b) = (p(v(0.0, 0.3e6), 5.0 * MM), p(v(0.0, 0.5e6), 5.0 * MM));
-        assert!((a - (stub_price(&poly, c, ext, w, v(0.0, 0.3e6), STUB_NM, 5_000.0) + 5.0 * MM * pad_off_amount(0.3e6, pitch))).abs() < 1e-6, "{a}");
-        assert!(b > a && a > p(v(0.0, 0.3e6), 1.0 * MM), "graded by distance and weight: {a} {b}");
-        assert!((pad_off_amount(0.4e6, pitch) - 2.0).abs() < 1e-12 && pad_off_amount(0.0, pitch) == 0.0);
-        // the off distance is from the pad centre, not from the run end (a branch end in the pad)
-        let q = v(0.0, -0.2e6);
-        let from_ctr = end_stub_price(&poly, q, ext, c, w, pitch, v(0.0, 0.3e6), STUB_NM, 5.0 * MM, cap, 5_000.0);
-        assert!(from_ctr > 0.0);
-        for wt in [1.0, 1e3, 1e9] {
-            assert!(p(v(0.0, 0.5e6), wt * MM) <= cap, "capped below one violation at weight {wt}");
-        }
-    }
-
-    #[test]
-    fn stub_price_only_for_a_stub_wholly_inside_the_pad() {
-        // 0.6 x 1.95 mm pad centred at the origin (math frame), a 0.2 mm track
-        let poly = vec![v(-0.3e6, -0.975e6), v(0.3e6, -0.975e6), v(0.3e6, 0.975e6), v(-0.3e6, 0.975e6)];
-        let c = v(0.0, 0.0);
-        let ext = (0.3e6f64).hypot(0.975e6);
-        let w = 0.2e6;
-        assert_eq!(stub_price_d(&poly, c, ext, w, c), 0.0);
-        assert_eq!(stub_price_d(&poly, c, ext, w, v(0.0, 1.2e6)), 0.0, "outside");
-        assert_eq!(stub_price_d(&poly, c, ext, w, v(0.0, 0.975e6 - 0.1e6 + LEAVE_NM)), 0.0, "the leave point");
-        assert_eq!(stub_price_d(&poly, c, ext, w, v(0.3e6 - 0.05e6, 0.0)), 0.0, "near the long side");
-        let deep = stub_price_d(&poly, c, ext, w, v(0.0, 0.5e6));
-        assert!((deep - STUB_NM * (1.0 + 0.5e6 / ext)).abs() < 1e-6, "{deep}");
-        let deeper = stub_price_d(&poly, c, ext, w, v(0.0, 0.8e6));
-        assert!(deeper > deep, "graded by the distance from the centre: {deeper} vs {deep}");
-        // within 5 um of half the width (the true round end): priced, as in r6
-        assert!(stub_price_d(&poly, c, ext, w, v(0.0, 0.975e6 - 0.1e6 + 0.5 * STUB_TOL_NM)) > 0.0);
-        assert_eq!(stub_price_d(&poly, c, ext, w, v(0.0, 0.975e6 - 0.1e6 + 2.0 * STUB_TOL_NM)), 0.0);
-        // the qmtech ADV7511KSTZ1.29 jog (0.3 x 1.6 mm pad, a 0.1407 mm track 45 degrees to
-        // 65.011 um from the long side: its true end 5.34 um out, r6 priced it 0): priced
-        let adv = vec![v(-0.15e6, -0.8e6), v(0.15e6, -0.8e6), v(0.15e6, 0.8e6), v(-0.15e6, 0.8e6)];
-        assert!(stub_price_d(&adv, c, (0.15e6f64).hypot(0.8e6), 140_700.0, v(-84_989.0, 84_989.0)) > 0.0);
-    }
-
-    /// pad-snap r2b: the leave point lies on the ray where the round end of a stub from the centre
-    /// first sticks out of the pad by LEAVE_NM (axis, side and diagonal directions), so its stub
-    /// price is 0 there and > 0 just before it; none for a pad narrower than the track's half
-    /// width plus LEAVE_NM about the end.
-    #[test]
-    fn leave_point_is_where_the_stub_first_sticks_out() {
-        let poly = vec![v(-0.3e6, -0.975e6), v(0.3e6, -0.975e6), v(0.3e6, 0.975e6), v(-0.3e6, 0.975e6)];
-        let (c, w) = (v(0.0, 0.0), 0.2e6);
-        let ext = (0.3e6f64).hypot(0.975e6);
-        let s2 = std::f64::consts::FRAC_1_SQRT_2;
-        for (d, want) in [(v(0.0, 1.0), v(0.0, 0.895e6)), (v(-1.0, 0.0), v(-0.22e6, 0.0)), (v(s2, s2), v(0.22e6, 0.22e6)), (v(s2, -s2), v(0.22e6, -0.22e6))] {
-            let m = leave_point(&poly, c, d, w).expect("a leave point");
-            assert!((m - want).len() < 10.0, "{m:?} vs {want:?}");
-            assert_eq!(stub_price_d(&poly, c, ext, w, m), 0.0);
-            assert!(stub_price_d(&poly, c, ext, w, m - d * 30_000.0) > 0.0, "30 um before the leave point the stub is wholly inside");
-        }
-        let thin = vec![v(-0.075e6, -0.975e6), v(0.075e6, -0.975e6), v(0.075e6, 0.975e6), v(-0.075e6, 0.975e6)];
-        assert!(leave_point(&thin, c, v(0.0, 1.0), w).is_none());
-    }
-
-    #[test]
-    fn connectors_reach_the_target_octilinear() {
-        let (p, q) = (v(0.0, 0.0), v(3e6, 1e6));
-        let cs = connectors(p, q);
-        assert_eq!(cs.len(), 4);
-        for c in &cs {
-            let mut from = p;
-            for &(e, k) in c {
-                assert_eq!(octi_dir(e - from), k, "{c:?}");
-                from = e;
-            }
-            assert!((from - q).len() < 1e-6);
-        }
-        // The elbows have the same length (0/45 split of 3 x 1 mm: 2 + 1.414 mm).
-        let len = |c: &Vec<Leg>| {
-            let mut f = p;
-            c.iter().map(|&(e, _)| { let l = (e - f).len(); f = e; l }).sum::<f64>()
-        };
-        assert!((len(&cs[0]) - (2e6 + 2f64.sqrt() * 1e6)).abs() < 1.0);
-        assert!((len(&cs[2]) - len(&cs[0])).abs() < 1.0);
-    }
-
-    /// grid-snap: between two grid points, the extra Z shapes have their middle leg on a grid
-    /// step (from p and from q), so every bend lies on the grid; none on a rectangular grid or
-    /// without one.
-    /// grid-snap fallback (mutant G6): a lower DP price wins, a tie or no grid form keeps the plain
-    /// form.
-    #[test]
-    fn fallback_takes_only_a_lower_price() {
-        let inf = f64::INFINITY;
-        assert!(fallback_takes(2.0e6, 1.0e6) && fallback_takes(inf, 5.0e6));
-        assert!(!fallback_takes(1.0e6, 1.0e6) && !fallback_takes(1.0e6, 2.0e6) && !fallback_takes(inf, inf) && !fallback_takes(1.0e6, inf));
-    }
-
-    /// grid-snap r6: a grid form that takes more planned room than the plain form is refused;
-    /// equal or less room is taken (rounding slack 1 nm).
-    #[test]
-    fn grid_keeps_room_refuses_more_planned_room() {
-        assert!(grid_keeps_room(0.0, 0.0) && grid_keeps_room(5.0e5, 5.0e5 + 0.5) && grid_keeps_room(5.0e5, 1.0e5));
-        assert!(!grid_keeps_room(0.0, 2.0) && !grid_keeps_room(5.0e5, 5.0e5 + 2.0));
-    }
-
-    /// grid-snap r7 (F9, mutants W1-W4): the room rule's wiring. The plain pass's room is its
-    /// form's price, or the taut path's own (`pg[2]`) when it returned no form.
-    #[test]
-    fn grid_pick_compares_against_the_kept_taut_room() {
-        let inf = f64::INFINITY;
-        // plain returned no form: the taut room (pg[2]) is the bar
-        assert!(!prefer_takes(false, &[inf, 0.0, 0.0], &[1.0e6, 3.0e5, 0.0]), "grid room over a roomless taut path");
-        assert!(prefer_takes(false, &[inf, 0.0, 0.0], &[1.0e6, 3.0e5, 4.0e5]), "grid room under the taut room");
-        assert!(prefer_takes(false, &[inf, 0.0, 0.0], &[1.0e6, 0.0, 0.0]));
-        // plain returned a form: its own room (p0[1]) is the bar, pg[2] is not read
-        assert!(!prefer_takes(true, &[1.0e6, 0.0, 9.0e9], &[1.0e6, 3.0e5, 9.0e9]));
-        assert!(prefer_takes(true, &[1.0e6, 5.0e5, 0.0], &[1.0e6, 3.0e5, 0.0]));
-        // fallback: the lower price AND the room rule (W2)
-        assert!(fallback_picks(true, &[2.0e6, 0.0, 0.0], &[1.0e6, 0.0, 0.0]));
-        assert!(!fallback_picks(true, &[2.0e6, 0.0, 0.0], &[1.0e6, 3.0e5, 0.0]), "cheaper but more room");
-        assert!(!fallback_picks(false, &[inf, 0.0, 0.0], &[1.0e6, 3.0e5, 0.0]), "no plain form, more room than the taut path");
-        assert!(!fallback_picks(true, &[1.0e6, 0.0, 0.0], &[1.0e6, 0.0, 0.0]), "a tie keeps the plain form");
-    }
-
-    #[test]
-    fn grid_connectors_add_z_shapes_on_the_grid() {
-        let l = crate::topo::gridsnap::Lattice::new([254_000, 254_000], [0, 0]).unwrap();
-        let g = 254_000.0;
-        let (p, q) = (v(0.0, 0.0), v(9.0 * g, 3.0 * g));
-        let base = connectors(p, q);
-        let with = connectors_g(p, q, Some(&l));
-        assert_eq!(&with[..4], &base[..], "the plain shapes first, unchanged");
-        assert!(with.len() > 4, "extra Z shapes: {with:?}");
-        // the centred Z between two grid points bends half a step off the grid
-        assert!(base[2..].iter().any(|s| s.iter().any(|x| !l.on(x.0))), "{base:?}");
-        for s in &with[4..] {
-            assert_eq!(s.len(), 3);
-            assert!(s.iter().all(|x| l.on(x.0)), "every bend on the grid: {s:?}");
-            assert!((s[2].0 - q).len() < 1e-6);
-        }
-        let r = crate::topo::gridsnap::Lattice::new([254_000, 127_000], [0, 0]).unwrap();
-        assert_eq!(connectors_g(p, q, Some(&r)).len(), 4);
-        assert_eq!(connectors_g(p, q, None).len(), 4);
-    }
-
-    #[test]
-    fn breaks_count_stretches_and_acute_bends() {
-        let pts = [v(0.0, 0.0), v(1e6, 0.0), v(2e6, 0.5e6), v(3e6, 0.7e6), v(4e6, 0.7e6), v(3e6, 1.7e6)];
-        let (any, acute) = breaks(&pts);
-        assert_eq!(any.len(), 1, "{any:?}");
-        assert!((any[0].2 - (v(1e6, 0.5e6).len() + v(1e6, 0.2e6).len())).abs() < 1.0);
-        assert_eq!(acute.len(), 1);
-        assert!((acute[0].1 - 45.0).abs() < 1e-6);
-    }
 }
 
 impl Drawer<'_> {
@@ -3641,6 +3235,682 @@ pub fn bundle_bends(runs: &[(usize, i32, usize, &[Vec2])], pitch: &dyn Fn(usize)
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// fuse-octi r2: the jog penalty and its leg (`jog_leg` = min(L_pref, 2 pitch)) in `style_price`.
+    #[test]
+    fn style_price_pays_the_jog_penalty_on_the_pitch_scale() {
+        let mm = 1e6;
+        let cfg = OctiCfg { on: true, bend_nm: 1.0 * mm, spacing_nm: 2.0 * mm, any_nm: 15.0 * mm, ..Default::default() };
+        let v = |x: f64, y: f64| Vec2 { x: x * mm, y: y * mm };
+        // 0.5 mm leg, then a 45 degree turn.
+        let pts = [v(0.0, 0.0), v(0.5, 0.0), v(1.5, 1.0)];
+        // pitch 0.5 mm: leff = min(2, 1) = 1 mm: bend 1 + jog 2 (1 - 0.5)^2 = 1.5 mm.
+        assert!((style_price(&cfg, 0.5 * mm, &pts) / mm - 1.5).abs() < 1e-9);
+        // pitch 2 mm: leff = min(2, 4) = 2 mm: 1 + 2 (1 - 0.25)^2 = 2.125 mm.
+        assert!((style_price(&cfg, 2.0 * mm, &pts) / mm - 2.125).abs() < 1e-9);
+        // pitch 0.2 mm: leff 0.4 mm < the leg: no jog penalty.
+        assert!((style_price(&cfg, 0.2 * mm, &pts) / mm - 1.0).abs() < 1e-9);
+        assert!((jog_leg(&cfg, 0.5 * mm) / mm - 1.0).abs() < 1e-9 && (jog_leg(&cfg, 2.0 * mm) / mm - 2.0).abs() < 1e-9);
+    }
+
+
+    fn v(x: f64, y: f64) -> Vec2 {
+        Vec2 { x, y }
+    }
+
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
+        }
+        fn f(&mut self) -> f64 {
+            (self.next() >> 11) as f64 / (1u64 << 53) as f64
+        }
+        fn int(&mut self, lo: i64, hi: i64) -> i64 {
+            lo + (self.next() % (hi - lo + 1) as u64) as i64
+        }
+    }
+
+    /// The `room` scan of `octilinear` before `RoomPre` (its `tot`), verbatim.
+    fn room_ref(zones: &[(Vec2, Vec2, f64, f64)], gates: &[(Vec2, Vec2, f64, f64, f64)], pitch: f64, a: Vec2, b: Vec2) -> f64 {
+        let l = (b - a).len();
+        let mut tot = 0.0;
+        if l >= 1.0 {
+            for &(za, zb, sign, zd) in zones {
+                let zl = (zb - za).len();
+                let zu = (zb - za) * (1.0 / zl);
+                let d0 = sign * zu.cross(a - za);
+                let d1 = sign * zu.cross(b - za);
+                if d0 <= 0.0 && d1 <= 0.0 {
+                    continue;
+                }
+                let (t0, t1) = ((a - za).dot(zu), (b - za).dot(zu));
+                if (t0 < 0.0 && t1 < 0.0) || (t0 > zl && t1 > zl) {
+                    continue;
+                }
+                let n = ((l / (0.25 * pitch)).ceil() as usize).clamp(2, 24);
+                let ds = l / n as f64;
+                for i in 0..n {
+                    let f = (i as f64 + 0.5) / n as f64;
+                    let (d, t) = (d0 + (d1 - d0) * f, t0 + (t1 - t0) * f);
+                    if d > 0.0 && d < zd && (0.0..=zl).contains(&t) {
+                        let x = d.min(zd - d) / pitch;
+                        tot += ds * graded(x);
+                    }
+                }
+            }
+        }
+        for &(gp, gu, glen, glo, ghi) in gates {
+            let gq = gp + gu * glen;
+            if !super::super::draw::seg_proper(a, b, gp, gq) {
+                continue;
+            }
+            let (d1, d2) = (b - a, gq - gp);
+            let den = d1.cross(d2);
+            if den.abs() < 1e-9 {
+                continue;
+            }
+            let t = (gp - a).cross(d1) / den * glen;
+            let depth = (glo - t).max(t - ghi).max(0.0);
+            if depth > 0.0 {
+                let x = depth / pitch;
+                tot += pitch * graded(x);
+            }
+        }
+        tot
+    }
+
+    /// The `follow` scan of `octilinear` before `FollowIdx`, verbatim.
+    fn follow_ref(side: &[(Vec2, Vec2, usize, f64)], tol: f64, a: Vec2, b: Vec2, k: usize) -> f64 {
+        let u = dir(k);
+        let (t0, t1) = (0.0f64, (b - a).dot(u));
+        let mut best = 0.0f64;
+        for &(c, e, kk, need) in side {
+            if kk != k % 4 {
+                continue;
+            }
+            let off = u.cross(c - a).abs();
+            if (off - need).abs() > tol {
+                continue;
+            }
+            let (s0, s1) = ((c - a).dot(u), (e - a).dot(u));
+            let ov = (t1.min(s0.max(s1)) - t0.max(s0.min(s1))).max(0.0);
+            best = best.max(ov);
+        }
+        best
+    }
+
+    /// GE-2: the `planned_room` price of the leg `a-b` as the DP scanned it before `RoomPre`
+    /// (the reference loop's; [`OctiCtx::room`] is the same price, cached): the zones, the
+    /// corridors, the lane slots beyond the span, times the `room` factor, plus the band crossing
+    /// price.
+    fn room_scan(ctx: &OctiCtx, a: Vec2, b: Vec2) -> f64 {
+        let (zones, gates, cors, pitch, cfg) = (&ctx.zones, &ctx.gates, &ctx.cors, ctx.pitch, &ctx.cfg);
+        let l = (b - a).len();
+        let mut tot = 0.0;
+        if l >= 1.0 {
+            for &(za, zb, sign, zd) in zones {
+                let zl = (zb - za).len();
+                let zu = (zb - za) * (1.0 / zl);
+                let d0 = sign * zu.cross(a - za);
+                let d1 = sign * zu.cross(b - za);
+                if d0 <= 0.0 && d1 <= 0.0 {
+                    continue;
+                }
+                let (t0, t1) = ((a - za).dot(zu), (b - za).dot(zu));
+                if (t0 < 0.0 && t1 < 0.0) || (t0 > zl && t1 > zl) {
+                    continue;
+                }
+                let n = ((l / (0.25 * pitch)).ceil() as usize).clamp(2, 24);
+                let ds = l / n as f64;
+                for i in 0..n {
+                    let f = (i as f64 + 0.5) / n as f64;
+                    let (d, t) = (d0 + (d1 - d0) * f, t0 + (t1 - t0) * f);
+                    if d > 0.0 && d < zd && (0.0..=zl).contains(&t) {
+                        let x = d.min(zd - d) / pitch;
+                        tot += ds * graded(x);
+                    }
+                }
+            }
+        }
+        tot += corridor_room(cors, pitch, a, b);
+        // The lane slots beyond the span (P6 b): the depth of the crossing past it.
+        for &(gp, gu, glen, glo, ghi) in gates {
+            let gq = gp + gu * glen;
+            if !super::super::draw::seg_proper(a, b, gp, gq) {
+                continue;
+            }
+            let (d1, d2) = (b - a, gq - gp);
+            let den = d1.cross(d2);
+            if den.abs() < 1e-9 {
+                continue;
+            }
+            let t = (gp - a).cross(d1) / den * glen;
+            let depth = (glo - t).max(t - ghi).max(0.0);
+            if depth > 0.0 {
+                let x = depth / pitch;
+                tot += pitch * graded(x);
+            }
+        }
+        cfg.room * tot + corridor_cross(cors, a, b)
+    }
+
+    /// GE-2 (`OCTI_REF`): the DP loop before the shape cache, the reference the cached loop
+    /// ([`OctiCtx::dp`]) must equal bit for bit: every connector shape priced for every arrival
+    /// state, by the scans ([`room_scan`], [`follow_ref`]) instead of `RoomPre` / `FollowIdx`.
+    pub(super) fn dp_reference(ctx: &OctiCtx, memo: &mut Memo) -> Dp {
+        let (n, cfg, exits, nodes) = (ctx.n, &ctx.cfg, &ctx.exits, &ctx.nodes);
+        let mut dp = Dp::new(n, ctx.lead_in);
+        let Dp { dist, last, back } = &mut dp;
+        let mut room = |a: Vec2, b: Vec2| if ctx.room_none { 0.0 } else { memo_get(None, &mut memo.room, leg_key(a, b), || room_scan(ctx, a, b)) };
+        let mut fmemo: FxHashMap<[u64; 4], f64> = crate::fxhash::map();
+        let mut follow = |a: Vec2, b: Vec2, k: usize| memo_get(None, &mut fmemo, leg_key(a, b), || follow_ref(&ctx.side, ctx.tol, a, b, k));
+        let mut lmemo: FxHashMap<[u64; 4], bool> = crate::fxhash::map();
+        let mut vmemo: FxHashMap<[u64; 4], f64> = crate::fxhash::map();
+        let mut viol = |a: Vec2, b: Vec2| memo_get(None, &mut vmemo, leg_key(a, b), || ctx.viol_x(a, b));
+        let mut legal = |a: Vec2, b: Vec2| memo_get(None, &mut lmemo, leg_key(a, b), || ctx.legal(a, b));
+        for i in 0..n {
+            for din in 0..ND {
+                let d0 = dist[i][din];
+                if !d0.is_finite() {
+                    continue;
+                }
+                let (u_in, l_in, lp_in) = last[i][din];
+                for j in ctx.succ(i) {
+                    let p = nodes[i].0;
+                    for (s, asis) in ctx.shapes(i, j) {
+                        // Price.
+                        let mut c = 0.0;
+                        let (mut u, mut l, mut lp, mut from) = (u_in, l_in, lp_in, p);
+                        // One any-angle stretch pays its per-stretch price once, however many
+                        // pieces of the taut path it is made of.
+                        let mut prev_any = din == 8 && i != 0;
+                        let mut ok = true;
+                        for (k, &(e, dk)) in s.iter().enumerate() {
+                            let d = e - from;
+                            let len = d.len();
+                            if len < 1.0 {
+                                continue;
+                            }
+                            let v = d * (1.0 / len);
+                            let b = ctx.bend(u, l, lp, v);
+                            if !b.is_finite() {
+                                ok = false;
+                                break;
+                            }
+                            c += len + b + room(from, e) + viol(from, e);
+                            if asis {
+                                c += ctx.asis_x(from, e);
+                            }
+                            if b > 0.0 {
+                                // grid-snap: the bend at `from` (node `i` or a connector bend)
+                                c += if k == 0 { ctx.gnode[i] } else { ctx.gprice(from) };
+                            }
+                            if let (Some(kk), true) = (dk, cfg.pull > 0.0 && !ctx.side.is_empty()) {
+                                c -= cfg.pull * follow(from, e, kk);
+                            }
+                            if dk.is_none() {
+                                c += cfg.any_nm * (any_angle_amount(len) - if prev_any { 1.0 } else { 0.0 });
+                            }
+                            prev_any = dk.is_none();
+                            if i == 0 && k == 0 {
+                                c += ctx.axis_price(&exits[0], v, len) + ctx.stub(0, e);
+                            }
+                            if j == n - 1 && k == s.len() - 1 {
+                                c += ctx.axis_price(&exits[1], v, len) + ctx.stub(1, if k == 0 { p } else { s[k - 1].0 });
+                                if let Some(ul) = ctx.lead_out {
+                                    // on into the lead (from its end back to the hand track)
+                                    c += ctx.bend(v, len, l, -ul);
+                                }
+                            }
+                            lp = l;
+                            u = v;
+                            l = len;
+                            from = e;
+                        }
+                        if !ok {
+                            continue;
+                        }
+                        let dout = s.last().and_then(|x| x.1).unwrap_or(8);
+                        if d0 + c >= dist[j][dout] {
+                            continue;
+                        }
+                        // Legality (a piece of the taut path is legal as drawn).
+                        let mut from = p;
+                        let mut leg_ok = true;
+                        for &(e, dk) in &s {
+                            if !asis && (e - from).len2() >= 1.0 && dk.is_some() && !legal(from, e) {
+                                leg_ok = false;
+                                break;
+                            }
+                            from = e;
+                        }
+                        if !leg_ok {
+                            continue;
+                        }
+                        dist[j][dout] = d0 + c;
+                        last[j][dout] = (u, l, lp);
+                        back[j][dout] = Some((i, din, s));
+                    }
+                }
+            }
+        }
+        dp
+    }
+
+    /// `RoomPre::room` and `FollowIdx::follow` equal the scans bit for bit on random runs:
+    /// zones and gates crossed, touched and missed, zero-length and sub-nm legs, gates parallel
+    /// to the leg, gate spans open on one side; neighbours exactly at clearance +- tol, at the
+    /// window edge (widest clearance + tol), of every direction class, collinear with the leg.
+    #[test]
+    fn room_and_follow_indexes_match_the_scans() {
+        let mut g = Rng(0x6a09_e667_f3bc_c909);
+        let (mut room_hits, mut follow_hits) = (0usize, 0usize);
+        const MM: f64 = 1e6;
+        for _ in 0..300 {
+            let o = v(1e8 * g.f(), -1e8 * g.f());
+            let sc = [0.2, 2.0, 10.0][g.int(0, 2) as usize] * MM;
+            let rp = |g: &mut Rng| o + v(g.f() * sc, g.f() * sc);
+            let pitch = (0.1 + 0.5 * g.f()) * MM;
+            // bundle-turn r2: half of them with a finite depth (the fork zones' tent).
+            let zones: Vec<(Vec2, Vec2, f64, f64)> = (0..g.int(0, 12)).map(|_| (rp(&mut g), rp(&mut g), if g.int(0, 1) == 0 { 1.0 } else { -1.0 }, if g.int(0, 1) == 0 { f64::INFINITY } else { g.f() * sc })).collect();
+            let gates: Vec<(Vec2, Vec2, f64, f64, f64)> = (0..g.int(0, 12))
+                .map(|_| {
+                    let (p, q) = (rp(&mut g), rp(&mut g));
+                    let len = (q - p).len().max(1.0);
+                    let lo = if g.int(0, 2) == 0 { f64::NEG_INFINITY } else { len * 0.5 * g.f() };
+                    let hi = if g.int(0, 2) == 0 { f64::INFINITY } else { len * (0.5 + 0.5 * g.f()) };
+                    (p, (q - p) * (1.0 / len), len, lo, hi)
+                })
+                .collect();
+            let tol = 0.05 * pitch + 1_000.0;
+            let mut side: Vec<(Vec2, Vec2, usize, f64)> = Vec::new();
+            for _ in 0..g.int(0, 30) {
+                let kk = g.int(0, 7) as usize;
+                let c = rp(&mut g);
+                side.push((c, c + dir(kk) * sc * g.f(), kk % 4, pitch * (0.5 + g.f())));
+            }
+            let rpre = RoomPre::new(&zones, &gates, &[]);
+            let fidx = FollowIdx::new(&side);
+            for _ in 0..60 {
+                let a = match g.int(0, 3) {
+                    0 if !side.is_empty() => side[g.int(0, side.len() as i64 - 1) as usize].0,
+                    1 if !gates.is_empty() => gates[g.int(0, gates.len() as i64 - 1) as usize].0,
+                    _ => rp(&mut g),
+                };
+                let k = g.int(0, 7) as usize;
+                let b = match g.int(0, 4) {
+                    0 => a,
+                    1 => a + dir(k) * 0.5,
+                    2 if !gates.is_empty() => {
+                        let gt = gates[g.int(0, gates.len() as i64 - 1) as usize];
+                        a + gt.1 * sc * g.f()
+                    }
+                    _ => a + dir(k) * sc * g.f(),
+                };
+                let r0 = room_ref(&zones, &gates, pitch, a, b);
+                assert_eq!(rpre.room(pitch, a, b).to_bits(), r0.to_bits(), "room a {a:?} b {b:?}");
+                room_hits += usize::from(r0 > 0.0);
+                // A leg next to a neighbour: offset exactly at its clearance, +- tol, the window edge.
+                let (a2, k2) = if !side.is_empty() && g.int(0, 1) == 0 {
+                    let (c, _, kk, need) = side[g.int(0, side.len() as i64 - 1) as usize];
+                    let k2 = kk + 4 * g.int(0, 1) as usize;
+                    let nmax = side.iter().map(|x| x.3).fold(0.0, f64::max);
+                    let off = [need, need + tol, need - tol, need + tol + 1e-3, nmax + tol, nmax + tol + 1.0, 0.0][g.int(0, 6) as usize];
+                    let u = dir(k2);
+                    (c + v(-u.y, u.x) * off * if g.int(0, 1) == 0 { 1.0 } else { -1.0 } - u * sc * g.f(), k2)
+                } else {
+                    (a, k)
+                };
+                let b2 = a2 + dir(k2) * sc * (0.2 + g.f());
+                let f0 = follow_ref(&side, tol, a2, b2, k2);
+                assert_eq!(fidx.follow(&side, tol, a2, b2, k2).to_bits(), f0.to_bits(), "follow a {a2:?} k {k2}");
+                follow_hits += usize::from(f0 > 0.0);
+            }
+        }
+        assert!(room_hits > 500 && follow_hits > 500, "room {room_hits} follow {follow_hits}");
+    }
+
+    #[test]
+    fn directions_are_recognised() {
+        assert_eq!(octi_dir(v(5.0, 0.0)), Some(0));
+        assert_eq!(octi_dir(v(3.0, 3.0)), Some(1));
+        assert_eq!(octi_dir(v(0.0, -2e6)), Some(6));
+        assert_eq!(octi_dir(v(-1e6, 1e6 + 0.5)), Some(3));
+        assert_eq!(octi_dir(v(2e6, 1e6)), None);
+    }
+
+    fn stub_price_d(poly: &[Vec2], c: Vec2, ext: f64, w: f64, j: Vec2) -> f64 {
+        stub_price(poly, c, ext, w, j, STUB_NM, 5_000.0)
+    }
+
+    /// pad-snap: the stub price is 0 for a joint outside the pad, on its outline or within half the
+    /// width of it (the stub's round end sticks out: kept by tidy and Cleanup), and at the centre;
+    /// deeper inside it is STUB_NM graded by the distance from the centre.
+    /// fd45 r10 (mechanism C): a leg inside a joint loser's corridor pays for its length there,
+    /// graded by the depth (`x + x^2`, `x` = depth / pitch), 0 outside the reach.
+    #[test]
+    fn loser_corridor_prices_the_room_by_depth() {
+        let v = |x: f64, y: f64| Vec2 { x: x * MM, y: y * MM };
+        let path = vec![v(0.0, 0.0), v(10.0, 0.0)];
+        let c = Corridor { bb: bbox_of(&path).grow(0.45 * MM), path, reach: 0.45 * MM, pitch: 0.45 * MM, viol_nm: 0.0, wire: 1 };
+        assert_eq!(corridor_cross(std::slice::from_ref(&c), v(5.0, -1.0), v(5.0, 1.0)), 0.0, "a loser corridor has no crossing price");
+        let at = |y: f64| corridor_room(std::slice::from_ref(&c), 0.45 * MM, v(2.0, y), v(6.0, y));
+        assert_eq!(at(0.5), 0.0);
+        assert_eq!(corridor_room(std::slice::from_ref(&c), 0.45 * MM, v(12.0, 0.0), v(14.0, 0.0)), 0.0);
+        let (shallow, deep, on) = (at(0.4), at(0.2), at(0.0));
+        assert!(0.0 < shallow && shallow < deep && deep < on, "{shallow} {deep} {on}");
+        // On the path: 4 mm at depth 1 pitch, x + x^2 = 2.
+        assert!((on - 8.0 * MM).abs() < 1e-3 * MM, "{on}");
+    }
+
+    /// fd45 r11: a leg across a P2 band's centre line pays the undrawn wire's clearance violation
+    /// there, `violation x violation_amount(reach, crossed length)`: at least one violation unit
+    /// (far above any length or bend price, far below a short), more at a shallower angle and for
+    /// a wider band; a leg that only enters the band, or crosses no band, pays no crossing price;
+    /// one leg crossing a bent path three times pays three times.
+    #[test]
+    fn band_crossing_is_priced_as_the_undrawn_wires_violation() {
+        let v = |x: f64, y: f64| Vec2 { x: x * MM, y: y * MM };
+        let viol = OctiCfg::default().viol_nm;
+        let band = |reach: f64| {
+            let path = vec![v(0.0, 0.0), v(10.0, 0.0)];
+            Corridor { bb: bbox_of(&path).grow(reach), path, reach, pitch: reach, viol_nm: viol, wire: 1 }
+        };
+        let c = [band(0.3 * MM)];
+        let square = corridor_cross(&c, v(5.0, -1.0), v(5.0, 1.0));
+        let diag = corridor_cross(&c, v(4.0, -1.0), v(6.0, 1.0));
+        let want = viol * super::super::factors::violation_amount(0.3 * MM, 0.6 * MM);
+        assert!((square - want).abs() < 1e-6 * want, "{square} {want}");
+        assert!(square >= viol && square < OctiCfg::default().short_nm, "{square}");
+        assert!(diag > square, "a shallower crossing is longer in the band: {diag} {square}");
+        assert!(corridor_cross(&[band(0.5 * MM)], v(5.0, -1.0), v(5.0, 1.0)) > square, "a wider band costs more");
+        assert_eq!(corridor_cross(&c, v(2.0, 0.2), v(6.0, 0.2)), 0.0, "entering without crossing: room only");
+        assert!(corridor_room(&c, 0.3 * MM, v(2.0, 0.2), v(6.0, 0.2)) > 0.0);
+        assert_eq!(corridor_cross(&c, v(12.0, -1.0), v(12.0, 1.0)), 0.0, "past the band's end");
+        // a leg almost along the path: the crossed length is the leg's own (capped), not 2 reach / sin
+        let along = corridor_cross(&c, v(0.5, -0.01), v(9.5, 0.01));
+        let cap = viol * super::super::factors::violation_amount(0.3 * MM, (v(9.5, 0.01) - v(0.5, -0.01)).len());
+        assert!((along - cap).abs() < 1e-6 * cap, "{along} {cap}");
+        let bent = Corridor { path: vec![v(0.0, 0.0), v(5.0, 0.0), v(5.0, 5.0), v(10.0, 5.0)], bb: Aabb { min: v(-1.0, -1.0), max: v(11.0, 6.0) }, ..band(0.3 * MM) };
+        // (3,-1)-(7,6) crosses y = 0, x = 5 and y = 5: three times, each at a shallower angle than 90
+        let thrice = corridor_cross(std::slice::from_ref(&bent), v(3.0, -1.0), v(7.0, 6.0));
+        let once = corridor_cross(std::slice::from_ref(&bent), v(3.0, -1.0), v(3.0, 1.0));
+        assert!(thrice > 3.0 * once, "{thrice} {once}");
+        assert_eq!(band_crossings(std::slice::from_ref(&bent), &[v(3.0, -1.0), v(7.0, 6.0)]), vec![(1, 3)]);
+    }
+
+    /// fd45 r11 (verifier r11 finding 5): the degenerate crossings of a band's centre line. Real
+    /// copper through such a point violates the undrawn wire's clearance like any crossing, so a
+    /// DP vertex exactly on the centre line (two legs sharing it) pays the square crossing once
+    /// in all, a leg on the centre line pays for its length there, a pass through a band corner
+    /// pays once.
+    #[test]
+    fn band_crossing_degenerate_cases_are_priced() {
+        let v = |x: f64, y: f64| Vec2 { x: x * MM, y: y * MM };
+        let viol = OctiCfg::default().viol_nm;
+        let path = vec![v(0.0, 0.0), v(10.0, 0.0)];
+        let reach = 0.3 * MM;
+        let c = [Corridor { bb: bbox_of(&path).grow(reach), path, reach, pitch: reach, viol_nm: viol, wire: 1 }];
+        let square = corridor_cross(&c, v(5.0, -1.0), v(5.0, 1.0));
+        let halves = corridor_cross(&c, v(5.0, -1.0), v(5.0, 0.0)) + corridor_cross(&c, v(5.0, 0.0), v(5.0, 1.0));
+        assert!(square > 0.0 && (halves - square).abs() < 1e-6 * square, "vertex on the centre line: {halves} vs {square}");
+        let slant = corridor_cross(&c, v(4.0, -1.0), v(5.0, 0.0)) + corridor_cross(&c, v(5.0, 0.0), v(6.0, 1.0));
+        assert!(slant > 0.0, "{slant}");
+        let along = corridor_cross(&c, v(2.0, 0.0), v(6.0, 0.0));
+        let want = viol * super::super::factors::violation_amount(reach, 4.0 * MM);
+        assert!((along - want).abs() < 1e-6 * want && want > 0.0, "{along} {want}");
+        assert_eq!(corridor_cross(&c, v(2.0, 0.5), v(6.0, 0.5)), 0.0, "parallel off the line");
+        assert_eq!(corridor_cross(&c, v(11.0, 0.0), v(14.0, 0.0)), 0.0, "collinear past the end");
+        let bent = Corridor { path: vec![v(0.0, 0.0), v(5.0, 0.0), v(5.0, 5.0)], bb: Aabb { min: v(-1.0, -1.0), max: v(6.0, 6.0) }, ..c[0].clone() };
+        let corner = corridor_cross(std::slice::from_ref(&bent), v(4.0, -1.0), v(6.0, 1.0));
+        assert!(corner > 0.0, "{corner}");
+    }
+
+    /// fd45 r11 (verifier r11 finding 1): a P2 band that is also a joint loser's corridor (same
+    /// wire, same path) merges into one corridor carrying the crossing price; other bands are
+    /// added. Without the merge the loser corridor keeps `viol_nm = 0` and the crossing is free.
+    #[test]
+    fn band_that_is_a_loser_corridor_gets_the_crossing_price() {
+        let v = |x: f64, y: f64| Vec2 { x: x * MM, y: y * MM };
+        let mk = |wire: usize, y: f64, viol: f64| {
+            let path = vec![v(0.0, y), v(10.0, y)];
+            Corridor { bb: bbox_of(&path).grow(0.3 * MM), path, reach: 0.3 * MM, pitch: 0.3 * MM, viol_nm: viol, wire }
+        };
+        let viol = OctiCfg::default().viol_nm;
+        let mut cors = vec![mk(1, 0.0, 0.0), mk(2, 5.0, 0.0)];
+        merge_bands(&mut cors, vec![mk(1, 0.0, viol), mk(3, 9.0, viol)]);
+        assert_eq!(cors.len(), 3, "the loser corridor is not doubled");
+        assert_eq!(cors[0].viol_nm, viol, "the loser corridor now carries the crossing price");
+        assert_eq!(cors[1].viol_nm, 0.0);
+        assert!(corridor_cross(&cors, v(5.0, -1.0), v(5.0, 1.0)) > 0.0);
+        assert!(corridor_cross(&cors[1..2], v(5.0, 4.0), v(5.0, 6.0)) == 0.0, "an unrelated loser stays unpriced");
+    }
+
+    /// fd45 r10 (verifier F8): at `bend_mm = 0` ("only length counts") a staircase still costs
+    /// more than its elbow (the bend tie floor), and a bend after a tiny leg more than one after
+    /// a long leg (the jog floor): the side-exit staircase of long legs and 0.03-0.07 mm legs
+    /// (P4 chord nodes) is no longer a tie the node order decides. Both floors stay far below a
+    /// length the copper can tell (1 um per 45 degrees, 2 um per jog).
+    #[test]
+    fn staircase_costs_more_than_its_elbow_when_only_length_counts() {
+        let cfg = OctiCfg { on: true, bend_nm: 0.0, ..Default::default() };
+        let pitch = 0.45 * MM;
+        let v = |x: f64, y: f64| Vec2 { x: x * MM, y: y * MM };
+        // A 45 degree stair of long 0 degree legs and tiny 45 degree legs against its elbow.
+        let mut stair = vec![v(0.0, 0.0)];
+        for i in 0..5 {
+            let (x, y) = (i as f64 * 1.05, i as f64 * 0.05);
+            stair.extend([v(x + 1.0, y), v(x + 1.05, y + 0.05)]);
+        }
+        let end = *stair.last().unwrap();
+        let elbow = vec![v(0.0, 0.0), Vec2 { x: end.x - (end.y - 0.0), y: 0.0 }, end];
+        let (ps, pe) = (style_price(&cfg, pitch, &stair), style_price(&cfg, pitch, &elbow));
+        assert!(ps > pe && pe > 0.0, "stair {ps} elbow {pe}");
+        let leff = jog_leg(&cfg, pitch);
+        let (e, d) = (v(1.0, 0.0), v(1.0, 1.0) * std::f64::consts::FRAC_1_SQRT_2);
+        let (tiny, long) = (bend_price(&cfg, leff, d, 0.05 * MM, e), bend_price(&cfg, leff, d, 2.0 * MM, e));
+        assert!(tiny > long && long > 0.0 && tiny < 4.0 * BEND_TIE_NM, "tiny {tiny} long {long}");
+    }
+
+    #[test]
+    fn stub_price_ranks_below_one_violation() {
+        // pad-snap r2 (rule order short > clearance > off-centre stub): the dearest stub (an end
+        // at the pad's far side, 2 x STUB_NM) is cheaper than the least clearance violation the
+        // forced DP prices (one violation unit at the default weight)
+        let pitch = 0.4 * MM;
+        assert_eq!(OctiCfg::default().stub_nm(pitch), STUB_NM, "4 x bend_nm at the defaults");
+        // fd45 r10: never free with the bend price: at least the pitch (bend_mm 0), unless the
+        // violation weight caps it
+        let free_bends = OctiCfg { bend_nm: 0.0, ..OctiCfg::default() };
+        assert_eq!(free_bends.stub_nm(pitch), pitch, "bend_mm 0: the pitch");
+        assert_eq!(free_bends.stub_nm(2.0 * pitch), 2.0 * pitch, "the pitch, whatever it is");
+        // every violation weight the config accepts (>= 0) and a range of bend prices and pitches
+        for wt in [0.0, 0.01, 0.5, 1.0, 1.9, 2.0, 5.0, 1000.0] {
+            for bend in [0.0, 0.1, 0.25, 1.0, 5.0] {
+                for pitch in [0.0, 0.25 * MM, 0.4 * MM, 1.0 * MM] {
+                    let cfg = OctiCfg { viol_nm: wt * MM, short_nm: wt * MM * SHORT_FIRST, bend_nm: bend * MM, ..OctiCfg::default() };
+                    let dearest = 2.0 * cfg.stub_nm(pitch);
+                    assert!(dearest <= 0.8 * cfg.viol_nm + 1e-9 && (dearest < cfg.viol_nm || wt == 0.0), "w {wt} bend {bend}: {dearest} vs {}", cfg.viol_nm);
+                    assert!(wt == 0.0 || cfg.stub_nm(pitch) >= (4.0 * cfg.bend_nm).max(pitch).min(0.4 * cfg.viol_nm) - 1e-9);
+                    assert!(cfg.viol_nm <= cfg.short_nm);
+                }
+            }
+        }
+    }
+
+    /// pad-centre-price: the end price is pad-snap's stub price at weight 0 (bit for bit), and
+    /// with a weight adds `x + x^2` of the leg's far joint's distance from the PAD centre where
+    /// Cleanup deletes the leg; nothing for a leg that leaves the pad or at the centre; graded
+    /// (more off, more price); capped for every weight.
+    #[test]
+    fn end_stub_price_grades_the_off_centre_end() {
+        let poly = vec![v(-0.3e6, -0.975e6), v(0.3e6, -0.975e6), v(0.3e6, 0.975e6), v(-0.3e6, 0.975e6)];
+        let (c, w, pitch) = (v(0.0, 0.0), 0.2e6, 0.4e6);
+        let ext = (0.3e6f64).hypot(0.975e6);
+        let cap = 0.8 * 1000.0 * MM;
+        let p = |j: Vec2, wt: f64| end_stub_price(&poly, c, ext, c, w, pitch, j, STUB_NM, wt, cap, 5_000.0);
+        for j in [v(0.0, 0.3e6), v(0.0, 0.5e6), v(0.1e6, 0.4e6), v(0.0, 1.2e6), c] {
+            assert_eq!(p(j, 0.0).to_bits(), stub_price(&poly, c, ext, w, j, STUB_NM, 5_000.0).to_bits(), "weight 0 = pad-snap's price at {j:?}");
+        }
+        assert_eq!(p(c, 5.0 * MM), 0.0, "at the centre");
+        assert_eq!(p(v(0.0, 1.2e6), 5.0 * MM), 0.0, "a leg that leaves the pad");
+        let (a, b) = (p(v(0.0, 0.3e6), 5.0 * MM), p(v(0.0, 0.5e6), 5.0 * MM));
+        assert!((a - (stub_price(&poly, c, ext, w, v(0.0, 0.3e6), STUB_NM, 5_000.0) + 5.0 * MM * pad_off_amount(0.3e6, pitch))).abs() < 1e-6, "{a}");
+        assert!(b > a && a > p(v(0.0, 0.3e6), 1.0 * MM), "graded by distance and weight: {a} {b}");
+        assert!((pad_off_amount(0.4e6, pitch) - 2.0).abs() < 1e-12 && pad_off_amount(0.0, pitch) == 0.0);
+        // the off distance is from the pad centre, not from the run end (a branch end in the pad)
+        let q = v(0.0, -0.2e6);
+        let from_ctr = end_stub_price(&poly, q, ext, c, w, pitch, v(0.0, 0.3e6), STUB_NM, 5.0 * MM, cap, 5_000.0);
+        assert!(from_ctr > 0.0);
+        for wt in [1.0, 1e3, 1e9] {
+            assert!(p(v(0.0, 0.5e6), wt * MM) <= cap, "capped below one violation at weight {wt}");
+        }
+    }
+
+    #[test]
+    fn stub_price_only_for_a_stub_wholly_inside_the_pad() {
+        // 0.6 x 1.95 mm pad centred at the origin (math frame), a 0.2 mm track
+        let poly = vec![v(-0.3e6, -0.975e6), v(0.3e6, -0.975e6), v(0.3e6, 0.975e6), v(-0.3e6, 0.975e6)];
+        let c = v(0.0, 0.0);
+        let ext = (0.3e6f64).hypot(0.975e6);
+        let w = 0.2e6;
+        assert_eq!(stub_price_d(&poly, c, ext, w, c), 0.0);
+        assert_eq!(stub_price_d(&poly, c, ext, w, v(0.0, 1.2e6)), 0.0, "outside");
+        assert_eq!(stub_price_d(&poly, c, ext, w, v(0.0, 0.975e6 - 0.1e6 + LEAVE_NM)), 0.0, "the leave point");
+        assert_eq!(stub_price_d(&poly, c, ext, w, v(0.3e6 - 0.05e6, 0.0)), 0.0, "near the long side");
+        let deep = stub_price_d(&poly, c, ext, w, v(0.0, 0.5e6));
+        assert!((deep - STUB_NM * (1.0 + 0.5e6 / ext)).abs() < 1e-6, "{deep}");
+        let deeper = stub_price_d(&poly, c, ext, w, v(0.0, 0.8e6));
+        assert!(deeper > deep, "graded by the distance from the centre: {deeper} vs {deep}");
+        // within 5 um of half the width (the true round end): priced, as in r6
+        assert!(stub_price_d(&poly, c, ext, w, v(0.0, 0.975e6 - 0.1e6 + 0.5 * STUB_TOL_NM)) > 0.0);
+        assert_eq!(stub_price_d(&poly, c, ext, w, v(0.0, 0.975e6 - 0.1e6 + 2.0 * STUB_TOL_NM)), 0.0);
+        // the qmtech ADV7511KSTZ1.29 jog (0.3 x 1.6 mm pad, a 0.1407 mm track 45 degrees to
+        // 65.011 um from the long side: its true end 5.34 um out, r6 priced it 0): priced
+        let adv = vec![v(-0.15e6, -0.8e6), v(0.15e6, -0.8e6), v(0.15e6, 0.8e6), v(-0.15e6, 0.8e6)];
+        assert!(stub_price_d(&adv, c, (0.15e6f64).hypot(0.8e6), 140_700.0, v(-84_989.0, 84_989.0)) > 0.0);
+    }
+
+    /// pad-snap r2b: the leave point lies on the ray where the round end of a stub from the centre
+    /// first sticks out of the pad by LEAVE_NM (axis, side and diagonal directions), so its stub
+    /// price is 0 there and > 0 just before it; none for a pad narrower than the track's half
+    /// width plus LEAVE_NM about the end.
+    #[test]
+    fn leave_point_is_where_the_stub_first_sticks_out() {
+        let poly = vec![v(-0.3e6, -0.975e6), v(0.3e6, -0.975e6), v(0.3e6, 0.975e6), v(-0.3e6, 0.975e6)];
+        let (c, w) = (v(0.0, 0.0), 0.2e6);
+        let ext = (0.3e6f64).hypot(0.975e6);
+        let s2 = std::f64::consts::FRAC_1_SQRT_2;
+        for (d, want) in [(v(0.0, 1.0), v(0.0, 0.895e6)), (v(-1.0, 0.0), v(-0.22e6, 0.0)), (v(s2, s2), v(0.22e6, 0.22e6)), (v(s2, -s2), v(0.22e6, -0.22e6))] {
+            let m = leave_point(&poly, c, d, w).expect("a leave point");
+            assert!((m - want).len() < 10.0, "{m:?} vs {want:?}");
+            assert_eq!(stub_price_d(&poly, c, ext, w, m), 0.0);
+            assert!(stub_price_d(&poly, c, ext, w, m - d * 30_000.0) > 0.0, "30 um before the leave point the stub is wholly inside");
+        }
+        let thin = vec![v(-0.075e6, -0.975e6), v(0.075e6, -0.975e6), v(0.075e6, 0.975e6), v(-0.075e6, 0.975e6)];
+        assert!(leave_point(&thin, c, v(0.0, 1.0), w).is_none());
+    }
+
+    #[test]
+    fn connectors_reach_the_target_octilinear() {
+        let (p, q) = (v(0.0, 0.0), v(3e6, 1e6));
+        let cs = connectors(p, q);
+        assert_eq!(cs.len(), 4);
+        for c in &cs {
+            let mut from = p;
+            for &(e, k) in c {
+                assert_eq!(octi_dir(e - from), k, "{c:?}");
+                from = e;
+            }
+            assert!((from - q).len() < 1e-6);
+        }
+        // The elbows have the same length (0/45 split of 3 x 1 mm: 2 + 1.414 mm).
+        let len = |c: &Vec<Leg>| {
+            let mut f = p;
+            c.iter().map(|&(e, _)| { let l = (e - f).len(); f = e; l }).sum::<f64>()
+        };
+        assert!((len(&cs[0]) - (2e6 + 2f64.sqrt() * 1e6)).abs() < 1.0);
+        assert!((len(&cs[2]) - len(&cs[0])).abs() < 1.0);
+    }
+
+    /// grid-snap: between two grid points, the extra Z shapes have their middle leg on a grid
+    /// step (from p and from q), so every bend lies on the grid; none on a rectangular grid or
+    /// without one.
+    /// grid-snap fallback (mutant G6): a lower DP price wins, a tie or no grid form keeps the plain
+    /// form.
+    #[test]
+    fn fallback_takes_only_a_lower_price() {
+        let inf = f64::INFINITY;
+        assert!(fallback_takes(2.0e6, 1.0e6) && fallback_takes(inf, 5.0e6));
+        assert!(!fallback_takes(1.0e6, 1.0e6) && !fallback_takes(1.0e6, 2.0e6) && !fallback_takes(inf, inf) && !fallback_takes(1.0e6, inf));
+    }
+
+    /// grid-snap r6: a grid form that takes more planned room than the plain form is refused;
+    /// equal or less room is taken (rounding slack 1 nm).
+    #[test]
+    fn grid_keeps_room_refuses_more_planned_room() {
+        assert!(grid_keeps_room(0.0, 0.0) && grid_keeps_room(5.0e5, 5.0e5 + 0.5) && grid_keeps_room(5.0e5, 1.0e5));
+        assert!(!grid_keeps_room(0.0, 2.0) && !grid_keeps_room(5.0e5, 5.0e5 + 2.0));
+    }
+
+    /// grid-snap r7 (F9, mutants W1-W4): the room rule's wiring. The plain pass's room is its
+    /// form's price, or the taut path's own (`pg[2]`) when it returned no form.
+    #[test]
+    fn grid_pick_compares_against_the_kept_taut_room() {
+        let inf = f64::INFINITY;
+        // plain returned no form: the taut room (pg[2]) is the bar
+        assert!(!prefer_takes(false, &[inf, 0.0, 0.0], &[1.0e6, 3.0e5, 0.0]), "grid room over a roomless taut path");
+        assert!(prefer_takes(false, &[inf, 0.0, 0.0], &[1.0e6, 3.0e5, 4.0e5]), "grid room under the taut room");
+        assert!(prefer_takes(false, &[inf, 0.0, 0.0], &[1.0e6, 0.0, 0.0]));
+        // plain returned a form: its own room (p0[1]) is the bar, pg[2] is not read
+        assert!(!prefer_takes(true, &[1.0e6, 0.0, 9.0e9], &[1.0e6, 3.0e5, 9.0e9]));
+        assert!(prefer_takes(true, &[1.0e6, 5.0e5, 0.0], &[1.0e6, 3.0e5, 0.0]));
+        // fallback: the lower price AND the room rule (W2)
+        assert!(fallback_picks(true, &[2.0e6, 0.0, 0.0], &[1.0e6, 0.0, 0.0]));
+        assert!(!fallback_picks(true, &[2.0e6, 0.0, 0.0], &[1.0e6, 3.0e5, 0.0]), "cheaper but more room");
+        assert!(!fallback_picks(false, &[inf, 0.0, 0.0], &[1.0e6, 3.0e5, 0.0]), "no plain form, more room than the taut path");
+        assert!(!fallback_picks(true, &[1.0e6, 0.0, 0.0], &[1.0e6, 0.0, 0.0]), "a tie keeps the plain form");
+    }
+
+    #[test]
+    fn grid_connectors_add_z_shapes_on_the_grid() {
+        let l = crate::topo::gridsnap::Lattice::new([254_000, 254_000], [0, 0]).unwrap();
+        let g = 254_000.0;
+        let (p, q) = (v(0.0, 0.0), v(9.0 * g, 3.0 * g));
+        let base = connectors(p, q);
+        let with = connectors_g(p, q, Some(&l));
+        assert_eq!(&with[..4], &base[..], "the plain shapes first, unchanged");
+        assert!(with.len() > 4, "extra Z shapes: {with:?}");
+        // the centred Z between two grid points bends half a step off the grid
+        assert!(base[2..].iter().any(|s| s.iter().any(|x| !l.on(x.0))), "{base:?}");
+        for s in &with[4..] {
+            assert_eq!(s.len(), 3);
+            assert!(s.iter().all(|x| l.on(x.0)), "every bend on the grid: {s:?}");
+            assert!((s[2].0 - q).len() < 1e-6);
+        }
+        let r = crate::topo::gridsnap::Lattice::new([254_000, 127_000], [0, 0]).unwrap();
+        assert_eq!(connectors_g(p, q, Some(&r)).len(), 4);
+        assert_eq!(connectors_g(p, q, None).len(), 4);
+    }
+
+    #[test]
+    fn breaks_count_stretches_and_acute_bends() {
+        let pts = [v(0.0, 0.0), v(1e6, 0.0), v(2e6, 0.5e6), v(3e6, 0.7e6), v(4e6, 0.7e6), v(3e6, 1.7e6)];
+        let (any, acute) = breaks(&pts);
+        assert_eq!(any.len(), 1, "{any:?}");
+        assert!((any[0].2 - (v(1e6, 0.5e6).len() + v(1e6, 0.2e6).len())).abs() < 1.0);
+        assert_eq!(acute.len(), 1);
+        assert!((acute[0].1 - 45.0).abs() < 1e-6);
+    }
 }
 
 #[cfg(test)]

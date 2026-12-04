@@ -110,8 +110,14 @@ pub fn via_reach(rules: &Rules, net: i32, sz: ViaSize) -> f64 {
 /// fallback (the lead may end a little shorter for the net class via). A smaller size only where
 /// its drill carries the trace, `pi x drill >= width` (memory "power via rules"). O(sizes).
 pub fn lead_via_sizes(rules: &Rules, net: i32, opts: &Options, width: i64) -> Vec<ViaSize> {
-    let v = via_sizes(rules, net, opts);
-    v.iter().enumerate().filter(|&(i, z)| i == 0 || std::f64::consts::PI * z.drill as f64 >= width as f64).map(|(_, z)| *z).collect()
+    carrying_sizes(&via_sizes(rules, net, opts), width as f64)
+}
+
+/// draw-loss-shorts r5 (power via rule, memory "power via rules"): of the via sizes (net class
+/// first), the class via and every smaller one whose drill carries a trace of width `w` nm,
+/// `pi x drill >= w`. The one filter of [`lead_via_sizes`] and the drawing's via sizes. O(sizes).
+pub fn carrying_sizes(sizes: &[ViaSize], w: f64) -> Vec<ViaSize> {
+    sizes.iter().enumerate().filter(|&(i, z)| i == 0 || std::f64::consts::PI * z.drill as f64 >= w).map(|(_, z)| *z).collect()
 }
 
 /// Centre distance (nm) two vias need: `a` of net `na` and `b` of net `nb`. Foreign nets: each

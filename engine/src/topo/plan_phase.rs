@@ -395,7 +395,8 @@ impl Placer<'_> {
 /// the loop's work counters.
 pub(super) struct Layerer<'a> {
     pub(super) lp: LayerParams,
-    pub(super) packer: Packer<'a>,
+    // boxed: FinalCap keys the packer by address and the Layerer moves out of plan_phase
+    pub(super) packer: Box<Packer<'a>>,
     /// loop-local Step A (profile F9): the untouched wires' stretches and via sites are taken from
     /// the last layering instead of searched again (exact, [`layers::StretchCache`]).
     pub(super) scache: layers::StretchCache,
@@ -480,8 +481,11 @@ impl Judge<'_, '_> {
     /// price, state and labels ([`super::super::refine::FinalCap`]); otherwise the model is built.
     fn reused(&self, st: &State, lr: &layers::LayerReport) -> Option<((usize, f64), f64)> {
         let Judge { opts, lay, overflow_mm, .. } = *self;
-        let (packer, bottom) = (&lay.packer, lay.bottom);
+        let (packer, bottom) = (&*lay.packer, lay.bottom);
         let f = lr.fin_cap.filter(|_| opts.measure_reuse)?;
+        if f.packer != packer as *const Packer as usize {
+            super::super::refine::meter::REUSE_PTR_MISS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         (f.packer == packer as *const Packer as usize && f.bottom == bottom && f.price == overflow_mm.to_bits() && f.key == super::super::refine::cap_key(st, &lr.events)).then_some((f.viol, f.depth))
     }
     fn depth_of(&self, cm: &CapModel, evl: &[Vec<(usize, f64, i32)>]) -> f64 {
@@ -490,7 +494,7 @@ impl Judge<'_, '_> {
     }
     fn pour_of(&self, st: &State, evl: &[Vec<(usize, f64, i32)>]) -> (usize, f64) {
         let Judge { model, lay, ref pour_base, .. } = *self;
-        let (packer, b, bottom) = (&lay.packer, lay.b, lay.bottom);
+        let (packer, b, bottom) = (&*lay.packer, lay.b, lay.bottom);
         match pour_base.as_ref() {
             Some(pb) if pb.any => super::super::pourplan::pour_cuts(model, &super::super::pourplan::plan_items(st, packer, b, evl, bottom), pb),
             _ => (0, 0.0),
@@ -501,7 +505,7 @@ impl Judge<'_, '_> {
     /// places of its predicted violations).
     fn pour_comps_fn(&self, st: &State, evl: &[Vec<(usize, f64, i32)>]) -> Vec<super::super::pourplan::CutComp> {
         let Judge { model, lay, ref pour_base, .. } = *self;
-        let (packer, b, bottom) = (&lay.packer, lay.b, lay.bottom);
+        let (packer, b, bottom) = (&*lay.packer, lay.b, lay.bottom);
         match pour_base.as_ref() {
             Some(pb) if pb.any => super::super::pourplan::cut_components(model, &super::super::pourplan::plan_items(st, packer, b, evl, bottom), pb),
             _ => Vec::new(),
@@ -516,7 +520,7 @@ impl Judge<'_, '_> {
     /// [`foreign_copper`]: a short when drawn).
     pub(super) fn measure(&self, st: &State, lr: &layers::LayerReport) -> Predicted {
         let Judge { opts, lay, forced, overflow_mm, nosite_k, neck_k, ref pour_base, .. } = *self;
-        let (packer, bottom, lctr) = (&lay.packer, lay.bottom, &lay.lctr);
+        let (packer, bottom, lctr) = (&*lay.packer, lay.bottom, &lay.lctr);
         let _pg = super::super::prof::g(super::super::prof::K::Measure);
         let pour = if pour_base.is_some() {
             super::super::pourplan::meter::GLOBAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -543,7 +547,7 @@ impl Judge<'_, '_> {
     /// the meters off; nothing of it feeds back into the run.
     pub(super) fn places(&self, st: &State, lr: &layers::LayerReport) -> super::super::compass::PlanPlaces {
         let Judge { lay, forced, overflow_mm, .. } = *self;
-        let (packer, bottom) = (&lay.packer, lay.bottom);
+        let (packer, bottom) = (&*lay.packer, lay.bottom);
         super::super::refine::meter::suspended(|| {
             let dirs = lay.dirs_of(st);
             let cm = CapModel::new(st, packer, &dirs, &lr.events, bottom, overflow_mm);
@@ -568,7 +572,7 @@ impl Judge<'_, '_> {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn local_judge(&self, st: &mut State, saved: &super::super::state::Topology, gone: &[WireId], new: &[WireId], prev: &layers::LayerReport, pred: &Predicted, ties: u64) -> (layers::LayerReport, Predicted) {
         let Judge { opts, lay, forced, overflow_mm, nosite_k, neck_k, ref pour_base, local_depth, local_check, .. } = *self;
-        let (packer, bottom, lctr) = (&lay.packer, lay.bottom, &lay.lctr);
+        let (packer, bottom, lctr) = (&*lay.packer, lay.bottom, &lay.lctr);
         let nw = st.wires.len();
         // The wires the move changed besides the ones it took out and laid: laying a branch
         // turns its trunk at the junction (`State::add_turn`), taking one out drops that turn
@@ -834,7 +838,7 @@ impl PlanCtx<'_, '_> {
     /// M0: the over-full edge-layers are priced, never a hard gate.
     pub(super) fn score(&self, st: &State, lr: &layers::LayerReport) -> Score {
         let PlanCtx { ref layerer, obj, overflow_mm, via_area_mm, ws0, opts, .. } = *self;
-        let (packer, bottom) = (&layerer.packer, layerer.bottom);
+        let (packer, bottom) = (&*layerer.packer, layerer.bottom);
         let dirs = layerer.dirs_of(st);
         let cm = CapModel::new(st, packer, &dirs, &lr.events, bottom, overflow_mm);
         let (mut len_mm, mut area_mm) = (0.0, 0.0);
@@ -966,7 +970,7 @@ impl PlanCtx<'_, '_> {
 pub(super) fn p4_phase<'a>(cx: &PlanCtx<'a, '_>, p: PlanState<'a>, warnings: &mut Vec<String>, crep: &mut Option<super::super::cutflow::Recorder>, draw_row: Option<&Assigned>, tlog: &dyn Fn(&str, Instant), t_p4: Instant) -> (PlanState<'a>, Tally, BTreeMap<usize, (TermRef, TermRef)>) {
     let PlanCtx { ref placer, ref layerer, ref rank, ref tiers, overflow_mm, ws0, cap, opts, reg, rstop, round, .. } = *cx;
     let (conns, conn_of, forced, proj, dec) = (&placer.conns, &placer.conn_of, &placer.forced, placer.proj, placer.dec);
-    let (packer, scache_ref, bottom, lp, n_sig, b, tree_free) = (&layerer.packer, Some(&layerer.scache), layerer.bottom, layerer.lp, layerer.n_sig, layerer.b, layerer.tree_free);
+    let (packer, scache_ref, bottom, lp, n_sig, b, tree_free) = (&*layerer.packer, Some(&layerer.scache), layerer.bottom, layerer.lp, layerer.n_sig, layerer.b, layerer.tree_free);
     let PlanState { mut st, mut wire_conn, mut lr, mut reroutes, mut ripped_total, mut out, mut timed_out } = p;
     let assign = |st: &State| layerer.assign_t(st, 0);
     let dirs_of = |st: &State| layerer.dirs_of(st);
@@ -1397,8 +1401,8 @@ pub(super) fn plan_phase<'a, 'r>(ri: &RoundIn<'a, 'r>, warnings: &mut Vec<String
     let packer = packer;
     let n_sig = layers::n_sig(b.n_signal, proj.n_layers);
     let bottom = n_sig as i32 - 1;
-    let layerer = Layerer { lp, packer, scache: layers::StretchCache::default(), lctr: LoopCtr::default(), n_sig, bottom, tree_free, b };
-    let packer = &layerer.packer;
+    let layerer = Layerer { lp, packer: Box::new(packer), scache: layers::StretchCache::default(), lctr: LoopCtr::default(), n_sig, bottom, tree_free, b };
+    let packer = &*layerer.packer;
     let assign_t = |st: &State, ties: u64| layerer.assign_t(st, ties);
     let assign = |st: &State| assign_t(st, 0);
     let lr = assign(&st);

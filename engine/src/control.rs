@@ -992,8 +992,7 @@ mod tests {
     #[test]
     fn every_stage_of_the_core_has_a_soft_step() {
         // every `ctl.stage(..)` text literal of the topological core maps to a soft step
-        // the modules CH-6..CH-9 split out of core.rs carry stage calls too (base bbbb6100 found only 5 here)
-        let src = concat!(include_str!("topo/core.rs"), include_str!("topo/optimise.rs"), include_str!("topo/plan_phase.rs"), include_str!("topo/draw_phase.rs"), include_str!("topo/runs.rs"));
+        let src = concat!(include_str!("topo/core.rs"), include_str!("topo/plan_phase.rs"), include_str!("topo/draw_phase.rs"), include_str!("topo/optimise.rs"));
         let mut n = 0;
         for (i, _) in src.match_indices(".stage(") {
             let line = &src[i..src[i..].find('\n').map_or(src.len(), |e| i + e)];

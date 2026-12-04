@@ -94,6 +94,10 @@ use self::plan_phase::*;
 mod draw_phase;
 use self::draw_phase::*;
 
+#[path = "draw_book.rs"]
+mod draw_book;
+use self::draw_book::*;
+
 const MM: f64 = 1e6;
 
 /// Failure reason of a differential pair (counted separately in the gate).
@@ -1308,7 +1312,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
     let PlanCtx { ref placer, ref layerer, ref rank, ref tiers, ref xstats, obj, overflow_mm, via_area_mm, ws0, cap, .. } = cx;
     let (lp, n_sig, bottom, viol_mm) = (layerer.lp, layerer.n_sig, layerer.bottom, placer.viol_mm);
     let (conns, conn_of, forced) = (&placer.conns, &placer.conn_of, &placer.forced);
-    let (packer, scache_ref, lctr) = (&layerer.packer, Some(&layerer.scache), &layerer.lctr);
+    let (packer, scache_ref, lctr) = (&*layerer.packer, Some(&layerer.scache), &layerer.lctr);
     let assign_t = |st: &State, ties: u64| layerer.assign_t(st, ties);
     // Crossing directions for the capacity model's oblique factor: the taut paths (pack.rs).
     let dirs_of = |st: &State| -> Vec<Vec<Vec2>> { layerer.dirs_of(st) };

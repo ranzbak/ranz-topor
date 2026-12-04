@@ -14,6 +14,7 @@ use super::init::Conn;
 use super::state::{centre_vertices, point_in_poly, point_in_segments, LayerMask, ObsId, ObsKind, Obstacle, Projection, VertId, VertKind};
 use crate::geom::quant::TrackPrim;
 use crate::geom::{Arc, Skeleton, Vec2};
+use crate::geom::dist::seg_dist;
 use crate::model::{BoardModel, PadAttr};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -553,13 +554,6 @@ pub fn outline_segments(m: &BoardModel) -> Vec<(Vec2, Vec2)> {
         }
     }
     segs
-}
-
-fn seg_dist(p: Vec2, a: Vec2, b: Vec2) -> f64 {
-    let d = b - a;
-    let l2 = d.len2();
-    let t = if l2 > 0.0 { ((p - a).dot(d) / l2).clamp(0.0, 1.0) } else { 0.0 };
-    (p - (a + d * t)).len()
 }
 
 fn bbox(pts: &[Vec2]) -> (Vec2, Vec2) {

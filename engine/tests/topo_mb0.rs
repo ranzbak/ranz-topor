@@ -18,7 +18,7 @@ fn cycles_line(r: &RouteResult) -> &str {
 }
 
 /// Best of N: reproducible, and never worse than its first run (the run with the configured
-/// seed), whose result it includes.
+/// seed, 0 by default since D8), whose result it includes.
 #[test]
 fn best_of_runs_is_reproducible_and_not_worse_than_one_run() {
     let m = eprom();
@@ -30,7 +30,7 @@ fn best_of_runs_is_reproducible_and_not_worse_than_one_run() {
     assert_eq!(a.vias, b.vias);
     assert!(a.routed >= one.routed);
     let best = a.warnings.iter().find(|w| w.starts_with("best of 3 seeded runs")).expect("best-of line");
-    assert!(best.contains("run 1 (seed 1)") && best.contains("run 3 ("), "{best}");
+    assert!(best.contains("run 1 (seed 0)") && best.contains("run 3 ("), "{best}");
     assert_eq!(a.stop_reason, "stable");
 }
 

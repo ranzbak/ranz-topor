@@ -32,8 +32,9 @@ use crate::geom::prim::Aabb;
 use crate::geom::quant::{IVec2, TrackPrim};
 use crate::geom::{Grid, Vec2};
 use crate::model::{BoardModel, Item, Options, TrackItem, ViaItem};
-use crate::vias::{via_sizes, ViaSize};
+use crate::vias::{carrying_sizes, via_sizes, ViaSize};
 use std::collections::BTreeMap;
+use std::ops::ControlFlow;
 
 /// Layer runs and via intervals of one wire, derived from the P3 events.
 #[derive(Clone, Debug, PartialEq)]
@@ -187,12 +188,7 @@ pub(super) fn proper_crossings(poly: &[Vec2], a: Vec2, b: Vec2) -> usize {
     poly.windows(2).filter(|x| seg_cross_sos(x[0], x[1], a, b)).count()
 }
 
-pub(super) fn seg_dist(p: Vec2, a: Vec2, b: Vec2) -> f64 {
-    let d = b - a;
-    let l2 = d.len2();
-    let t = if l2 > 0.0 { ((p - a).dot(d) / l2).clamp(0.0, 1.0) } else { 0.0 };
-    (p - (a + d * t)).len()
-}
+pub(super) use crate::geom::dist::seg_dist;
 
 /// Distance from `p` to the convex polygon `poly` (0 inside).
 pub(super) fn poly_dist(p: Vec2, poly: &[Vec2]) -> f64 {
@@ -767,6 +763,80 @@ pub struct Diag {
 /// The plan's crossings of one wire with other nets: `(traversal, other net, other wire's layer
 /// there or -1 = open)` ([`Drawer::class_crossings`], read by [`Drawer::via_reach`]).
 pub type ClassCrossings = std::collections::BTreeSet<(usize, i32, i32)>;
+
+/// DR-7: the per-wire inputs of [`Drawer::place_vias`]'s rungs.
+struct ViaCx {
+    net: i32,
+    /// The sizes the legal rungs try (net class first; with the room-driven size choice only the
+    /// ones whose drill carries the trace, [`carrying_sizes`]).
+    sizes: Vec<ViaSize>,
+    /// Every size (r8: never drop's forced via may take one that does not carry, priced).
+    all_sizes: Vec<ViaSize>,
+    /// The net class via's diameter (nm).
+    class_d: f64,
+    /// P6: the other nets' wires the plan crosses the wire with (their traversal here).
+    xs: Vec<(usize, WireId)>,
+    /// The plan's crossings of the wire ([`Drawer::class_crossings`]).
+    crossed: ClassCrossings,
+}
+
+/// The last step of a run's attempt ladder: the ERBS the M3 length factor parked
+/// ([`RunTry::kept`]), drawn when no sequential run was legal.
+const ERBS_KEPT: isize = 6;
+
+/// The plan neck the drawing realised on a run: (width, length per neck zone).
+type NeckOut = Option<(f64, [f64; super::exact::NECK_ZONES])>;
+
+/// A run's copper: its points, items and realised plan neck.
+type RunCopper = (Vec<Vec2>, Vec<Item>, NeckOut);
+
+/// DR-5: one run of a wire being drawn: run `r` of `0..=last`, traversals `k0..k1`, from `s` to
+/// `e` on `layer` (KiCad layer id `lid`).
+struct Run {
+    r: usize,
+    last: usize,
+    k0: usize,
+    k1: usize,
+    s: Vec2,
+    e: Vec2,
+    layer: usize,
+    lid: u32,
+    /// M-C: the plan's necked stretches (width in P2); the drawing realises them.
+    pneck: Option<super::exact::Neck>,
+    /// M3 `[drawing] realise = "erbs"`: the run's ERBS (attempt -1) and its band length.
+    band: Option<Vec<Vec2>>,
+    band_len: f64,
+    /// Why the run would not be drawn from its band (`super::joint::CutClass`).
+    cut: super::joint::CutClass,
+}
+
+/// DR-5: what a run's attempts leave for the later ones (and the failure report).
+#[derive(Default)]
+struct RunTry {
+    /// TW2: the run's band as the joint commit reserved it (`super::joint`): attempt -1 adopts its
+    /// committed copper (`adopt`) instead of checking it against the copper drawn so far.
+    res: Option<super::joint::Reserved>,
+    adopt: Option<Vec<usize>>,
+    /// The drawn run is the ERBS's octilinear form; the octilinear form hit a reserved band.
+    erbs_octi: bool,
+    octi_vs_band: bool,
+    /// M3 length factor: a legal ERBS priced past its band waits here while the ladder draws a
+    /// sequential run to compare (`erbs_vs_sequential`); the last step ([`ERBS_KEPT`]) draws it
+    /// when no sequential run was legal. Nothing is committed while it waits, so its check
+    /// stands. (price, length, points, items, plan neck)
+    #[allow(clippy::type_complexity)]
+    kept: Option<(f64, f64, Vec<Vec2>, Vec<Item>, NeckOut)>,
+    /// Force mode (M-B1): every attempt's copper with its violations, the cheapest wins.
+    /// nd-perf F1: a candidate with violations is priced only when the selection needs it.
+    cands: Vec<ForcedCand>,
+    last_reason: String,
+    last_viol: Option<Violation>,
+    tried: Vec<Vec<Vec2>>,
+}
+
+/// The via search's cheapest legal site out of the plan's class: (price, room, traversal, centre,
+/// size, reach short depth).
+type OobSite = (f64, f64, usize, Vec2, ViaSize, f64);
 
 /// Counters of the drawing: which method produced each accepted run.
 #[derive(Clone, Copy, Debug, Default)]
@@ -2198,29 +2268,7 @@ impl<'a> Drawer<'a> {
     /// drawn tracks, any layer) and to the packed chords of the other nets' wires through that
     /// triangle. O(objects nearby + traversals of the triangle).
     pub fn via_room(&self, w: WireId, k: usize, p: Vec2, d: f64) -> f64 {
-        let (st, pr) = (self.st, &self.b.proj);
-        let wi = &st.wires[w];
-        let own = self.model.rules.net_rule(wi.net).clearance as f64;
-        let mut room = f64::INFINITY;
-        let reach = 2.0e6 + d;
-        let mut ids = self.grid.query(bbox_of(&[p]).grow(reach));
-        ids.sort_unstable();
-        ids.dedup();
-        for id in ids {
-            let e = &self.ents[id];
-            if !e.live || e.net == Some(wi.net) {
-                continue;
-            }
-            let dist = match &e.core {
-                Core::Poly(q) => poly_dist(p, q),
-                Core::Seg(a, b) => seg_dist(p, *a, *b),
-                Core::Pt(q) => (p - *q).len(),
-            };
-            let need = if e.fixed { e.clear } else { e.clear.max(own) };
-            room = room.min(dist - e.grow - 0.5 * d - need);
-        }
-        let _ = pr;
-        room.min(self.chord_room(w, k, p, d, false))
+        self.point_room(p, d, self.st.wires[w].net).min(self.chord_room(w, k, p, d, false))
     }
 
     /// The part of [`Drawer::via_room`] the packed chords of the other nets' wires through the
@@ -2340,7 +2388,7 @@ impl<'a> Drawer<'a> {
                         eprintln!("VIAPLANP wire {w} at ({:.3},{:.3}) other {o} net {} ok {ok} dist {:.3} depth {:.3} pitch {:.3}", p.x / 1e6, -p.y / 1e6, oi.net, dist / 1e6, depth / 1e6, pitch / 1e6);
                     }
                     let x = depth / pitch;
-                    parts.push(pitch * (x + x * x));
+                    parts.push(pitch * graded(x));
                 }
             }
         }
@@ -2384,7 +2432,7 @@ impl<'a> Drawer<'a> {
             return 0.0;
         }
         let x = depth / pitch;
-        self.octi.room * pitch * (x + x * x)
+        self.octi.room * pitch * graded(x)
     }
 
     /// M3 slack: wire `o`'s planned (taut) track crosses the segment `q`-`p` (between two vias of
@@ -2423,6 +2471,10 @@ impl<'a> Drawer<'a> {
     }
 
     /// Place the vias of wire `w` (ids of the indexed items in `ids`), or the reason it cannot be.
+    /// DR-7: one rung per site source, in this order: the lead via of a continued dangling end
+    /// ([`Drawer::via_lead`]), the plan's site ([`Drawer::via_planned`]), the search over the sizes
+    /// ([`Drawer::via_search`]), the legal site out of the plan's class, then in force mode the forced
+    /// site ([`Drawer::via_fallback`]); none of them: the error.
     pub fn place_vias(&mut self, w: WireId, plan: &Plan, ids: &mut Vec<usize>) -> Result<Vec<(usize, Vec2, ViaSize)>, String> {
         let net = self.st.wires[w].net;
         let sizes = via_sizes(&self.model.rules, net, self.opts);
@@ -2450,450 +2502,497 @@ impl<'a> Drawer<'a> {
         let crossed = self.class_crossings(w);
         self.lead_via.remove(&(w, 0));
         self.lead_via.remove(&(w, 1));
+        let cx = ViaCx { net, sizes, all_sizes, class_d, xs, crossed };
         for (i, &(ka, kb)) in plan.vias.iter().enumerate() {
             let ka = out.last().map_or(ka, |l| ka.max(l.0));
-            let mut done = false;
-            // exist-term r4/r5: the plan changes layer at a continued dangling end's lead end: the
-            // via at the lead's via end, the size that end was found for (net class first,
-            // `vias::lead_via_sizes`; it fits there against the static copper, the checks below
-            // judge the copper drawn so far). Refused: the plan's site / search / force below.
-            if let Some((end, (ve, sz))) = self.lead_via_site(w, i, ka, plan) {
-                let item = via_item(net, ve, sz, Some(w));
-                let k = if end == 0 { 0 } else { self.st.wires[w].passes.len() };
-                if self.via_side_ok(w, k, ve, plan.layers[i], plan.layers[i + 1]) && self.check_ok(&item) && self.via_hole_ok(ve, sz, net) && self.via_own_pad_ok(ve, sz, net) && self.pair_via_ok(w, ve, sz, net) {
-                    let id = self.commit(&item);
-                    self.via_marks.push((w, k, ve, plan.layers[i], plan.layers[i + 1], id));
-                    self.via_place_dbg(w, i, ve, sz, "lead");
-                    ids.push(id);
-                    out.push((k, ve, sz));
-                    self.lead_via.insert((w, end), ve);
-                    self.stats.planned_sites += 1;
-                    continue;
-                }
+            if self.via_lead(w, plan, i, ka, ids, &mut out) {
+                continue;
             }
-            // The cheapest legal site out of the plan's class ([`Drawer::via_reach`]): taken only
-            // when no site in the class exists at all.
-            let mut oob: Option<(f64, f64, usize, Vec2, ViaSize, f64)> = None;
-            // P6 (d): the planned site when it is not free: the search then starts next to it.
-            let mut missed: Option<Vec2> = None;
-            // 5.4: the plan's site first, as it is, when every rule holds there.
-            if let Some(&(k, p)) = self.via_site.get(&(w, i)).filter(|s| (ka..=kb.max(ka)).contains(&s.0)) {
-                // draw-loss-shorts r2 (reserve planned room): of the sizes that keep every rule at
-                // the plan's site, the first that also keeps the planned corridors of the wires not
-                // drawn yet ([`Drawer::via_plan_price`] 0); where none does, the one that takes the
-                // least of them (ties: the larger). Before, the first legal size against the
-                // copper drawn so far: a net class via that fits only because its neighbour is not
-                // drawn yet took that neighbour's room (esp +3V3 next to IO9_BOOT: IO9_BOOT then
-                // forced across the +3V3 trace).
-                let room_size = self.opts.via_size_room && sizes.len() > 1;
-                let mut pick: Option<(f64, ViaSize, Item)> = None;
-                for &sz in &sizes {
-                    let item = via_item(net, p, sz, Some(w));
-                    // The side test on the drawing's nominal chords, or on the plan's taut
-                    // geometry the relocation balanced the via on (the drawing's checker then
-                    // judges the partners). M6 (user 2026-11-18) removed P6 a's partner move
-                    // (`follow_vias`), which led a wire crossing a via wire's part back to the side
-                    // the plan gave it (Polubasov 2001, printed p. 4). Its effect depends on the
-                    // plan: on esp-rust-board (seed 0, new net numbering) the forced USB_D- then runs
-                    // across IO21_TX on B.Cu next to its own via: 14 shorts, +43 DRC. In other plans
-                    // it is -12 or 0. The real fix is ERBS sheets with the placed vias, or the plan
-                    // itself (TopoR-way plan), not a drawing stand-in.
-                    let (la, lb) = (plan.layers[i], plan.layers[i + 1]);
-                    let taut_ok = || !self.via_site_tight.contains(&(w, i)) && self.via_side_ok_taut(w, k, p, la, lb);
-                    // P6 (d): with the previous via as drawn (the plan's site of that one may not
-                    // have been free), the pair still leaves the wires that cross between them
-                    // their room ([`Drawer::via_pair_price`] 0); else the search prices the site.
-                    let pair_ok = || self.via_pair_price(w, out.last().copied(), &xs, k, p, sz) <= 0.0;
-                    if (self.via_side_ok(w, k, p, la, lb) || taut_ok()) && pair_ok() && self.check_ok(&item) && self.via_hole_ok(p, sz, net) && self.via_own_pad_ok(p, sz, net) && self.pair_via_ok(w, p, sz, net) {
-                        let pp = if room_size { self.via_plan_price(w, ka, kb.max(ka), p, 2.0 * crate::vias::via_reach(&self.model.rules, net, sz)) } else { 0.0 };
-                        // r5: a smaller size pays its shrink (graded; the class via pays 0), so it
-                        // wins only by the planned room it gives back.
-                        let price = pp + if room_size { via_shrink_price(self.opts.via_shrink_price, self.octi.room, class_d, sz.d as f64) } else { 0.0 };
-                        if room_size_better(pick.as_ref().map(|b| b.0), price) {
-                            pick = Some((price, sz, item));
-                        }
-                        if pp <= 0.0 {
-                            // every smaller size pays more shrink and takes no less room
-                            break;
-                        }
-                    }
-                }
-                if let Some((_, sz, item)) = pick {
-                    // r5: why the via is smaller than the class via (reported per net), judged
-                    // before it is committed (its own drill would refuse the class via there)
-                    let why = (sz != sizes[0]).then(|| if self.check_ok(&via_item(net, p, sizes[0], Some(w))) && self.via_hole_ok(p, sizes[0], net) { SHRINK_ROOM } else { SHRINK_NO_SITE });
-                    let id = self.commit(&item);
-                    self.via_marks.push((w, k, p, plan.layers[i], plan.layers[i + 1], id));
-                    self.via_place_dbg(w, i, p, sz, "planned");
-                    ids.push(id);
-                    out.push((k, p, sz));
-                    if let Some(why) = why {
-                        self.shrink_why.insert((w, out.len() - 1), why);
-                    }
-                    self.stats.planned_sites += 1;
-                    self.pair_via_dbg(w, i, "planned", p, sz, 0);
-                    done = true;
-                }
-                if done {
-                    continue;
-                }
-                self.stats.planned_sites_missed += 1;
-                if crate::dbg::on("TOPO_VIADBG") {
-                    // Diagnosis only: which test refused the planned site (first size).
-                    let sz = sizes[0];
-                    let item = via_item(net, p, sz, Some(w));
-                    let (la, lb) = (plan.layers[i], plan.layers[i + 1]);
-                    let rep = self.checker.check_against(&self.idx, std::slice::from_ref(&item), &[]);
-                    eprintln!(
-                        "VIAMISS wire {w} net {net} via {i} planned ({:.3},{:.3}) d {} side {} taut {} tight {} pair {} check {:?} hole {} own {} pairdisc {}",
-                        p.x / 1e6, -p.y / 1e6, sz.d,
-                        self.via_side_ok(w, k, p, la, lb), self.via_side_ok_taut(w, k, p, la, lb), self.via_site_tight.contains(&(w, i)),
-                        self.via_pair_price(w, out.last().copied(), &xs, k, p, sz),
-                        rep.violations.iter().take(3).map(|v| (v.against.clone(), v.gap, v.required)).collect::<Vec<_>>(),
-                        self.via_hole_ok(p, sz, net), self.via_own_pad_ok(p, sz, net), self.pair_via_ok(w, p, sz, net)
-                    );
-                }
-                // A site the relocation marked tight (no legal room on the plan's geometry,
-                // planned_crossing_window: the taut crossing lies outside the via window) tells
-                // nothing about where the next-best site is: the search runs as without a plan.
-                if !self.via_site_tight.contains(&(w, i)) {
-                    missed = Some(p);
-                }
+            let missed = match self.via_planned(&cx, w, plan, i, (ka, kb), ids, &mut out) {
+                ControlFlow::Break(()) => continue,
+                ControlFlow::Continue(missed) => missed,
+            };
+            let oob = match self.via_search(&cx, w, plan, i, (ka, kb), missed, ids, &mut out) {
+                ControlFlow::Break(()) => continue,
+                ControlFlow::Continue(oob) => oob,
+            };
+            if self.via_fallback(&cx, w, plan, i, (ka, kb), oob, ids, &mut out) {
+                continue;
             }
-            // draw-loss-shorts r3 (`[drawing] via_search_room`): the cheapest site of a size whose
-            // best site still takes another wire's planned room (room < 0), carried over the
-            // smaller sizes: a legal one there wins by the short price ([`search_short_price`]).
-            let search_room = self.opts.via_search_room;
-            let mut carry: Option<(f64, f64, (usize, Vec2, ViaSize))> = None;
-            // r5: the class size had a legal best site (it took planned room: carried on)
-            let mut class_best_room = false;
-            'sizes: for (si, &sz) in sizes.iter().enumerate() {
-                let need_r = crate::vias::via_need_copper(&self.model.rules, net, sz, 0.0, self.opts.margin_nm.max(0) as f64);
-                let at = plan.at.get(i).copied().filter(|&k| (ka..=kb.max(ka)).contains(&k));
-                let mut sites = at.map_or(Vec::new(), |k| self.chord_sites(w, k));
-                if let Some(k) = at {
-                    sites.extend(self.taut_sites(w, k));
-                }
-                sites.extend(self.via_candidates(w, ka, kb.max(ka), need_r, at));
-                if self.opts.via_offset_sites {
-                    sites.extend(self.via_extra(w, ka, kb.max(ka), sz.d as f64, self.model.rules.net_rule(net).clearance as f64));
-                }
-                // P6 (d): a planned site that was not free: the next-best site is the nearest one
-                // to it on the plan's taut path (the force balance put it there; the plan's
-                // crossings keep their order along that path), so those come first, nearest
-                // first, and the distance is priced (below). Polubasov 2001, printed p. 4.
-                if let Some(p0) = missed {
-                    let mut near: Vec<(usize, Vec2)> = Vec::new();
-                    for k in ka..=kb.max(ka) {
-                        let pl = self.taut_chord(w, k);
-                        for x in pl.windows(2) {
-                            near.extend((0..=16).map(|j| (k, x[0] + (x[1] - x[0]) * (j as f64 / 16.0))));
-                        }
-                    }
-                    near.sort_by(|a, b| (a.1 - p0).len2().total_cmp(&(b.1 - p0).len2()));
-                    near.extend(sites);
-                    sites = near;
-                }
-                // D7: a via pair keeps out of its pads' fan-out zone where a site farther away exists
-                // (sites near the pads go last, in their order).
-                if let Some(&keep) = self.pair_keep.get(&net) {
-                    let wi = &self.st.wires[w];
-                    let (ea, eb) = (self.b.proj.pos[wi.a], self.b.proj.pos[wi.b]);
-                    let near = |p: Vec2| (p - ea).len().min((p - eb).len()) < keep;
-                    let (far, close): (Vec<_>, Vec<_>) = sites.into_iter().partition(|&(_, p)| !near(p));
-                    sites = far.into_iter().chain(close).collect();
-                }
-                // Of the valid sites (side test, clearance) in the first triangle that has one
-                // (the planned one first: the plan fixed which crossings lie on which side of
-                // the via, and its packing kept the disc's room there), the one that takes the
-                // least of the room planned for the wires not drawn yet (P6,
-                // [`Drawer::via_plan_price`], [`Drawer::via_pair_price`]) plus the same price on
-                // free room short of one via diameter around it (the `via_squeeze` measure); at
-                // the same price the one with the most free room. Measured: letting a cheaper site
-                // in a later triangle win (with a crossing-order check) moved vias out of the
-                // packed bus on qmtech (round 1: 49 -> 55 connections with violations); kept in
-                // the first triangle it is 47.
-                let mut best: Option<(f64, usize, Vec2)> = None;
-                let mut best_price = f64::INFINITY;
-                let dbg = crate::dbg::on("TOPO_VIADBG");
-                let (mut n_side, mut n_check) = (0usize, 0usize);
-                // In a traversal where the wire turns at a junction, only the junction itself:
-                // elsewhere in it the via could stand on the wrong side of the tee (D6b).
-                let turn_at = |k: usize| self.st.wires[w].turns.iter().find(|x| x.0 == k).map(|x| self.b.proj.pos[x.1]);
-                for (k, p) in sites {
-                    // The first traversal with a legal site decides.
-                    if best.is_some_and(|b| b.1 != k) {
-                        break;
-                    }
-                    if turn_at(k).is_some_and(|q| (q - p).len() > 1.0) {
-                        continue;
-                    }
-                    if dbg {
-                        // RCA aid: TOPO_VIAREJAT="x,y;x,y" (KiCad mm): every test of the sites within
-                        // 0.06 mm of that point, with the blocking item's net.
-                        let pts: Vec<(f64, f64)> = crate::dbg::val("TOPO_VIAREJAT").unwrap_or_default().split(';').filter_map(|v| v.split_once(',').and_then(|(a, b)| Some((a.parse::<f64>().ok()?, b.parse::<f64>().ok()?)))).collect();
-                        {
-                            if pts.iter().any(|&(qx, qy)| (p.x / 1e6 - qx).hypot(-p.y / 1e6 - qy) < 0.06) {
-                                let item = via_item(net, p, sz, Some(w));
-                                let rep = self.checker.check_against(&self.idx, std::slice::from_ref(&item), &[]);
-                                let who: Vec<_> = rep.violations.iter().take(3).map(|v| (v.against.clone(), v.against.strip_prefix("item:").and_then(|x| x.parse::<usize>().ok()).and_then(|id| self.idx.net_of(id)), v.gap, v.required)).collect();
-                                eprintln!("VIAREJAT wire {w} via {i} k {k} at ({:.3},{:.3}) side {} check {who:?} hole {} own {} pair {}", p.x / 1e6, -p.y / 1e6, self.via_side_ok(w, k, p, plan.layers[i], plan.layers[i + 1]), self.via_hole_ok(p, sz, net), self.via_own_pad_ok(p, sz, net), self.pair_via_ok(w, p, sz, net));
-                            }
-                        }
-                    }
-                    if !self.via_side_ok(w, k, p, plan.layers[i], plan.layers[i + 1]) {
-                        n_side += usize::from(Some(k) == at);
-                        if dbg && Some(k) == at && crate::dbg::on("TOPO_VIASIDE") {
-                            eprintln!("VIASIDE wire {w} via {i} k {k} at ({:.3},{:.3}) la {} lb {} entry ({:.3},{:.3}) exit ({:.3},{:.3})", p.x / 1e6, -p.y / 1e6, plan.layers[i], plan.layers[i + 1], self.chord_pt(w, k).x / 1e6, -self.chord_pt(w, k).y / 1e6, self.chord_pt(w, k + 1).x / 1e6, -self.chord_pt(w, k + 1).y / 1e6);
-                        }
-                        continue;
-                    }
-                    let item = via_item(net, p, sz, Some(w));
-                    if dbg && Some(k) == at && !(self.check_ok(&item) && self.via_hole_ok(p, sz, net) && self.via_own_pad_ok(p, sz, net)) {
-                        n_check += 1;
-                        if n_check <= 2 {
-                            let rep = self.checker.check_against(&self.idx, std::slice::from_ref(&item), &[]);
-                            eprintln!("VIAREJ wire {w} via {i} k {k} at ({:.3},{:.3}): {:?} hole {} own {}", p.x / 1e6, -p.y / 1e6, rep.violations.first().map(|v| (v.against.clone(), v.gap, v.required)), self.via_hole_ok(p, sz, net), self.via_own_pad_ok(p, sz, net));
-                        }
-                    }
-                    if self.check_ok(&item) && self.via_hole_ok(p, sz, net) && self.via_own_pad_ok(p, sz, net) && self.pair_via_ok(w, p, sz, net) {
-                        let room = self.via_room(w, k, p, sz.d as f64);
-                        // The room around the via is priced the same way (short of one via
-                        // diameter of free room, the `via_squeeze` measure), so a site free of the
-                        // planned corridors does not win when it squeezes the via against other
-                        // copper; where nothing is planned this orders the sites by room as before.
-                        let dv = (sz.d as f64).max(1.0);
-                        let xq = (dv - room).max(0.0) / dv;
-                        let squeeze = self.octi.room * dv * (xq + xq * xq);
-                        // P6 (d): away from a planned site that was not free, graded.
-                        let xm = missed.map_or(0.0, |p0| (p - p0).len() / dv);
-                        let squeeze = squeeze + self.octi.room * dv * (xm + xm * xm);
-                        // 5.4 task 1: the via as its reach disc (the hole rule included).
-                        let dr = 2.0 * crate::vias::via_reach(&self.model.rules, net, sz);
-                        let plan_p = self.via_plan_price(w, ka, kb.max(ka), p, dr);
-                        let price = plan_p + self.via_pair_price(w, out.last().copied(), &xs, k, p, sz) + squeeze;
-                        // In the plan's class only; the reach's violations priced like the squeeze
-                        // (one via diameter of squeeze per violation unit, graded).
-                        let (in_class, reach, reach_short) = self.via_reach_short(w, k, p, plan.layers[i], plan.layers[i + 1], &crossed);
-                        // `[vias] reach_price` (default off): the reach's violations priced too.
-                        let price = price + self.reach_cost(reach, self.octi.room * dv);
-                        // r3 (`via_search_room`): a site taking another wire's planned room is a
-                        // forced wire (its run then crosses or shorts the via): the short price,
-                        // ramped in the room's deficit ([`search_short_price`]).
-                        // r4 (`via_reach_short`): a reach over another net's drawn copper is the
-                        // same short (one per site: the deeper of the two).
-                        let (price, room_carry) = self.via_site_short(net, price, room, reach_short, dv);
-                        // r5: a size smaller than the class via pays its shrink in the carry over
-                        // the sizes (graded: the largest size that keeps the room wins).
-                        let price = price + if search_room { via_shrink_price(self.opts.via_shrink_price, self.octi.room, class_d, sz.d as f64) } else { 0.0 };
-                        if dbg {
-                            eprintln!("VIACAND wire {w} via {i} k {k} at ({:.3},{:.3}) room {:.0} price {:.0} plan {plan_p:.0} squeeze {squeeze:.0} reach {reach:.2} reach_short {reach_short:.0} in class {in_class}", p.x / 1e6, -p.y / 1e6, room, price);
-                        }
-                        if !in_class {
-                            if oob.as_ref().is_none_or(|o| price < o.0 - 1.0 || (price <= o.0 + 1.0 && room > o.1 + 1.0)) {
-                                oob = Some((price, room, k, p, sz, reach_short));
-                            }
-                            continue;
-                        }
-                        // r4: the carry over the sizes reads a reach short like taken room.
-                        let room = room_carry;
-                        if best.is_none_or(|b| price < best_price - 1.0 || (price <= best_price + 1.0 && room > b.0 + 1.0)) {
-                            best = Some((room, k, p));
-                            best_price = price;
-                        }
-                    }
-                }
-                // r3 (`via_search_room`): a best site taking planned room waits for the smaller
-                // sizes; the cheapest of the carried and this size's best is taken at the last.
-                if si == 0 && best.is_some() {
-                    class_best_room = true;
-                }
-                let best = if search_room {
-                    let (take, keep) = search_size_pick(carry.take(), best.map(|(room, k, p)| (best_price, room, (k, p, sz))), si + 1 == sizes.len());
-                    carry = keep;
-                    take.map(|(_, room, (k, p, sz))| (room, k, p, sz))
-                } else {
-                    best.map(|(room, k, p)| (room, k, p, sz))
-                };
-                if let Some((room, k, p, sz)) = best {
-                    if dbg {
-                        for pad in self.model.pads.iter().filter(|pad| pad.net == net) {
-                            for &l in &pad.layers {
-                                let d = crate::geom::point_skeleton(p, &self.model.skeleton(pad, l));
-                                if d < 0.5 * sz.d as f64 + 1e5 {
-                                    eprintln!("VIAOWN wire {w} via at ({:.3},{:.3}) pad {}.{} layer {l} d {d:.0} r {}", p.x / 1e6, -p.y / 1e6, pad.ref_, pad.number, sz.d / 2);
-                                }
-                            }
-                        }
-                        eprintln!("VIAPICK wire {w} net {net} via {i} ka {ka} kb {kb} planned {at:?} chosen k {k} at ({:.3},{:.3}) room {:.0} size {} (planned triangle: {n_side} wrong side, {n_check} rejected)", p.x / 1e6, -p.y / 1e6, room, sz.d);
-                    }
-                    let id = self.commit(&via_item(net, p, sz, Some(w)));
-                    self.via_marks.push((w, k, p, plan.layers[i], plan.layers[i + 1], id));
-                    self.via_place_dbg(w, i, p, sz, "searched");
-                    ids.push(id);
-                    out.push((k, p, sz));
-                    if sz != sizes[0] {
-                        // r5: a smaller size in the search: the class via's best site took planned
-                        // room (the carry), else the class via had no legal site
-                        self.shrink_why.insert((w, out.len() - 1), if search_room && class_best_room { SHRINK_SEARCH_ROOM } else { SHRINK_NO_SITE });
-                    }
-                    self.stats.via_searched += 1;
-                    self.pair_via_dbg(w, i, if self.via_site.contains_key(&(w, i)) { "searched (planned site not free)" } else { "searched (no planned site)" }, p, sz, 0);
-                    done = true;
-                    break 'sizes;
-                }
-            }
-            // No legal site in the plan's class: in force mode the cheapest site in the class with
-            // its violations (costly, not failed); with no site in the class at all, the cheapest
-            // legal one out of it (as before the class test), counted and reported.
-            // r10: the trace's anchors either side of the via (the way out of the class, [`Drawer::way_depth`])
-            let (st, bd) = (self.st, self.b);
-            let pos = &bd.proj.pos;
-            let wi = &st.wires[w];
-            let prev = out.last().map_or(pos[wi.a], |x| x.1);
-            let next = if i + 1 == plan.vias.len() { Some(pos[wi.b]) } else { self.via_site.get(&(w, i + 1)).map(|x| x.1) };
-            let forced_in = if !done && self.force { self.force_via(w, plan, i, ka, kb.max(ka), &all_sizes, &crossed, true, (prev, next)) } else { None };
-            // draw-loss-shorts r7 (lead 2026-11-28, qm real MAX_SCLK x MAX_I2S0): a short costs more
-            // than any clearance shortfall, the class test included: an in-class forced site that
-            // shorts gives way to a legal site out of the class, else to the forced site of every
-            // site where that has no short ([`class_short_gives_way`]).
-            let (forced_in, short_in) = if forced_in.as_ref().is_some_and(|f| f.4[0] > 0.0) { (None, forced_in) } else { (forced_in, None) };
-            // r9: the legal site out of the class pays its trace's way across the drawn track
-            // that puts it out of the class ([`way_cross_short`]); it beats a shorting class site
-            // only when that is the smaller short.
-            let oob_wins = |o: &(f64, f64, usize, Vec2, ViaSize, f64)| short_in.as_ref().is_none_or(|s| class_short_gives_way(s.4, Some([way_cross_short(self.way_depth(w, o.2, o.3, plan.layers[i], plan.layers[i + 1], prev, next), wi.w), 0.0, 0.0])));
-            if let (Some(o), Some(sh), true) = (oob.as_ref(), short_in.as_ref(), crate::dbg::on("TOPO_VIADBG")) {
-                // r10 RCA (copper-neutral): the out-of-class site's chord reach vs its way from the anchors
-                eprintln!("VIAWAY wire {w} via {i} oob ({:.3},{:.3}) reach_short {:.0} way {:.0} short_in {:?}", o.3.x / 1e6, -o.3.y / 1e6, o.5, self.way_depth(w, o.2, o.3, plan.layers[i], plan.layers[i + 1], prev, next), sh.4);
-            }
-            if !done && forced_in.is_none() && oob.as_ref().is_some_and(oob_wins) {
-                if let Some((_, room, k, p, sz, _)) = oob {
-                    if crate::dbg::on("TOPO_VIADBG") {
-                        eprintln!("VIAPICK wire {w} net {net} via {i} out of class at ({:.3},{:.3}) room {room:.0} size {}", p.x / 1e6, -p.y / 1e6, sz.d);
-                    }
-                    let id = self.commit(&via_item(net, p, sz, Some(w)));
-                    self.via_marks.push((w, k, p, plan.layers[i], plan.layers[i + 1], id));
-                    self.via_place_dbg(w, i, p, sz, "out_of_class");
-                    ids.push(id);
-                    out.push((k, p, sz));
-                    if sz != sizes[0] {
-                        self.shrink_why.insert((w, out.len() - 1), SHRINK_NO_SITE);
-                    }
-                    self.stats.via_searched += 1;
-                    self.stats.via_out_of_class += 1;
-                    done = true;
-                }
-            }
-            if !done && self.force {
-                // Never drop (M-B1): the site with the least violation price.
-                let any_site = forced_in.is_none();
-                let pick = forced_in.or_else(|| {
-                    let any = self.force_via(w, plan, i, ka, kb.max(ka), &all_sizes, &crossed, false, (prev, next));
-                    match short_in {
-                        Some(s) if !class_short_gives_way(s.4, any.as_ref().map(|a| a.4)) => Some(s),
-                        _ => any,
-                    }
-                });
-                if let Some((k, p, sz, vs, _)) = pick {
-                    // A site forced over every site may be out of the class: counted like the legal one.
-                    if any_site && !self.via_in_class(w, k, p, plan.layers[i], plan.layers[i + 1], &crossed) {
-                        self.stats.via_out_of_class += 1;
-                    }
-                    let id = self.commit(&via_item(net, p, sz, Some(w)));
-                    self.via_marks.push((w, k, p, plan.layers[i], plan.layers[i + 1], id));
-                    self.via_place_dbg(w, i, p, sz, "forced");
-                    ids.push(id);
-                    out.push((k, p, sz));
-                    if sz != sizes[0] {
-                        let carries = sizes.contains(&sz);
-                        self.shrink_why.insert((w, out.len() - 1), if carries { SHRINK_FORCED } else { SHRINK_NOT_CARRYING });
-                    }
-                    self.pair_via_dbg(w, i, if self.via_site.contains_key(&(w, i)) { "forced (planned site not free)" } else { "forced (no planned site)" }, p, sz, vs.len());
-                    let mut vs = vs;
-                    let base = ViolSrc { mech: "forced_via", cand: "via", run: i, w_nm: self.st.wires[w].w, w_min_nm: self.st.w_min(net, self.st.wires[w].w), ..ViolSrc::default() };
-                    self.tag_viols(&mut vs, &base);
-                    self.via_viol.entry(w).or_default().extend(vs);
-                    self.stats.via_forced += 1;
-                    continue;
-                }
-            }
-            if !done {
-                if crate::dbg::on("TOPO_VIADBG") {
-                    let wi = &self.st.wires[w];
-                    let pr = &self.b.proj;
-                    let need_r = 0.5 * sizes[0].d as f64 + self.model.rules.net_rule(net).clearance as f64;
-                    let tr: Vec<(f64, bool, usize)> = (ka..=kb.max(ka)).map(|k| { let t = wi.tris[k]; (pr.inradius(t), pr.tri_out[t] || !pr.tri_obs[t].is_empty(), self.st.tri_trav[t].len()) }).collect();
-                    let best = tr.iter().filter(|x| !x.1).map(|x| x.0).fold(0.0, f64::max);
-                    // Report only (D1 via-stage diagnosis): would a via inside one of the wire's
-                    // own-net pads in the interval (via-in-pad, at the pad centre) be clean?
-                    let own: std::collections::BTreeSet<usize> = (ka..=kb.max(ka))
-                        .flat_map(|k| pr.tri_obs[wi.tris[k]].iter().copied())
-                        .filter(|&o| pr.obstacles[o].net == Some(net) && pr.obstacles[o].kind == super::state::ObsKind::Pad)
-                        .collect();
-                    let vip = own.iter().any(|&o| {
-                        let c = pr.obstacles[o].center;
-                        sizes.iter().any(|&sz| self.check_ok(&via_item(net, c, sz, Some(w))) && self.via_hole_ok(c, sz, net))
-                    });
-                    let blocked = tr.iter().filter(|x| !x.1 && x.0 >= need_r).count();
-                    let mid = pr.pos[pr.tris[wi.tris[(ka + kb.max(ka)) / 2]][0]];
-                    // Every candidate site of every size against the static board only (no
-                    // other via placed yet), and what rejects it there.
-                    let (mut n_sites, mut static_ok, mut hole_only, mut own_only) = (0usize, 0usize, 0usize, 0usize);
-                    let r = &self.model.rules;
-                    let hole_req = r.via_hole_clear() + self.opts.margin_nm;
-                    let copper_req = r.net_rule(net).clearance.max(r.min_clearance) + self.opts.margin_nm;
-                    for &sz in &sizes {
-                        let need = 0.5 * sz.d as f64 + r.net_rule(net).clearance as f64;
-                        let mut sites = self.via_candidates(w, ka, kb.max(ka), need, None);
-                        if self.opts.via_offset_sites {
-                            sites.extend(self.via_extra(w, ka, kb.max(ka), sz.d as f64, r.net_rule(net).clearance as f64));
-                        }
-                        for (_, p) in sites {
-                            n_sites += 1;
-                            let rep = self.checker.check_items(&[via_item(net, p, sz, Some(w))]);
-                            let hole = self.via_hole_ok(p, sz, net);
-                            let own_ok = self.via_own_pad_ok(p, sz, net);
-                            if rep.violations.is_empty() && hole && own_ok {
-                                static_ok += 1;
-                            } else if rep.violations.is_empty() && hole {
-                                own_only += 1;
-                            } else if hole_req != copper_req && !rep.violations.is_empty() && rep.violations.iter().all(|v| v.required == hole_req) {
-                                hole_only += 1;
-                            }
-                        }
-                    }
-                    // P3's own site test (layers.rs `site`): a triangle centroid of the interval
-                    // with a free disc of the default via plus the default clearance.
-                    let p3_r = 0.5 * r.default.via_d as f64 + r.default.clearance as f64;
-                    let p3_site = (ka..=kb.max(ka)).any(|k| {
-                        let t = wi.tris[k];
-                        let c = pr.tris[t].iter().fold(Vec2 { x: 0.0, y: 0.0 }, |a, &v| a + pr.pos[v]) * (1.0 / 3.0);
-                        !pr.tri_out[t] && pr.free_radius(c, net) >= p3_r
-                    });
-                    eprintln!(
-                        "VIADBG wire {w} net {net} ka {ka} kb {kb} tris {} usable {} wide-enough {} best inradius {:.0} need_r {:.0} p3_r {:.0} p3-site {} sizes {} sites {} static-ok {} hole-only {} own-pad-only {} own-pads {} via-in-pad-ok {} at ({:.3},{:.3})",
-                        tr.len(),
-                        tr.iter().filter(|x| !x.1).count(),
-                        blocked,
-                        best,
-                        need_r,
-                        p3_r,
-                        p3_site,
-                        sizes.len(),
-                        n_sites,
-                        static_ok,
-                        hole_only,
-                        own_only,
-                        own.len(),
-                        vip,
-                        mid.x / 1e6,
-                        -mid.y / 1e6
-                    );
-                }
-                return Err(format!("via {} of {}: no site in its interval (no free disc for a via)", i + 1, plan.vias.len()));
-            }
+            self.via_none_dbg(&cx, w, (ka, kb));
+            return Err(format!("via {} of {}: no site in its interval (no free disc for a via)", i + 1, plan.vias.len()));
         }
         Ok(out)
+    }
+
+    /// DR-7: via `i` of wire `w` at `(k, p, sz)` (traversal, centre, size), between the plan's layers
+    /// `i` and `i + 1`: indexed, marked, recorded in `ids` and `out`, with why it is smaller than the
+    /// net class via (`why`, reported per net); `origin`: the rung that placed it (`TOPO_VIAFINAL`). O(log n).
+    #[allow(clippy::too_many_arguments)]
+    fn commit_via(&mut self, w: WireId, plan: &Plan, i: usize, (k, p, sz): (usize, Vec2, ViaSize), origin: &str, why: Option<&'static str>, ids: &mut Vec<usize>, out: &mut Vec<(usize, Vec2, ViaSize)>) {
+        let id = self.commit(&via_item(self.st.wires[w].net, p, sz, Some(w)));
+        self.via_marks.push((w, k, p, plan.layers[i], plan.layers[i + 1], id));
+        self.via_place_dbg(w, i, p, sz, origin);
+        ids.push(id);
+        out.push((k, p, sz));
+        if let Some(why) = why {
+            self.shrink_why.insert((w, out.len() - 1), why);
+        }
+    }
+
+    /// DR-7 rung 1. exist-term r4/r5: the plan changes layer at a continued dangling end's lead end: the
+    /// via at the lead's via end, the size that end was found for (net class first,
+    /// `vias::lead_via_sizes`; it fits there against the static copper, the checks below
+    /// judge the copper drawn so far). Refused: the plan's site / search / force below.
+    /// True: placed. O(checker query).
+    fn via_lead(&mut self, w: WireId, plan: &Plan, i: usize, ka: usize, ids: &mut Vec<usize>, out: &mut Vec<(usize, Vec2, ViaSize)>) -> bool {
+        let net = self.st.wires[w].net;
+        if let Some((end, (ve, sz))) = self.lead_via_site(w, i, ka, plan) {
+            let item = via_item(net, ve, sz, Some(w));
+            let k = if end == 0 { 0 } else { self.st.wires[w].passes.len() };
+            if self.via_side_ok(w, k, ve, plan.layers[i], plan.layers[i + 1]) && self.check_ok(&item) && self.via_hole_ok(ve, sz, net) && self.via_own_pad_ok(ve, sz, net) && self.pair_via_ok(w, ve, sz, net) {
+                self.commit_via(w, plan, i, (k, ve, sz), "lead", None, ids, out);
+                self.lead_via.insert((w, end), ve);
+                self.stats.planned_sites += 1;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// DR-7 rung 2 (5.4): via `i` of wire `w` at the plan's site, as it is, when every rule holds
+    /// there; else `Continue` with the site the search starts next to (P6 (d); `None`: no planned
+    /// site, or one the relocation marked tight). O(sizes x checker query).
+    #[allow(clippy::too_many_arguments)]
+    fn via_planned(&mut self, cx: &ViaCx, w: WireId, plan: &Plan, i: usize, (ka, kb): (usize, usize), ids: &mut Vec<usize>, out: &mut Vec<(usize, Vec2, ViaSize)>) -> ControlFlow<(), Option<Vec2>> {
+        let (net, sizes, xs, class_d) = (cx.net, &cx.sizes, &cx.xs, cx.class_d);
+        let Some(&(k, p)) = self.via_site.get(&(w, i)).filter(|s| (ka..=kb.max(ka)).contains(&s.0)) else { return ControlFlow::Continue(None) };
+        // draw-loss-shorts r2 (reserve planned room): of the sizes that keep every rule at
+        // the plan's site, the first that also keeps the planned corridors of the wires not
+        // drawn yet ([`Drawer::via_plan_price`] 0); where none does, the one that takes the
+        // least of them (ties: the larger). Before, the first legal size against the
+        // copper drawn so far: a net class via that fits only because its neighbour is not
+        // drawn yet took that neighbour's room (esp +3V3 next to IO9_BOOT: IO9_BOOT then
+        // forced across the +3V3 trace).
+        let room_size = self.opts.via_size_room && sizes.len() > 1;
+        let mut pick: Option<(f64, ViaSize, Item)> = None;
+        for &sz in sizes {
+            let item = via_item(net, p, sz, Some(w));
+            // The side test on the drawing's nominal chords, or on the plan's taut
+            // geometry the relocation balanced the via on (the drawing's checker then
+            // judges the partners). M6 (user 2026-11-18) removed P6 a's partner move
+            // (`follow_vias`), which led a wire crossing a via wire's part back to the side
+            // the plan gave it (Polubasov 2001, printed p. 4). Its effect depends on the
+            // plan: on esp-rust-board (seed 0, new net numbering) the forced USB_D- then runs
+            // across IO21_TX on B.Cu next to its own via: 14 shorts, +43 DRC. In other plans
+            // it is -12 or 0. The real fix is ERBS sheets with the placed vias, or the plan
+            // itself (TopoR-way plan), not a drawing stand-in.
+            let (la, lb) = (plan.layers[i], plan.layers[i + 1]);
+            let taut_ok = || !self.via_site_tight.contains(&(w, i)) && self.via_side_ok_taut(w, k, p, la, lb);
+            // P6 (d): with the previous via as drawn (the plan's site of that one may not
+            // have been free), the pair still leaves the wires that cross between them
+            // their room ([`Drawer::via_pair_price`] 0); else the search prices the site.
+            let pair_ok = || self.via_pair_price(w, out.last().copied(), xs, k, p, sz) <= 0.0;
+            if (self.via_side_ok(w, k, p, la, lb) || taut_ok()) && pair_ok() && self.check_ok(&item) && self.via_hole_ok(p, sz, net) && self.via_own_pad_ok(p, sz, net) && self.pair_via_ok(w, p, sz, net) {
+                let pp = if room_size { self.via_plan_price(w, ka, kb.max(ka), p, 2.0 * crate::vias::via_reach(&self.model.rules, net, sz)) } else { 0.0 };
+                // r5: a smaller size pays its shrink (graded; the class via pays 0), so it
+                // wins only by the planned room it gives back.
+                let price = pp + if room_size { via_shrink_price(self.opts.via_shrink_price, self.octi.room, class_d, sz.d as f64) } else { 0.0 };
+                if room_size_better(pick.as_ref().map(|b| b.0), price) {
+                    pick = Some((price, sz, item));
+                }
+                if pp <= 0.0 {
+                    // every smaller size pays more shrink and takes no less room
+                    break;
+                }
+            }
+        }
+        if let Some((_, sz, _)) = pick {
+            // r5: why the via is smaller than the class via (reported per net), judged
+            // before it is committed (its own drill would refuse the class via there)
+            let why = (sz != sizes[0]).then(|| if self.check_ok(&via_item(net, p, sizes[0], Some(w))) && self.via_hole_ok(p, sizes[0], net) { SHRINK_ROOM } else { SHRINK_NO_SITE });
+            self.commit_via(w, plan, i, (k, p, sz), "planned", why, ids, out);
+            self.stats.planned_sites += 1;
+            self.pair_via_dbg(w, i, "planned", p, sz, 0);
+            return ControlFlow::Break(());
+        }
+        self.stats.planned_sites_missed += 1;
+        self.via_miss_dbg(cx, w, plan, i, (k, p), out.last().copied());
+        // A site the relocation marked tight (no legal room on the plan's geometry,
+        // planned_crossing_window: the taut crossing lies outside the via window) tells
+        // nothing about where the next-best site is: the search runs as without a plan.
+        ControlFlow::Continue((!self.via_site_tight.contains(&(w, i))).then_some(p))
+    }
+
+    /// `TOPO_VIADBG` diagnosis only: which test refused the planned site `(k, p)` of via `i` (first size).
+    fn via_miss_dbg(&self, cx: &ViaCx, w: WireId, plan: &Plan, i: usize, (k, p): (usize, Vec2), prev: Option<(usize, Vec2, ViaSize)>) {
+        let (net, sizes, xs) = (cx.net, &cx.sizes, &cx.xs);
+        if crate::dbg::on("TOPO_VIADBG") {
+            // Diagnosis only: which test refused the planned site (first size).
+            let sz = sizes[0];
+            let item = via_item(net, p, sz, Some(w));
+            let (la, lb) = (plan.layers[i], plan.layers[i + 1]);
+            let rep = self.checker.check_against(&self.idx, std::slice::from_ref(&item), &[]);
+            eprintln!(
+                "VIAMISS wire {w} net {net} via {i} planned ({:.3},{:.3}) d {} side {} taut {} tight {} pair {} check {:?} hole {} own {} pairdisc {}",
+                p.x / 1e6, -p.y / 1e6, sz.d,
+                self.via_side_ok(w, k, p, la, lb), self.via_side_ok_taut(w, k, p, la, lb), self.via_site_tight.contains(&(w, i)),
+                self.via_pair_price(w, prev, xs, k, p, sz),
+                rep.violations.iter().take(3).map(|v| (v.against.clone(), v.gap, v.required)).collect::<Vec<_>>(),
+                self.via_hole_ok(p, sz, net), self.via_own_pad_ok(p, sz, net), self.pair_via_ok(w, p, sz, net)
+            );
+        }
+    }
+
+    /// DR-7 rung 3: the search for via `i` of wire `w` over the sizes (net class first): of the valid
+    /// sites in the first traversal that has one, the cheapest ([`Drawer::via_plan_price`], the
+    /// pair price, the squeeze, the short prices); `missed`: the planned site that was not free
+    /// (the search starts next to it). `Continue` with the cheapest legal site out of the plan's
+    /// class, for [`Drawer::via_fallback`]. O(sizes x sites x checker query).
+    #[allow(clippy::too_many_arguments)]
+    fn via_search(&mut self, cx: &ViaCx, w: WireId, plan: &Plan, i: usize, (ka, kb): (usize, usize), missed: Option<Vec2>, ids: &mut Vec<usize>, out: &mut Vec<(usize, Vec2, ViaSize)>) -> ControlFlow<(), Option<OobSite>> {
+        let (net, sizes, xs, crossed, class_d) = (cx.net, &cx.sizes, &cx.xs, &cx.crossed, cx.class_d);
+        // The cheapest legal site out of the plan's class ([`Drawer::via_reach`]): taken only
+        // when no site in the class exists at all.
+        let mut oob: Option<OobSite> = None;
+        // draw-loss-shorts r3 (`[drawing] via_search_room`): the cheapest site of a size whose
+        // best site still takes another wire's planned room (room < 0), carried over the
+        // smaller sizes: a legal one there wins by the short price ([`search_short_price`]).
+        let search_room = self.opts.via_search_room;
+        let mut carry: Option<(f64, f64, (usize, Vec2, ViaSize))> = None;
+        // r5: the class size had a legal best site (it took planned room: carried on)
+        let mut class_best_room = false;
+        for (si, &sz) in sizes.iter().enumerate() {
+            let need_r = crate::vias::via_need_copper(&self.model.rules, net, sz, 0.0, self.opts.margin_nm.max(0) as f64);
+            let at = plan.at.get(i).copied().filter(|&k| (ka..=kb.max(ka)).contains(&k));
+            let sites = self.search_sites(w, (ka, kb), sz, need_r, at, missed);
+            // Of the valid sites (side test, clearance) in the first triangle that has one
+            // (the planned one first: the plan fixed which crossings lie on which side of
+            // the via, and its packing kept the disc's room there), the one that takes the
+            // least of the room planned for the wires not drawn yet (P6,
+            // [`Drawer::via_plan_price`], [`Drawer::via_pair_price`]) plus the same price on
+            // free room short of one via diameter around it (the `via_squeeze` measure); at
+            // the same price the one with the most free room. Measured: letting a cheaper site
+            // in a later triangle win (with a crossing-order check) moved vias out of the
+            // packed bus on qmtech (round 1: 49 -> 55 connections with violations); kept in
+            // the first triangle it is 47.
+            let mut best: Option<(f64, usize, Vec2)> = None;
+            let mut best_price = f64::INFINITY;
+            let dbg = crate::dbg::on("TOPO_VIADBG");
+            let (mut n_side, mut n_check) = (0usize, 0usize);
+            // In a traversal where the wire turns at a junction, only the junction itself:
+            // elsewhere in it the via could stand on the wrong side of the tee (D6b).
+            let turn_at = |k: usize| self.st.wires[w].turns.iter().find(|x| x.0 == k).map(|x| self.b.proj.pos[x.1]);
+            for (k, p) in sites {
+                // The first traversal with a legal site decides.
+                if best.is_some_and(|b| b.1 != k) {
+                    break;
+                }
+                if turn_at(k).is_some_and(|q| (q - p).len() > 1.0) {
+                    continue;
+                }
+                if dbg {
+                    self.via_rej_at_dbg(w, plan, i, (k, p, sz));
+                }
+                if !self.via_side_ok(w, k, p, plan.layers[i], plan.layers[i + 1]) {
+                    n_side += usize::from(Some(k) == at);
+                    if dbg && Some(k) == at && crate::dbg::on("TOPO_VIASIDE") {
+                        eprintln!("VIASIDE wire {w} via {i} k {k} at ({:.3},{:.3}) la {} lb {} entry ({:.3},{:.3}) exit ({:.3},{:.3})", p.x / 1e6, -p.y / 1e6, plan.layers[i], plan.layers[i + 1], self.chord_pt(w, k).x / 1e6, -self.chord_pt(w, k).y / 1e6, self.chord_pt(w, k + 1).x / 1e6, -self.chord_pt(w, k + 1).y / 1e6);
+                    }
+                    continue;
+                }
+                let item = via_item(net, p, sz, Some(w));
+                if dbg && Some(k) == at && !(self.check_ok(&item) && self.via_hole_ok(p, sz, net) && self.via_own_pad_ok(p, sz, net)) {
+                    n_check += 1;
+                    if n_check <= 2 {
+                        let rep = self.checker.check_against(&self.idx, std::slice::from_ref(&item), &[]);
+                        eprintln!("VIAREJ wire {w} via {i} k {k} at ({:.3},{:.3}): {:?} hole {} own {}", p.x / 1e6, -p.y / 1e6, rep.violations.first().map(|v| (v.against.clone(), v.gap, v.required)), self.via_hole_ok(p, sz, net), self.via_own_pad_ok(p, sz, net));
+                    }
+                }
+                if self.check_ok(&item) && self.via_hole_ok(p, sz, net) && self.via_own_pad_ok(p, sz, net) && self.pair_via_ok(w, p, sz, net) {
+                    let room = self.via_room(w, k, p, sz.d as f64);
+                    // The room around the via is priced the same way (short of one via
+                    // diameter of free room, the `via_squeeze` measure), so a site free of the
+                    // planned corridors does not win when it squeezes the via against other
+                    // copper; where nothing is planned this orders the sites by room as before.
+                    let dv = (sz.d as f64).max(1.0);
+                    let xq = (dv - room).max(0.0) / dv;
+                    let squeeze = self.octi.room * dv * graded(xq);
+                    // P6 (d): away from a planned site that was not free, graded.
+                    let xm = missed.map_or(0.0, |p0| (p - p0).len() / dv);
+                    let squeeze = squeeze + self.octi.room * dv * graded(xm);
+                    // 5.4 task 1: the via as its reach disc (the hole rule included).
+                    let dr = 2.0 * crate::vias::via_reach(&self.model.rules, net, sz);
+                    let plan_p = self.via_plan_price(w, ka, kb.max(ka), p, dr);
+                    let price = plan_p + self.via_pair_price(w, out.last().copied(), xs, k, p, sz) + squeeze;
+                    // In the plan's class only; the reach's violations priced like the squeeze
+                    // (one via diameter of squeeze per violation unit, graded).
+                    let (in_class, reach, reach_short) = self.via_reach_short(w, k, p, plan.layers[i], plan.layers[i + 1], crossed);
+                    // `[vias] reach_price` (default off): the reach's violations priced too.
+                    let price = price + self.reach_cost(reach, self.octi.room * dv);
+                    // r3 (`via_search_room`): a site taking another wire's planned room is a
+                    // forced wire (its run then crosses or shorts the via): the short price,
+                    // ramped in the room's deficit ([`search_short_price`]).
+                    // r4 (`via_reach_short`): a reach over another net's drawn copper is the
+                    // same short (one per site: the deeper of the two).
+                    let (price, room_carry) = self.via_site_short(net, price, room, reach_short, dv);
+                    // r5: a size smaller than the class via pays its shrink in the carry over
+                    // the sizes (graded: the largest size that keeps the room wins).
+                    let price = price + if search_room { via_shrink_price(self.opts.via_shrink_price, self.octi.room, class_d, sz.d as f64) } else { 0.0 };
+                    if dbg {
+                        eprintln!("VIACAND wire {w} via {i} k {k} at ({:.3},{:.3}) room {:.0} price {:.0} plan {plan_p:.0} squeeze {squeeze:.0} reach {reach:.2} reach_short {reach_short:.0} in class {in_class}", p.x / 1e6, -p.y / 1e6, room, price);
+                    }
+                    if !in_class {
+                        if oob.as_ref().is_none_or(|o| price < o.0 - 1.0 || (price <= o.0 + 1.0 && room > o.1 + 1.0)) {
+                            oob = Some((price, room, k, p, sz, reach_short));
+                        }
+                        continue;
+                    }
+                    // r4: the carry over the sizes reads a reach short like taken room.
+                    let room = room_carry;
+                    if best.is_none_or(|b| price < best_price - 1.0 || (price <= best_price + 1.0 && room > b.0 + 1.0)) {
+                        best = Some((room, k, p));
+                        best_price = price;
+                    }
+                }
+            }
+            // r3 (`via_search_room`): a best site taking planned room waits for the smaller
+            // sizes; the cheapest of the carried and this size's best is taken at the last.
+            if si == 0 && best.is_some() {
+                class_best_room = true;
+            }
+            let best = if search_room {
+                let (take, keep) = search_size_pick(carry.take(), best.map(|(room, k, p)| (best_price, room, (k, p, sz))), si + 1 == sizes.len());
+                carry = keep;
+                take.map(|(_, room, (k, p, sz))| (room, k, p, sz))
+            } else {
+                best.map(|(room, k, p)| (room, k, p, sz))
+            };
+            if let Some((room, k, p, sz)) = best {
+                if dbg {
+                    for pad in self.model.pads.iter().filter(|pad| pad.net == net) {
+                        for &l in &pad.layers {
+                            let d = crate::geom::point_skeleton(p, &self.model.skeleton(pad, l));
+                            if d < 0.5 * sz.d as f64 + 1e5 {
+                                eprintln!("VIAOWN wire {w} via at ({:.3},{:.3}) pad {}.{} layer {l} d {d:.0} r {}", p.x / 1e6, -p.y / 1e6, pad.ref_, pad.number, sz.d / 2);
+                            }
+                        }
+                    }
+                    eprintln!("VIAPICK wire {w} net {net} via {i} ka {ka} kb {kb} planned {at:?} chosen k {k} at ({:.3},{:.3}) room {:.0} size {} (planned triangle: {n_side} wrong side, {n_check} rejected)", p.x / 1e6, -p.y / 1e6, room, sz.d);
+                }
+                // r5: a smaller size in the search: the class via's best site took planned
+                // room (the carry), else the class via had no legal site
+                let why = (sz != sizes[0]).then_some(if search_room && class_best_room { SHRINK_SEARCH_ROOM } else { SHRINK_NO_SITE });
+                self.commit_via(w, plan, i, (k, p, sz), "searched", why, ids, out);
+                self.stats.via_searched += 1;
+                self.pair_via_dbg(w, i, if self.via_site.contains_key(&(w, i)) { "searched (planned site not free)" } else { "searched (no planned site)" }, p, sz, 0);
+                return ControlFlow::Break(());
+            }
+        }
+        ControlFlow::Continue(oob)
+    }
+
+    /// The search's candidate sites of via `i`'s interval `ka..=kb` (via of size `sz`, copper radius
+    /// `need_r`, the plan's traversal `at`, the planned site `missed` that was not free), in the
+    /// order the search tries them. O(interval).
+    #[allow(clippy::too_many_arguments)]
+    fn search_sites(&self, w: WireId, (ka, kb): (usize, usize), sz: ViaSize, need_r: f64, at: Option<usize>, missed: Option<Vec2>) -> Vec<(usize, Vec2)> {
+        let net = self.st.wires[w].net;
+        let mut sites = at.map_or(Vec::new(), |k| self.chord_sites(w, k));
+        if let Some(k) = at {
+            sites.extend(self.taut_sites(w, k));
+        }
+        sites.extend(self.via_candidates(w, ka, kb.max(ka), need_r, at));
+        if self.opts.via_offset_sites {
+            sites.extend(self.via_extra(w, ka, kb.max(ka), sz.d as f64, self.model.rules.net_rule(net).clearance as f64));
+        }
+        // P6 (d): a planned site that was not free: the next-best site is the nearest one
+        // to it on the plan's taut path (the force balance put it there; the plan's
+        // crossings keep their order along that path), so those come first, nearest
+        // first, and the distance is priced (below). Polubasov 2001, printed p. 4.
+        if let Some(p0) = missed {
+            let mut near: Vec<(usize, Vec2)> = Vec::new();
+            for k in ka..=kb.max(ka) {
+                let pl = self.taut_chord(w, k);
+                for x in pl.windows(2) {
+                    near.extend((0..=16).map(|j| (k, x[0] + (x[1] - x[0]) * (j as f64 / 16.0))));
+                }
+            }
+            near.sort_by(|a, b| (a.1 - p0).len2().total_cmp(&(b.1 - p0).len2()));
+            near.extend(sites);
+            sites = near;
+        }
+        // D7: a via pair keeps out of its pads' fan-out zone where a site farther away exists
+        // (sites near the pads go last, in their order).
+        if let Some(&keep) = self.pair_keep.get(&net) {
+            let wi = &self.st.wires[w];
+            let (ea, eb) = (self.b.proj.pos[wi.a], self.b.proj.pos[wi.b]);
+            let near = |p: Vec2| (p - ea).len().min((p - eb).len()) < keep;
+            let (far, close): (Vec<_>, Vec<_>) = sites.into_iter().partition(|&(_, p)| !near(p));
+            sites = far.into_iter().chain(close).collect();
+        }
+        sites
+    }
+
+    /// `TOPO_VIADBG` RCA aid: `TOPO_VIAREJAT="x,y;x,y"` (KiCad mm): every test of the search's
+    /// sites `(k, p)` of size `sz` within 0.06 mm of such a point, with the blocking item's net.
+    fn via_rej_at_dbg(&self, w: WireId, plan: &Plan, i: usize, (k, p, sz): (usize, Vec2, ViaSize)) {
+        let net = self.st.wires[w].net;
+        // RCA aid: TOPO_VIAREJAT="x,y;x,y" (KiCad mm): every test of the sites within
+        // 0.06 mm of that point, with the blocking item's net.
+        let pts: Vec<(f64, f64)> = crate::dbg::val("TOPO_VIAREJAT").unwrap_or_default().split(';').filter_map(|v| v.split_once(',').and_then(|(a, b)| Some((a.parse::<f64>().ok()?, b.parse::<f64>().ok()?)))).collect();
+        {
+            if pts.iter().any(|&(qx, qy)| (p.x / 1e6 - qx).hypot(-p.y / 1e6 - qy) < 0.06) {
+                let item = via_item(net, p, sz, Some(w));
+                let rep = self.checker.check_against(&self.idx, std::slice::from_ref(&item), &[]);
+                let who: Vec<_> = rep.violations.iter().take(3).map(|v| (v.against.clone(), v.against.strip_prefix("item:").and_then(|x| x.parse::<usize>().ok()).and_then(|id| self.idx.net_of(id)), v.gap, v.required)).collect();
+                eprintln!("VIAREJAT wire {w} via {i} k {k} at ({:.3},{:.3}) side {} check {who:?} hole {} own {} pair {}", p.x / 1e6, -p.y / 1e6, self.via_side_ok(w, k, p, plan.layers[i], plan.layers[i + 1]), self.via_hole_ok(p, sz, net), self.via_own_pad_ok(p, sz, net), self.pair_via_ok(w, p, sz, net));
+            }
+        }
+    }
+
+    /// DR-7 rungs 4 and 5. No legal site in the plan's class: in force mode the cheapest site in the class with
+    /// its violations (costly, not failed); with no site in the class at all, the cheapest
+    /// legal one out of it (as before the class test), counted and reported.
+    /// `oob`: the search's cheapest legal site out of the class. True: placed. O(sites x sizes x checker query).
+    #[allow(clippy::too_many_arguments)]
+    fn via_fallback(&mut self, cx: &ViaCx, w: WireId, plan: &Plan, i: usize, (ka, kb): (usize, usize), oob: Option<OobSite>, ids: &mut Vec<usize>, out: &mut Vec<(usize, Vec2, ViaSize)>) -> bool {
+        let (net, sizes, all_sizes, crossed) = (cx.net, &cx.sizes, &cx.all_sizes, &cx.crossed);
+        // r10: the trace's anchors either side of the via (the way out of the class, [`Drawer::way_depth`])
+        let (st, bd) = (self.st, self.b);
+        let pos = &bd.proj.pos;
+        let wi = &st.wires[w];
+        let prev = out.last().map_or(pos[wi.a], |x| x.1);
+        let next = if i + 1 == plan.vias.len() { Some(pos[wi.b]) } else { self.via_site.get(&(w, i + 1)).map(|x| x.1) };
+        let forced_in = if self.force { self.force_via(w, plan, i, ka, kb.max(ka), all_sizes, crossed, true, (prev, next)) } else { None };
+        // draw-loss-shorts r7 (lead 2026-11-28, qm real MAX_SCLK x MAX_I2S0): a short costs more
+        // than any clearance shortfall, the class test included: an in-class forced site that
+        // shorts gives way to a legal site out of the class, else to the forced site of every
+        // site where that has no short ([`class_short_gives_way`]).
+        let (forced_in, short_in) = if forced_in.as_ref().is_some_and(|f| f.4[0] > 0.0) { (None, forced_in) } else { (forced_in, None) };
+        // r9: the legal site out of the class pays its trace's way across the drawn track
+        // that puts it out of the class ([`way_cross_short`]); it beats a shorting class site
+        // only when that is the smaller short.
+        let oob_wins = |o: &OobSite| short_in.as_ref().is_none_or(|s| class_short_gives_way(s.4, Some([way_cross_short(self.way_depth(w, o.2, o.3, plan.layers[i], plan.layers[i + 1], prev, next), wi.w), 0.0, 0.0])));
+        if let (Some(o), Some(sh), true) = (oob.as_ref(), short_in.as_ref(), crate::dbg::on("TOPO_VIADBG")) {
+            // r10 RCA (copper-neutral): the out-of-class site's chord reach vs its way from the anchors
+            eprintln!("VIAWAY wire {w} via {i} oob ({:.3},{:.3}) reach_short {:.0} way {:.0} short_in {:?}", o.3.x / 1e6, -o.3.y / 1e6, o.5, self.way_depth(w, o.2, o.3, plan.layers[i], plan.layers[i + 1], prev, next), sh.4);
+        }
+        if forced_in.is_none() && oob.as_ref().is_some_and(oob_wins) {
+            if let Some((_, room, k, p, sz, _)) = oob {
+                if crate::dbg::on("TOPO_VIADBG") {
+                    eprintln!("VIAPICK wire {w} net {net} via {i} out of class at ({:.3},{:.3}) room {room:.0} size {}", p.x / 1e6, -p.y / 1e6, sz.d);
+                }
+                self.commit_via(w, plan, i, (k, p, sz), "out_of_class", (sz != sizes[0]).then_some(SHRINK_NO_SITE), ids, out);
+                self.stats.via_searched += 1;
+                self.stats.via_out_of_class += 1;
+                return true;
+            }
+        }
+        if self.force {
+            // Never drop (M-B1): the site with the least violation price.
+            let any_site = forced_in.is_none();
+            let pick = forced_in.or_else(|| {
+                let any = self.force_via(w, plan, i, ka, kb.max(ka), all_sizes, crossed, false, (prev, next));
+                match short_in {
+                    Some(s) if !class_short_gives_way(s.4, any.as_ref().map(|a| a.4)) => Some(s),
+                    _ => any,
+                }
+            });
+            if let Some((k, p, sz, vs, _)) = pick {
+                // A site forced over every site may be out of the class: counted like the legal one.
+                if any_site && !self.via_in_class(w, k, p, plan.layers[i], plan.layers[i + 1], crossed) {
+                    self.stats.via_out_of_class += 1;
+                }
+                let why = (sz != sizes[0]).then(|| if sizes.contains(&sz) { SHRINK_FORCED } else { SHRINK_NOT_CARRYING });
+                self.commit_via(w, plan, i, (k, p, sz), "forced", why, ids, out);
+                self.pair_via_dbg(w, i, if self.via_site.contains_key(&(w, i)) { "forced (planned site not free)" } else { "forced (no planned site)" }, p, sz, vs.len());
+                let mut vs = vs;
+                let base = ViolSrc { mech: "forced_via", cand: "via", run: i, w_nm: self.st.wires[w].w, w_min_nm: self.st.w_min(net, self.st.wires[w].w), ..ViolSrc::default() };
+                self.tag_viols(&mut vs, &base);
+                self.via_viol.entry(w).or_default().extend(vs);
+                self.stats.via_forced += 1;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// `TOPO_VIADBG` diagnosis only (D1 via stage): why via interval `ka..=kb` of wire `w` has no site.
+    fn via_none_dbg(&self, cx: &ViaCx, w: WireId, (ka, kb): (usize, usize)) {
+        let (net, sizes) = (cx.net, &cx.sizes);
+        if crate::dbg::on("TOPO_VIADBG") {
+            let wi = &self.st.wires[w];
+            let pr = &self.b.proj;
+            let need_r = 0.5 * sizes[0].d as f64 + self.model.rules.net_rule(net).clearance as f64;
+            let tr: Vec<(f64, bool, usize)> = (ka..=kb.max(ka)).map(|k| { let t = wi.tris[k]; (pr.inradius(t), pr.tri_out[t] || !pr.tri_obs[t].is_empty(), self.st.tri_trav[t].len()) }).collect();
+            let best = tr.iter().filter(|x| !x.1).map(|x| x.0).fold(0.0, f64::max);
+            // Report only (D1 via-stage diagnosis): would a via inside one of the wire's
+            // own-net pads in the interval (via-in-pad, at the pad centre) be clean?
+            let own: std::collections::BTreeSet<usize> = (ka..=kb.max(ka))
+                .flat_map(|k| pr.tri_obs[wi.tris[k]].iter().copied())
+                .filter(|&o| pr.obstacles[o].net == Some(net) && pr.obstacles[o].kind == super::state::ObsKind::Pad)
+                .collect();
+            let vip = own.iter().any(|&o| {
+                let c = pr.obstacles[o].center;
+                sizes.iter().any(|&sz| self.check_ok(&via_item(net, c, sz, Some(w))) && self.via_hole_ok(c, sz, net))
+            });
+            let blocked = tr.iter().filter(|x| !x.1 && x.0 >= need_r).count();
+            let mid = pr.pos[pr.tris[wi.tris[(ka + kb.max(ka)) / 2]][0]];
+            // Every candidate site of every size against the static board only (no
+            // other via placed yet), and what rejects it there.
+            let (mut n_sites, mut static_ok, mut hole_only, mut own_only) = (0usize, 0usize, 0usize, 0usize);
+            let r = &self.model.rules;
+            let hole_req = r.via_hole_clear() + self.opts.margin_nm;
+            let copper_req = r.net_rule(net).clearance.max(r.min_clearance) + self.opts.margin_nm;
+            for &sz in sizes {
+                let need = 0.5 * sz.d as f64 + r.net_rule(net).clearance as f64;
+                let mut sites = self.via_candidates(w, ka, kb.max(ka), need, None);
+                if self.opts.via_offset_sites {
+                    sites.extend(self.via_extra(w, ka, kb.max(ka), sz.d as f64, r.net_rule(net).clearance as f64));
+                }
+                for (_, p) in sites {
+                    n_sites += 1;
+                    let rep = self.checker.check_items(&[via_item(net, p, sz, Some(w))]);
+                    let hole = self.via_hole_ok(p, sz, net);
+                    let own_ok = self.via_own_pad_ok(p, sz, net);
+                    if rep.violations.is_empty() && hole && own_ok {
+                        static_ok += 1;
+                    } else if rep.violations.is_empty() && hole {
+                        own_only += 1;
+                    } else if hole_req != copper_req && !rep.violations.is_empty() && rep.violations.iter().all(|v| v.required == hole_req) {
+                        hole_only += 1;
+                    }
+                }
+            }
+            // P3's own site test (layers.rs `site`): a triangle centroid of the interval
+            // with a free disc of the default via plus the default clearance.
+            let p3_r = 0.5 * r.default.via_d as f64 + r.default.clearance as f64;
+            let p3_site = (ka..=kb.max(ka)).any(|k| {
+                let t = wi.tris[k];
+                let c = pr.tris[t].iter().fold(Vec2 { x: 0.0, y: 0.0 }, |a, &v| a + pr.pos[v]) * (1.0 / 3.0);
+                !pr.tri_out[t] && pr.free_radius(c, net) >= p3_r
+            });
+            eprintln!(
+                "VIADBG wire {w} net {net} ka {ka} kb {kb} tris {} usable {} wide-enough {} best inradius {:.0} need_r {:.0} p3_r {:.0} p3-site {} sizes {} sites {} static-ok {} hole-only {} own-pad-only {} own-pads {} via-in-pad-ok {} at ({:.3},{:.3})",
+                tr.len(),
+                tr.iter().filter(|x| !x.1).count(),
+                blocked,
+                best,
+                need_r,
+                p3_r,
+                p3_site,
+                sizes.len(),
+                n_sites,
+                static_ok,
+                hole_only,
+                own_only,
+                own.len(),
+                vip,
+                mid.x / 1e6,
+                -mid.y / 1e6
+            );
+        }
     }
 
     /// Via `i` of wire `w` by force (M-B1 never drop): of every candidate site in its interval
@@ -3655,6 +3754,12 @@ fn room_size_better(best: Option<f64>, pp: f64) -> bool {
     best.is_none_or(|b| pp < b - 1e-6)
 }
 
+/// The graded price shape `x + x^2` (smooth, growing, no cutoff; Dayan & Dai 1991 §8 p. 6) of
+/// every room / shrink / squeeze price here: callers scale it (`pitch x (x + x^2)` and the like). O(1).
+pub fn graded(x: f64) -> f64 {
+    x + x * x
+}
+
 /// draw-loss-shorts r5 (`[drawing] via_shrink_price`, lead 2026-11-27: the net class via is the
 /// default, a smaller one only as a graded price): the price of a via of diameter `d` where the
 /// net class via is `d_class`, at weight `k` and the `planned_room` weight `room`:
@@ -3663,14 +3768,7 @@ fn room_size_better(best: Option<f64>, pp: f64) -> bool {
 /// the room it gives back; the same convex form, Dayan & Dai 1991 §8 p. 6). O(1).
 pub fn via_shrink_price(k: f64, room: f64, d_class: f64, d: f64) -> f64 {
     let x = ((d_class - d) / d_class.max(1.0)).max(0.0);
-    k * room * d_class * (x + x * x)
-}
-
-/// draw-loss-shorts r5 (power via rule, memory "power via rules"): of the via sizes (net class
-/// first), the class via and every smaller one whose drill carries a trace of width `w` nm,
-/// `pi x drill >= w` (as [`crate::vias::lead_via_sizes`]). O(sizes).
-pub fn carrying_sizes(sizes: &[ViaSize], w: f64) -> Vec<ViaSize> {
-    sizes.iter().enumerate().filter(|&(i, z)| i == 0 || std::f64::consts::PI * z.drill as f64 >= w).map(|(_, z)| *z).collect()
+    k * room * d_class * graded(x)
 }
 
 /// draw-loss-shorts r8 (lead 2026-11-28, power via rule as a price in never drop): the price, in
@@ -3683,7 +3781,7 @@ pub fn carry_price(w: f64, drill: f64, class: bool) -> f64 {
         return 0.0;
     }
     let x = ((w - std::f64::consts::PI * drill) / w).max(0.0);
-    x + x * x
+    graded(x)
 }
 
 /// Why a via is smaller than its net class via (draw-loss-shorts r5, reported per net): at the
@@ -3712,7 +3810,7 @@ pub const SHRINK_OTHER: &str = "a lead via of a continued end";
 /// same proportion as the plan's site price (step = graded part at a deficit of `d + s`). O(1).
 pub fn search_short_price(room: f64, dv: f64, c: f64, w: f64) -> f64 {
     let x = 2.0 + c / dv.max(1.0);
-    super::viaopt::short_ramp(-room, w * dv * (x + x * x))
+    super::viaopt::short_ramp(-room, w * dv * graded(x))
 }
 
 /// draw-loss-shorts r4: the free room the via search prices as a short ([`search_short_price`]):
@@ -4166,30 +4264,10 @@ impl<'a> Drawer<'a> {
         }
         // 5.4 `[search] branch_relocate`: a junction point the plan moved splits the run it lies
         // in, like a via that keeps the layer (a zero-size via, never emitted).
-        let split = self.split_at.get(&w).filter(|v| !v.is_empty()).cloned();
-        let (plan_s, vias_s);
-        let (plan, vias) = match split {
+        let split = self.split_plan(w, plan, vias);
+        let (plan, vias) = match &split {
             None => (plan, vias),
-            Some(sp) => {
-                let mut ev: Vec<(usize, Vec2, ViaSize, Option<usize>)> = vias.iter().enumerate().map(|(i, v)| (v.0, v.1, v.2, Some(i))).collect();
-                for &(k, p) in &sp {
-                    if !vias.iter().any(|v| v.0 == k) {
-                        ev.push((k, p, ViaSize { d: 0, drill: 0 }, None));
-                    }
-                }
-                ev.sort_by_key(|e| (e.0, e.3.is_some()));
-                let mut layers = vec![plan.layers[0]];
-                for e in &ev {
-                    let l = match e.3 {
-                        Some(i) => plan.layers[i + 1],
-                        None => *layers.last().expect("one layer"),
-                    };
-                    layers.push(l);
-                }
-                plan_s = Plan { layers, vias: ev.iter().map(|e| (e.0, e.0)).collect(), at: ev.iter().map(|e| e.0).collect() };
-                vias_s = ev.iter().map(|e| (e.0, e.1, e.2)).collect::<Vec<_>>();
-                (&plan_s, &vias_s[..])
-            }
+            Some((p, v)) => (p, &v[..]),
         };
         let st = self.st;
         let wi = &st.wires[w];
@@ -4211,702 +4289,14 @@ impl<'a> Drawer<'a> {
             let e = if r == plan.layers.len() - 1 { self.run_end(w, 1) } else { vias[r].1 };
             let layer = plan.layers[r];
             let lid = self.layer_id(layer);
-            let mut ok = false;
-            let mut last_reason = String::new();
-            let mut last_viol: Option<Violation> = None;
-            let mut tried: Vec<Vec<Vec2>> = Vec::new();
-            // Force mode (M-B1): every attempt's copper with its violations, the cheapest wins.
-            // nd-perf F1: a candidate with violations is priced only when the selection needs it.
-            let mut cands: Vec<ForcedCand> = Vec::new();
+            let last = plan.layers.len() - 1;
             // M-C: the plan's necked stretches (width in P2); the drawing realises them.
             let pneck = self.plan_neck(w);
-            // M3 `[drawing] realise = "erbs"`: the run's ERBS first (attempt -1), checked like any
-            // attempt against the copper drawn so far; the ladder below is the counted fallback.
-            let rb = self.erbs.get(&w).and_then(|v| v.iter().find(|b| b.layer == layer && (b.s - s).len() < 1000.0 && (b.e - e).len() < 1000.0));
-            if rb.is_none() && !self.erbs.is_empty() {
-                // TW2: why the run has no band (result.json route.erbs.no_band_list).
-                let on_layer = self.erbs.get(&w).map(|v| v.iter().filter(|b| b.layer == layer).map(|b| (b.s - s).len().max((b.e - e).len())).fold(f64::INFINITY, f64::min));
-                let why = match on_layer {
-                    None => ("no stretch", 0),
-                    Some(d) if d.is_infinite() => ("other layer", 0),
-                    Some(d) => ("ends moved", d.round() as i64),
-                };
-                self.joint.no_band.insert((w, r), (layer as u32, why.0, why.1));
-            }
-            let band_len = rb.map_or(0.0, |b| b.band_len);
-            let band = rb.map(|b| b.path.clone());
-            // TW2: the run's band as the joint commit reserved it (`super::joint`): attempt -1
-            // adopts its committed copper (`adopt`) instead of checking it against the copper
-            // drawn so far. From here on it is this wire's copper.
-            let mut res = self.joint.reserved.remove(&(w, r));
-            for h in res.iter().flat_map(|x| &x.handles) {
-                self.joint.owner.remove(h);
-            }
-            // draw-via-neck C (`[drawing] pad_tip_anchor`, r3): a band that reaches its own
-            // elongated pad through the pad's side is re-anchored at the tip here, when the run
-            // is drawn: the wires drawn before it are in the index as drawn (their octilinear
-            // shapes, which leave their bands), the others as the joint commit reserved them, so
-            // the anchor takes no room their copper holds (r2 decided it before the joint commit
-            // from the bands alone: esp IO8_SCL lost its reserved band). The run's reservation
-            // (the old tail) goes; the anchored band is then checked like any attempt -1.
-            let band = match band {
-                // r5: a reserved run's anchor was decided before any run was drawn
-                // (`tip_anchor_reserved`, order-free); only runs without a reservation here.
-                Some(b) if self.opts.pad_tip_anchor && res.is_none() && b.len() >= 2 && (r == 0 || r == plan.layers.len() - 1) => {
-                    let mut skip: Vec<usize> = res.iter().flat_map(|x| &x.handles).map(|&h| self.handles[h].0).collect();
-                    skip.sort_unstable();
-                    let mut p = b.clone();
-                    let mut moved = false;
-                    for end in [0usize, 1] {
-                        if (end == 0 && r != 0) || (end == 1 && r != plan.layers.len() - 1) {
-                            continue;
-                        }
-                        if let Some(np) = self.tip_anchor_path(w, end, layer, &p, &skip) {
-                            p = np;
-                            moved = true;
-                        }
-                    }
-                    if moved {
-                        for h in res.take().map(|x| x.handles).into_iter().flatten() {
-                            self.uncommit(h);
-                        }
-                        self.stats.tip_anchored += 1;
-                        // The wires drawn after it read its band (corridors, class test) as drawn.
-                        if let Some(rb) = self.erbs.get_mut(&w).and_then(|v| v.iter_mut().find(|b| b.layer == layer && (b.s - s).len() < 1000.0 && (b.e - e).len() < 1000.0)) {
-                            rb.path = p.clone();
-                        }
-                        Some(p)
-                    } else {
-                        Some(b)
-                    }
-                }
-                other => other,
-            };
-            let mut adopt: Option<Vec<usize>> = None;
-            let (mut erbs_octi, mut octi_vs_band) = (false, false);
-            let cut = self.cut_class(w, r, band.is_some());
-            // M3 length factor: a legal ERBS priced past its band waits here while the ladder
-            // draws a sequential run to compare (`erbs_vs_sequential`); the last step
-            // (`ERBS_KEPT`) draws it when no sequential run was legal. Nothing is committed while
-            // it waits, so its check stands. (price, length, points, items, plan neck)
-            #[allow(clippy::type_complexity)]
-            let mut kept: Option<(f64, f64, Vec<Vec2>, Vec<Item>, Option<(f64, [f64; super::exact::NECK_ZONES])>)> = None;
-            const ERBS_KEPT: isize = 6;
-            let ladder: Vec<isize> = if self.opts.realise == "erbs" {
-                if band.is_none() {
-                    self.stats.erbs_none += 1;
-                }
-                std::iter::once(-1).chain((0..6).filter(|&a| a != 2)).chain(std::iter::once(ERBS_KEPT)).collect()
-            } else {
-                (0..6).filter(|&a| a != 2).collect()
-            };
-            for attempt in ladder {
-                // -1 (`realise = "erbs"`): the run's ERBS;
-                // 0: the exact taut path at the nominal width; 1: the same with the plan's necked
-                // stretches (M-C; TopoR 6.3 manual p. 56: the minimum width only where no other
-                // path is available), only when the plan necks the wire; 2: not on the ladder (the
-                // drawing's own pad-end necks, removed 2026-11-18); 3..5: S2a's funnel + repair attempts.
-                let restored = attempt == ERBS_KEPT;
-                if attempt >= 0 && kept.is_none() {
-                    // A reserved band that did not end the run at attempt -1 leaves with it.
-                    for h in adopt.take().into_iter().flatten().chain(res.take().map(|x| x.handles).into_iter().flatten()) {
-                        self.uncommit(h);
-                    }
-                }
-                if self.test_no_sequential && band.is_some() && (0..ERBS_KEPT).contains(&attempt) {
-                    continue;
-                }
-                if restored && kept.is_none() {
-                    continue;
-                }
-                let pts = if restored {
-                    kept.as_ref().map(|k| k.2.clone()).unwrap_or_default()
-                } else if attempt < 0 {
-                    match &band {
-                        Some(b) if b.len() >= 2 => {
-                            let mut b = b.clone();
-                            b[0] = s;
-                            let n = b.len();
-                            b[n - 1] = e;
-                            b
-                        }
-                        _ => continue,
-                    }
-                } else if attempt == 0 && self.test_straight_seq && band.is_some() {
-                    vec![s, e]
-                } else if attempt <= 1 {
-                    if attempt == 1 && pneck.is_none() {
-                        continue;
-                    }
-                    let base = self.base_polyline(w, k0, k1, s, e, 0);
-                    let t_ex = std::time::Instant::now();
-                    let fixed = self.exact_fix(w, k0, k1, layer, base, if attempt == 1 { pneck } else { None });
-                    self.stats.exact_s += t_ex.elapsed().as_secs_f64();
-                    match fixed {
-                        Some(p) => p,
-                        None => {
-                            self.stats.exact_none += 1;
-                            continue;
-                        }
-                    }
-                } else {
-                    self.run_polyline(w, k0, k1, s, e, (attempt - 3) as usize, layer)
-                };
-                if !restored {
-                    tried.push(pts.clone());
-                }
-                if attempt >= 3 && !restored {
-                    let walls = self.via_walls(w, k0, k1, layer);
-                    if pts.windows(2).any(|x| walls.iter().any(|&(c, d)| seg_proper(x[0], x[1], c, d))) {
-                        last_reason = "drawing: passes a via of another net on the wrong side (topology)".to_string();
-                        // CB-1 DR-6: never accepted, force mode included. Force mode (never drop)
-                        // meets no wall: since FF-2 every live via's wire is drawn by then (a wire
-                        // that fails takes its vias with it), and `via_walls` skips drawn wires.
-                        debug_assert!(!self.force, "never drop met a via wall of an undrawn wire (wire {w})");
-                        continue;
-                    }
-                }
-                let (ps, pe) = (r == 0, r == plan.layers.len() - 1);
-                let adopted = if attempt < 0 { res.take() } else { None };
-                let mut items = if restored {
-                    kept.as_ref().map(|k| k.3.clone()).unwrap_or_default()
-                } else if let Some(x) = &adopted {
-                    x.items.clone()
-                } else {
-                    self.run_items(w, layer, &pts)
-                };
-                let mut pneck_out: Option<(f64, [f64; super::exact::NECK_ZONES])> = if restored {
-                    kept.as_ref().and_then(|k| k.4)
-                } else {
-                    adopted.as_ref().and_then(|x| x.pneck)
-                };
-                // A reserved band passed the joint check against every band and static item.
-                let full = if restored || adopted.is_some() { CheckReport::default() } else { self.checker.check_against(&self.idx, &items, &[]) };
-                if let Some(x) = adopted {
-                    erbs_octi = x.octi;
-                    adopt = Some(x.handles);
-                }
-                if pneck.is_some() && !full.violations.is_empty() && crate::dbg::on("TOPO_NECKDBG") {
-                    let nm = self.model.net_name(wi.net).unwrap_or("?");
-                    let vs: Vec<String> = full.violations.iter().map(|v| {
-                        let it = &items[v.item.min(items.len().saturating_sub(1))];
-                        format!("{}@L{} gap {} req {} item {} {:?}", v.against, v.layer, v.gap, v.required, v.item, it)
-                    }).collect();
-                    eprintln!("NECKWHY wire {w} net {nm} run {r} attempt {attempt} L{layer} pts {:?} full-width violations {vs:?}", pts.iter().map(|p| ((p.x / 1e3).round() / 1e3, (-p.y / 1e3).round() / 1e3)).collect::<Vec<_>>());
-                }
-                let mut rep = match &pneck {
-                    _ if full.violations.is_empty() => full,
-                    Some(pn) => match self.plan_neck_run(w, lid, &pts, pn) {
-                        Some((wn, its, ls)) => {
-                            items = its;
-                            pneck_out = Some((wn, ls));
-                            CheckReport::default()
-                        }
-                        None => {
-                            // draw-via-neck B: no width passes (a violation the width cannot
-                            // remove): the widest width that adds none to the floor's, necked
-                            // only where that changes something.
-                            let wn = if self.opts.neck_trim { self.plan_neck_widest(w, lid, &pts, pn) } else { pn.min_w };
-                            let nk = if self.opts.neck_trim { self.fit_neck(w, lid, &pts, pn, wn) } else { *pn };
-                            items = self.neck_items(w, lid, &pts, &nk, wn).0;
-                            self.checker.check_against(&self.idx, &items, &[])
-                        }
-                    },
-                    None => full,
-                };
-                // The ERBS is any-angle; the wires drawn before it were made octilinear, which
-                // moves their corners outwards (an octagon's vertex lies at rho / cos 22.5 deg),
-                // into the room this ERBS keeps at the exact pitch. Its own octilinear form keeps
-                // the same pitch to them (Dayan 1997 PDF p. 33, Fig. 11: octilinear spokes
-                // approximate the arc), so it is checked before the ladder takes over.
-                let mut pts = pts;
-                if attempt < 0 && !rep.violations.is_empty() && self.octi.on && pts.len() >= 2 {
-                    let exits = [if r == 0 { self.pad_exit(w, 0, pts[1]) } else { None }, if r == plan.layers.len() - 1 { self.pad_exit(w, 1, pts[pts.len() - 2]) } else { None }];
-                    if let Some(o) = self.octilinear(w, k0, k1, layer, &pts, None, exits, None) {
-                        if let Some((its, pn)) = self.realise(w, layer, lid, &o.pts, &pneck) {
-                            self.stats.octi_asis += o.asis;
-                            self.stats.octi_asis_below += o.asis_below;
-                            pts = o.pts;
-                            items = its;
-                            pneck_out = pn;
-                            rep = CheckReport::default();
-                            self.stats.erbs_octi += 1;
-                            erbs_octi = true;
-                        }
-                    }
-                }
-                if rep.violations.is_empty() && !self.track_own_pad_ok(w, &items) {
-                    last_reason = "drawing: a track grazes a pad or via of its own net (KiCad minimum connection width)".to_string();
-                    if self.force {
-                        let vs = self.graze_viols(w, &items);
-                        cands.push((vs.iter().map(Viol::amount).sum(), pts.clone(), items.clone(), vs, attempt_label(attempt), None));
-                    }
-                    continue;
-                }
-                if rep.violations.is_empty() {
-                    // M-45: the legal taut run redrawn octilinear where that keeps every rule
-                    // (`super::octi`); else the taut run stays (its any-angle stretches priced).
-                    let (mut pts, mut items, mut pneck_out) = (pts, items, pneck_out);
-                    // Debug (`TOPO_ERBS_DEBUG`): the run before its octilinear form and pull.
-                    let pre_octi = (band.is_some() && crate::dbg::on("TOPO_ERBS_DEBUG")).then(|| pts.clone());
-                    // first-draw-45 r9 forensics (`TOPO_RUNPROV`): the run's octilinear outcome.
-                    let mut otag: &str = if restored { "erbs-kept" } else { "skip" };
-                    if self.octi.on && restored && crate::dbg::on("TOPO_OCTIDBG") {
-                        eprintln!("OCTISKIP wire {w} net {} L{layer} restored {restored} from ({:.4},{:.4})", wi.net, pts[0].x / 1e6, -pts[0].y / 1e6);
-                    }
-                    if self.octi.on && pts.len() >= 2 && !restored {
-                        let t_o = std::time::Instant::now();
-                        let wneck = if pneck_out.is_some() || attempt == 1 { pneck } else { None };
-                        let exits = [if ps { self.pad_exit(w, 0, pts[1]) } else { None }, if pe { self.pad_exit(w, 1, pts[pts.len() - 2]) } else { None }];
-                        let got = self.octilinear(w, k0, k1, layer, &pts, wneck, exits, None);
-                        let dbg = crate::dbg::on("TOPO_OCTIDBG");
-                        let real = |o_pts: &[Vec2]| self.realise(w, layer, lid, o_pts, &pneck);
-                        let tag = match got {
-                            Some(o) => match real(&o.pts) {
-                                Some((its, pn)) => {
-                                    self.stats.octi_asis += o.asis;
-                                    self.stats.octi_asis_below += o.asis_below;
-                                    pts = o.pts;
-                                    items = its;
-                                    pneck_out = pn;
-                                    self.stats.octi_ok += 1;
-                                    if attempt < 0 {
-                                        // The adopted band gives way to its own octilinear form.
-                                        erbs_octi = true;
-                                        for h in adopt.take().into_iter().flatten() {
-                                            self.uncommit(h);
-                                        }
-                                    }
-                                    "ok"
-                                }
-                                None => {
-                                    // TW2 (lead Q1): the D11 transform's share, counted.
-                                    if attempt < 0 && adopt.is_some() && self.hits_band(w, layer, &o.pts) {
-                                        octi_vs_band = true;
-                                    }
-                                    if dbg {
-                                        eprintln!("OCTIREJ wire {w} pts {:?}", o.pts.iter().map(|p| (p.x / 1e6, -p.y / 1e6)).collect::<Vec<_>>());
-                                    }
-                                    self.stats.octi_rejected += 1;
-                                    "rejected"
-                                }
-                            },
-                            None => "none",
-                        };
-                        otag = tag;
-                        if dbg {
-                            let (any, _) = super::octi::breaks(&pts);
-                            eprintln!(
-                                "OCTI wire {w} net {} L{layer} attempt {attempt} {tag}: {} pts, any-angle {} stretches {:.3} mm, from ({:.3},{:.3}) to ({:.3},{:.3})",
-                                wi.net,
-                                pts.len(),
-                                any.len(),
-                                any.iter().map(|a| a.2).sum::<f64>() / 1e6,
-                                pts[0].x / 1e6,
-                                -pts[0].y / 1e6,
-                                pts[pts.len() - 1].x / 1e6,
-                                -pts[pts.len() - 1].y / 1e6
-                            );
-                        }
-                        self.stats.octi_s += t_o.elapsed().as_secs_f64();
-                        if self.octi.any_forbidden && !super::octi::breaks(&pts).0.is_empty() {
-                            last_reason = "drawing: no octilinear geometry for this run ([drawing] any_angle = \"forbidden\")".to_string();
-                            if self.force {
-                                cands.push((0.0, pts.clone(), items.clone(), Vec::new(), attempt_label(attempt), None));
-                            }
-                            continue;
-                        }
-                    }
-                    // P6 (c): pulled taut in its corridor (no bumps, no spikes). An ERBS is taut
-                    // by construction, and keeps the room of the wires not drawn yet.
-                    if self.opts.draw_pull_taut && attempt >= 0 && !restored {
-                        if let Some((p2, its2, pn2)) = self.pull_taut(w, k0, k1, layer, lid, &pts, &pneck) {
-                            if crate::dbg::on("TOPO_OCTIDBG") {
-                                eprintln!("PULL wire {w} {:?} -> {:?}", pts.iter().map(|p| (p.x / 1e6, -p.y / 1e6)).collect::<Vec<_>>(), p2.iter().map(|p| (p.x / 1e6, -p.y / 1e6)).collect::<Vec<_>>());
-                            }
-                            self.stats.pulled += pts.len() - p2.len();
-                            pts = p2;
-                            items = its2;
-                            pneck_out = pn2;
-                        }
-                    }
-                    // M3 length factor: the ERBS against a sequential run (`erbs_vs_sequential`).
-                    let mut src = if restored { -1 } else { attempt };
-                    let mut replaced = false;
-                    if attempt < 0 {
-                        let le = poly_len(&pts);
-                        let pe = erbs_length_price(le, band_len, self.opts.erbs_length_weight);
-                        if erbs_vs_sequential(pe, band_len, self.opts.erbs_margin, None).is_some() {
-                            self.stats.erbs_long += 1;
-                            kept = Some((pe, le, pts, items, pneck_out));
-                            continue;
-                        }
-                    } else if restored {
-                        if let Some(k) = kept.take() {
-                            self.erbs_long.push((w, layer, k.1, band_len, f64::NAN, false));
-                        }
-                    } else if let Some(k) = kept.take() {
-                        let ls = poly_len(&pts);
-                        replaced = erbs_vs_sequential(k.0, band_len, self.opts.erbs_margin, Some(ls)) == Some(true);
-                        // Round i: a competitor that crosses an undrawn wire's path with another
-                        // parity than the ERBS left the plan's class (`competitor_keeps_class`).
-                        if replaced && !self.test_no_class_keep {
-                            if self.class_ref.is_none() {
-                                self.class_ref = Some(self.build_class_ref());
-                            }
-                            let (st, drawn) = (self.st, &self.drawn_once);
-                            let keep = |o: WireId| class_test_wire(w, wi.net, o, st.wires[o].alive, st.wires[o].net, drawn[o]);
-                            let cr = self.class_ref.as_ref().expect("built");
-                            let (xs, xe) = (cr.crossings(&pts, layer, &keep), cr.crossings(&k.2, layer, &keep));
-                            if crate::dbg::on("TOPO_ERBS_DEBUG") {
-                                eprintln!("ERBS class check wire {w} L{layer}: competitor {xs:?}, the ERBS {xe:?}");
-                            }
-                            if !competitor_keeps_class(&xs, &xe) {
-                                if crate::dbg::on("TOPO_ERBS_DEBUG") {
-                                    eprintln!("ERBS class kept wire {w} net {} L{layer}: competitor {:.3} mm crosses {xs:?}, the ERBS {xe:?}; pre {:?}", wi.net, ls / 1e6, pre_octi.as_ref().map(|v| v.len()));
-                                }
-                                replaced = false;
-                                self.stats.erbs_class_kept += 1;
-                            }
-                        }
-                        self.erbs_long.push((w, layer, k.1, band_len, ls, replaced));
-                        if replaced {
-                            self.stats.erbs_long_replaced += 1;
-                            for h in adopt.take().into_iter().flatten() {
-                                self.uncommit(h);
-                            }
-                        } else {
-                            (pts, items, pneck_out, src) = (k.2, k.3, k.4, -1);
-                            otag = "erbs-long-kept";
-                        }
-                    }
-                    let first = committed.len();
-                    match adopt.take() {
-                        // The reserved band's copper is already in the index.
-                        Some(hs) if src < 0 => {
-                            committed.extend(&hs);
-                            ids.extend(&hs);
-                        }
-                        other => {
-                            for h in other.into_iter().flatten() {
-                                self.uncommit(h);
-                            }
-                            for it in &items {
-                                let id = self.commit(it);
-                                committed.push(id);
-                                ids.push(id);
-                            }
-                        }
-                    }
-                    if let Some(&h) = committed.get(first) {
-                        self.record_crossings(w, k0, k1, &pts, h);
-                    }
-                    // TW2 `[drawing] erbs_gap_keep_max_mm`: a band kept across a model gap
-                    // carries the gap as its violation when it is drawn second (no hiding).
-                    if src < 0 {
-                        let mut gv = self.gap_viols(w, r, &items);
-                        let base = self.run_src(w, "gap_kept", "band", "", "kept", r, false, pneck.is_some(), &items);
-                        self.tag_viols(&mut gv, &base);
-                        out.viol.extend(gv);
-                    }
-                    if let (Some((wn, ls)), Some(pn)) = (pneck_out, pneck.as_ref()) {
-                        if wn < wi.w {
-                            for (z, l) in pn.ends.iter().zip(ls) {
-                                if let (Some((c, _)), true) = (z, l > 0.0) {
-                                    out.necks.push((*c, wn, l));
-                                }
-                            }
-                        }
-                    }
-                    // Debug (`TOPO_ERBS_DEBUG`): how each run of the ERBS drawing was drawn.
-                    if band.is_some() && crate::dbg::on("TOPO_ERBS_DEBUG") {
-                        eprintln!("ERBS draw wire {w} net {} L{layer} k {k0}..{k1}: src {src} len {:.3} band {:.3} replaced {replaced}", wi.net, poly_len(&pts) / 1e6, band_len / 1e6);
-                        let mm = |v: &[Vec2]| v.iter().map(|p| ((p.x / 1e3).round() / 1e3, (-p.y / 1e3).round() / 1e3)).collect::<Vec<_>>();
-                        eprintln!("  pre {:?}\n  drawn {:?}", pre_octi.as_deref().map(mm), mm(&pts));
-                    }
-                    if src < 0 {
-                        self.stats.erbs_ok += 1;
-                    } else if src <= 2 {
-                        self.stats.exact_ok += 1;
-                    } else {
-                        self.stats.fallback_ok += 1;
-                    }
-                    // A run the length factor gave to a sequential run is no fallback (the check
-                    // did not reject its ERBS): `erbs_long_replaced` counts it.
-                    if src >= 0 && band.is_some() && !replaced {
-                        self.stats.erbs_fallback += 1;
-                    }
-                    run_prov("ladder", w, wi.net, layer, src, otag, &pts);
-                    out.items.extend(items);
-                    out.runs.push((layer, pts));
-                    out.run_src.push(if self.opts.realise != "erbs" {
-                        super::joint::RunSrc::Seq
-                    } else if src < 0 {
-                        super::joint::RunSrc::Erbs { octi: erbs_octi, octi_vs_band }
-                    } else if replaced {
-                        super::joint::RunSrc::Replaced
-                    } else {
-                        super::joint::RunSrc::Cut(cut)
-                    });
-                    ok = true;
-                    break;
-                }
-                if self.force {
-                    let (price, vs, lazy) = self.lazy_cand(w, &items, &rep);
-                    cands.push((price, pts.clone(), items.clone(), vs, attempt_label(attempt), lazy));
-                }
-                let v = &rep.violations[0];
-                last_viol = Some(v.clone());
-                if crate::dbg::on("TOPO_DEBUG") {
-                    eprintln!("wire {w} net {} layer {layer} attempt {attempt} k {k0}..{k1}: viol {} gap {} req {} pts {:?}", wi.net, v.against, v.gap, v.required, pts.iter().map(|p| (p.x.round() as i64 / 1000, -p.y.round() as i64 / 1000)).collect::<Vec<_>>());
-                }
-                last_reason = format!(
-                    "drawing: {} gap {:.3} mm < {:.3} mm against {} on layer {}",
-                    if wi.w > 0.0 { "clearance" } else { "gap" },
-                    v.gap as f64 / 1e6,
-                    v.required as f64 / 1e6,
-                    v.against,
-                    self.model.layers.iter().find(|l| l.id == v.layer).map_or(v.layer.to_string(), |l| l.name.clone())
-                );
-            }
-            if !ok && self.force {
-                // Never drop (M-B1): the attempt with the least violation price is written; the
-                // funnels before the repair are candidates too (the repair's bumps can make a
-                // violation worse where no legal path exists, e.g. a gap too narrow for the track).
-                // The exact path with the clearance relaxed by the least amount that gives one
-                // (fractions of clearance + half width, then two bisection steps): the geometry
-                // with the shallowest violation the sleeve allows.
-                let full = self.model.rules.net_rule(wi.net).clearance as f64 + 0.5 * wi.w + self.eps;
-                let base0 = self.base_polyline(w, k0, k1, s, e, 0);
-                // bundle-turn (2): the clearance is relaxed only to the bottleneck's objects
-                // ([`Drawer::exact_fix_local`]; TopoR 6.3 manual p. 237: the minimal clearance only in
-                // the narrowest spots); the run-wide relaxation (all objects) only when no local
-                // one gives a path at any amount.
-                let mut local = true;
-                let mut set = super::exact::RelaxSet::default();
-                let mut try_relax = |f: f64, local: bool, cands: &mut Vec<_>| -> bool {
-                    let t_ex = std::time::Instant::now();
-                    let got = if local {
-                        self.exact_fix_local(w, k0, k1, layer, base0.clone(), pneck, f * full, &mut set).map(|(p, _)| p)
-                    } else {
-                        self.exact_fix_relaxed(w, k0, k1, layer, base0.clone(), pneck, f * full)
-                    };
-                    self.stats.exact_s += t_ex.elapsed().as_secs_f64();
-                    let Some(pts) = got else { return false };
-                    let items = match &pneck {
-                        Some(pn) => self.neck_items(w, lid, &pts, pn, pn.min_w).0,
-                        None => self.run_items(w, layer, &pts),
-                    };
-                    let rep = self.checker.check_against(&self.idx, &items, &[]);
-                    let (price, vs, lazy) = self.lazy_cand(w, &items, &rep);
-                    cands.push((price, pts, items, vs, if local { "relaxed-local" } else { "relaxed" }, lazy));
-                    true
-                };
-                loop {
-                    let (mut lo, mut hi) = (0.0, f64::NAN);
-                    for f in [0.125, 0.25, 0.5, 1.0] {
-                        if try_relax(f, local, &mut cands) {
-                            hi = f;
-                            break;
-                        }
-                        lo = f;
-                    }
-                    if hi.is_finite() {
-                        for _ in 0..2 {
-                            let mid = 0.5 * (lo + hi);
-                            if try_relax(mid, local, &mut cands) {
-                                hi = mid;
-                            } else {
-                                lo = mid;
-                            }
-                        }
-                    }
-                    if hi.is_finite() || !local {
-                        break;
-                    }
-                    local = false;
-                }
-                for a in 0..3 {
-                    let pts = self.base_polyline(w, k0, k1, s, e, a);
-                    if pts.len() < 2 || pts.iter().any(|p| !p.x.is_finite() || !p.y.is_finite()) {
-                        continue;
-                    }
-                    let items = match &pneck {
-                        Some(pn) => self.neck_items(w, lid, &pts, pn, pn.min_w).0,
-                        None => self.run_items(w, layer, &pts),
-                    };
-                    let rep = self.checker.check_against(&self.idx, &items, &[]);
-                    let (price, vs, lazy) = self.lazy_cand(w, &items, &rep);
-                    cands.push((price, pts, items, vs, "funnel", lazy));
-                }
-                let pick = self.pick_forced(w, &mut cands);
-                if crate::dbg::on("TOPO_FORCEDBG") {
-                    for c in &cands {
-                        // A candidate the bound ruled out is not priced: "unpriced", graze violations only.
-                        eprintln!("FORCED wire {w} layer {layer} k {k0}..{k1}: {} price {}, {} pts, viols {:?}", c.4, if c.5.is_some() { "unpriced".to_string() } else { format!("{:.1}", c.0) }, c.1.len(), c.3.iter().map(|v| (v.kind, v.against.clone(), (v.depth_nm / 1e3).round(), (v.len_nm / 1e3).round())).collect::<Vec<_>>());
-                    }
-                }
-                // Shorts first, then the total violation price (a funnel run through a via must
-                // not beat a relaxed run that only grazes clearances).
-                if let Some((_, pts, items, vs, src, _)) = pick.and_then(|j| cands.into_iter().nth(j)) {
-                    // M-45, forced-draw (docs/dev/design/forced-draw.md): the forced run's
-                    // octilinear forms by the first draw's DP, its clearance priced at the full
-                    // rule, a short priced like a clearance unit and shorts first (two variants:
-                    // the DP prices per leg, the key per object), and the cheapest of the taut run
-                    // and its forms by one graded key (shorts first, then violation + style +
-                    // length), measured by the checker.
-                    let (mut pts, mut items, mut vs) = (pts, items, vs);
-                    let mut ftag = "skip";
-                    if self.octi.on && pts.len() >= 2 {
-                        ftag = "none";
-                        let t_o = std::time::Instant::now();
-                        let (ps, pe) = (r == 0, r == plan.layers.len() - 1);
-                        let exits = [if ps { self.pad_exit(w, 0, pts[1]) } else { None }, if pe { self.pad_exit(w, 1, pts[pts.len() - 2]) } else { None }];
-                        let dbg = crate::dbg::on("TOPO_OCTIDBG");
-                        let mut forms: Vec<(Vec<Vec2>, Vec<Item>, Vec<Viol>)> = Vec::new();
-                        for short_nm in [self.octi.viol_nm, self.octi.short_nm] {
-                            let Some(o) = self.octilinear(w, k0, k1, layer, &pts, pneck, exits, Some(short_nm)) else { continue };
-                            if forms.iter().any(|f| f.0 == o.pts) {
-                                continue;
-                            }
-                            let its = match &pneck {
-                                Some(pn) => self.neck_items(w, lid, &o.pts, pn, pn.min_w).0,
-                                None => self.run_items(w, layer, &o.pts),
-                            };
-                            let rep = self.checker.check_against(&self.idx, &its, &[]);
-                            let mut v2 = self.viols_of(&its, &rep);
-                            v2.extend(self.graze_viols(w, &its));
-                            forms.push((o.pts, its, v2));
-                        }
-                        let keys: Vec<(f64, f64)> = std::iter::once(forced_form_key(&vs, &pts, &self.octi)).chain(forms.iter().map(|f| forced_form_key(&f.2, &f.0, &self.octi))).collect();
-                        if dbg {
-                            let vl = |x: &[Viol]| x.iter().map(|v| format!("{} {} d{:.0} l{:.0} a{:.2}", v.kind, v.against, v.depth_nm / 1e3, v.len_nm / 1e3, v.amount())).collect::<Vec<_>>().join("; ");
-                            let pl = |x: &[Vec2]| x.iter().map(|p| format!("({:.4},{:.4})", p.x / 1e6, -p.y / 1e6)).collect::<Vec<_>>().join(" ");
-                            let dl = |x: &[Vec2]| self.forced_leg_deficits(w, layer, x, pneck).iter().map(|d| format!("{:.2}/{:.2}", d[0], d[1])).collect::<Vec<_>>().join(" ");
-                            eprintln!("OCTIFORCEDBG wire {w} L{layer} keys {keys:?}\n  taut viols [{}]\n  taut pts {}\n  taut dp-legs [{}]", vl(&vs), pl(&pts), dl(&pts));
-                            for f in &forms {
-                                eprintln!("  form viols [{}]\n  form pts {}\n  form dp-legs [{}]", vl(&f.2), pl(&f.0), dl(&f.0));
-                            }
-                        }
-                        if !forms.is_empty() {
-                            let j = forced_form_pick(&keys);
-                            if j > 0 {
-                                (pts, items, vs) = forms.swap_remove(j - 1);
-                                self.stats.octi_ok += 1;
-                                self.stats.forced_octi += 1;
-                                ftag = "ok";
-                            } else {
-                                ftag = "rejected";
-                                if dbg {
-                                    eprintln!("OCTIFORCE wire {w} rejected: keys {keys:?}");
-                                }
-                                self.stats.octi_rejected += 1;
-                            }
-                        } else if dbg {
-                            eprintln!("OCTIFORCE wire {w} none");
-                        }
-                        self.stats.octi_s += t_o.elapsed().as_secs_f64();
-                    }
-                    // P6 (c): the forced run pulled taut too, where its violation price does not rise.
-                    if self.opts.draw_pull_taut && pneck.is_none() {
-                        if let Some(p2) = self.pull_pts(w, k0, k1, layer, &pts, Some(viol_key(&vs))) {
-                            let its = self.run_items(w, layer, &p2);
-                            let rep = self.checker.check_against(&self.idx, &its, &[]);
-                            let mut v2 = self.viols_of(&its, &rep);
-                            v2.extend(self.graze_viols(w, &its));
-                            if key_le(viol_key(&v2), viol_key(&vs)) {
-                                self.stats.pulled += pts.len() - p2.len();
-                                pts = p2;
-                                items = its;
-                                vs = v2;
-                            }
-                        }
-                    }
-                    // Counted, never silent: a forced run that keeps free-angle stretches.
-                    if self.octi.on {
-                        let any = super::octi::breaks(&pts).0;
-                        if !any.is_empty() {
-                            self.stats.forced_free_runs += 1;
-                            self.stats.forced_free_stretches += any.len();
-                            self.stats.forced_free_mm += any.iter().map(|a| a.2).sum::<f64>() / 1e6;
-                        }
-                    }
-                    match src {
-                        "relaxed" => self.stats.forced_relaxed += 1,
-                        "relaxed-local" => {
-                            self.stats.forced_relaxed += 1;
-                            self.stats.forced_relax_local += 1;
-                        }
-                        "funnel" => self.stats.forced_funnel += 1,
-                        _ => self.stats.forced_attempt += 1,
-                    }
-                    // The plan's necks on the forced run (its candidates draw the necked zones at
-                    // the floor): a run that came out legal takes the widest width the checker
-                    // accepts, each zone trimmed to the stretch this geometry needs (the forced
-                    // geometry is not the plan's, so the zones measured on the plan's edges do not
-                    // describe it; TopoR 6.3 manual p. 56: the minimum width only where needed);
-                    // the narrowed stretches are recorded either way (p. 72: shrinkages).
-                    let mut fnecks: Vec<(Vec2, f64, f64)> = Vec::new();
-                    if let Some(pn) = &pneck {
-                        let narrow = items.iter().filter_map(|i| match i {
-                            Item::Track(t) if (t.width as f64) < wi.w - 0.5 => Some(t.width as f64),
-                            _ => None,
-                        }).fold(None, |a: Option<f64>, x| Some(a.map_or(x, |y| y.min(x))));
-                        if let Some(wmin) = narrow {
-                            let mut zones = (*pn, wmin, self.neck_items(w, lid, &pts, pn, pn.min_w).1);
-                            if vs.is_empty() {
-                                if let Some((wn, _, _)) = self.plan_neck_run(w, lid, &pts, pn) {
-                                    let (tz, its, ls) = self.trim_checked(w, lid, &pts, pn, wn);
-                                    if self.track_own_pad_ok(w, &its) {
-                                        items = its;
-                                        zones = (tz, wn, ls);
-                                    }
-                                }
-                            } else if self.opts.neck_trim {
-                                // draw-via-neck B: a forced run keeps its violations, but at the
-                                // widest width that adds none to the floor's
-                                // (`plan_neck_widest`) and necked only where narrowing adds
-                                // nothing to them (`fit_neck` against the plan zones' count).
-                                let wn = if wmin <= pn.min_w + 0.5 { self.plan_neck_widest(w, lid, &pts, pn) } else { wmin };
-                                let nk = self.fit_neck(w, lid, &pts, pn, wn);
-                                let (its, ls) = self.neck_items(w, lid, &pts, &nk, wn);
-                                let n_old = self.checker.check_against(&self.idx, &items, &[]).violations.len();
-                                if self.track_own_pad_ok(w, &its) && self.checker.check_against(&self.idx, &its, &[]).violations.len() <= n_old {
-                                    items = its;
-                                    zones = (nk, wn, ls);
-                                }
-                            }
-                            let (z, wn, ls) = zones;
-                            if wn < wi.w - 0.5 {
-                                for (e, l) in z.ends.iter().zip(ls) {
-                                    if let (Some((c, _)), true) = (e, l > 0.0) {
-                                        fnecks.push((*c, wn, l));
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    let first = committed.len();
-                    for it in &items {
-                        let id = self.commit(it);
-                        committed.push(id);
-                        ids.push(id);
-                    }
-                    if let Some(&h) = committed.get(first) {
-                        self.record_crossings(w, k0, k1, &pts, h);
-                    }
-                    out.necks.extend(fnecks);
-                    run_prov("forced", w, wi.net, layer, src, ftag, &pts);
-                    let n_items = items.len();
-                    out.items.extend(items);
-                    out.runs.push((layer, pts));
-                    out.run_src.push(if self.opts.realise != "erbs" { super::joint::RunSrc::Seq } else { super::joint::RunSrc::Forced { erbs: src == "erbs", class: cut } });
-                    let base = self.run_src(w, "forced_run", src, ftag, if self.opts.realise != "erbs" { "" } else { cut.name() }, r, last_reason.contains("wrong side"), pneck.is_some(), &out.items[out.items.len() - n_items..]);
-                    self.tag_viols(&mut vs, &base);
-                    out.viol.extend(vs);
-                    ok = true;
-                }
-            }
+            let (res, band, band_len) = self.run_band(w, r, last, layer, (s, e));
+            let run = Run { r, last, k0, k1, s, e, layer, lid, cut: self.cut_class(w, r, band.is_some()), pneck, band, band_len };
+            let mut rt = RunTry { res, ..RunTry::default() };
+            let ok = self.run_ladder(w, &run, &mut rt, &mut out, &mut committed, ids) || (self.force && self.force_run(w, &run, &mut rt, &mut out, &mut committed, ids));
+            let RunTry { mut res, mut adopt, mut last_reason, last_viol, tried, .. } = rt;
             // A reserved band no attempt drew from leaves with its run.
             for h in adopt.take().into_iter().flatten().chain(res.take().map(|x| x.handles).into_iter().flatten()) {
                 self.uncommit(h);
@@ -4934,6 +4324,839 @@ impl<'a> Drawer<'a> {
                 return out;
             }
         }
+        self.finish_wire(w, vias, out, committed, ids)
+    }
+
+    /// 5.4 `[search] branch_relocate`: the plan and vias of wire `w` with the junction points the
+    /// plan moved as zero-size vias that keep the layer (never emitted); `None`: no junction moved. O(vias).
+    #[allow(clippy::type_complexity)]
+    fn split_plan(&self, w: WireId, plan: &Plan, vias: &[(usize, Vec2, ViaSize)]) -> Option<(Plan, Vec<(usize, Vec2, ViaSize)>)> {
+        let sp = self.split_at.get(&w).filter(|v| !v.is_empty())?;
+        let mut ev: Vec<(usize, Vec2, ViaSize, Option<usize>)> = vias.iter().enumerate().map(|(i, v)| (v.0, v.1, v.2, Some(i))).collect();
+        for &(k, p) in sp {
+            if !vias.iter().any(|v| v.0 == k) {
+                ev.push((k, p, ViaSize { d: 0, drill: 0 }, None));
+            }
+        }
+        ev.sort_by_key(|e| (e.0, e.3.is_some()));
+        let mut layers = vec![plan.layers[0]];
+        for e in &ev {
+            let l = match e.3 {
+                Some(i) => plan.layers[i + 1],
+                None => *layers.last().expect("one layer"),
+            };
+            layers.push(l);
+        }
+        Some((Plan { layers, vias: ev.iter().map(|e| (e.0, e.0)).collect(), at: ev.iter().map(|e| e.0).collect() }, ev.iter().map(|e| (e.0, e.1, e.2)).collect()))
+    }
+
+    /// The band of run `r` (of `0..=last`) of wire `w` on `layer` from `s` to `e` (M3 `[drawing] realise
+    /// = "erbs"`): the reservation the joint commit made for it (TW2), its ERBS (re-anchored at an
+    /// elongated pad's tip, `pad_tip_anchor`) and the band length. O(runs of the wire).
+    #[allow(clippy::type_complexity)]
+    fn run_band(&mut self, w: WireId, r: usize, last: usize, layer: usize, (s, e): (Vec2, Vec2)) -> (Option<super::joint::Reserved>, Option<Vec<Vec2>>, f64) {
+        // M3 `[drawing] realise = "erbs"`: the run's ERBS first (attempt -1), checked like any
+        // attempt against the copper drawn so far; the ladder below is the counted fallback.
+        let rb = self.erbs.get(&w).and_then(|v| v.iter().find(|b| b.layer == layer && (b.s - s).len() < 1000.0 && (b.e - e).len() < 1000.0));
+        if rb.is_none() && !self.erbs.is_empty() {
+            // TW2: why the run has no band (result.json route.erbs.no_band_list).
+            let on_layer = self.erbs.get(&w).map(|v| v.iter().filter(|b| b.layer == layer).map(|b| (b.s - s).len().max((b.e - e).len())).fold(f64::INFINITY, f64::min));
+            let why = match on_layer {
+                None => ("no stretch", 0),
+                Some(d) if d.is_infinite() => ("other layer", 0),
+                Some(d) => ("ends moved", d.round() as i64),
+            };
+            self.joint.no_band.insert((w, r), (layer as u32, why.0, why.1));
+        }
+        let band_len = rb.map_or(0.0, |b| b.band_len);
+        let band = rb.map(|b| b.path.clone());
+        // TW2: the run's band as the joint commit reserved it (`super::joint`): attempt -1
+        // adopts its committed copper (`adopt`) instead of checking it against the copper
+        // drawn so far. From here on it is this wire's copper.
+        let mut res = self.joint.reserved.remove(&(w, r));
+        for h in res.iter().flat_map(|x| &x.handles) {
+            self.joint.owner.remove(h);
+        }
+        // draw-via-neck C (`[drawing] pad_tip_anchor`, r3): a band that reaches its own
+        // elongated pad through the pad's side is re-anchored at the tip here, when the run
+        // is drawn: the wires drawn before it are in the index as drawn (their octilinear
+        // shapes, which leave their bands), the others as the joint commit reserved them, so
+        // the anchor takes no room their copper holds (r2 decided it before the joint commit
+        // from the bands alone: esp IO8_SCL lost its reserved band). The run's reservation
+        // (the old tail) goes; the anchored band is then checked like any attempt -1.
+        let band = match band {
+            // r5: a reserved run's anchor was decided before any run was drawn
+            // (`tip_anchor_reserved`, order-free); only runs without a reservation here.
+            Some(b) if self.opts.pad_tip_anchor && res.is_none() && b.len() >= 2 && (r == 0 || r == last) => {
+                let mut skip: Vec<usize> = res.iter().flat_map(|x| &x.handles).map(|&h| self.handles[h].0).collect();
+                skip.sort_unstable();
+                let mut p = b.clone();
+                let mut moved = false;
+                for end in [0usize, 1] {
+                    if (end == 0 && r != 0) || (end == 1 && r != last) {
+                        continue;
+                    }
+                    if let Some(np) = self.tip_anchor_path(w, end, layer, &p, &skip) {
+                        p = np;
+                        moved = true;
+                    }
+                }
+                if moved {
+                    for h in res.take().map(|x| x.handles).into_iter().flatten() {
+                        self.uncommit(h);
+                    }
+                    self.stats.tip_anchored += 1;
+                    // The wires drawn after it read its band (corridors, class test) as drawn.
+                    if let Some(rb) = self.erbs.get_mut(&w).and_then(|v| v.iter_mut().find(|b| b.layer == layer && (b.s - s).len() < 1000.0 && (b.e - e).len() < 1000.0)) {
+                        rb.path = p.clone();
+                    }
+                    Some(p)
+                } else {
+                    Some(b)
+                }
+            }
+            other => other,
+        };
+        (res, band, band_len)
+    }
+
+    /// DR-5: the attempt ladder of a run (one rung per attempt, [`Drawer::attempt_pts`]): each
+    /// attempt's copper checked against the copper drawn so far ([`Drawer::attempt_check`]), the
+    /// first legal one finished and committed ([`Drawer::legal_finish`]). True: drawn. Force mode
+    /// keeps every attempt with its violations in `rt.cands` for [`Drawer::force_run`].
+    fn run_ladder(&mut self, w: WireId, run: &Run, rt: &mut RunTry, out: &mut WireOut, committed: &mut Vec<usize>, ids: &mut Vec<usize>) -> bool {
+        let st = self.st;
+        let wi = &st.wires[w];
+        let Run { k0, k1, layer, ref band, .. } = *run;
+        let ladder: Vec<isize> = if self.opts.realise == "erbs" {
+            if band.is_none() {
+                self.stats.erbs_none += 1;
+            }
+            std::iter::once(-1).chain((0..6).filter(|&a| a != 2)).chain(std::iter::once(ERBS_KEPT)).collect()
+        } else {
+            (0..6).filter(|&a| a != 2).collect()
+        };
+        for attempt in ladder {
+            // -1 (`realise = "erbs"`): the run's ERBS;
+            // 0: the exact taut path at the nominal width; 1: the same with the plan's necked
+            // stretches (M-C; TopoR 6.3 manual p. 56: the minimum width only where no other
+            // path is available), only when the plan necks the wire; 2: not on the ladder (the
+            // drawing's own pad-end necks, removed 2026-11-18); 3..5: S2a's funnel + repair attempts.
+            let restored = attempt == ERBS_KEPT;
+            if attempt >= 0 && rt.kept.is_none() {
+                // A reserved band that did not end the run at attempt -1 leaves with it.
+                for h in rt.adopt.take().into_iter().flatten().chain(rt.res.take().map(|x| x.handles).into_iter().flatten()) {
+                    self.uncommit(h);
+                }
+            }
+            if self.test_no_sequential && band.is_some() && (0..ERBS_KEPT).contains(&attempt) {
+                continue;
+            }
+            if restored && rt.kept.is_none() {
+                continue;
+            }
+            let Some(pts) = self.attempt_pts(w, run, rt, attempt) else { continue };
+            if !restored {
+                rt.tried.push(pts.clone());
+            }
+            if attempt >= 3 && !restored {
+                let walls = self.via_walls(w, k0, k1, layer);
+                if pts.windows(2).any(|x| walls.iter().any(|&(c, d)| seg_proper(x[0], x[1], c, d))) {
+                    rt.last_reason = "drawing: passes a via of another net on the wrong side (topology)".to_string();
+                    // CB-1 DR-6: never accepted, force mode included. Force mode (never drop)
+                    // meets no wall: since FF-2 every live via's wire is drawn by then (a wire
+                    // that fails takes its vias with it), and `via_walls` skips drawn wires.
+                    debug_assert!(!self.force, "never drop met a via wall of an undrawn wire (wire {w})");
+                    continue;
+                }
+            }
+            let (pts, items, pneck_out, rep) = self.attempt_check(w, run, rt, attempt, pts);
+            if rep.violations.is_empty() && !self.track_own_pad_ok(w, &items) {
+                rt.last_reason = "drawing: a track grazes a pad or via of its own net (KiCad minimum connection width)".to_string();
+                if self.force {
+                    let vs = self.graze_viols(w, &items);
+                    rt.cands.push((vs.iter().map(Viol::amount).sum(), pts.clone(), items.clone(), vs, attempt_label(attempt), None));
+                }
+                continue;
+            }
+            if rep.violations.is_empty() {
+                if self.legal_finish(w, run, rt, attempt, (pts, items, pneck_out), out, committed, ids) {
+                    return true;
+                }
+                continue;
+            }
+            if self.force {
+                let (price, vs, lazy) = self.lazy_cand(w, &items, &rep);
+                rt.cands.push((price, pts.clone(), items.clone(), vs, attempt_label(attempt), lazy));
+            }
+            let v = &rep.violations[0];
+            rt.last_viol = Some(v.clone());
+            if crate::dbg::on("TOPO_DEBUG") {
+                eprintln!("wire {w} net {} layer {layer} attempt {attempt} k {k0}..{k1}: viol {} gap {} req {} pts {:?}", wi.net, v.against, v.gap, v.required, pts.iter().map(|p| (p.x.round() as i64 / 1000, -p.y.round() as i64 / 1000)).collect::<Vec<_>>());
+            }
+            rt.last_reason = format!(
+                "drawing: {} gap {:.3} mm < {:.3} mm against {} on layer {}",
+                if wi.w > 0.0 { "clearance" } else { "gap" },
+                v.gap as f64 / 1e6,
+                v.required as f64 / 1e6,
+                v.against,
+                self.model.layers.iter().find(|l| l.id == v.layer).map_or(v.layer.to_string(), |l| l.name.clone())
+            );
+        }
+        false
+    }
+
+    /// DR-5: the points of `attempt` on the run's ladder: -1 (`realise = "erbs"`) the run's ERBS;
+    /// 0 the exact taut path at the nominal width; 1 the same with the plan's necked stretches;
+    /// 3..5 S2a's funnel + repair attempts; [`ERBS_KEPT`] the ERBS the length factor parked.
+    /// `None`: the rung has no path for this run. O(the rung's path search).
+    fn attempt_pts(&mut self, w: WireId, run: &Run, rt: &RunTry, attempt: isize) -> Option<Vec<Vec2>> {
+        let Run { k0, k1, s, e, layer, pneck, ref band, .. } = *run;
+        let pts = match attempt {
+            ERBS_KEPT => rt.kept.as_ref().map(|k| k.2.clone()).unwrap_or_default(),
+            ..=-1 => match band {
+                Some(b) if b.len() >= 2 => {
+                    let mut b = b.clone();
+                    b[0] = s;
+                    let n = b.len();
+                    b[n - 1] = e;
+                    b
+                }
+                _ => return None,
+            },
+            0 if self.test_straight_seq && band.is_some() => vec![s, e],
+            1 if pneck.is_none() => return None,
+            0 | 1 => {
+                let base = self.base_polyline(w, k0, k1, s, e, 0);
+                let t_ex = std::time::Instant::now();
+                let fixed = self.exact_fix(w, k0, k1, layer, base, if attempt == 1 { pneck } else { None });
+                self.stats.exact_s += t_ex.elapsed().as_secs_f64();
+                match fixed {
+                    Some(p) => p,
+                    None => {
+                        self.stats.exact_none += 1;
+                        return None;
+                    }
+                }
+            }
+            _ => self.run_polyline(w, k0, k1, s, e, (attempt - 3) as usize, layer),
+        };
+        Some(pts)
+    }
+
+    /// DR-5: the copper of `attempt` on `pts` and its check against the copper drawn so far: a
+    /// reserved band adopted as committed (attempt -1), the plan's necks where the full width
+    /// breaks a rule, an ERBS's own octilinear form where the any-angle one does. O(checker query).
+    fn attempt_check(&mut self, w: WireId, run: &Run, rt: &mut RunTry, attempt: isize, pts: Vec<Vec2>) -> (Vec<Vec2>, Vec<Item>, NeckOut, CheckReport) {
+        let st = self.st;
+        let wi = &st.wires[w];
+        let Run { r, last, k0, k1, layer, lid, pneck, .. } = *run;
+        let restored = attempt == ERBS_KEPT;
+        let RunTry { res, adopt, kept, erbs_octi, .. } = rt;
+        let adopted = if attempt < 0 { res.take() } else { None };
+        let mut items = if restored {
+            kept.as_ref().map(|k| k.3.clone()).unwrap_or_default()
+        } else if let Some(x) = &adopted {
+            x.items.clone()
+        } else {
+            self.run_items(w, layer, &pts)
+        };
+        let mut pneck_out: Option<(f64, [f64; super::exact::NECK_ZONES])> = if restored {
+            kept.as_ref().and_then(|k| k.4)
+        } else {
+            adopted.as_ref().and_then(|x| x.pneck)
+        };
+        // A reserved band passed the joint check against every band and static item.
+        let full = if restored || adopted.is_some() { CheckReport::default() } else { self.checker.check_against(&self.idx, &items, &[]) };
+        if let Some(x) = adopted {
+            *erbs_octi = x.octi;
+            *adopt = Some(x.handles);
+        }
+        if pneck.is_some() && !full.violations.is_empty() && crate::dbg::on("TOPO_NECKDBG") {
+            let nm = self.model.net_name(wi.net).unwrap_or("?");
+            let vs: Vec<String> = full.violations.iter().map(|v| {
+                let it = &items[v.item.min(items.len().saturating_sub(1))];
+                format!("{}@L{} gap {} req {} item {} {:?}", v.against, v.layer, v.gap, v.required, v.item, it)
+            }).collect();
+            eprintln!("NECKWHY wire {w} net {nm} run {r} attempt {attempt} L{layer} pts {:?} full-width violations {vs:?}", pts.iter().map(|p| ((p.x / 1e3).round() / 1e3, (-p.y / 1e3).round() / 1e3)).collect::<Vec<_>>());
+        }
+        let mut rep = match &pneck {
+            _ if full.violations.is_empty() => full,
+            Some(pn) => match self.plan_neck_run(w, lid, &pts, pn) {
+                Some((wn, its, ls)) => {
+                    items = its;
+                    pneck_out = Some((wn, ls));
+                    CheckReport::default()
+                }
+                None => {
+                    // draw-via-neck B: no width passes (a violation the width cannot
+                    // remove): the widest width that adds none to the floor's, necked
+                    // only where that changes something.
+                    let wn = if self.opts.neck_trim { self.plan_neck_widest(w, lid, &pts, pn) } else { pn.min_w };
+                    let nk = if self.opts.neck_trim { self.fit_neck(w, lid, &pts, pn, wn) } else { *pn };
+                    items = self.neck_items(w, lid, &pts, &nk, wn).0;
+                    self.checker.check_against(&self.idx, &items, &[])
+                }
+            },
+            None => full,
+        };
+        // The ERBS is any-angle; the wires drawn before it were made octilinear, which
+        // moves their corners outwards (an octagon's vertex lies at rho / cos 22.5 deg),
+        // into the room this ERBS keeps at the exact pitch. Its own octilinear form keeps
+        // the same pitch to them (Dayan 1997 PDF p. 33, Fig. 11: octilinear spokes
+        // approximate the arc), so it is checked before the ladder takes over.
+        let mut pts = pts;
+        if attempt < 0 && !rep.violations.is_empty() && self.octi.on && pts.len() >= 2 {
+            let exits = [if r == 0 { self.pad_exit(w, 0, pts[1]) } else { None }, if r == last { self.pad_exit(w, 1, pts[pts.len() - 2]) } else { None }];
+            if let Some(o) = self.octilinear(w, k0, k1, layer, &pts, None, exits, None) {
+                if let Some((its, pn)) = self.realise(w, layer, lid, &o.pts, &pneck) {
+                    self.stats.octi_asis += o.asis;
+                    self.stats.octi_asis_below += o.asis_below;
+                    pts = o.pts;
+                    items = its;
+                    pneck_out = pn;
+                    rep = CheckReport::default();
+                    self.stats.erbs_octi += 1;
+                    *erbs_octi = true;
+                }
+            }
+        }
+        (pts, items, pneck_out, rep)
+    }
+
+    /// DR-5: the finish of a legal attempt (M-45): its octilinear form ([`Drawer::legal_octi`]),
+    /// pulled taut (P6 (c)), the M3 length factor of an ERBS against a sequential run
+    /// ([`Drawer::length_factor`]), then committed ([`Drawer::commit_run`]) with its gap violations,
+    /// necks, statistics and source. False: the ladder goes on (an ERBS parked by the length
+    /// factor, or no octilinear form where any-angle is forbidden). O(octilinear DP + checker query).
+    #[allow(clippy::too_many_arguments)]
+    fn legal_finish(&mut self, w: WireId, run: &Run, rt: &mut RunTry, attempt: isize, (pts, items, pneck_out): RunCopper, out: &mut WireOut, committed: &mut Vec<usize>, ids: &mut Vec<usize>) -> bool {
+        let st = self.st;
+        let wi = &st.wires[w];
+        let Run { r, k0, k1, layer, lid, pneck, ref band, band_len, cut, .. } = *run;
+        let restored = attempt == ERBS_KEPT;
+        // M-45: the legal taut run redrawn octilinear where that keeps every rule
+        // (`super::octi`); else the taut run stays (its any-angle stretches priced).
+        let (mut pts, mut items, mut pneck_out) = (pts, items, pneck_out);
+        // Debug (`TOPO_ERBS_DEBUG`): the run before its octilinear form and pull.
+        let pre_octi = (band.is_some() && crate::dbg::on("TOPO_ERBS_DEBUG")).then(|| pts.clone());
+        // first-draw-45 r9 forensics (`TOPO_RUNPROV`): the run's octilinear outcome.
+        let mut otag: &str = if restored { "erbs-kept" } else { "skip" };
+        if self.octi.on && restored && crate::dbg::on("TOPO_OCTIDBG") {
+            eprintln!("OCTISKIP wire {w} net {} L{layer} restored {restored} from ({:.4},{:.4})", wi.net, pts[0].x / 1e6, -pts[0].y / 1e6);
+        }
+        if self.octi.on && pts.len() >= 2 && !restored {
+            let Some(tag) = self.legal_octi(w, run, rt, attempt, &mut pts, &mut items, &mut pneck_out) else { return false };
+            otag = tag;
+        }
+        // P6 (c): pulled taut in its corridor (no bumps, no spikes). An ERBS is taut
+        // by construction, and keeps the room of the wires not drawn yet.
+        if self.opts.draw_pull_taut && attempt >= 0 && !restored {
+            if let Some((p2, its2, pn2)) = self.pull_taut(w, k0, k1, layer, lid, &pts, &pneck) {
+                if crate::dbg::on("TOPO_OCTIDBG") {
+                    eprintln!("PULL wire {w} {:?} -> {:?}", pts.iter().map(|p| (p.x / 1e6, -p.y / 1e6)).collect::<Vec<_>>(), p2.iter().map(|p| (p.x / 1e6, -p.y / 1e6)).collect::<Vec<_>>());
+                }
+                self.stats.pulled += pts.len() - p2.len();
+                pts = p2;
+                items = its2;
+                pneck_out = pn2;
+            }
+        }
+        // M3 length factor: the ERBS against a sequential run (`erbs_vs_sequential`).
+        let Some(((pts, items, pneck_out), src, replaced)) = self.length_factor(w, run, rt, attempt, (pts, items, pneck_out), &mut otag, pre_octi.as_ref()) else { return false };
+        let adopted = match rt.adopt.take() {
+            // The reserved band's copper is already in the index.
+            Some(hs) if src < 0 => Some(hs),
+            other => {
+                for h in other.into_iter().flatten() {
+                    self.uncommit(h);
+                }
+                None
+            }
+        };
+        self.commit_run(w, run, &pts, &items, adopted, committed, ids);
+        // TW2 `[drawing] erbs_gap_keep_max_mm`: a band kept across a model gap
+        // carries the gap as its violation when it is drawn second (no hiding).
+        if src < 0 {
+            let mut gv = self.gap_viols(w, r, &items);
+            let base = self.run_src(w, "gap_kept", "band", "", "kept", r, false, pneck.is_some(), &items);
+            self.tag_viols(&mut gv, &base);
+            out.viol.extend(gv);
+        }
+        if let (Some((wn, ls)), Some(pn)) = (pneck_out, pneck.as_ref()) {
+            if wn < wi.w {
+                for (z, l) in pn.ends.iter().zip(ls) {
+                    if let (Some((c, _)), true) = (z, l > 0.0) {
+                        out.necks.push((*c, wn, l));
+                    }
+                }
+            }
+        }
+        // Debug (`TOPO_ERBS_DEBUG`): how each run of the ERBS drawing was drawn.
+        if band.is_some() && crate::dbg::on("TOPO_ERBS_DEBUG") {
+            eprintln!("ERBS draw wire {w} net {} L{layer} k {k0}..{k1}: src {src} len {:.3} band {:.3} replaced {replaced}", wi.net, poly_len(&pts) / 1e6, band_len / 1e6);
+            let mm = |v: &[Vec2]| v.iter().map(|p| ((p.x / 1e3).round() / 1e3, (-p.y / 1e3).round() / 1e3)).collect::<Vec<_>>();
+            eprintln!("  pre {:?}\n  drawn {:?}", pre_octi.as_deref().map(mm), mm(&pts));
+        }
+        if src < 0 {
+            self.stats.erbs_ok += 1;
+        } else if src <= 2 {
+            self.stats.exact_ok += 1;
+        } else {
+            self.stats.fallback_ok += 1;
+        }
+        // A run the length factor gave to a sequential run is no fallback (the check
+        // did not reject its ERBS): `erbs_long_replaced` counts it.
+        if src >= 0 && band.is_some() && !replaced {
+            self.stats.erbs_fallback += 1;
+        }
+        run_prov("ladder", w, wi.net, layer, src, otag, &pts);
+        out.items.extend(items);
+        out.runs.push((layer, pts));
+        out.run_src.push(if self.opts.realise != "erbs" {
+            super::joint::RunSrc::Seq
+        } else if src < 0 {
+            super::joint::RunSrc::Erbs { octi: rt.erbs_octi, octi_vs_band: rt.octi_vs_band }
+        } else if replaced {
+            super::joint::RunSrc::Replaced
+        } else {
+            super::joint::RunSrc::Cut(cut)
+        });
+        true
+    }
+
+    /// M-45: the legal taut run redrawn octilinear where that keeps every rule (`super::octi`), in
+    /// place; else the taut run stays (its any-angle stretches priced). Its outcome tag
+    /// (`TOPO_RUNPROV`); `None`: any-angle is forbidden and no octilinear form keeps the rules.
+    /// O(octilinear DP + checker query).
+    #[allow(clippy::too_many_arguments)]
+    fn legal_octi(&mut self, w: WireId, run: &Run, rt: &mut RunTry, attempt: isize, pts: &mut Vec<Vec2>, items: &mut Vec<Item>, pneck_out: &mut NeckOut) -> Option<&'static str> {
+        let st = self.st;
+        let wi = &st.wires[w];
+        let Run { r, last, k0, k1, layer, lid, pneck, .. } = *run;
+        let (ps, pe) = (r == 0, r == last);
+        let t_o = std::time::Instant::now();
+        let wneck = if pneck_out.is_some() || attempt == 1 { pneck } else { None };
+        let exits = [if ps { self.pad_exit(w, 0, pts[1]) } else { None }, if pe { self.pad_exit(w, 1, pts[pts.len() - 2]) } else { None }];
+        let got = self.octilinear(w, k0, k1, layer, pts, wneck, exits, None);
+        let dbg = crate::dbg::on("TOPO_OCTIDBG");
+        let real = |o_pts: &[Vec2]| self.realise(w, layer, lid, o_pts, &pneck);
+        let tag = match got {
+            Some(o) => match real(&o.pts) {
+                Some((its, pn)) => {
+                    self.stats.octi_asis += o.asis;
+                    self.stats.octi_asis_below += o.asis_below;
+                    *pts = o.pts;
+                    *items = its;
+                    *pneck_out = pn;
+                    self.stats.octi_ok += 1;
+                    if attempt < 0 {
+                        // The adopted band gives way to its own octilinear form.
+                        rt.erbs_octi = true;
+                        for h in rt.adopt.take().into_iter().flatten() {
+                            self.uncommit(h);
+                        }
+                    }
+                    "ok"
+                }
+                None => {
+                    // TW2 (lead Q1): the D11 transform's share, counted.
+                    if attempt < 0 && rt.adopt.is_some() && self.hits_band(w, layer, &o.pts) {
+                                        rt.octi_vs_band = true;
+                    }
+                    if dbg {
+                        eprintln!("OCTIREJ wire {w} pts {:?}", o.pts.iter().map(|p| (p.x / 1e6, -p.y / 1e6)).collect::<Vec<_>>());
+                    }
+                    self.stats.octi_rejected += 1;
+                    "rejected"
+                }
+            },
+            None => "none",
+        };
+        if dbg {
+            let (any, _) = super::octi::breaks(pts);
+            eprintln!(
+                "OCTI wire {w} net {} L{layer} attempt {attempt} {tag}: {} pts, any-angle {} stretches {:.3} mm, from ({:.3},{:.3}) to ({:.3},{:.3})",
+                wi.net,
+                pts.len(),
+                any.len(),
+                any.iter().map(|a| a.2).sum::<f64>() / 1e6,
+                pts[0].x / 1e6,
+                -pts[0].y / 1e6,
+                pts[pts.len() - 1].x / 1e6,
+                -pts[pts.len() - 1].y / 1e6
+            );
+        }
+        self.stats.octi_s += t_o.elapsed().as_secs_f64();
+        if self.octi.any_forbidden && !super::octi::breaks(pts).0.is_empty() {
+            rt.last_reason = "drawing: no octilinear geometry for this run ([drawing] any_angle = \"forbidden\")".to_string();
+            if self.force {
+                rt.cands.push((0.0, pts.clone(), items.clone(), Vec::new(), attempt_label(attempt), None));
+            }
+            return None;
+        }
+        Some(tag)
+    }
+
+    /// M3 length factor (`erbs_vs_sequential`): a legal ERBS priced past its band is parked in
+    /// `rt.kept` (`None`: the ladder goes on to draw a sequential run to compare); a sequential
+    /// run against a parked ERBS replaces it only when shorter by the margin and in the plan's
+    /// class (round i), else the ERBS is drawn. The run's copper, its source attempt and
+    /// whether it replaced the ERBS. O(class test).
+    #[allow(clippy::too_many_arguments)]
+    fn length_factor(&mut self, w: WireId, run: &Run, rt: &mut RunTry, attempt: isize, c: RunCopper, otag: &mut &'static str, pre_octi: Option<&Vec<Vec2>>) -> Option<(RunCopper, isize, bool)> {
+        let st = self.st;
+        let wi = &st.wires[w];
+        let Run { layer, band_len, .. } = *run;
+        let restored = attempt == ERBS_KEPT;
+        let (mut pts, mut items, mut pneck_out) = c;
+        let mut src = if restored { -1 } else { attempt };
+        let mut replaced = false;
+        if attempt < 0 {
+            let le = poly_len(&pts);
+            let pe = erbs_length_price(le, band_len, self.opts.erbs_length_weight);
+            if erbs_vs_sequential(pe, band_len, self.opts.erbs_margin, None).is_some() {
+                self.stats.erbs_long += 1;
+                rt.kept = Some((pe, le, pts, items, pneck_out));
+                return None;
+            }
+        } else if restored {
+            if let Some(k) = rt.kept.take() {
+                self.erbs_long.push((w, layer, k.1, band_len, f64::NAN, false));
+            }
+        } else if let Some(k) = rt.kept.take() {
+            let ls = poly_len(&pts);
+            replaced = erbs_vs_sequential(k.0, band_len, self.opts.erbs_margin, Some(ls)) == Some(true);
+            // Round i: a competitor that crosses an undrawn wire's path with another
+            // parity than the ERBS left the plan's class (`competitor_keeps_class`).
+            if replaced && !self.test_no_class_keep {
+                if self.class_ref.is_none() {
+                    self.class_ref = Some(self.build_class_ref());
+                }
+                let (st, drawn) = (self.st, &self.drawn_once);
+                let keep = |o: WireId| class_test_wire(w, wi.net, o, st.wires[o].alive, st.wires[o].net, drawn[o]);
+                let cr = self.class_ref.as_ref().expect("built");
+                let (xs, xe) = (cr.crossings(&pts, layer, &keep), cr.crossings(&k.2, layer, &keep));
+                if crate::dbg::on("TOPO_ERBS_DEBUG") {
+                    eprintln!("ERBS class check wire {w} L{layer}: competitor {xs:?}, the ERBS {xe:?}");
+                }
+                if !competitor_keeps_class(&xs, &xe) {
+                    if crate::dbg::on("TOPO_ERBS_DEBUG") {
+                        eprintln!("ERBS class kept wire {w} net {} L{layer}: competitor {:.3} mm crosses {xs:?}, the ERBS {xe:?}; pre {:?}", wi.net, ls / 1e6, pre_octi.as_ref().map(|v| v.len()));
+                    }
+                    replaced = false;
+                    self.stats.erbs_class_kept += 1;
+                }
+            }
+            self.erbs_long.push((w, layer, k.1, band_len, ls, replaced));
+            if replaced {
+                self.stats.erbs_long_replaced += 1;
+                for h in rt.adopt.take().into_iter().flatten() {
+                    self.uncommit(h);
+                }
+            } else {
+                (pts, items, pneck_out, src) = (k.2, k.3, k.4, -1);
+                *otag = "erbs-long-kept";
+            }
+        }
+        Some(((pts, items, pneck_out), src, replaced))
+    }
+
+    /// DR-5: a run's copper into the index (`adopted`: a reserved band's handles, already in it) and
+    /// into `committed` / `ids`; the run's crossings recorded at its first item. O(items x log n).
+    #[allow(clippy::too_many_arguments)]
+    fn commit_run(&mut self, w: WireId, run: &Run, pts: &[Vec2], items: &[Item], adopted: Option<Vec<usize>>, committed: &mut Vec<usize>, ids: &mut Vec<usize>) {
+        let first = committed.len();
+        match adopted {
+            Some(hs) => {
+                committed.extend(&hs);
+                ids.extend(&hs);
+            }
+            None => {
+                for it in items {
+                    let id = self.commit(it);
+                    committed.push(id);
+                    ids.push(id);
+                }
+            }
+        }
+        if let Some(&h) = committed.get(first) {
+            self.record_crossings(w, run.k0, run.k1, pts, h);
+        }
+    }
+
+    /// DR-5, never drop (M-B1): the attempt with the least violation price is written; the
+    /// funnels before the repair are candidates too (the repair's bumps can make a
+    /// violation worse where no legal path exists, e.g. a gap too narrow for the track), and the
+    /// relaxed exact paths ([`Drawer::forced_cands`]). The pick's octilinear form
+    /// ([`Drawer::forced_octi`]), pull and necks ([`Drawer::forced_necks`]), committed with its
+    /// violations. True: drawn. O(candidates x checker query).
+    fn force_run(&mut self, w: WireId, run: &Run, rt: &mut RunTry, out: &mut WireOut, committed: &mut Vec<usize>, ids: &mut Vec<usize>) -> bool {
+        let st = self.st;
+        let wi = &st.wires[w];
+        let Run { r, k0, k1, layer, pneck, cut, .. } = *run;
+        rt.cands.extend(self.forced_cands(w, run));
+        let pick = self.pick_forced(w, &mut rt.cands);
+        if crate::dbg::on("TOPO_FORCEDBG") {
+            for c in &rt.cands {
+                // A candidate the bound ruled out is not priced: "unpriced", graze violations only.
+                eprintln!("FORCED wire {w} layer {layer} k {k0}..{k1}: {} price {}, {} pts, viols {:?}", c.4, if c.5.is_some() { "unpriced".to_string() } else { format!("{:.1}", c.0) }, c.1.len(), c.3.iter().map(|v| (v.kind, v.against.clone(), (v.depth_nm / 1e3).round(), (v.len_nm / 1e3).round())).collect::<Vec<_>>());
+            }
+        }
+        // Shorts first, then the total violation price (a funnel run through a via must
+        // not beat a relaxed run that only grazes clearances).
+        let Some((_, pts, items, vs, src, _)) = pick.and_then(|j| std::mem::take(&mut rt.cands).into_iter().nth(j)) else { return false };
+        // M-45, forced-draw (docs/dev/design/forced-draw.md): the forced run's
+        // octilinear forms by the first draw's DP, its clearance priced at the full
+        // rule, a short priced like a clearance unit and shorts first (two variants:
+        // the DP prices per leg, the key per object), and the cheapest of the taut run
+        // and its forms by one graded key (shorts first, then violation + style +
+        // length), measured by the checker.
+        let (mut pts, mut items, mut vs) = (pts, items, vs);
+        let mut ftag = "skip";
+        if self.octi.on && pts.len() >= 2 {
+            ftag = self.forced_octi(w, run, &mut pts, &mut items, &mut vs);
+        }
+        // P6 (c): the forced run pulled taut too, where its violation price does not rise.
+        if self.opts.draw_pull_taut && pneck.is_none() {
+            if let Some(p2) = self.pull_pts(w, k0, k1, layer, &pts, Some(viol_key(&vs))) {
+                let its = self.run_items(w, layer, &p2);
+                let rep = self.checker.check_against(&self.idx, &its, &[]);
+                let mut v2 = self.viols_of(&its, &rep);
+                v2.extend(self.graze_viols(w, &its));
+                if key_le(viol_key(&v2), viol_key(&vs)) {
+                    self.stats.pulled += pts.len() - p2.len();
+                    pts = p2;
+                    items = its;
+                    vs = v2;
+                }
+            }
+        }
+        // Counted, never silent: a forced run that keeps free-angle stretches.
+        if self.octi.on {
+            let any = super::octi::breaks(&pts).0;
+            if !any.is_empty() {
+                self.stats.forced_free_runs += 1;
+                self.stats.forced_free_stretches += any.len();
+                self.stats.forced_free_mm += any.iter().map(|a| a.2).sum::<f64>() / 1e6;
+            }
+        }
+        match src {
+            "relaxed" => self.stats.forced_relaxed += 1,
+            "relaxed-local" => {
+                self.stats.forced_relaxed += 1;
+                self.stats.forced_relax_local += 1;
+            }
+            "funnel" => self.stats.forced_funnel += 1,
+            _ => self.stats.forced_attempt += 1,
+        }
+        // The plan's necks on the forced run (its candidates draw the necked zones at
+        // the floor): a run that came out legal takes the widest width the checker
+        // accepts, each zone trimmed to the stretch this geometry needs (the forced
+        // geometry is not the plan's, so the zones measured on the plan's edges do not
+        // describe it; TopoR 6.3 manual p. 56: the minimum width only where needed);
+        // the narrowed stretches are recorded either way (p. 72: shrinkages).
+        let fnecks = self.forced_necks(w, run, &pts, &mut items, &vs);
+        self.commit_run(w, run, &pts, &items, None, committed, ids);
+        out.necks.extend(fnecks);
+        run_prov("forced", w, wi.net, layer, src, ftag, &pts);
+        let n_items = items.len();
+        out.items.extend(items);
+        out.runs.push((layer, pts));
+        out.run_src.push(if self.opts.realise != "erbs" { super::joint::RunSrc::Seq } else { super::joint::RunSrc::Forced { erbs: src == "erbs", class: cut } });
+        let base = self.run_src(w, "forced_run", src, ftag, if self.opts.realise != "erbs" { "" } else { cut.name() }, r, rt.last_reason.contains("wrong side"), pneck.is_some(), &out.items[out.items.len() - n_items..]);
+        self.tag_viols(&mut vs, &base);
+        out.viol.extend(vs);
+        true
+    }
+
+    /// Never drop: the forced run's extra candidates: the exact path with the clearance relaxed by the
+    /// least amount that gives one (fractions of clearance + half width, then two bisection steps):
+    /// the geometry with the shallowest violation the sleeve allows; then the funnels before the
+    /// repair. O(relax steps x exact path + checker query).
+    fn forced_cands(&mut self, w: WireId, run: &Run) -> Vec<ForcedCand> {
+        let st = self.st;
+        let wi = &st.wires[w];
+        let Run { k0, k1, s, e, layer, lid, pneck, .. } = *run;
+        let mut cands: Vec<ForcedCand> = Vec::new();
+        let full = self.model.rules.net_rule(wi.net).clearance as f64 + 0.5 * wi.w + self.eps;
+        let base0 = self.base_polyline(w, k0, k1, s, e, 0);
+        // bundle-turn (2): the clearance is relaxed only to the bottleneck's objects
+        // ([`Drawer::exact_fix_local`]; TopoR 6.3 manual p. 237: the minimal clearance only in
+        // the narrowest spots); the run-wide relaxation (all objects) only when no local
+        // one gives a path at any amount.
+        let mut local = true;
+        let mut set = super::exact::RelaxSet::default();
+        let mut try_relax = |f: f64, local: bool, cands: &mut Vec<_>| -> bool {
+            let t_ex = std::time::Instant::now();
+            let got = if local {
+                self.exact_fix_local(w, k0, k1, layer, base0.clone(), pneck, f * full, &mut set).map(|(p, _)| p)
+            } else {
+                self.exact_fix_relaxed(w, k0, k1, layer, base0.clone(), pneck, f * full)
+            };
+            self.stats.exact_s += t_ex.elapsed().as_secs_f64();
+            let Some(pts) = got else { return false };
+            let items = match &pneck {
+                Some(pn) => self.neck_items(w, lid, &pts, pn, pn.min_w).0,
+                None => self.run_items(w, layer, &pts),
+            };
+            let rep = self.checker.check_against(&self.idx, &items, &[]);
+            let (price, vs, lazy) = self.lazy_cand(w, &items, &rep);
+            cands.push((price, pts, items, vs, if local { "relaxed-local" } else { "relaxed" }, lazy));
+            true
+        };
+        loop {
+            let (mut lo, mut hi) = (0.0, f64::NAN);
+            for f in [0.125, 0.25, 0.5, 1.0] {
+                if try_relax(f, local, &mut cands) {
+                    hi = f;
+                    break;
+                }
+                lo = f;
+            }
+            if hi.is_finite() {
+                for _ in 0..2 {
+                    let mid = 0.5 * (lo + hi);
+                    if try_relax(mid, local, &mut cands) {
+                        hi = mid;
+                    } else {
+                        lo = mid;
+                    }
+                }
+            }
+            if hi.is_finite() || !local {
+                break;
+            }
+            local = false;
+        }
+        for a in 0..3 {
+            let pts = self.base_polyline(w, k0, k1, s, e, a);
+            if pts.len() < 2 || pts.iter().any(|p| !p.x.is_finite() || !p.y.is_finite()) {
+                continue;
+            }
+            let items = match &pneck {
+                Some(pn) => self.neck_items(w, lid, &pts, pn, pn.min_w).0,
+                None => self.run_items(w, layer, &pts),
+            };
+            let rep = self.checker.check_against(&self.idx, &items, &[]);
+            let (price, vs, lazy) = self.lazy_cand(w, &items, &rep);
+            cands.push((price, pts, items, vs, "funnel", lazy));
+        }
+        cands
+    }
+
+    /// M-45, forced-draw (docs/dev/design/forced-draw.md): the forced run's octilinear forms by the
+    /// first draw's DP (its clearance priced at the full rule, a short priced like a clearance unit
+    /// and shorts first), the cheapest of the taut run and its forms by one graded key, in place.
+    /// Its outcome tag (`TOPO_RUNPROV`). O(2 octilinear DPs + checker queries).
+    fn forced_octi(&mut self, w: WireId, run: &Run, pts: &mut Vec<Vec2>, items: &mut Vec<Item>, vs: &mut Vec<Viol>) -> &'static str {
+        let Run { r, last, k0, k1, layer, lid, pneck, .. } = *run;
+        let mut ftag = "none";
+        let t_o = std::time::Instant::now();
+        let (ps, pe) = (r == 0, r == last);
+        let exits = [if ps { self.pad_exit(w, 0, pts[1]) } else { None }, if pe { self.pad_exit(w, 1, pts[pts.len() - 2]) } else { None }];
+        let dbg = crate::dbg::on("TOPO_OCTIDBG");
+        let mut forms: Vec<(Vec<Vec2>, Vec<Item>, Vec<Viol>)> = Vec::new();
+        for short_nm in [self.octi.viol_nm, self.octi.short_nm] {
+            let Some(o) = self.octilinear(w, k0, k1, layer, pts, pneck, exits, Some(short_nm)) else { continue };
+            if forms.iter().any(|f| f.0 == o.pts) {
+                continue;
+            }
+            let its = match &pneck {
+                Some(pn) => self.neck_items(w, lid, &o.pts, pn, pn.min_w).0,
+                None => self.run_items(w, layer, &o.pts),
+            };
+            let rep = self.checker.check_against(&self.idx, &its, &[]);
+            let mut v2 = self.viols_of(&its, &rep);
+            v2.extend(self.graze_viols(w, &its));
+            forms.push((o.pts, its, v2));
+        }
+        let keys: Vec<(f64, f64)> = std::iter::once(forced_form_key(vs, pts, &self.octi)).chain(forms.iter().map(|f| forced_form_key(&f.2, &f.0, &self.octi))).collect();
+        if dbg {
+            let vl = |x: &[Viol]| x.iter().map(|v| format!("{} {} d{:.0} l{:.0} a{:.2}", v.kind, v.against, v.depth_nm / 1e3, v.len_nm / 1e3, v.amount())).collect::<Vec<_>>().join("; ");
+            let pl = |x: &[Vec2]| x.iter().map(|p| format!("({:.4},{:.4})", p.x / 1e6, -p.y / 1e6)).collect::<Vec<_>>().join(" ");
+            let dl = |x: &[Vec2]| self.forced_leg_deficits(w, layer, x, pneck).iter().map(|d| format!("{:.2}/{:.2}", d[0], d[1])).collect::<Vec<_>>().join(" ");
+            eprintln!("OCTIFORCEDBG wire {w} L{layer} keys {keys:?}\n  taut viols [{}]\n  taut pts {}\n  taut dp-legs [{}]", vl(vs), pl(pts), dl(pts));
+            for f in &forms {
+                eprintln!("  form viols [{}]\n  form pts {}\n  form dp-legs [{}]", vl(&f.2), pl(&f.0), dl(&f.0));
+            }
+        }
+        if !forms.is_empty() {
+            let j = forced_form_pick(&keys);
+            if j > 0 {
+                (*pts, *items, *vs) = forms.swap_remove(j - 1);
+                self.stats.octi_ok += 1;
+                self.stats.forced_octi += 1;
+                ftag = "ok";
+            } else {
+                ftag = "rejected";
+                if dbg {
+                    eprintln!("OCTIFORCE wire {w} rejected: keys {keys:?}");
+                }
+                self.stats.octi_rejected += 1;
+            }
+        } else if dbg {
+            eprintln!("OCTIFORCE wire {w} none");
+        }
+        self.stats.octi_s += t_o.elapsed().as_secs_f64();
+        ftag
+    }
+
+    /// The plan's necks on a forced run `pts` (its candidates draw the necked zones at the floor):
+    /// legal, the widest width the checker accepts, each zone trimmed; with violations, the widest
+    /// that adds none (`neck_trim`). `items` takes the chosen width; the narrowed stretches
+    /// (centre, width, length) are returned either way. O(neck widths x checker query).
+    fn forced_necks(&mut self, w: WireId, run: &Run, pts: &[Vec2], items: &mut Vec<Item>, vs: &[Viol]) -> Vec<(Vec2, f64, f64)> {
+        let wi = &self.st.wires[w];
+        let Run { lid, pneck, .. } = *run;
+        let mut fnecks: Vec<(Vec2, f64, f64)> = Vec::new();
+        if let Some(pn) = &pneck {
+            let narrow = items.iter().filter_map(|i| match i {
+                Item::Track(t) if (t.width as f64) < wi.w - 0.5 => Some(t.width as f64),
+                _ => None,
+            }).fold(None, |a: Option<f64>, x| Some(a.map_or(x, |y| y.min(x))));
+            if let Some(wmin) = narrow {
+                let mut zones = (*pn, wmin, self.neck_items(w, lid, pts, pn, pn.min_w).1);
+                if vs.is_empty() {
+                    if let Some((wn, _, _)) = self.plan_neck_run(w, lid, pts, pn) {
+                        let (tz, its, ls) = self.trim_checked(w, lid, pts, pn, wn);
+                        if self.track_own_pad_ok(w, &its) {
+                            *items = its;
+                            zones = (tz, wn, ls);
+                        }
+                    }
+                } else if self.opts.neck_trim {
+                    // draw-via-neck B: a forced run keeps its violations, but at the
+                    // widest width that adds none to the floor's
+                    // (`plan_neck_widest`) and necked only where narrowing adds
+                    // nothing to them (`fit_neck` against the plan zones' count).
+                    let wn = if wmin <= pn.min_w + 0.5 { self.plan_neck_widest(w, lid, pts, pn) } else { wmin };
+                    let nk = self.fit_neck(w, lid, pts, pn, wn);
+                    let (its, ls) = self.neck_items(w, lid, pts, &nk, wn);
+                    let n_old = self.checker.check_against(&self.idx, items, &[]).violations.len();
+                    if self.track_own_pad_ok(w, &its) && self.checker.check_against(&self.idx, &its, &[]).violations.len() <= n_old {
+                        *items = its;
+                        zones = (nk, wn, ls);
+                    }
+                }
+                let (z, wn, ls) = zones;
+                if wn < wi.w - 0.5 {
+                    for (e, l) in z.ends.iter().zip(ls) {
+                        if let (Some((c, _)), true) = (e, l > 0.0) {
+                            fnecks.push((*c, wn, l));
+                        }
+                    }
+                }
+            }
+        }
+        fnecks
+    }
+
+    /// DR-5: a drawn wire's finish: its necks made monotone, the leads of continued dangling ends,
+    /// its vias and their forced violations, its handles and length. O(items).
+    fn finish_wire(&mut self, w: WireId, vias: &[(usize, Vec2, ViaSize)], mut out: WireOut, mut committed: Vec<usize>, ids: &mut Vec<usize>) -> WireOut {
+        let st = self.st;
+        let wi = &st.wires[w];
         // neck-regrow r6: never wider again after a neck, along the whole wire (its runs and vias).
         self.monotone_necks(w, &mut out, &committed);
         // exist-term: the planned leads of continued dangling ends (the wire's terminal is the
@@ -5097,7 +5320,12 @@ impl<'a> Drawer<'a> {
     /// Whether every handle of `wo` names a live item of the drawing's index, one per track
     /// (the self-check after the fuse pour check's undo). O(handles).
     pub fn handles_hold(&self, wo: &WireOut) -> bool {
-        wo.handles.iter().all(|&h| self.handles.get(h).is_some_and(|&(_, e)| self.ents.get(e).is_some_and(|en| en.live)))
+        wo.handles.iter().all(|&h| self.is_live(h))
+    }
+
+    /// Whether the copper behind `handle` is in the drawing's index.
+    pub fn is_live(&self, handle: usize) -> bool {
+        self.handles.get(handle).is_some_and(|&(_, e)| self.ents.get(e).is_some_and(|en| en.live))
     }
 
     /// Undo of [`Drawer::refit_run`]s (the fuse pour check, [`super::fusepour`]): the tracks of
@@ -5248,7 +5476,7 @@ impl<'a> Drawer<'a> {
                 let depth = reach - d;
                 if depth > 0.0 {
                     let x = depth / pitch;
-                    tot += pitch * (x + x * x);
+                    tot += pitch * graded(x);
                 }
             }
             tot

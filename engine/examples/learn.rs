@@ -3,14 +3,14 @@
 //!     cargo run --release --example learn -- --board NAME HAND.json INPUT.json [--board ...]
 //!         [--hold-out NAME] [--eta 5] [--lambda 0.001] [--eps 0.05] [--iters 12] [--margin 2]
 //!         [--learn via,crossing,squeeze] [--tier N] [--out learned.json]
-//!         [--toml learned.toml] [--stats stats.json] [--stats-only] [--seed 1]
+//!         [--toml learned.toml] [--stats stats.json] [--stats-only] [--seed 0]
 //!
 //! `HAND.json` is the hand board and `INPUT.json` the same board stripped of tracks and vias
 //! (`harness.g0 export`). Trains on every `--board` except `--hold-out`. `--stats` writes, per
 //! board (the held-out one included), the hand's and the engine's (default weights, no loss
 //! augmentation) factor totals, event counts and loss: the input of the candidate-factor list.
 //! The learned weights are written as a `topor.toml [factors]` snippet (`--toml`); they are never
-//! applied by default. `--seed` seeds P3's local search (default 1): the same seed gives the same
+//! applied by default. `--seed` seeds P3's local search (default 0, the engine default): the same seed gives the same
 //! learned weights.
 
 use std::collections::BTreeMap;
