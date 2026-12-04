@@ -189,3 +189,202 @@ pub(super) fn sort_conns(model: &BoardModel, opts: &Options, dec: &crate::decomp
     }
     Sorted { out, conns, conn_of, prio_w, plane_reqs, exist_groups, exist_dang, cont_dirs, lead_alt }
 }
+
+/// The placing of one connection into the state (code-health CH-9, RA-15): P2's search with its
+/// never-fail fallbacks and RA-2's forced set, with the context the placing closures of
+/// `route_round_in` captured. Owns the round's connections (`conns`, `conn_of`).
+pub(super) struct Placer<'a> {
+    pub(super) opts: &'a Options,
+    pub(super) dec: &'a crate::decompose::Decomposition,
+    pub(super) pairs: &'a Pairs,
+    pub(super) proj: &'a super::super::state::Projection,
+    pub(super) conns: Vec<Conn>,
+    pub(super) conn_of: Vec<usize>,
+    pub(super) viol_mm: f64,
+    pub(super) ws0: f64,
+    pub(super) tree_free: bool,
+    pub(super) pad_verts: BTreeMap<i32, Vec<(VertId, ObsId)>>,
+    pub(super) rad: Vec<f64>,
+    pub(super) smd_obs: Vec<bool>,
+    pub(super) br_reward: f64,
+    pub(super) smd_cost: f64,
+    pub(super) pad_nm: f64,
+    pub(super) exist_dang: BTreeSet<VertId>,
+    pub(super) lead_alt: BTreeMap<VertId, Vec<(VertId, f64)>>,
+    /// The connections placed without a legal path (4.3 never fail; reported, priced).
+    pub(super) forced: std::cell::RefCell<BTreeSet<usize>>,
+}
+
+impl Placer<'_> {
+    /// The ends' context of the net-tree search ([`tree::ends_of`]).
+    fn ecx(&self) -> tree::EndsCtx<'_> {
+        tree::EndsCtx { pads: &self.pad_verts, rad: &self.rad, junctions: self.tree_free, reward: self.br_reward, smd_cost: self.smd_cost, smd: &self.smd_obs, pad_nm: self.pad_nm }
+    }
+    pub(super) fn tier_of(&self, i: usize) -> u8 {
+        self.dec.connections[i].tier
+    }
+    pub(super) fn weights(&self, rg: &Registry, c: &Conn, tier: u8, cap: usize) -> InitWeights {
+        let viol_mm = self.viol_mm;
+        InitWeights { same_layer_mm: viol_mm, max_expansions: cap, ..InitWeights::from_registry(rg, &WireCtx { net: c.net, tier }) }
+    }
+    // One connection into the state: with a free net tree it joins the two components of its net
+    // that its pads lie in (any pad or junction of them, multi-source search); else pad to pad.
+    fn insert_conn(&self, st: &mut State, c: &Conn, w: &InitWeights) -> Option<WireId> {
+        let Placer { tree_free, pairs, ref exist_dang, ref lead_alt, proj, ws0, .. } = *self;
+        let ecx = self.ecx();
+        // D7: a pair's wire runs pad pair to pad pair (no branch onto the pair's own copper).
+        if tree_free && !pairs.width.contains_key(&c.net) {
+            let comp = tree::components(st, c.net);
+            let (ca, cb) = (tree::comp_of(&comp, c.a), tree::comp_of(&comp, c.b));
+            if ca != cb {
+                let mut src = tree::ends_of(st, &ecx, c.net, &comp, ca, c.w, c.s, [c.a, c.b]);
+                let mut dst = tree::ends_of(st, &ecx, c.net, &comp, cb, c.w, c.s, [c.a, c.b]);
+                // exist-term: a connection whose planned end is a dangling end (the decomposition
+                // picked it as the cluster's nearest port) continues that end: the search starts
+                // at its lead alone, not at another vertex of the cluster that may be cheaper
+                // (test a_dangling_end_the_decomposition_picked_stays_the_root_behind_a_wall).
+                // tw4 T3 (`dangling_lead_choice`): at any start point its lead offers. The lead up to
+                // it is not priced (as the fixed lead: it continues the hand track); the search
+                // prices the length from it and the `dangling_turn` there, so a lead pointing
+                // past its target is cut where going on costs more than turning.
+                for (v, ends) in [(c.a, &mut src), (c.b, &mut dst)] {
+                    if !exist_dang.contains(&v) {
+                        continue;
+                    }
+                    match lead_alt.get(&v) {
+                        Some(alt) => ends.retain(|e| alt.iter().any(|x| x.0 == e.v)),
+                        None => ends.retain(|e| e.v == v),
+                    }
+                }
+                // The branch reward, the SMD assembly cost and the junction angle are priced in the
+                // search (social factors): a sharp or costly branch loses to a separate path.
+                if crate::dbg::on("TOPO_TREEDBG") {
+                    // Debug: the cost of every single source end on its own.
+                    for (k, e) in src.iter().enumerate() {
+                        let one = st.search_tree(c, std::slice::from_ref(e), &dst, w, (c.w + c.s) / ws0, None);
+                        eprintln!("TREEDBG net {} src {k} v {} at ({:.3},{:.3}) on {:?} adj {:.2}: {:?}", c.net, e.v, proj.pos[e.v].x / 1e6, -proj.pos[e.v].y / 1e6, e.on, e.adj, one.map(|p| (p.0 .0.len(), p.2)));
+                    }
+                }
+                let ((path, tris), i, j) = st.search_tree(c, &src, &dst, w, (c.w + c.s) / ws0, None)?;
+                let (sa, sb) = (src[i], dst[j]);
+                if crate::dbg::on("TOPO_T3DBG") {
+                    // Debug (tw4 T3): the start a continued dangling end's search took on its lead.
+                    for (v, e) in [(c.a, sa), (c.b, sb)] {
+                        if let Some(alt) = lead_alt.get(&v) {
+                            let t = alt.iter().find(|x| x.0 == e.v).map_or(-1.0, |x| x.1);
+                            let l = alt.last().map_or(0.0, |x| x.1);
+                            eprintln!("T3DBG net {} end ({:.3}, {:.3}) lead {:.3} mm start t {:.3} mm{}", c.net, proj.pos[v].x / 1e6, -proj.pos[v].y / 1e6, l / 1e6, t / 1e6, if t < l - 1.0 { " SHORTENED" } else { "" });
+                        }
+                    }
+                }
+                for e in [sa, sb] {
+                    if let Some((tw, k)) = e.on {
+                        st.add_turn(tw, k, e.v);
+                    }
+                }
+                let wire = super::super::state::Wire { net: c.net, w: c.w, s: c.s, a: sa.v, b: sb.v, pa: sa.obs, pb: sb.obs, turns: Vec::new(), passes: Vec::new(), tris: Vec::new(), alive: true };
+                return Some(st.insert(wire, &path, tris));
+            }
+        }
+        st.route_conn(c, w, (c.w + c.s) / ws0).map(|x| x.0)
+    }
+    fn route_one_raw(&self, st: &mut State, ci: usize, cap: usize, wire_conn: &mut Vec<usize>, rg: &Registry, wall: f64) -> bool {
+        let Placer { ref conns, ref conn_of, proj, opts, .. } = *self;
+        let c = &conns[ci];
+        // A path longer than `detour_factor` x the straight distance is a detour: search again with
+        // cheaper crossings and layer fixings (P3 resolves a crossing with a via; a detour of many times the
+        // connection's length is worse than that), the cheapest last.
+        // Present cost kept level with the history (BoxRouter 2.0, Cho et al. 2009, §4.2 eq. 4,
+        // p. 32:8-9: alpha = max history / present weight each round), so a passage over-full
+        // now never gets cheaper than one that was over-full before (M-B2).
+        let h_max = st.history.iter().copied().fold(0.0, f64::max);
+        for (attempt, cross_scale) in [1.0, 0.25, 0.0].into_iter().enumerate() {
+            let mut w = self.weights(rg, c, self.tier_of(conn_of[ci]), cap);
+            w.overflow_mm = w.overflow_mm.max(w.congestion_mm * h_max);
+            w.cross_mm *= cross_scale;
+            w.smd_over_mm *= cross_scale;
+            w.forced_layer_mm *= cross_scale;
+            w.wall_mm = wall;
+            let Some(wid) = self.insert_conn(st, c, &w) else { return false };
+            if wire_conn.len() <= wid {
+                wire_conn.resize(wid + 1, usize::MAX);
+            }
+            wire_conn[wid] = ci;
+            let straight = (proj.pos[st.wires[wid].b] - proj.pos[st.wires[wid].a]).len().max(1.0);
+            let len: f64 = st.wire_len(wid);
+            if opts.detour_factor <= 0.0 || len <= opts.detour_factor * straight || attempt == 2 {
+                return true;
+            }
+            tree::remove_wire(st, wid);
+        }
+        true
+    }
+    pub(super) fn route_one(&self, st: &mut State, ci: usize, cap: usize, wire_conn: &mut Vec<usize>, rg: &Registry) -> bool {
+        self.route_one_raw(st, ci, cap, wire_conn, rg, 0.0)
+    }
+    // 4.3 never fail (`initial = "once"`): the search, the search with four times the cap, the
+    // search through walls at the `violation` price, then any sequence of triangles; the wire is
+    // always made (it is the optimiser's to improve). Each connection placed without a legal
+    // path is listed in `forced` (reported). Then its double crossings are removed (Polubasov
+    // 2010: after every wire). False only when the two pads lie in parts of the board no edge
+    // joins.
+    // RA-2: `place` owns the set: the connection it lays again is out of it until the fallback
+    // lays it; a wire a legal search lays again (relay, crossing rules, P4 moves: `unforce`)
+    // takes its connection out too.
+    pub(super) fn place(&self, st: &mut State, ci: usize, cap: usize, wire_conn: &mut Vec<usize>, rg: &Registry) -> bool {
+        let Placer { ref conns, ref conn_of, viol_mm, ws0, ref forced, .. } = *self;
+        forced.borrow_mut().remove(&conn_of[ci]);
+        let n0 = st.wires.len();
+        let ok = self.route_one(st, ci, cap, wire_conn, rg) || self.route_one(st, ci, cap * 4, wire_conn, rg) || {
+            let r = self.route_one_raw(st, ci, cap * 4, wire_conn, rg, viol_mm) || {
+                let c = &conns[ci];
+                match st.any_path(c) {
+                    Some((path, tris)) => {
+                        let wire = super::super::state::Wire { net: c.net, w: c.w, s: c.s, a: c.a, b: c.b, pa: c.pa, pb: c.pb, turns: Vec::new(), passes: Vec::new(), tris: Vec::new(), alive: true };
+                        let wid = st.insert(wire, &path, tris);
+                        if wire_conn.len() <= wid {
+                            wire_conn.resize(wid + 1, usize::MAX);
+                        }
+                        wire_conn[wid] = ci;
+                        true
+                    }
+                    None => false,
+                }
+            };
+            if r {
+                forced.borrow_mut().insert(conn_of[ci]);
+            }
+            r
+        };
+        if ok && st.wires.len() > n0 {
+            let (_, touched) = st.uncross_from_touched(st.wires.len() - 1, 1000);
+            // 4.3c: the wires of a double-crossing removal are laid anew, kept when cheaper
+            // (Polubasov 2010, «Начальная трассировка»).
+            if st.relay_after_uncross && !touched.is_empty() {
+                let wc = wire_conn.clone();
+                let relay_of = |w: usize| {
+                    let ci = wc.get(w).copied().filter(|&ci| ci != usize::MAX)?;
+                    let c = conns[ci];
+                    Some((c, self.weights(rg, &c, self.tier_of(conn_of[ci]), cap), (c.w + c.s) / ws0))
+                };
+                for (old, new) in st.relay(&touched, 1000, &relay_of) {
+                    if wire_conn.len() <= new {
+                        wire_conn.resize(new + 1, usize::MAX);
+                    }
+                    wire_conn[new] = wire_conn[old];
+                    forced.borrow_mut().remove(&conn_of[wire_conn[new]]);
+                }
+            }
+        }
+        ok
+    }
+    // RA-2: the connections of the wires a legal search laid from wire id `from` on are not forced.
+    pub(super) fn unforce(&self, st: &State, wire_conn: &[usize], from: WireId) {
+        let Placer { ref conn_of, ref forced, .. } = *self;
+        for w in (from..st.wires.len()).filter(|&w| st.wires[w].alive) {
+            if let Some(c) = conn_of_wire(wire_conn, conn_of, w) {
+                forced.borrow_mut().remove(&c);
+            }
+        }
+    }
+}

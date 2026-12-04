@@ -1401,9 +1401,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
     // 4.3 initial routing once: a crossing on one layer is a violation (very high price, the wire
     // is still made), and a wire with no legal path is placed anyway (walls at that price).
     let viol_mm = reg.price(&Event::Violation { kind: String::new(), at: Vec2::default(), layer: String::new(), depth_nm: 0.0, len_nm: 0.0, against: String::new(), cause: String::new() }, &WireCtx::default());
-    let weights = |rg: &Registry, c: &Conn, tier: u8, cap: usize| {
-        InitWeights { same_layer_mm: viol_mm, max_expansions: cap, ..InitWeights::from_registry(rg, &WireCtx { net: c.net, tier }) }
-    };
     let len_of = |c: &Conn| (proj.pos[c.b] - proj.pos[c.a]).len();
     let mut order: Vec<usize> = (0..conns.len()).collect();
     order.sort_by(|&i, &j| {
@@ -1459,161 +1456,28 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
     tlog("free radius of the junction candidates", t_rad);
     let smd_obs: Vec<bool> = (0..proj.obstacles.len()).map(|o| b.smd_layer(o).is_some()).collect();
     let br_reward = reg.price(&Event::Branch { wire: 0, at: Vec2::default(), on_pad: false, smd: false }, &WireCtx::default());
-    let ecx = tree::EndsCtx {
-        pads: &pad_verts,
-        rad: &rad,
-        junctions: tree_free,
-        reward: br_reward,
+    let placer = Placer {
+        opts,
+        dec,
+        pairs,
+        proj,
+        conns,
+        conn_of,
+        viol_mm,
+        ws0,
+        tree_free,
+        pad_verts,
+        rad,
+        smd_obs,
+        br_reward,
         smd_cost: reg.price(&Event::Branch { wire: 0, at: Vec2::default(), on_pad: true, smd: true }, &WireCtx::default()) - br_reward,
-        smd: &smd_obs,
         pad_nm: opts.junction_pad_mm * MM,
+        exist_dang,
+        lead_alt,
+        forced: std::cell::RefCell::new(BTreeSet::new()),
     };
-    // One connection into the state: with a free net tree it joins the two components of its net
-    // that its pads lie in (any pad or junction of them, multi-source search); else pad to pad.
-    let insert_conn = |st: &mut State, c: &Conn, w: &InitWeights| -> Option<WireId> {
-        // D7: a pair's wire runs pad pair to pad pair (no branch onto the pair's own copper).
-        if tree_free && !pairs.width.contains_key(&c.net) {
-            let comp = tree::components(st, c.net);
-            let (ca, cb) = (tree::comp_of(&comp, c.a), tree::comp_of(&comp, c.b));
-            if ca != cb {
-                let mut src = tree::ends_of(st, &ecx, c.net, &comp, ca, c.w, c.s, [c.a, c.b]);
-                let mut dst = tree::ends_of(st, &ecx, c.net, &comp, cb, c.w, c.s, [c.a, c.b]);
-                // exist-term: a connection whose planned end is a dangling end (the decomposition
-                // picked it as the cluster's nearest port) continues that end: the search starts
-                // at its lead alone, not at another vertex of the cluster that may be cheaper
-                // (test a_dangling_end_the_decomposition_picked_stays_the_root_behind_a_wall).
-                // tw4 T3 (`dangling_lead_choice`): at any start point its lead offers. The lead up to
-                // it is not priced (as the fixed lead: it continues the hand track); the search
-                // prices the length from it and the `dangling_turn` there, so a lead pointing
-                // past its target is cut where going on costs more than turning.
-                for (v, ends) in [(c.a, &mut src), (c.b, &mut dst)] {
-                    if !exist_dang.contains(&v) {
-                        continue;
-                    }
-                    match lead_alt.get(&v) {
-                        Some(alt) => ends.retain(|e| alt.iter().any(|x| x.0 == e.v)),
-                        None => ends.retain(|e| e.v == v),
-                    }
-                }
-                // The branch reward, the SMD assembly cost and the junction angle are priced in the
-                // search (social factors): a sharp or costly branch loses to a separate path.
-                if crate::dbg::on("TOPO_TREEDBG") {
-                    // Debug: the cost of every single source end on its own.
-                    for (k, e) in src.iter().enumerate() {
-                        let one = st.search_tree(c, std::slice::from_ref(e), &dst, w, (c.w + c.s) / ws0, None);
-                        eprintln!("TREEDBG net {} src {k} v {} at ({:.3},{:.3}) on {:?} adj {:.2}: {:?}", c.net, e.v, proj.pos[e.v].x / 1e6, -proj.pos[e.v].y / 1e6, e.on, e.adj, one.map(|p| (p.0 .0.len(), p.2)));
-                    }
-                }
-                let ((path, tris), i, j) = st.search_tree(c, &src, &dst, w, (c.w + c.s) / ws0, None)?;
-                let (sa, sb) = (src[i], dst[j]);
-                if crate::dbg::on("TOPO_T3DBG") {
-                    // Debug (tw4 T3): the start a continued dangling end's search took on its lead.
-                    for (v, e) in [(c.a, sa), (c.b, sb)] {
-                        if let Some(alt) = lead_alt.get(&v) {
-                            let t = alt.iter().find(|x| x.0 == e.v).map_or(-1.0, |x| x.1);
-                            let l = alt.last().map_or(0.0, |x| x.1);
-                            eprintln!("T3DBG net {} end ({:.3}, {:.3}) lead {:.3} mm start t {:.3} mm{}", c.net, proj.pos[v].x / 1e6, -proj.pos[v].y / 1e6, l / 1e6, t / 1e6, if t < l - 1.0 { " SHORTENED" } else { "" });
-                        }
-                    }
-                }
-                for e in [sa, sb] {
-                    if let Some((tw, k)) = e.on {
-                        st.add_turn(tw, k, e.v);
-                    }
-                }
-                let wire = super::state::Wire { net: c.net, w: c.w, s: c.s, a: sa.v, b: sb.v, pa: sa.obs, pb: sb.obs, turns: Vec::new(), passes: Vec::new(), tris: Vec::new(), alive: true };
-                return Some(st.insert(wire, &path, tris));
-            }
-        }
-        st.route_conn(c, w, (c.w + c.s) / ws0).map(|x| x.0)
-    };
-    let route_one_raw = |st: &mut State, ci: usize, cap: usize, wire_conn: &mut Vec<usize>, rg: &Registry, wall: f64| -> bool {
-        let c = &conns[ci];
-        // A path longer than `detour_factor` x the straight distance is a detour: search again with
-        // cheaper crossings and layer fixings (P3 resolves a crossing with a via; a detour of many times the
-        // connection's length is worse than that), the cheapest last.
-        // Present cost kept level with the history (BoxRouter 2.0, Cho et al. 2009, §4.2 eq. 4,
-        // p. 32:8-9: alpha = max history / present weight each round), so a passage over-full
-        // now never gets cheaper than one that was over-full before (M-B2).
-        let h_max = st.history.iter().copied().fold(0.0, f64::max);
-        for (attempt, cross_scale) in [1.0, 0.25, 0.0].into_iter().enumerate() {
-            let mut w = weights(rg, c, tier_of(conn_of[ci]), cap);
-            w.overflow_mm = w.overflow_mm.max(w.congestion_mm * h_max);
-            w.cross_mm *= cross_scale;
-            w.smd_over_mm *= cross_scale;
-            w.forced_layer_mm *= cross_scale;
-            w.wall_mm = wall;
-            let Some(wid) = insert_conn(st, c, &w) else { return false };
-            if wire_conn.len() <= wid {
-                wire_conn.resize(wid + 1, usize::MAX);
-            }
-            wire_conn[wid] = ci;
-            let straight = (proj.pos[st.wires[wid].b] - proj.pos[st.wires[wid].a]).len().max(1.0);
-            let len: f64 = st.wire_len(wid);
-            if opts.detour_factor <= 0.0 || len <= opts.detour_factor * straight || attempt == 2 {
-                return true;
-            }
-            tree::remove_wire(st, wid);
-        }
-        true
-    };
-    let route_one = |st: &mut State, ci: usize, cap: usize, wire_conn: &mut Vec<usize>, rg: &Registry| -> bool { route_one_raw(st, ci, cap, wire_conn, rg, 0.0) };
-    // 4.3 never fail (`initial = "once"`): the search, the search with four times the cap, the
-    // search through walls at the `violation` price, then any sequence of triangles; the wire is
-    // always made (it is the optimiser's to improve). Each connection placed without a legal
-    // path is listed in `forced` (reported). Then its double crossings are removed (Polubasov
-    // 2010: after every wire). False only when the two pads lie in parts of the board no edge
-    // joins.
-    let forced: std::cell::RefCell<BTreeSet<usize>> = std::cell::RefCell::new(BTreeSet::new());
-    // RA-2: `place` owns the set: the connection it lays again is out of it until the fallback
-    // lays it; a wire a legal search lays again (relay, crossing rules, P4 moves: `unforce`)
-    // takes its connection out too.
-    let place = |st: &mut State, ci: usize, cap: usize, wire_conn: &mut Vec<usize>, rg: &Registry| -> bool {
-        forced.borrow_mut().remove(&conn_of[ci]);
-        let n0 = st.wires.len();
-        let ok = route_one(st, ci, cap, wire_conn, rg) || route_one(st, ci, cap * 4, wire_conn, rg) || {
-            let r = route_one_raw(st, ci, cap * 4, wire_conn, rg, viol_mm) || {
-                let c = &conns[ci];
-                match st.any_path(c) {
-                    Some((path, tris)) => {
-                        let wire = super::state::Wire { net: c.net, w: c.w, s: c.s, a: c.a, b: c.b, pa: c.pa, pb: c.pb, turns: Vec::new(), passes: Vec::new(), tris: Vec::new(), alive: true };
-                        let wid = st.insert(wire, &path, tris);
-                        if wire_conn.len() <= wid {
-                            wire_conn.resize(wid + 1, usize::MAX);
-                        }
-                        wire_conn[wid] = ci;
-                        true
-                    }
-                    None => false,
-                }
-            };
-            if r {
-                forced.borrow_mut().insert(conn_of[ci]);
-            }
-            r
-        };
-        if ok && st.wires.len() > n0 {
-            let (_, touched) = st.uncross_from_touched(st.wires.len() - 1, 1000);
-            // 4.3c: the wires of a double-crossing removal are laid anew, kept when cheaper
-            // (Polubasov 2010, «Начальная трассировка»).
-            if st.relay_after_uncross && !touched.is_empty() {
-                let wc = wire_conn.clone();
-                let relay_of = |w: usize| {
-                    let ci = wc.get(w).copied().filter(|&ci| ci != usize::MAX)?;
-                    let c = conns[ci];
-                    Some((c, weights(rg, &c, tier_of(conn_of[ci]), cap), (c.w + c.s) / ws0))
-                };
-                for (old, new) in st.relay(&touched, 1000, &relay_of) {
-                    if wire_conn.len() <= new {
-                        wire_conn.resize(new + 1, usize::MAX);
-                    }
-                    wire_conn[new] = wire_conn[old];
-                    forced.borrow_mut().remove(&conn_of[wire_conn[new]]);
-                }
-            }
-        }
-        ok
-    };
+    let (conns, conn_of, forced, pad_verts) = (&placer.conns, &placer.conn_of, &placer.forced, &placer.pad_verts);
+    let place = |st: &mut State, ci: usize, cap: usize, wire_conn: &mut Vec<usize>, rg: &Registry| -> bool { placer.place(st, ci, cap, wire_conn, rg) };
     let cap = opts.max_expansions.max(1);
     // Fluctuating coefficients of this cycle (M-B0 schedule) also in the initial search.
     let reg_p2 = reg.fluctuated(seed_of(opts.seed, round, 0), opts.fluctuation);
@@ -1635,7 +1499,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
     // One retry of the failed connections with a larger search cap.
     let mut still: Vec<usize> = Vec::new();
     for &ci in &p2_failed {
-        if rstop.cut_here() || !route_one(&mut st, ci, cap * 4, &mut wire_conn, &reg_p2) {
+        if rstop.cut_here() || !placer.route_one(&mut st, ci, cap * 4, &mut wire_conn, &reg_p2) {
             still.push(ci);
         }
     }
@@ -1730,7 +1594,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
     let mut lr = assign(&st);
     if let Some(r) = crep.as_mut() {
         r.static_sheets(proj, p2_s);
-        r.stage("after P3", &st, &lr.events, &packer, bottom, &|w| conn_of_wire(&wire_conn, &conn_of, w));
+        r.stage("after P3", &st, &lr.events, &packer, bottom, &|w| conn_of_wire(&wire_conn, conn_of, w));
     }
     tlog("P2 + P3", t0);
     let t_p4 = Instant::now();
@@ -1799,14 +1663,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         let mut x = xstats.get();
         x[i] += n;
         xstats.set(x);
-    };
-    // RA-2: the connections of the wires a legal search laid from wire id `from` on are not forced.
-    let unforce = |st: &State, wire_conn: &[usize], from: WireId| {
-        for w in (from..st.wires.len()).filter(|&w| st.wires[w].alive) {
-            if let Some(c) = conn_of_wire(wire_conn, &conn_of, w) {
-                forced.borrow_mut().remove(&c);
-            }
-        }
     };
     let crossing_pass = |st: &mut State, wire_conn: &mut Vec<usize>, reroutes: &mut Vec<u32>, lr: &mut layers::LayerReport, ripped_total: &mut usize, stage: usize| {
         let _pg = super::prof::g(super::prof::K::CrossingPass);
@@ -1885,7 +1741,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         }
         if keep {
             *wire_conn = topo.wire_conn;
-            unforce(st, wire_conn, n0);
+            placer.unforce(st, wire_conn, n0);
             *reroutes = topo.reroutes;
             *ripped_total = topo.ripped;
             *lr = lr2;
@@ -1954,7 +1810,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         lr = assign(&st);
         p4_rounds += 1;
         if let Some(r) = crep.as_mut() {
-            r.stage(&format!("after P4 round {p4_rounds}"), &st, &lr.events, &packer, bottom, &|w| conn_of_wire(&wire_conn, &conn_of, w));
+            r.stage(&format!("after P4 round {p4_rounds}"), &st, &lr.events, &packer, bottom, &|w| conn_of_wire(&wire_conn, conn_of, w));
         }
         let sc = score(&st, &lr);
         if p4_better(&sc, &best_p4.3) {
@@ -2035,7 +1891,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             st = st2;
             lr = lr2;
             wire_conn = topo.wire_conn.clone();
-            unforce(&st, &wire_conn, n0);
+            placer.unforce(&st, &wire_conn, n0);
             tally.add(&tt);
             // Connections now attached to another pad pair of their tree: report the new pads.
             let tref = |x: ObsId| -> Option<TermRef> {
@@ -2471,8 +2327,8 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             reroutes: &mut reroutes,
             stuck: vec![0; conns.len()],
             tries: vec![0; conns.len()],
-            conns: &conns,
-            conn_of: &conn_of,
+            conns,
+            conn_of,
             tiers: &tiers,
             rank: &rank,
             reg: &reg,
@@ -2490,7 +2346,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             max_moves: opts.max_moves,
             cut_vias: opts.cut_vias,
             packer: &packer,
-            forced: &forced,
+            forced,
             place: place_ref,
             assign_t: assign_ref,
             measure: measure_ref,
@@ -2727,7 +2583,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         warnings.extend(lines);
         loop_json = Some(loop_report_json(&lf));
         if let Some(r) = crep.as_mut() {
-            r.stage("after the TopoR loop", &st, &lr.events, &packer, bottom, &|w| conn_of_wire(&wire_conn, &conn_of, w));
+            r.stage("after the TopoR loop", &st, &lr.events, &packer, bottom, &|w| conn_of_wire(&wire_conn, conn_of, w));
         }
         tlog("TopoR loop", t_loop);
         // TW7 A (`TOPO_PATDBG`, debug): per wire of the loop's pick with a projected detour over
@@ -2898,7 +2754,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
     let dirs_plan = dirs_of(&st);
     let cm_plan = CapModel::new(&st, &packer, &dirs_plan, &lr.events, bottom, 1.0);
     if let Some(r) = crep.as_mut() {
-        r.final_plan(&st, &lr.events, &cm_plan.via_k, &packer, bottom, &|w| conn_of_wire(&wire_conn, &conn_of, w), &cm_plan.overfull_list());
+        r.final_plan(&st, &lr.events, &cm_plan.via_k, &packer, bottom, &|w| conn_of_wire(&wire_conn, conn_of, w), &cm_plan.overfull_list());
         if let Some(e) = r.write() {
             eprintln!("{e}");
         }
@@ -2915,7 +2771,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         // M1 compass, after the plan metrics (its read-only cut test must not enter their meters).
         {
             let lname = |l: usize| b.signal_layers.get(l).and_then(|&id| model.layers.iter().find(|x| x.id == id)).map_or(format!("layer {l}"), |x| x.name.clone());
-            let wc = |w: WireId| conn_of_wire(&wire_conn, &conn_of, w);
+            let wc = |w: WireId| conn_of_wire(&wire_conn, conn_of, w);
             let fset = forced.borrow().clone();
             // `[capacity] compass_cut_check` (model = "edges"): the read-only cut test runs after the
             // drawing (end of this round), outside the time limit.
@@ -3256,7 +3112,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         // limit the CPU clock reaches during ERBS moves it), and says which stopped it first (`Realised::stopped`).
         let pts: BTreeMap<WireId, Vec<(usize, Vec2)>> = placed.iter().map(|(&w, v)| (w, v.iter().map(|x| (x.0, x.1)).collect())).collect();
         let layers: Vec<usize> = (0..b.n_signal).collect();
-        let conn = |w: WireId| conn_of_wire(&wire_conn, &conn_of, w);
+        let conn = |w: WireId| conn_of_wire(&wire_conn, conn_of, w);
         let mo = super::cutflow::MeasureOpts::from_options(opts);
         let stops = super::erbs::ErbsOpts {
             deadline: if erbs_soft { None } else { ctl.deadline().map(|d| d.max(rstop.floor)) },
@@ -4260,7 +4116,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
     }
     free_snap("polish", &drawn, &st);
     if !moves.is_empty() {
-        let pc = PourCtx { model, opts, dec, term_over: &term_over, signal: &signal, reg: &reg, ctl, rstop: &rstop, conn_of: &conn_of, wire_conn: &wire_conn, st: &st, moves: &moves, polish_of: &polish_of };
+        let pc = PourCtx { model, opts, dec, term_over: &term_over, signal: &signal, reg: &reg, ctl, rstop: &rstop, conn_of, wire_conn: &wire_conn, st: &st, moves: &moves, polish_of: &polish_of };
         warnings.extend(fuse_pour_check(&pc, &mut out, &mut drawn, &mut necking, &mut dr, &mut fused, &mut polish));
     }
     if let Some((n, len)) = polish {
@@ -4318,7 +4174,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
     if opts.realise != "erbs" && crate::dbg::on("TOPO_ERBS_DUMP") {
         let pts: BTreeMap<WireId, Vec<(usize, Vec2)>> = placed.iter().map(|(&w, v)| (w, v.iter().map(|x| (x.0, x.1)).collect())).collect();
         let layers: Vec<usize> = (0..b.n_signal).collect();
-        let conn = |w: WireId| conn_of_wire(&wire_conn, &conn_of, w);
+        let conn = |w: WireId| conn_of_wire(&wire_conn, conn_of, w);
         let mo = super::cutflow::MeasureOpts::from_options(opts);
         let _ = super::erbs::realise(&st, &lr.events, &packer, bottom, &conn, &pts, &dr.pad_end, &super::board::outline_segments(model), &mo, &layers, &live, super::erbs::ErbsOpts::default());
     }
@@ -4526,7 +4382,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         pk.via_squeeze = packer.via_squeeze;
         pk.cuts = Some(super::cutmodel::CutCtx::new(super::cutmodel::CutOpts::from_options(opts), board::outline_segments(model)));
         let lname = |l: usize| b.signal_layers.get(l).and_then(|&id| model.layers.iter().find(|x| x.id == id)).map_or(format!("layer {l}"), |x| x.name.clone());
-        let wc = |w: WireId| conn_of_wire(&wire_conn, &conn_of, w);
+        let wc = |w: WireId| conn_of_wire(&wire_conn, conn_of, w);
         let fset = forced.borrow().clone();
         super::refine::meter::suspended(|| {
             let cm_chk = CapModel::new(&st, &pk, &dirs_plan, &lr.events, bottom, 1.0);
