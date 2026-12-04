@@ -125,7 +125,7 @@ fn check(mode: Mode, clock: Clock) {
         let (n, st, by) = loop_line(&r);
         assert!(running, "{tag}: OK reached a running engine");
         assert_eq!(r.stop_reason, "stable", "{tag}: {:?}", r.warnings);
-        assert_eq!(by, "Cancel", "{tag}: the loop ended by the OK ({n} cycles, stable at {st:?})");
+        assert_eq!(by, "Accept", "{tag}: the loop ended by the OK ({n} cycles, stable at {st:?})");
         assert!(st.is_some_and(|s| s <= n) && n > 3, "{tag}: no cycle cap in the dialog: {n} {st:?}");
         assert!(!r.timed_out && r.converged, "{tag}");
         no_budget_warning(&r);
@@ -154,7 +154,7 @@ fn check(mode: Mode, clock: Clock) {
     let (r, running) = run(&opts(mode, clock, NEVER_STABLE), Act::CancelInLoop, clock);
     let (_, st, by) = loop_line(&r);
     assert!(running, "{tag}");
-    assert_eq!((r.stop_reason.as_str(), by.as_str()), ("cancel", "Cancel"), "{tag}: {:?}", r.warnings);
+    assert_eq!((r.stop_reason.as_str(), by.as_str()), ("cancel", "Accept"), "{tag}: {:?}", r.warnings);
     assert!(st.is_none(), "{tag}");
     // "stop_after plan"
     let (r, _) = run(&opts(mode, clock, r#", "stop_after": "plan", "topo_rounds": 30"#), Act::Nothing, clock);
@@ -340,7 +340,7 @@ fn routes_stable_comes_with_fewer_threads_than_runs() {
     assert!(p.best_total > 0 && p.best_round > 0, "a pick to keep at Routes stable: {p:?}");
     assert_eq!(r.stop_reason, "stable", "{:?}", r.warnings);
     let (n, st, by) = loop_line(&r);
-    assert!(by == "Cancel" && st.is_some_and(|s| s <= n) && n < 100000, "{n} {st:?} {by}");
+    assert!(by == "Accept" && st.is_some_and(|s| s <= n) && n < 100000, "{n} {st:?} {by}");
 }
 
 /// User 2026-11-17: the first progress that shows "Routes stable" has a pick to keep (Best so far
