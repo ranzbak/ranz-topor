@@ -2032,13 +2032,14 @@ impl<'a> Drawer<'a> {
 
     /// The bound (nm along the edge from its first end) the plan keeps for the neighbour of
     /// `pid` in its packed lane, before it (`after` false) or after it: the neighbour's planned
-    /// crossing (its taut path, [`Packer::taut`]) less the spacing the lane needs between the two.
+    /// crossing ([`Drawer::planned_x`]) less the spacing the lane needs between the two.
     /// `None` without a fitting lane or without that neighbour. O(lane) plus the cached taut.
     ///
     /// With `[drawing] realise = "erbs"` the neighbour's planned crossing is where its ERBS on
-    /// this layer crosses the edge (the taut point picks among several): the ERBS is the plan's
-    /// realisation, spaced by the radii and spoke tips (Dayan 1997 PDF pp. 15-16, 32). The taut
-    /// path has zero width, so round a vertex several wires wrap it lies on the vertex itself,
+    /// this layer crosses the edge (the packed point picks among several): the ERBS is the plan's
+    /// realisation, spaced by the radii and spoke tips (Dayan 1997 PDF pp. 15-16, 32); without one,
+    /// its packed point (GE-4). The taut path (the anchor before GE-4) has zero width, so round a
+    /// vertex several wires wrap it lies on the vertex itself,
     /// and the bound, its crossing less the lane spacing, fell behind the vertex: the whole
     /// span of the inner wire was its neighbour's room (nested_wraps B, drawn after C and before
     /// A: 22 mm of `planned_room` price on its own ERBS, the octilinear form jogged out round
@@ -2053,45 +2054,47 @@ impl<'a> Drawer<'a> {
     }
 
     /// The planned crossing (nm along the edge) of the lane neighbour of [`Drawer::neighbour_bound`]
-    /// itself, without the spacing: where that wire's ERBS (else its taut path) crosses the edge.
+    /// itself, without the spacing ([`Drawer::planned_x`]: its ERBS crossing, else its packed point).
     pub(super) fn neighbour_x(&self, pid: PassId, after: bool) -> Option<f64> {
         let (e, l, i, _, _) = self.slot[pid]?;
         let ln = self.lanes.get(&(e, l))?;
         let j = if after { i + 1 } else { i.checked_sub(1)? };
-        let q = *ln.pids.get(j)?;
-        let wq = self.st.passes[q].wire;
-        let at = *self.packer.taut(self.st, wq).at.get(self.pass_k[q])?;
-        let [p, r] = self.b.proj.edges[e];
-        let (pp, pr) = (self.b.proj.pos[p], self.b.proj.pos[r]);
-        let len = (pr - pp).len();
-        if len < 1.0 {
-            return None;
-        }
-        let taut_x = (at - pp).dot((pr - pp) * (1.0 / len));
-        let erbs_x = (self.opts.realise == crate::model::Realise::Erbs).then(|| self.erbs.get(&wq)).flatten().and_then(|v| {
-            v.iter().filter(|b| b.layer == l).filter_map(|b| crossing(&b.path, pp, pr, taut_x)).min_by(|a, b| (a - taut_x).abs().total_cmp(&(b - taut_x).abs()))
-        });
-        Some(erbs_x.unwrap_or(taut_x))
+        self.planned_x(*ln.pids.get(j)?, l)
     }
 
-    /// The planned point of pass index `k` of wire `wq` on its edge, on layer `l`: where its ERBS
-    /// on `l` crosses the edge (nearest its taut crossing), else the taut crossing (the same rule as
-    /// [`Drawer::neighbour_x`]). O(ERBS points) plus the cached taut.
-    fn planned_pass_point(&self, wq: WireId, k: usize, l: usize) -> Option<Vec2> {
-        let q = *self.st.wires[wq].passes.get(k)?;
-        let at = *self.packer.taut(self.st, wq).at.get(k)?;
+    /// GE-4: the planned crossing (nm along its edge from the edge's first end) of pass `q` on
+    /// layer `l`, the one rule for an undrawn wire's place on an edge: where its ERBS on `l`
+    /// crosses the edge nearest the anchor, else the anchor. The anchor is the pass's packed
+    /// nominal point (`iv.nom`: the lane's widths and spacings), its taut crossing
+    /// ([`Packer::taut`]) only when it is not packed: the zero-width taut crossings of wires that
+    /// wrap one vertex all lie on that vertex, which leaves their order on the edge undefined
+    /// (design note late-decisions.md). `None` on an edge shorter than 1 nm or without an anchor.
+    /// O(ERBS points) plus the cached taut.
+    pub(super) fn planned_x(&self, q: PassId, l: usize) -> Option<f64> {
+        let wq = self.st.passes[q].wire;
         let [p, r] = self.b.proj.edges[self.st.passes[q].edge];
         let (pp, pr) = (self.b.proj.pos[p], self.b.proj.pos[r]);
         let len = (pr - pp).len();
         if len < 1.0 {
             return None;
         }
-        let u = (pr - pp) * (1.0 / len);
-        let taut_x = (at - pp).dot(u);
+        let anchor = match self.iv.nom.get(q).copied().filter(|x| x.is_finite()) {
+            Some(f) => f * len,
+            None => (*self.packer.taut(self.st, wq).at.get(self.pass_k[q])? - pp).dot((pr - pp) * (1.0 / len)),
+        };
         let erbs_x = (self.opts.realise == crate::model::Realise::Erbs).then(|| self.erbs.get(&wq)).flatten().and_then(|v| {
-            v.iter().filter(|b| b.layer == l).filter_map(|b| crossing(&b.path, pp, pr, taut_x)).min_by(|a, b| (a - taut_x).abs().total_cmp(&(b - taut_x).abs()))
+            v.iter().filter(|b| b.layer == l).filter_map(|b| crossing(&b.path, pp, pr, anchor)).min_by(|a, b| (a - anchor).abs().total_cmp(&(b - anchor).abs()))
         });
-        Some(pp + u * erbs_x.unwrap_or(taut_x))
+        Some(erbs_x.unwrap_or(anchor))
+    }
+
+    /// The planned point of pass index `k` of wire `wq` on its edge, on layer `l`
+    /// ([`Drawer::planned_x`]). O(ERBS points) plus the cached taut.
+    fn planned_pass_point(&self, wq: WireId, k: usize, l: usize) -> Option<Vec2> {
+        let q = *self.st.wires[wq].passes.get(k)?;
+        let [p, r] = self.b.proj.edges[self.st.passes[q].edge];
+        let (pp, pr) = (self.b.proj.pos[p], self.b.proj.pos[r]);
+        Some(pp + (pr - pp) * (1.0 / (pr - pp).len()) * self.planned_x(q, l)?)
     }
 
     /// bundle-turn (1), reserve-planned-room at a fork: the undrawn lane neighbour of pass `k` of
@@ -6262,7 +6265,7 @@ impl<'a> Drawer<'a> {
                     continue;
                 };
                 let (lo, hi) = self.tight_span(pid).unwrap_or((f64::NAN, f64::NAN));
-                // The lane of the pass's own layer (a feedback redraw may have relabelled it).
+                // The lane of the pass's own layer.
                 let Some(lane) = self.lanes.get(&(e, sl)) else { continue };
                 let nb: Vec<String> = lane
                     .pids

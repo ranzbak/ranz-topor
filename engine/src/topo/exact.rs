@@ -2426,8 +2426,8 @@ mod tests {
     /// at the run's own crossing and up to the undrawn wire's planned crossing less the spacing,
     /// a wall from there on (r3: the wire's room and its packed slack stay its own; esp RCA). On
     /// the pad field: wire 0's run gets a detour vertex just past such an edge, crossing it 1.3
-    /// spacings short of the undrawn wire's planned crossing. Before P2 the whole edge was a
-    /// wall. Checked: no wall at the run's crossing nor in the free room next to the spacing
+    /// spacings short of the undrawn wire's planned crossing ([`Drawer::planned_x`], GE-4: the
+    /// lane walls' rule). Before P2 the whole edge was a wall. Checked: no wall at the run's crossing nor in the free room next to the spacing
     /// limit, a wall just past the limit and at the far end; the DP finds a form in most runs.
     #[test]
     fn own_taut_crossings_are_portals_in_free_room() {
@@ -2464,7 +2464,9 @@ mod tests {
                     why[0] += 1;
                     continue;
                 };
-                let Some(tq) = dr.iv.nom.get(q).copied().filter(|x| x.is_finite()).map(|x| x * len) else {
+                // GE-4: the undrawn wire's planned crossing is the one rule of the lane walls
+                // ([`Drawer::planned_x`]), for a packed pass.
+                let Some(tq) = dr.iv.nom.get(q).filter(|x| x.is_finite()).and_then(|_| dr.planned_x(q, 0)) else {
                     why[1] += 1;
                     continue;
                 };
@@ -2516,6 +2518,131 @@ mod tests {
         });
         eprintln!("P2: dropped {why:?}; {cases} runs with an own portal, spacing limit checked in {limit_checked}, DP form in {some}");
         assert!(cases > 5 && limit_checked > 0 && some > 0, "{cases} runs, limit checked {limit_checked}, DP forms {some}");
+    }
+
+    /// GE-4: the lane walls and the P2 gates read one planned crossing ([`Drawer::planned_x`]), the
+    /// packed point of a pass where it has no ERBS: lane neighbours keep their packed order on the
+    /// edge, the later one strictly after the earlier. The taut crossing alone puts every wire that
+    /// wraps a vertex on that vertex (zero width), so a neighbour's crossing equalled the wire's own
+    /// and the walls lost the order (design note late-decisions.md).
+    #[test]
+    fn lane_neighbours_keep_their_packed_order() {
+        let (mut pairs, mut same) = (0usize, 0usize);
+        with_octi_fields(&mut |dr, _g| {
+            for l in dr.pass_layer.iter_mut() {
+                *l = 0;
+            }
+            dr.compute_intervals();
+            let dr: &Drawer = dr;
+            for pid in 0..dr.st.passes.len() {
+                let (Some(own), Some(next)) = (dr.planned_x(pid, 0), dr.neighbour_x(pid, true)) else { continue };
+                pairs += 1;
+                same += usize::from(next <= own + 1.0);
+            }
+        });
+        assert!(pairs > 20 && same == 0, "{same} of {pairs} lane neighbours not after the pass on the edge");
+    }
+
+    /// GE-4 (vfy F2 erbsfar): with ERBS on the layer, a pass's planned crossing is the ERBS crossing
+    /// of its edge nearest the packed point: of a band that crosses the edge twice (0.2 and 0.6 of
+    /// the room past the packed point) and a second band (0.9 of it), the 0.2 one.
+    #[test]
+    fn planned_crossing_is_the_erbs_crossing_nearest_the_packed_point() {
+        let mut checked = 0usize;
+        with_octi_fields(&mut |dr, _g| {
+            for l in dr.pass_layer.iter_mut() {
+                *l = 0;
+            }
+            dr.compute_intervals();
+            let (st, b) = (dr.st, dr.b);
+            let pr = &b.proj;
+            let mut n = 0;
+            for q in 0..st.passes.len() {
+                let [p, r] = pr.edges[st.passes[q].edge];
+                let (pp, pq) = (pr.pos[p], pr.pos[r]);
+                let len = (pq - pp).len();
+                let Some(x0) = dr.iv.nom.get(q).copied().filter(|x| x.is_finite()).map(|x| x * len) else { continue };
+                // the longer side of the edge from the packed point
+                let room = if len - x0 >= x0 { len - x0 } else { -x0 };
+                if room.abs() < 0.3 * MM {
+                    continue;
+                }
+                let u = (pq - pp) * (1.0 / len);
+                let nrm = Vec2 { x: -u.y, y: u.x } * MM;
+                let at = |f: f64| pp + u * (x0 + f * room);
+                let band = |path: Vec<Vec2>| super::super::erbs::RunBand { layer: 0, s: path[0], e: path[path.len() - 1], band_len: 0.0, path, gap: false };
+                let twice = band(vec![at(0.2) - nrm, at(0.2) + nrm, at(0.6) + nrm, at(0.6) - nrm]);
+                let once = band(vec![at(0.9) - nrm, at(0.9) + nrm]);
+                dr.erbs.insert(st.passes[q].wire, vec![once, twice]);
+                let x = dr.planned_x(q, 0).expect("a planned crossing");
+                assert!((x - (x0 + 0.2 * room)).abs() < 10.0, "pass {q}: planned crossing {x}, packed point {x0}, room {room}");
+                dr.erbs.clear();
+                checked += 1;
+                n += 1;
+                if n == 5 {
+                    break;
+                }
+            }
+        });
+        assert!(checked >= 5, "{checked} passes checked");
+    }
+
+    /// GE-4 (vfy F2 stripnofilter): an undrawn wire on an opened edge that the packer left
+    /// unpacked (no packed point: its layer is open there) has no planned crossing for the P2 gate:
+    /// the edge stays a whole wall, no gate. The same edges as
+    /// [`own_taut_crossings_are_portals_in_free_room`], with the blocker's packed point removed.
+    #[test]
+    fn an_unpacked_blocker_keeps_its_edge_a_wall() {
+        let mut cases = 0usize;
+        with_octi_fields(&mut |dr, _g| {
+            for l in dr.pass_layer.iter_mut() {
+                *l = 0;
+            }
+            dr.compute_intervals();
+            let (st, b) = (dr.st, dr.b);
+            let pr = &b.proj;
+            let wi = &st.wires[0];
+            let k1 = wi.passes.len();
+            let poly = st.polyline(0);
+            let portal: Vec<usize> = wi.passes.iter().map(|&q| st.passes[q].edge).collect();
+            for e in 0..pr.edges.len() {
+                if portal.contains(&e) || pr.edge_tris[e].iter().flatten().filter(|&&t| !pr.tri_out[t]).count() < 2 {
+                    continue;
+                }
+                let qs: Vec<usize> = st.edge_order[e].iter().copied().filter(|&q| st.passes[q].wire != 0).collect();
+                let [q] = qs[..] else { continue };
+                let [ea, eb] = pr.edges[e];
+                let (pp, pq) = (pr.pos[ea], pr.pos[eb]);
+                let len = (pq - pp).len();
+                if len < 1.0 * MM {
+                    continue;
+                }
+                let Some((i, d)) = poly.windows(2).enumerate().filter(|(_, x)| !super::super::draw::seg_proper(x[0], x[1], pp, pq)).map(|(i, x)| (i, super::super::draw::seg_seg_dist(x[0], x[1], pp, pq))).min_by(|a, b| a.1.total_cmp(&b.1)) else { continue };
+                if !(0.3 * MM..=2.0 * MM).contains(&d) {
+                    continue;
+                }
+                // a detour vertex just across the edge, near the run's closest segment
+                let u = (pq - pp) * (1.0 / len.max(1.0));
+                let mid = (poly[i] + poly[i + 1]) * 0.5;
+                let nrm = Vec2 { x: -u.y, y: u.x };
+                let side = if (mid - pp).dot(nrm) > 0.0 { 1.0 } else { -1.0 };
+                let x = pp + u * (mid - pp).dot(u).clamp(0.2 * MM, len - 0.2 * MM) - nrm * (side * 50_000.0);
+                let mut pts = poly.clone();
+                pts.insert(i + 1, x);
+                let gate_on_e = |g: &[(Vec2, Vec2, f64, f64, f64)]| g.iter().any(|g| (g.0 - pp).len() < 1.0 && (g.2 - len).abs() < 1.0);
+                let (_, gates, _) = dr.open_strip(0, 0, k1, 0, &pts);
+                if !gate_on_e(&gates) {
+                    continue;
+                }
+                let nom = dr.iv.nom[q];
+                dr.iv.nom[q] = f64::NAN;
+                let (_, gates, _) = dr.open_strip(0, 0, k1, 0, &pts);
+                dr.iv.nom[q] = nom;
+                assert!(!gate_on_e(&gates), "edge {e}: a gate for an unpacked blocker (pass {q})");
+                cases += 1;
+            }
+        });
+        assert!(cases > 3, "{cases} opened edges checked");
     }
 
     /// Three nets, each a pad pair from the row A (x = 4) to the row B (x = 20), all wires routed

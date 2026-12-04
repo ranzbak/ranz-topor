@@ -1095,7 +1095,7 @@ pub struct Options {
     /// changes the order of the moves (only read once the limit has passed).
     pub limit_grace_s: f64,
     /// `[run] drawing_grace_s`: with the soft time limit, seconds the drawing may run past the later
-    /// of the limit and its own start before its optional passes (the via reduction; ERBS, whose
+    /// of the limit and its own start before its optional passes (ERBS, whose
     /// stretches then draw the sequential way) stop. Every wire is drawn whatever the value (never
     /// drop); the pour stitching is never cut by it. `0` = they stop at their first check past the
     /// limit; negative = no bound. Read only once the limit has passed, or (draw-bound, user
