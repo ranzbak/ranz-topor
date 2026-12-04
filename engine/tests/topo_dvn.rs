@@ -179,9 +179,15 @@ fn guards_keep_their_answers() {
 /// FF-1c (loops-retire): via_interval_sliver's 18.24 mm came from the TW7 pattern moves and the TW5
 /// options this file pinned on; at the defaults (they were off, now deleted) V routes round X,
 /// 22.64 mm with the via at (10.98, 10.36), as measured when the pins went in (via-shift-free).
-/// Open finding for the lead, not re-tuned here.
+/// The drawing checks (no unrouted, no violation, one via, no neck) still run; the 18.24 mm length
+/// bound waits for the detour RCA (plan DVN-SLIVER-DETOUR), so only that part is ignored.
 #[test]
-#[ignore = "FF-1c: answer needed the deleted TW5/TW7 options; default copper is 22.64 mm"]
+fn guard_via_interval_sliver_draws_clean() {
+    guards(&[("via_interval_sliver", 1, f64::INFINITY)]);
+}
+
+#[test]
+#[ignore = "DVN-SLIVER-DETOUR: default copper is a 22.64 mm detour; 18.24 needed the deleted TW5/TW7 options"]
 fn guard_via_interval_sliver() {
     guards(&[("via_interval_sliver", 1, 18.2368)]);
 }

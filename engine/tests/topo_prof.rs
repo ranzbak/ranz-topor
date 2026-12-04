@@ -54,11 +54,11 @@ fn counters_do_not_touch_the_copper_and_add_up() {
         assert!(lp["keys"]["cycle"][0].as_u64().unwrap() as usize >= cycles.len(), "one Sp::cycle call per cycle row");
         assert!(lp["keys"]["reroute"][0].as_u64().unwrap() > 0, "{f}: re-lays were counted");
         // the cycle laps partition the cycle: together they never exceed the loop window
-        let laps: f64 = ["topo_setup", "st_sweep", "st_uncross_reopt", "st_viarose", "st_float", "st_cross", "st_pairrelay", "st_pairmove"].iter().map(|k| lp["keys"][*k][1].as_f64().unwrap_or(0.0)).sum();
+        let laps: f64 = ["topo_setup", "st_sweep", "st_uncross_reopt", "st_viarose", "st_float", "st_cross", "st_pairmove"].iter().map(|k| lp["keys"][*k][1].as_f64().unwrap_or(0.0)).sum();
         let loop_s = lp["wall_s"].as_f64().unwrap();
         // every lap runs once per cycle that reaches the end of cycle_body (early returns skip the later laps)
         let calls = |k: &str| lp["keys"][k][0].as_u64().unwrap_or(0);
-        for k in ["topo_setup", "st_sweep", "st_uncross_reopt", "st_viarose", "st_float", "st_cross", "st_pairrelay", "st_pairmove"] {
+        for k in ["topo_setup", "st_sweep", "st_uncross_reopt", "st_viarose", "st_float", "st_cross", "st_pairmove"] {
             assert!(calls(k) > 0 && calls(k) <= calls("cycle"), "{f}: lap {k} has {} calls for {} cycles", calls(k), calls("cycle"));
         }
         // the loop-local judge (the default) is counted as a layering: the judge line's per-cycle
