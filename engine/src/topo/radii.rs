@@ -656,6 +656,15 @@ pub fn cut_tips(items: &[TipItem], bp: Bound, bq: Bound, half_p: f64, half_q: f6
     };
     let w0: Vec<f64> = its.iter().map(|x| x.w).collect();
     let (tp, tq, need) = run(&w0, 1.0, 0.0);
+    // GE-6: the tips' need is the planner's ([`super::demand::need_by`]) on the same ruled items
+    // (same terms, another float order: equal within 1 nm). The one known difference: a cut whose
+    // passes are all one own-net run while the other end is a foreign pad (layout faces it with
+    // the last member's clearance, need_by with the run's largest); same-net passes share one
+    // clearance, so it cannot show.
+    debug_assert!(
+        (need - half_p - half_q - super::demand::need_by(n, |i| Item { net: its[i].net, w: w0[i], s: its[i].s }, bp, bq)).abs() <= 1.0,
+        "radii need {need} - halves {half_p} + {half_q} vs demand::need_by: {its:?} {bp:?} {bq:?}"
+    );
     if need <= cap || n == 0 {
         // The margin as far as the slack allows (the need is linear in it).
         let m = r.margin.max(0.0);
@@ -1166,6 +1175,38 @@ mod tests {
 
     const PAD: Bound = Bound::Pad { net: Some(1), clear: 0.2e6 };
     const PAIR: TipRules = TipRules { pairwise: true, regime: None, margin: 0.0 };
+
+    /// GE-6: on random cuts (own-net runs at either end or both, junction halves, mixed widths,
+    /// one clearance per net, pairwise / conservative / regime) the tips' need minus the end
+    /// halves equals [`super::super::demand::need_by`] on the ruled items (the planner's need).
+    #[test]
+    fn tips_need_is_the_demand_need() {
+        use rand::{Rng, SeedableRng};
+        let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(6);
+        let s_of = |net: i32| [0.1e6, 0.2e6, 0.15e6, 0.3e6][net as usize % 4];
+        for case in 0..2000 {
+            let n = rng.gen_range(0..7);
+            let its: Vec<TipItem> = (0..n)
+                .map(|_| {
+                    let net = rng.gen_range(1..5);
+                    let w = rng.gen_range(0.1e6..0.8e6);
+                    TipItem { net, w, floor: 0.5 * w, s: s_of(net) }
+                })
+                .collect();
+            let end = |rng: &mut rand_chacha::ChaCha8Rng| match rng.gen_range(0..4) {
+                0 => Bound::Open,
+                1 => Bound::Edge { clear: 0.25e6 },
+                _ => Bound::Pad { net: Some(rng.gen_range(1..5)), clear: rng.gen_range(0.05e6..0.35e6) },
+            };
+            let (lo, hi) = (end(&mut rng), end(&mut rng));
+            let r = TipRules { pairwise: rng.gen_bool(0.5), regime: rng.gen_bool(0.3).then_some(0.12e6), margin: 0.0 };
+            let (hp, hq) = (rng.gen_range(0.0..0.2e6), rng.gen_range(0.0..0.2e6));
+            let t = cut_tips(&its, lo, hi, hp, hq, f64::INFINITY, r);
+            let (ruled_its, lo2, hi2) = ruled(&its, lo, hi, r);
+            let want = super::super::demand::need_by(n, |i| Item { net: ruled_its[i].net, w: ruled_its[i].w, s: ruled_its[i].s }, lo2, hi2);
+            assert!((t.need - hp - hq - want).abs() <= 1.0, "case {case}: {} vs {want}: {its:?} {lo:?} {hi:?} {r:?}", t.need - hp - hq);
+        }
+    }
 
     /// Fit pattern 1 (`channel_fit`, approved): three 0.25 mm wires at 0.2 mm through a 1.6 mm
     /// channel. Tips from each wall at minimum clearance: 0.325, 0.775, 1.225; each portal is the
