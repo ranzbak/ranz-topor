@@ -597,21 +597,16 @@ impl Run {
             if !self.queue.is_empty() && ro.skipped.is_some() {
                 // TW3: its rows follow in draw-only rounds (the draw_test_drawonly test hook)
                 if let Some(e) = loop_end {
-                    self.stable_at = self.stable_at.or(e.stable.then_some(cycle));
-                    self.stable_stop = e.stopped_stable;
-                    self.relay_stop = e.relay_stop;
-                    self.time_hit = e.time_hit;
-                    (self.share_stop, self.loop_cycles, self.loop_end_s) = (e.share_stop, e.cycles, e.at_s);
+                    self.apply_loop_end(e, cycle, interrupted);
                 }
                 self.busy_s += t.elapsed().as_secs_f64();
                 return;
             }
             if let Some(e) = loop_end.filter(|_| ro.skipped.is_some()) {
                 // A run whose pick another run draws still ended its loop: stable or cut by the limit.
-                if e.stable {
-                    self.stable_at.get_or_insert(cycle);
-                }
-                (self.share_stop, self.loop_cycles, self.loop_end_s) = (e.share_stop, e.cycles, e.at_s);
+                // (Its stable_stop / relay_stop are never read: it offered nothing, so `finish` has
+                // no pick for it.)
+                self.apply_loop_end(e, cycle, interrupted);
                 coord.report(self.k, |r| r.stable = e.stable);
             }
             self.time_hit = self.stable_at.is_none();
@@ -806,14 +801,7 @@ impl Run {
         }
         // The loop's own end says whether the run was stable or the time limit cut it.
         if let Some(e) = loop_end {
-            if e.stable {
-                self.stable_at.get_or_insert(cycle);
-            }
-            self.stable_stop = e.stopped_stable && !interrupted;
-            self.relay_stop = e.relay_stop && !interrupted;
-            self.time_hit = e.time_hit || interrupted;
-            // a drawing the limit or a Cancel cut: the share is no longer what ended the run
-            (self.share_stop, self.loop_cycles, self.loop_end_s) = (e.share_stop && !interrupted, e.cycles, e.at_s);
+            self.apply_loop_end(e, cycle, interrupted);
         } else {
             self.time_hit = interrupted;
         }
@@ -822,6 +810,20 @@ impl Run {
         self.draw_cut = interrupted || cycle_stitch_cut;
         self.done = self.queue.is_empty();
         coord.report(self.k, |r| r.stable = loop_end.is_some_and(|e| e.stable));
+    }
+
+    /// CO-1: the one mapping of the TopoR loop's end `e` (in round `cycle`) to the run's flags.
+    /// `interrupted`: the limit or a Cancel cut the round's drawing, so the loop's own stop
+    /// (stable, re-lay budget, time share) is no longer what ended the run. A round that drew
+    /// nothing (its pick another run draws) is never interrupted.
+    fn apply_loop_end(&mut self, e: LoopEnd, cycle: usize, interrupted: bool) {
+        if e.stable {
+            self.stable_at.get_or_insert(cycle);
+        }
+        self.stable_stop = e.stopped_stable && !interrupted;
+        self.relay_stop = e.relay_stop && !interrupted;
+        self.time_hit = e.time_hit || interrupted;
+        (self.share_stop, self.loop_cycles, self.loop_end_s) = (e.share_stop && !interrupted, e.cycles, e.at_s);
     }
 
     /// The run's result: its archive's pick, with the variant table and its cycle line; for a run
