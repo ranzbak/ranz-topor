@@ -71,6 +71,10 @@ fn the_plan_neck_is_drawn_in_the_shared_gap() {
     // The neck on conflict, counted and named in the ERBS line: PWR alone necked, no pair both.
     let e = r.erbs.as_ref().expect("erbs");
     assert_eq!((e.necked, e.necked_both), (1, 0), "{ctx}");
+    // No conflict at the neck is left: the pairs still kept across a model gap (the SIG bands' any-angle
+    // legs beyond the plan's neck zone, 0.041 mm; their octilinear form is drawn clean) are shallower
+    // than the full-width overlap (0.1225 mm on main).
+    assert!(e.gap_kept_max_mm < 0.1, "{ctx}");
     let line = r.warnings.iter().find(|w| w.contains("runs from their ERBS")).expect("ERBS line");
     assert!(line.contains("1 drawn at their plan neck for a conflicting band (0 pairs both necked where one neck would do)"), "{line}");
     // reference lengths 12.41 (SIG1, SIG2) and 10.5 (PWR); 5 % for the drawing's own corners
