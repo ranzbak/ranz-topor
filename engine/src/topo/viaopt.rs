@@ -29,6 +29,7 @@
 //!
 //! Units nm, math frame. Deterministic (index order, B-tree maps).
 
+use super::pack::{static_free, Nb};
 use super::state::{State, WireId};
 use crate::geom::Vec2;
 use std::collections::BTreeMap;
@@ -228,9 +229,9 @@ pub fn pair_len_price(len: f64, scale: f64, mm_per_via: f64) -> f64 {
 /// What the via relocation needs of the board beyond the state.
 pub struct ViaCtx<'a> {
     pub st: &'a State<'a>,
-    /// Board outline segments and the copper-to-edge clearance (nm).
-    pub outline: &'a [(Vec2, Vec2)],
-    pub edge_clear: f64,
+    /// `[search] margin_um` (nm) on the board edge's clearance (the rest of the static terms take it
+    /// through `clear` and `via_hole`).
+    pub margin: f64,
     /// Via reach (nm) of a net's via ([`crate::vias::via_sizes`] first; [`crate::vias::via_reach`]:
     /// its radius, or more where the drill's hole clearance reaches further than the disc's
     /// clearance).
@@ -307,9 +308,10 @@ pub struct RelocReport {
     pub gap_gain: f64,
     /// Per moved via: wire, index, from, to, smallest gap before / after (nm).
     pub moves: Vec<(WireId, usize, Vec2, Vec2, f64, f64)>,
-    /// The vias whose final site still predicts a violation (smallest rule gap below 0): the
-    /// plan's geometry has no legal room there, so the drawing may not take the site on the
-    /// plan's word alone (P6).
+    /// The vias whose final site still predicts a violation against the plan's copper (the
+    /// smallest rule gap to the wires and vias below 0, or a pinched interval): the plan's
+    /// geometry has no legal room there, so the drawing may not take the site on the plan's word
+    /// alone (P6). A deficit against static copper alone does not count (V0).
     pub tight: Vec<(WireId, usize)>,
     /// grid-snap: vias moved onto the via grid after the force balance ([`grid_site`]).
     pub gridded: usize,
@@ -415,15 +417,20 @@ impl Near {
 /// clearance: the copper that pushes the via in the force balance (a via between its own pad and
 /// a strip of another net sits in the middle, pattern `via_pair_slide`: "recommended = middle of
 /// the free interval"); it is no rule (a via may touch its own pad). `potential` =
-/// `sum(1 / g - 1 / POT_RANGE)` over the force gaps below `POT_RANGE`. O(near items).
+/// `sum(1 / g - 1 / POT_RANGE)` over the force gaps below `POT_RANGE`. `moving` = `rule` without
+/// the static terms (obstacles, keepouts, edge, drills): the gap to the planned copper only.
+/// O(near items).
 #[allow(clippy::too_many_arguments)]
-fn gap_at(cx: &ViaCtx, tracks: &[Track], near: &Near, sites: &[Site], pair: &PairNeed, me: (WireId, usize), net: i32, rv: f64, c: f64, kt: usize, p: Vec2) -> (f64, f64, f64) {
+fn gap_at(cx: &ViaCtx, tracks: &[Track], near: &Near, sites: &[Site], pair: &PairNeed, me: (WireId, usize), net: i32, rv: f64, c: f64, kt: usize, p: Vec2) -> (f64, f64, f64, f64) {
     let st = cx.st;
-    let mut grule = f64::INFINITY;
+    let (mut grule, mut gstatic) = (f64::INFINITY, f64::INFINITY);
     let mut gforce = f64::INFINITY;
     let mut pot = 0.0;
-    let mut add = |g: f64, rule: bool| {
-        if rule {
+    // `fixed`: a static term (the board's copper and areas, not the plan's)
+    let mut add_term = |g: f64, rule: bool, fixed: bool| {
+        if rule && fixed {
+            gstatic = gstatic.min(g);
+        } else if rule {
             grule = grule.min(g);
         }
         gforce = gforce.min(g);
@@ -431,18 +438,21 @@ fn gap_at(cx: &ViaCtx, tracks: &[Track], near: &Near, sites: &[Site], pair: &Pai
             pot += 1.0 / g.max(1e3) - 1.0 / POT_RANGE;
         }
     };
+    // CB-2: the static terms are the plan's ([`super::pack::static_free`]; DU-2: the via keepouts too)
+    let mut add = |g: f64, rule: bool| add_term(g, rule, true);
     for &o in &near.obs {
-        let ob = &st.proj.obstacles[o];
-        add(super::cutflow::signed_free(p, &ob.poly) - rv - st.proj.via_clear(p, rv, o, c), st.proj.via_foreign(ob, net));
+        add(static_free(st.proj, p, Nb::Obs(o), c, 0.0, rv) - rv, st.proj.via_foreign(&st.proj.obstacles[o], net));
     }
-    for &(a, b) in cx.outline {
-        add(seg_point(p, a, b).0 - rv - cx.edge_clear, true);
+    for k in 0..st.proj.no_via.len() {
+        add(static_free(st.proj, p, Nb::NoVia(k), c, 0.0, rv) - rv, true);
     }
-    // the drill keeps hole_to_hole from every board drill, its own net's too
+    // V1: the edge and the drills (hole_to_hole, own net's too) by the one static term as well
+    add(static_free(st.proj, p, Nb::Edge, c, 0.0, rv) - rv - cx.margin, true);
+    let hk = (cx.via_hole)(net, 0) - rv;
     for &h in &near.holes {
-        let (hc, hr) = st.proj.holes[h];
-        add((p - hc).len() - hr - (cx.via_hole)(net, 0), true);
+        add(static_free(st.proj, p, Nb::Hole(h), c, hk, rv) - rv, true);
     }
+    let mut add = |g: f64, rule: bool| add_term(g, rule, false);
     for &u in &near.wires {
         let wu = &st.wires[u];
         add(near.dist(tracks, u, p) - rv - 0.5 * wu.w - c.max(wu.s) - near.lane(kt, u), true);
@@ -466,7 +476,7 @@ fn gap_at(cx: &ViaCtx, tracks: &[Track], near: &Near, sites: &[Site], pair: &Pai
         }
         add((p - s.p).len() - need, true);
     }
-    (grule, gforce, pot)
+    (grule.min(gstatic), gforce, pot, grule)
 }
 
 /// draw-loss-shorts E: the graded price of a via of `net` (reach `rv`, clearance `c`) at `p`
@@ -516,24 +526,17 @@ fn deficit_cost_k(cx: &ViaCtx, tracks: &[Track], near: &Near, sites: &[Site], me
     // obstacle, the board edge, another via, the far side of a pushed wire): at such a site the
     // drawing forces the via, a short ([`short_ramp`]).
     let mut fixed = 0.0f64;
-    for &o in &near.obs {
-        let ob = &st.proj.obstacles[o];
-        if !st.proj.via_foreign(ob, net) {
-            continue;
-        }
-        let d = rv + st.proj.via_clear(p, rv, o, c) - dist_poly(p, &ob.poly);
+    // CB-2: the plan's static terms (DU-3: deeper inside a pad costs more; DU-2: via keepouts)
+    let foreign = near.obs.iter().filter(|&&o| st.proj.via_foreign(&st.proj.obstacles[o], net)).map(|&o| Nb::Obs(o));
+    for nb in foreign.chain((0..st.proj.no_via.len()).map(Nb::NoVia)) {
+        let d = rv - static_free(st.proj, p, nb, c, 0.0, rv);
         fixed = fixed.max(d);
         cost += price(d);
     }
-    for &(a, b) in cx.outline {
-        let d = rv + cx.edge_clear - seg_point(p, a, b).0;
-        fixed = fixed.max(d);
-        cost += price(d);
-    }
-    // a board drill closer than hole_to_hole (any net) is fixed copper too
-    for &h in &near.holes {
-        let (hc, hr) = st.proj.holes[h];
-        let d = hr + (cx.via_hole)(net, k) - (p - hc).len();
+    // the edge, and a board drill closer than hole_to_hole (any net), are fixed copper too
+    let hk = (cx.via_hole)(net, k) - rv;
+    let edge = rv + cx.margin - static_free(st.proj, p, Nb::Edge, c, 0.0, rv);
+    for d in std::iter::once(edge).chain(near.holes.iter().map(|&h| rv - static_free(st.proj, p, Nb::Hole(h), c, hk, rv))) {
         fixed = fixed.max(d);
         cost += price(d);
     }
@@ -577,9 +580,7 @@ fn deficit_cost_k(cx: &ViaCtx, tracks: &[Track], near: &Near, sites: &[Site], me
             }
             room = room.min(dist_poly(q2, &ob.poly) - 0.5 * wu.w - wu.s.max(ob.clear));
         }
-        for &(a, b) in cx.outline {
-            room = room.min(seg_point(q2, a, b).0 - 0.5 * wu.w - cx.edge_clear);
-        }
+        room = room.min(st.proj.edge_dist(q2) - 0.5 * wu.w - st.proj.edge_clear - cx.margin);
         for &v in &near.wires {
             let wv = &st.wires[v];
             if v == u || wv.net == wu.net || wv.net == net {
@@ -880,7 +881,7 @@ pub fn relocate_vias(cx: &ViaCtx, plans: &mut BTreeMap<WireId, super::draw::Plan
             let turn_k: Vec<usize> = st.wires[v.w].turns.iter().map(|t| t.0).collect();
             let ok_k = |k: usize| k >= v.ka && k <= v.kb && !turn_k.contains(&k) && !st.proj.tri_out[st.wires[v.w].tris[k.min(st.wires[v.w].tris.len() - 1)]];
             let cur = sites[vi];
-            let (rc, gc, pc) = gap_at(cx, &tracks, &v.near, &sites, &pair, (v.w, v.i), net, rv, c, cur.k, cur.p);
+            let (rc, gc, pc, _) = gap_at(cx, &tracks, &v.near, &sites, &pair, (v.w, v.i), net, rv, c, cur.k, cur.p);
             // A site is allowed when it predicts no violation, or none worse than the old site
             // (maximin); graded (E): every site, judged by its deficit price first (gating the
             // graded price by the maximin rule brought esp IO9_BOOT's short back: §7).
@@ -892,7 +893,7 @@ pub fn relocate_vias(cx: &ViaCtx, plans: &mut BTreeMap<WireId, super::draw::Plan
                     return None;
                 }
                 let p = tr.at(s);
-                let (r, g, pot) = gap_at(cx, &tracks, &v.near, sites, &pair, (v.w, v.i), net, rv, c, k, p);
+                let (r, g, pot, _) = gap_at(cx, &tracks, &v.near, sites, &pair, (v.w, v.i), net, rv, c, k, p);
                 rule_ok(r).then(|| (g, pot, k, p, cost(k, p, sites)))
             };
             // E: a lower price wins (by more than 1e-6 of one violation); at an equal price the
@@ -956,7 +957,10 @@ pub fn relocate_vias(cx: &ViaCtx, plans: &mut BTreeMap<WireId, super::draw::Plan
             let ct = wt[cur.k.min(wt.len() - 1)];
             let site_ok = cur.k >= v.ka && cur.k <= v.kb && !turn_k.contains(&cur.k) && !st.proj.tri_out[ct];
             let in_cell = |q: Vec2| tri_holds(st.proj, ct, q);
-            let gap = |p: Vec2, sites: &[Site]| gap_at(cx, &tracks, &v.near, sites, &pair, (v.w, v.i), net, rv, c, cur.k, p);
+            let gap = |p: Vec2, sites: &[Site]| {
+                let g = gap_at(cx, &tracks, &v.near, sites, &pair, (v.w, v.i), net, rv, c, cur.k, p);
+                (g.0, g.1, g.2)
+            };
             if let Some((_, p)) = grid_site(&lat, price, tr, v.lo, v.hi, cur.p, &|_| site_ok, &in_cell, &|p| gap(p, &sites)) {
                 rep.gridded += 1;
                 rep.grid_moves.push((v.w, v.i, cur));
@@ -970,8 +974,8 @@ pub fn relocate_vias(cx: &ViaCtx, plans: &mut BTreeMap<WireId, super::draw::Plan
         let s = sites[vi];
         let net = st.wires[v.w].net;
         let (rv, c) = ((cx.via_r)(net), (cx.clear)(net));
-        let (g0, _, _) = gap_at(cx, &tracks, &v.near, &start, &pair, (v.w, v.i), net, rv, c, start[vi].k, start[vi].p);
-        let (g1, _, _) = gap_at(cx, &tracks, &v.near, &sites, &pair, (v.w, v.i), net, rv, c, s.k, s.p);
+        let (g0, _, _, _) = gap_at(cx, &tracks, &v.near, &start, &pair, (v.w, v.i), net, rv, c, start[vi].k, start[vi].p);
+        let (g1, _, _, g1_moving) = gap_at(cx, &tracks, &v.near, &sites, &pair, (v.w, v.i), net, rv, c, s.k, s.p);
         if (s.p - start[vi].p).len() > 1.0 {
             rep.moved += 1;
             rep.gap_gain += g1 - g0;
@@ -982,7 +986,10 @@ pub fn relocate_vias(cx: &ViaCtx, plans: &mut BTreeMap<WireId, super::draw::Plan
                 *a = s.k;
             }
         }
-        if g1 < 0.0 || v.pinched {
+        // V0 (via_fold): a deficit against the board's static copper alone (a pad, a keepout, the
+        // edge, a drill) leaves the site the wires' balance point: the drawing's search leaves the
+        // static copper nearest to it (`missed`); only the plan's own copper makes it tight
+        if g1_moving < 0.0 || v.pinched {
             rep.tight.push((v.w, v.i));
         }
         out.insert((v.w, v.i), (s.k, s.p));
@@ -1699,7 +1706,7 @@ mod tests {
         let (rv, c) = (0.2e6, 0.2e6);
         let (via_r, clear, via_via, alt_r, via_via_k) = (|_: i32| rv, |_: i32| c, |_: i32, _: i32| 0.6e6, |_: i32| vec![0.15e6], |_: i32, _: usize, _: i32| 0.6e6);
         let via_hole = |_: i32, k: usize| if k == 0 { 0.15e6 + 0.5e6 } else { 0.1e6 + 0.5e6 };
-        let cx = ViaCtx { st: &st, outline: &[], edge_clear: 0.0, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: false, grid: None, site_slack: 0.0, window_taut: false, graded: true, alt_r: &alt_r, via_via_k: &via_via_k, pair_net: &|_| false, via_hole: &via_hole };
+        let cx = ViaCtx { st: &st, margin: 0.0, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: false, grid: None, site_slack: 0.0, window_taut: false, graded: true, alt_r: &alt_r, via_via_k: &via_via_k, pair_net: &|_| false, via_hole: &via_hole };
         let tracks: Vec<Track> = Vec::new();
         let (with, without) = (Near { obs: Vec::new(), wires: Vec::new(), holes: vec![0], lanes: Vec::new(), lane: Default::default() }, Near { obs: Vec::new(), wires: Vec::new(), holes: Vec::new(), lanes: Vec::new(), lane: Default::default() });
         // 0.05 mm short of the rule for the first size (1.05 mm centre to centre), legal for the
@@ -1708,7 +1715,7 @@ mod tests {
         let pair = PairNeed::default();
         let g = gap_at(&cx, &tracks, &with, &[], &pair, (0, 0), 1, rv, c, 0, at).0;
         assert!((g + 0.05e6).abs() < 1.0, "rule gap {g}");
-        assert_eq!(gap_at(&cx, &tracks, &without, &[], &pair, (0, 0), 1, rv, c, 0, at).0, f64::INFINITY);
+        assert!(gap_at(&cx, &tracks, &without, &[], &pair, (0, 0), 1, rv, c, 0, at).0 > 10e6, "the board edge only");
         let short = short_price(rv, c);
         let got = deficit_cost_k(&cx, &tracks, &with, &[], (0, 0), 1, rv, 0, c, 0, at);
         assert!((got - deficit_price(0.05e6, c) - short_ramp(0.05e6, short)).abs() < 1e-9, "graded + short: {got}");
@@ -1717,7 +1724,7 @@ mod tests {
         // no drill (the closure's -inf): no bound
         let none = |_: i32, _: usize| f64::NEG_INFINITY;
         let cx0 = ViaCtx { via_hole: &none, ..cx };
-        assert_eq!(gap_at(&cx0, &tracks, &with, &[], &pair, (0, 0), 1, rv, c, 0, at).0, f64::INFINITY);
+        assert!(gap_at(&cx0, &tracks, &with, &[], &pair, (0, 0), 1, rv, c, 0, at).0 > 10e6, "the board edge only");
     }
 
     /// via-room-split (via-site-truth r11): a custom clearance region the foreign pad touches (0.5 mm, every
@@ -1747,7 +1754,7 @@ mod tests {
             let st = State::new(&bd.proj);
             let (rv, c) = (0.2e6, 0.2e6);
             let (via_r, clear, via_via, alt_r, via_via_k) = (|_: i32| rv, |_: i32| c, |_: i32, _: i32| 0.6e6, |_: i32| Vec::new(), |_: i32, _: usize, _: i32| 0.6e6);
-            let cx = ViaCtx { st: &st, outline: &[], edge_clear: 0.0, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: false, grid: None, site_slack: 0.0, window_taut: false, graded: true, alt_r: &alt_r, via_via_k: &via_via_k, pair_net: &|_| false, via_hole: &|_, _| f64::NEG_INFINITY };
+            let cx = ViaCtx { st: &st, margin: 0.0, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: false, grid: None, site_slack: 0.0, window_taut: false, graded: true, alt_r: &alt_r, via_via_k: &via_via_k, pair_net: &|_| false, via_hole: &|_, _| f64::NEG_INFINITY };
             let po = st.proj.obstacles.iter().position(|o| o.net == Some(2)).expect("the net-2 pad");
             let near = Near { obs: vec![po], wires: Vec::new(), holes: Vec::new(), lanes: Vec::new(), lane: Default::default() };
             let at = Vec2 { x: 12.2e6 + 0.6e6, y: -12e6 };
@@ -1761,6 +1768,72 @@ mod tests {
         let c = 0.2e6;
         assert!((with.0 + 0.1e6).abs() < 1.0, "{with:?}");
         assert!((with.1 - deficit_price(0.1e6, c) - short_ramp(0.1e6, short_price(0.2e6, c))).abs() < 1e-9, "{with:?}");
+    }
+
+    /// CB-2 (via-room-one) board: two net-1 pads, a net-2 pad P 0.4 mm square at (12, 12) mm, and
+    /// a via-only keepout K (12..14 x 16..18 mm, set on the projection); the relocation's context
+    /// with a 0.2 mm reach and clearance. Returns the built board for [`one_room_gaps`].
+    fn one_room_board() -> crate::topo::board::Board {
+        use crate::model::BoardModel;
+        use crate::topo::board::{self, BuildOpts};
+        let p = |v: f64| (v * 1e6) as i64;
+        let pad = |i: usize, net: i32, x: f64, y: f64| format!(r#"{{"uuid":"p{i}","ref":"U{i}","number":"1","net":{net},"attr":"smd","center":[{x},{y}],"rotation_deg":0,"layers":[0],"shapes":{{"0":{{"kind":"rect","w":{s},"h":{s}}}}},"drill":null}}"#, x = p(x), y = p(y), s = p(0.4));
+        let c4 = [(0.0, 0.0), (24.0, 0.0), (24.0, 24.0), (0.0, 24.0)];
+        let segs: Vec<String> = (0..4).map(|i| format!(r#"{{"kind":"seg","a":[{},{}],"b":[{},{}]}}"#, p(c4[i].0), p(c4[i].1), p(c4[(i + 1) % 4].0), p(c4[(i + 1) % 4].1))).collect();
+        let js = format!(
+            r#"{{"units":"nm","board":"t","layers":[{{"id":0,"name":"F.Cu","kind":"signal"}},{{"id":2,"name":"B.Cu","kind":"signal"}}],"nets":[{{"code":1,"name":"A"}},{{"code":2,"name":"B"}}],"pads":[{},{},{}],"outline":[{}],"rules":{{"per_net":{{}}}}}}"#,
+            pad(0, 1, 2.0, 2.0),
+            pad(1, 1, 22.0, 22.0),
+            pad(2, 2, 12.0, 12.0),
+            segs.join(",")
+        );
+        let mut bd = board::build(&BoardModel::from_json(&js).unwrap(), &BuildOpts::default()).unwrap();
+        bd.proj.no_via = vec![vec![Vec2 { x: 12e6, y: -16e6 }, Vec2 { x: 14e6, y: -16e6 }, Vec2 { x: 14e6, y: -18e6 }, Vec2 { x: 12e6, y: -18e6 }]];
+        bd
+    }
+
+    /// The relocation's rule gap ([`gap_at`]) and graded price ([`deficit_cost_k`]) of a via of
+    /// net 1 at `at` on [`one_room_board`], with the net-2 pad in the near list.
+    fn one_room_gaps(bd: &crate::topo::board::Board, at: Vec2) -> (f64, f64) {
+        let st = State::new(&bd.proj);
+        let (rv, c) = (0.2e6, 0.2e6);
+        let (via_r, clear, via_via, alt_r, via_via_k) = (|_: i32| rv, |_: i32| c, |_: i32, _: i32| 0.6e6, |_: i32| Vec::new(), |_: i32, _: usize, _: i32| 0.6e6);
+        let cx = ViaCtx { st: &st, margin: 0.0, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: false, grid: None, site_slack: 0.0, window_taut: false, graded: true, alt_r: &alt_r, via_via_k: &via_via_k, pair_net: &|_| false, via_hole: &|_, _| f64::NEG_INFINITY };
+        let po = st.proj.obstacles.iter().position(|o| o.net == Some(2)).expect("the net-2 pad");
+        let near = Near { obs: vec![po], wires: Vec::new(), holes: Vec::new(), lanes: Vec::new(), lane: Default::default() };
+        (gap_at(&cx, &[], &near, &[], &PairNeed::default(), (0, 0), 1, rv, c, 0, at).0, deficit_cost_k(&cx, &[], &near, &[], (0, 0), 1, rv, 0, c, 0, at))
+    }
+
+    /// CB-2 DU-2: the relocation keeps a via out of a via-only keepout (KiCad: a keepout with
+    /// "no vias"; the plan's site test and the checker had it, the relocation did not): a site
+    /// deep inside it is a predicted violation of the whole via (gap -2 x reach, V0: no deeper)
+    /// and a fixed deficit (price + short ramp); one 0.1 mm clear of it (less than the 0.2 mm
+    /// reach) is short by the rest of the reach; one 0.5 mm clear takes no room from it.
+    #[test]
+    fn relocation_refuses_a_no_via_keepout() {
+        let bd = one_room_board();
+        let (g, cost) = one_room_gaps(&bd, Vec2 { x: 13e6, y: -17e6 });
+        assert!((g + 0.4e6).abs() < 1.0 && cost > short_price(0.2e6, 0.2e6) * 0.9, "inside the keepout: gap {g} price {cost}");
+        let (g, _) = one_room_gaps(&bd, Vec2 { x: 13e6, y: -15.9e6 });
+        assert!((g + 0.1e6).abs() < 1.0, "0.1 mm clear: gap {g}");
+        let (g, cost) = one_room_gaps(&bd, Vec2 { x: 13e6, y: -15.5e6 });
+        assert!(g > 0.3e6 && cost == 0.0, "0.5 mm clear: gap {g} price {cost}");
+    }
+
+    /// CB-2 DU-3 + PL-1: the graded price grows with the depth of a site inside a foreign pad, as
+    /// the rule gap does, and is that gap's deficit ([`super::super::cutflow::signed_free`]; `dist_poly` was 0 everywhere inside, one
+    /// flat price, so the relocation could not lead a via out of a pad).
+    #[test]
+    fn the_relocation_price_grows_with_the_depth_in_a_pad() {
+        let bd = one_room_board();
+        let (g1, c1) = one_room_gaps(&bd, Vec2 { x: 12.1e6, y: -12e6 });
+        let (g2, c2) = one_room_gaps(&bd, Vec2 { x: 12e6, y: -12e6 });
+        assert!(g2 < g1 - 0.09e6, "gap deeper inside: {g1} {g2}");
+        assert!(c2 > c1, "price deeper inside: {c1} {c2}");
+        // one measure: the price is the gap's deficit (PL-1: gap_at = deficit_cost_k)
+        for (g, cost) in [(g1, c1), (g2, c2)] {
+            assert!((cost - deficit_price(-g, 0.2e6) - short_ramp(-g, short_price(0.2e6, 0.2e6))).abs() < 1e-9, "{g} {cost}");
+        }
     }
 
     #[test]
@@ -1791,7 +1864,7 @@ mod tests {
         let po = st.proj.obstacles.iter().position(|o| o.net == Some(3)).expect("the net-3 pad");
         let (rv, c, need) = (0.3e6, 0.2e6, 1.0e6);
         let (via_r, clear, via_via, alt_r, via_via_k) = (|_: i32| rv, |_: i32| c, |_: i32, _: i32| need, |_: i32| Vec::new(), |_: i32, _: usize, _: i32| need);
-        let cx = ViaCtx { st: &st, outline: &[], edge_clear: 0.0, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: false, grid: None, site_slack: 0.0, window_taut: false, graded: true, alt_r: &alt_r, via_via_k: &via_via_k, pair_net: &|_| false, via_hole: &|_, _| f64::NEG_INFINITY };
+        let cx = ViaCtx { st: &st, margin: 0.0, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: false, grid: None, site_slack: 0.0, window_taut: false, graded: true, alt_r: &alt_r, via_via_k: &via_via_k, pair_net: &|_| false, via_hole: &|_, _| f64::NEG_INFINITY };
         let short = short_price(rv, c);
         let pr = |d: f64| deficit_price(d, c);
         let ob = &st.proj.obstacles[po];
@@ -1888,7 +1961,7 @@ mod tests {
         // the gap to w3's track and to w3's via shrink by the lane; the price grows
         let (rv, need) = (0.3e6, 1.0e6);
         let (via_r, clear, via_via, alt_r, via_via_k) = (|_: i32| rv, |_: i32| c, |_: i32, _: i32| need, |_: i32| Vec::new(), |_: i32, _: usize, _: i32| need);
-        let cx = ViaCtx { st: &st, outline: &[], edge_clear: 0.0, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: false, grid: None, site_slack: 0.0, window_taut: false, graded: true, alt_r: &alt_r, via_via_k: &via_via_k, pair_net: &|_| false, via_hole: &|_, _| f64::NEG_INFINITY };
+        let cx = ViaCtx { st: &st, margin: 0.0, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: false, grid: None, site_slack: 0.0, window_taut: false, graded: true, alt_r: &alt_r, via_via_k: &via_via_k, pair_net: &|_| false, via_hole: &|_, _| f64::NEG_INFINITY };
         let at = Vec2 { x: 12e6, y: -11e6 };
         let mut tracks: Vec<Track> = vec![Track::default(); st.wires.len()];
         tracks[w3] = Track { pts: vec![Vec2 { x: 6e6, y: at.y - 0.9e6 }, Vec2 { x: 18e6, y: at.y - 0.9e6 }], cum: vec![0.0, 12e6], sig: vec![] };

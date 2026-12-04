@@ -1682,9 +1682,9 @@ fn chains_intersect(a: &Chain, b: &Chain, layer: usize) -> bool {
 }
 
 /// Run P3 on the hand topology (2 signal layers).
-pub fn p3_witness(b: &Board, st: &State, via_d: f64, clear: f64) -> layers::LayerReport {
+pub fn p3_witness(b: &Board, st: &State) -> layers::LayerReport {
     let n = b.proj.obstacles.len();
-    let lp = LayerParams { via_site_r: 0.5 * via_d + clear, ..LayerParams::default() };
+    let lp = LayerParams::default();
     layers::assign(st, &|o| if o < n { b.smd_layer(o) } else { None }, &lp)
 }
 
@@ -1855,8 +1855,7 @@ pub fn run(hand: &BoardModel, g0: Option<&G0In>, spots: &Spots, o: &WitnessOpts)
     s.turns = walked.iter().map(|w| w.turns.len()).sum();
     violations.extend(cx.same_layer);
     if b.proj.n_layers == 2 && s.state_check == "ok" {
-        let r = &hand.rules.default;
-        let lr = p3_witness(&b, &st, r.via_d as f64, r.clearance as f64);
+        let lr = p3_witness(&b, &st);
         s.p3_ran = true;
         s.p3_vias = lr.vias;
         s.p3_unlayerable = lr.unlayerable.len();

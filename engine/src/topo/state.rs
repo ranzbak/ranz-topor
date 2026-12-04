@@ -238,7 +238,7 @@ pub struct Projection {
     /// via-site-truth r10 (user 2026-11-30, KiCad `hole_to_hole`): every drill of the static
     /// board, `(centre, radius)` nm, any net (pad holes plated or not, the existing vias): a via's
     /// drill keeps the hole-to-hole distance to each, its own net's included
-    /// ([`super::cutflow::hole_free`]). Set by `board::build`.
+    /// (`pack::Nb::Hole`). Set by `board::build`.
     pub holes: Vec<(Vec2, f64)>,
     /// via-site-truth r11: the board outline segments (nm, `board::outline_segments`): the via
     /// room keeps `edge_clear` from it ([`Projection::edge_dist`]). Set by `board::build`.

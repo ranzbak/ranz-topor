@@ -983,9 +983,9 @@ impl<'a> Frame<'a> {
 
     /// plan-via-overlap (docs/dev/design/plan-via-overlap.md): the room (nm, as
     /// [`Packer::site_room`]: the largest radius a via disc of `w` at `p` in triangle `t` can
-    /// have) the other nets' planned vias leave it: per such via at `q`, `d_w / 2 - (need -
-    /// |pq|)` with `need` the larger of the two discs' half reaches plus the clearance and the
-    /// drills' hole_to_hole distance ([`Packer::pair_hole_need`]; the disc term of
+    /// have) the other wires' planned vias leave it: per such via at `q`, `d_w / 2 - (need -
+    /// |pq|)` with `need` the larger of the two discs' half reaches plus the clearance (other nets
+    /// only: the own net's discs may touch) and the drills' hole_to_hole distance (own net too) ([`Packer::pair_hole_need`]; the disc term of
     /// [`viacut::disc_over`]), so the deficit [`Packer::site_deficit`] is the real overlap depth,
     /// whichever triangle the other via is in (the plan's via-to-via cut sees only the vertex
     /// star). A diff pair's two vias are no such pair (they stay coupled). `+inf` without a via
@@ -1004,10 +1004,12 @@ impl<'a> Frame<'a> {
             for &(o, _) in &st.tri_trav[t2] {
                 let oi = &st.wires[o];
                 let d_o = self.wire_d[o];
-                if o == w || !oi.alive || oi.net == wi.net || d_o <= 0.0 || self.packer.dp_pair.contains(&(wi.net, oi.net)) {
+                if o == w || !oi.alive || d_o <= 0.0 || self.packer.dp_pair.contains(&(wi.net, oi.net)) {
                     continue;
                 }
-                let need = (0.5 * (dw + d_o) + wi.s.max(oi.s)).max(self.packer.pair_hole_need(wi.net, oi.net));
+                // CB-2 (DU-4): the own net's discs may touch, its drills keep hole_to_hole
+                let copper = if oi.net == wi.net { f64::NEG_INFINITY } else { 0.5 * (dw + d_o) + wi.s.max(oi.s) };
+                let need = copper.max(self.packer.pair_hole_need(wi.net, oi.net));
                 for &(_, q) in m.vpts(o).iter().flatten().filter(|&&(tq, _)| tq == t2) {
                     room = room.min(0.5 * dw - (need - (p - q).len()));
                 }
@@ -1834,15 +1836,15 @@ impl<'a> Frame<'a> {
         for (i, &vp) in m.vpts(w).iter().enumerate() {
             let Some((t, p)) = vp else { continue };
             // The gap cuts of the via at `g.at` and its via-to-via cuts to the partners in the
-            // via triangle's vertex star (every partner of another net traverses the star, so it
-            // is a chord wire; a pair is priced at the lower `(wire, via)`, with the partner at its
+            // via triangle's vertex star (every partner traverses the star, `ViaGeom::wires`, the
+            // own net's too; a pair is priced at the lower `(wire, via)`, with the partner at its
             // planned point).
             let at = |g: &ViaGeom| {
                 let mut o = viacut::over(g, via, ramp, &on, &item);
                 for &u in &g.wires[g.wires.partition_point(|&u| u <= w)..] {
                     let ui = &st.wires[u];
                     let du = self.wire_d[u];
-                    if !ui.alive || du <= 0.0 || ui.net == wi.net {
+                    if !ui.alive || du <= 0.0 {
                         continue;
                     }
                     let hh = self.packer.pair_hole_need(wi.net, ui.net);
@@ -1855,8 +1857,11 @@ impl<'a> Frame<'a> {
                         // via-room-split PAIR: a pair with nothing between them keeps the discs'
                         // clearance and hole_to_hole (KiCad's rule); a diff pair's two vias are no
                         // pair here: they stay side by side, coupled
-                        let disc = || if !self.packer.dp_pair.contains(&(via.net, b.net)) { viacut::disc_over(g.at, via, q, b, hh, ramp) } else { None };
-                        if let Some((f, counted)) = viacut::pair_over(g, via, q, b, norm, ramp, &on1, &item).or_else(disc) {
+                        let disc = if !self.packer.dp_pair.contains(&(via.net, b.net)) { viacut::disc_over(g.at, via, q, b, hh, ramp) } else { None };
+                        // CB-2 (DU-4): an own-net pair keeps hole_to_hole only, no cut between;
+                        // 3-E: the cut and the drills' need both count, the worse wins
+                        let cut = || viacut::pair_over(g, via, q, b, norm, ramp, &on1, &item);
+                        if let Some((f, counted)) = viacut::pair_price(ui.net == wi.net, cut, disc) {
                             o.count += counted as usize;
                             o.graded += f;
                         }
