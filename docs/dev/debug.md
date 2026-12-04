@@ -368,7 +368,7 @@ test option `draw_test_reverse`.
 | `TOPO_POOL_PROBE` | print / dump | prints the thread-pool sizes the route's parallel units ran on |
 | `TOPO_POURDUMP` | print / dump | a file path: writes the pour stitching's areas there |
 | `TOPO_RADII` | print / dump | computes and prints the ERBS radii per layer (costs time) |
-| `TOPO_REDUCEDBG` | print / dump | prints the via reduction |
+| `TOPO_REDUCEDBG` | print / dump | prints octilinear calls over 0.5 s |
 | `TOPO_REFINE_TRACE` | print / dump | a folder: writes the layer refinement's trace there (topo/rtrace.rs) |
 | `TOPO_RUNPROV` | print / dump | prints the provenance of each drawn run |
 | `TOPO_STRDBG` | print / dump | prints the straightening |

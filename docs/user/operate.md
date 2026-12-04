@@ -153,7 +153,7 @@ type, default, unit, range and the KiCad place that influences it.
 | `[run]` | time limit, threads, partial routes, existing-copper policy, locked items, selection mode, unrouted-only, pre-existing DRC, KiCad cleanup / teardrops after Accept |
 | `[nets]` | do-not-touch nets, power / ground name patterns, priorities, pads to ignore |
 | `[rules]` | design-rule authority: exactly the board's own KiCad rules (default, `fab_profile = "board"`) or, opt-in, with the JLCPCB 1 oz minimums as floors (`fab_profile = "jlcpcb_1oz"`) |
-| `[vias]` | via cost and count, via reduction, fallback via size |
+| `[vias]` | via cost and count, fallback via size |
 | `[layers]` | the role of each copper layer (`F.Cu = "signal"`, `In1.Cu = "gnd"`, …) |
 | `[planes]` | whether signal copper may run on plane layers (gnd / pwr roles) and at what price |
 | `[search]` | detour factor, safety margin, zero-slack retry |
@@ -298,8 +298,8 @@ A selection that yields nothing gives [`SCOPE_EMPTY`](troubleshoot.md#scope_empt
 
 **Topor — Routing &lt;board&gt;** shows what runs now: *Preparing geometry* (topor reads the board), *Checking the
 board (KiCad DRC)*, then *Routing — &lt;stage&gt;* with the stage the topological core is in (*plane stubs*, *projection
-of the board*, *topological search*, *layer assignment, rip-up and reroute*, *drawing the traces*, *via reduction and
-fuse*, *pour stitching*), then *Verifying with KiCad DRC* and *Rendering the preview*. Below it: **Round** — the
+of the board*, *topological search*, *layer assignment, rip-up and reroute*, *drawing the traces*, *fuse and
+polish*, *pour stitching*), then *Verifying with KiCad DRC* and *Rendering the preview*. Below it: **Round** — the
 round now running; **Gain** — no value since the whole-route cycles were removed (2026-12-03; *Routes stable* is the
 TopoR loop's, `[optimize] loop_stable_window`); **Runs** — how many of the `[optimize] runs` seeded runs are stable; routed/total;
 vias; **Optimizing** time and, next to it, its **CPU time** (all threads summed), against the time limit (on the clock you chose); **Optimizing ends** (the clock time the optimizing ends at the limit; *limit reached* while the step that runs finishes; *ended* once the final drawing runs); **Drawing** (the seconds of the final drawing, not counted); **Total time** since you pressed Route (the drawing, KiCad's DRC and the preview
@@ -426,12 +426,11 @@ the best variant kept so far is drawn. This holds in the KiCad dialog too, where
 **A drawing's optional passes are bounded too** (`[run] drawing_grace_s`, default 300 s). On a drawing the limit counts
 (the final drawing with `[run] timeout_scope = "all"`) the bound counts
 from the later of the limit and the drawing's start. The final drawing off the clock (the default scope) still has
-its optional passes (via reduction, straightening, fuse, octilinear polish, ERBS) stop at the run's start + `timeout_s`
+its optional passes (straightening, fuse, octilinear polish, ERBS) stop at the run's start + `timeout_s`
 + `drawing_grace_s` (user 2026-12-02; the warning *drawing bound:* says so). Every wire is always drawn and the pour stitching always finishes (never drop), but
-past the bound the via reduction, straightening, fuse and octilinear polish stop (what they did so far stays) and, with `[drawing] realise = "erbs"`, the
+past the bound the straightening, fuse and octilinear polish stop (what they did so far stays) and, with `[drawing] realise = "erbs"`, the
 stretches not yet banded are drawn the sequential way (counted in the report). `0` = they stop at their first check
-past the limit, any negative value = no bound. Measured: qmtech draws its wires in about 50 s and reduces vias in
-about 5 s; a bornhack via reduction that runs to its end took 110-760 s. The initial routing is never cut by either bound.
+past the limit, any negative value = no bound. Measured: qmtech draws its wires in about 50 s. The initial routing is never cut by either bound.
 
 [`TIME_LIMIT_WAIT`](troubleshoot.md#time_limit_wait) names the step the limit fell in (the stage, and the whole step it
 belongs to: the initial routing, the TopoR loop, the drawing), the seconds
@@ -462,10 +461,10 @@ stop and their plan so far is kept, and a TopoR loop cycle the limit cut is thro
 before the drawing began never cuts the drawing of the kept plan.
 
 **A hard limit cuts a drawing only where the limit counts it.** With `[run] timeout_scope = "optimizing"` (the
-default) the final drawing is off the clock and never cut (see *Optimizing time* below). With `timeout_scope = "all"`, a limit reached while the drawing runs (its via reduction and
+default) the final drawing is off the clock and never cut (see *Optimizing time* below). With `timeout_scope = "all"`, a limit reached while the drawing runs (its
 pour stitching included) cuts the drawing there: the drawing began before the limit and ran past it, so the board is drawn only
 in part. The connections it had not drawn stay unrouted (reason *time limit reached before this connection was
-drawn*), a cut via reduction keeps the vias it had not removed yet, and the pour stitching after a cut drawing is
+drawn*), and the pour stitching after a cut drawing is
 cut too (pour pieces it had not joined stay apart: open in KiCad's DRC). The warning
 [`TIME_DRAWING_CUT`](troubleshoot.md#time_drawing_cut) says *the drawing was cut by the hard time limit: N of M
 connections drawn* and what to change; `result.json` has `time_limit.cut = "drawing"` and `time_limit.cut_steps`

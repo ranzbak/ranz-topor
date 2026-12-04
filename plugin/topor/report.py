@@ -74,7 +74,7 @@ def draw_grace_text(tl: dict) -> str:
     n = int(_num(tl.get("draw_grace_erbs")))
     steps = tl.get("cut_steps")
     traces_cut = "drawing" in steps if isinstance(steps, (list, tuple)) and steps else tl.get("cut") == "drawing"
-    passes = "via reduction" if tl.get("scope") == "all" else "via reduction, straightening, fuse, octilinear polish"  # all: the drawing is on the clock, only via reduction and ERBS are bounded
+    passes = "ERBS" if tl.get("scope") == "all" else "ERBS, straightening, fuse, octilinear polish"  # all: the drawing is on the clock, only ERBS is bounded
     return (f"{grace_text(tl.get('draw_grace_s'), 'drawing_grace_s')} ran out: the drawing's optional passes stopped "
             f"({passes}{f'; {n} ERBS stretch(es) drawn the sequential way' if n else ''}), "
             + ("then the limit, acting as hard, cut the drawing of the traces (wires it had not drawn stay unrouted)"

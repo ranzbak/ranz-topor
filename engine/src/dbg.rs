@@ -77,7 +77,7 @@ pub const SWITCHES: &[Switch] = &[
     s("TOPO_POOL_PROBE", Print, "prints the thread-pool sizes the route's parallel units ran on"),
     s("TOPO_POURDUMP", Print, "a file path: writes the pour stitching's areas there"),
     s("TOPO_RADII", Print, "computes and prints the ERBS radii per layer (costs time)"),
-    s("TOPO_REDUCEDBG", Print, "prints the via reduction"),
+    s("TOPO_REDUCEDBG", Print, "prints octilinear calls over 0.5 s"),
     s("TOPO_REFINE_TRACE", Print, "a folder: writes the layer refinement's trace there (topo/rtrace.rs)"),
     s("TOPO_RUNPROV", Print, "prints the provenance of each drawn run"),
     s("TOPO_STRDBG", Print, "prints the straightening"),

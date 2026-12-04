@@ -512,7 +512,7 @@ const CLOCK_FROZEN: u64 = 1 << 63;
 
 /// What the soft time limit lets finish (operate.md, `timeout_mode`): with `[optimize] loop =
 /// "topor"` the initial routing (plane stubs, projection, topological search, layer assignment and
-/// rip-up), the TopoR loop and the drawing (traces, via reduction, fuse, pour stitching); with
+/// rip-up), the TopoR loop and the drawing (traces, fuse, pour stitching); with
 /// `loop = "cycles"` the whole-route cycle. The wait TIME_LIMIT_WAIT reports is that of the soft
 /// step the limit fell in (lead 2026-11-17), not of one progress stage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -545,7 +545,7 @@ pub const SOFT_STAGES: [(&str, SoftStep); 10] = [
     ("TopoR loop", SoftStep::Loop),
     ("picking the variant to draw", SoftStep::Drawing),
     ("drawing the traces", SoftStep::Drawing),
-    ("via reduction", SoftStep::Drawing),
+    ("fuse and polish", SoftStep::Drawing),
     ("pour stitching", SoftStep::Drawing),
 ];
 
@@ -591,14 +591,12 @@ pub enum CutStep {
     PlaneStubs,
     /// The drawing of the traces (vias, wires, the feedback redraw, never-drop).
     Drawing,
-    /// The via reduction after the drawing.
-    ViaReduction,
     /// The pour stitching (D4) of a drawn variant.
     Stitching,
 }
 
 impl CutStep {
-    pub const ALL: [CutStep; 5] = [CutStep::Plan, CutStep::PlaneStubs, CutStep::Drawing, CutStep::ViaReduction, CutStep::Stitching];
+    pub const ALL: [CutStep; 4] = [CutStep::Plan, CutStep::PlaneStubs, CutStep::Drawing, CutStep::Stitching];
 
     fn bit(self) -> u8 {
         1 << (self as u8)
@@ -610,7 +608,6 @@ impl CutStep {
             CutStep::Plan => "plan",
             CutStep::PlaneStubs => "plane_stubs",
             CutStep::Drawing => "drawing",
-            CutStep::ViaReduction => "via_reduction",
             CutStep::Stitching => "stitching",
         }
     }
@@ -621,14 +618,13 @@ impl CutStep {
             CutStep::Plan => "a planning step",
             CutStep::PlaneStubs => "the plane stubs",
             CutStep::Drawing => "the drawing of the traces",
-            CutStep::ViaReduction => "the via reduction",
             CutStep::Stitching => "the pour stitching",
         }
     }
 
     /// A step of the drawing (cut: the board is drawn only in part, or not finished).
     pub fn in_drawing(self) -> bool {
-        matches!(self, CutStep::Drawing | CutStep::ViaReduction | CutStep::Stitching)
+        matches!(self, CutStep::Drawing | CutStep::Stitching)
     }
 }
 
@@ -2096,7 +2092,7 @@ mod tests {
         assert!(n >= 8, "found {n} stage literals");
         assert_eq!(soft_step_of("projection of the board"), Some(SoftStep::Initial));
         assert_eq!(soft_step_of("TopoR loop on the topology"), Some(SoftStep::Loop));
-        assert_eq!(soft_step_of("via reduction and fuse"), Some(SoftStep::Drawing));
+        assert_eq!(soft_step_of("fuse and polish"), Some(SoftStep::Drawing));
         assert_eq!(soft_step_of("routing"), None);
         assert_eq!(soft_step_of(crate::topo::core::PLAN_READY_STAGE), Some(SoftStep::Initial));
     }

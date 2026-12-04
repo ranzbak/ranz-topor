@@ -1337,8 +1337,6 @@ pub struct Drawer<'a> {
     ent_wire: BTreeMap<usize, usize>,
     /// Diagnosis: ignore the copper drawn so far.
     pub(super) only_static: std::sync::atomic::AtomicBool,
-    /// Trial drawing (via reduction): a rejected run is not diagnosed or recorded.
-    pub quiet: bool,
     /// Per-stretch widths (the drawing witness); `None`: every wire has its own single width.
     pub widths: Option<Widths<'a>>,
     /// D0 experiment, off by default (the drawing witness sets it with `--tight`): the funnel of
@@ -1501,7 +1499,6 @@ impl<'a> Drawer<'a> {
             n_static: 0,
             ent_wire: BTreeMap::new(),
             only_static: std::sync::atomic::AtomicBool::new(false),
-            quiet: false,
             widths: None,
             tight: false,
             prov_layer: Vec::new(),
@@ -4171,70 +4168,6 @@ impl<'a> Drawer<'a> {
         self.joint.on_uncommit(handle, i);
     }
 
-    /// Give the passes of wire `w` the layers of `layers` (runs separated at the traversals
-    /// `cuts`, the vias kept, their discs too) and pack again the edge-layers whose passes
-    /// changed (via reduction trial). Returns the previous layer and disc of every pass of the
-    /// wire, for [`Drawer::restore_layers`].
-    pub fn relayer(&mut self, w: WireId, layers: &[usize], cuts: &[usize]) -> (Vec<i32>, Vec<Disc>) {
-        let st = self.st;
-        let ps = &st.wires[w].passes;
-        let n = ps.len();
-        let old: (Vec<i32>, Vec<Disc>) = (ps.iter().map(|&p| self.pass_layer[p]).collect(), ps.iter().map(|&p| self.pass_disc[p]).collect());
-        for r in 0..layers.len() {
-            let k0 = if r == 0 { 0 } else { cuts[r - 1] };
-            let k1 = if r == layers.len() - 1 { n } else { cuts[r] };
-            for &p in &ps[k0.min(n)..k1.min(n)] {
-                self.pass_layer[p] = layers[r] as i32;
-            }
-        }
-        let dmax = old.1.iter().map(|d| d[0].max(d[1])).fold(0.0, f64::max);
-        let mut disc = wire_discs(st, w, cuts, &vec![dmax; cuts.len()]);
-        // TW6 part A: a kept via keeps the height its disc had (`[capacity] via_disc_height`).
-        for (k, d) in disc.iter_mut().enumerate() {
-            if d[0].max(d[1]) > 0.0 && old.1[k][0].max(old.1[k][1]) > 0.0 {
-                d[2] = old.1[k][2];
-            }
-        }
-        for (k, &p) in ps.iter().enumerate() {
-            self.pass_disc[p] = disc[k];
-        }
-        self.repack(w, &old);
-        old
-    }
-
-    /// Put back the pass layers and discs `old` of wire `w`.
-    pub fn restore_layers(&mut self, w: WireId, old: &(Vec<i32>, Vec<Disc>)) {
-        let ps = &self.st.wires[w].passes;
-        let cur: (Vec<i32>, Vec<Disc>) = (ps.iter().map(|&p| self.pass_layer[p]).collect(), ps.iter().map(|&p| self.pass_disc[p]).collect());
-        for (k, &p) in ps.iter().enumerate() {
-            self.pass_layer[p] = old.0[k];
-            self.pass_disc[p] = old.1[k];
-        }
-        self.repack(w, &cur);
-    }
-
-    fn repack(&mut self, w: WireId, was: &(Vec<i32>, Vec<Disc>)) {
-        let st = self.st;
-        let nl = self.b.proj.n_layers;
-        let mut todo: std::collections::BTreeSet<(EdgeId, usize)> = std::collections::BTreeSet::new();
-        for (k, &p) in st.wires[w].passes.iter().enumerate() {
-            if self.pass_disc[p] != was.1[k] {
-                for l in 0..nl {
-                    todo.insert((st.passes[p].edge, l));
-                }
-            } else if self.pass_layer[p] != was.0[k] {
-                for l in [was.0[k], self.pass_layer[p]] {
-                    if l >= 0 && (l as usize) < nl {
-                        todo.insert((st.passes[p].edge, l as usize));
-                    }
-                }
-            }
-        }
-        for (e, l) in todo {
-            self.pack(e, l);
-        }
-    }
-
     /// Draw wire `w` with its `plan` and placed `vias`; on success its copper is indexed.
     /// `ids` collects the indexed item ids for a rollback by the caller.
     pub fn draw_wire(&mut self, w: WireId, plan: &Plan, vias: &[(usize, Vec2, ViaSize)], ids: &mut Vec<usize>) -> WireOut {
@@ -5058,16 +4991,6 @@ impl<'a> Drawer<'a> {
                 // drawing failure, so the never-drop pass draws it (its key is "drawing:") and the
                 // report names why.
                 last_reason = failed_run_reason(std::mem::take(&mut last_reason), self.model, lid);
-                if self.quiet {
-                    for id in committed {
-                        self.uncommit(id);
-                    }
-                    out.ok = false;
-                    out.reason = last_reason;
-                    out.items.clear();
-                    out.runs.clear();
-                    return out;
-                }
                 if let (Some(v), Some(pts)) = (last_viol.as_ref(), tried.last()) {
                     let pts = pts.clone();
                     self.diagnose(w, layer, k0, k1, s, e, v, &pts);

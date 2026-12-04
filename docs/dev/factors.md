@@ -217,7 +217,7 @@ lists tried / applied moves per type.
 
 ## Result variants (`topo/archive.rs`)
 
-Every whole route offers two variants: as drawn, and after the via reduction. The archive keeps every
+Every whole route offers one variant (its drawn copper). The archive keeps every
 variant no other one beats on all four TopoR criteria (errors = connections not routed, vias, length,
 shrinkages = necked stretches), plus the fewest-warnings variant; at most `optimize.variants`, the
 champions are never pruned. The pick (`optimize.pick`): fewest ranked errors (`errors + Σ (w[kind] - 1) x count[kind]`, each connection under its worst kind short > hole > clearance > edge > width, w = `optimize.error_weights`, the short's alias `optimize.short_weight`, default 1 each = the plain count of TopoR 6.3 p. 72; PS1, error-kinds), then fewest connections with a short as a tie-break (`optimize.pick_shorts`, default on since 2026-11-12; in a plan the predicted shorts: crossings no layer separates and traversals through copper of another net, not through a no-tracks rule area; also part of the Pareto test, so a variant with more shorts never covers one with fewer; and of the stable meter, so it moves the reheat schedule and the stop and changes the rounds a run makes, not only ties; the cap pruning never removes the pick, with the option on or off), then fewest open, then fewest vias, then the shortest length, then fewest shrinkages (`errors_vias_length`, default since 2026-11-10); `errors_weighted` = fewest errors, then `length + mm_per_via x vias` (the earlier rule), `objective = area` = fewest errors, then the least area. Only the pick differs, not the archive's membership. The variant table (with
@@ -226,22 +226,17 @@ the mm/via column against the previous row) is in the run report.
 ## Reproducibility
 
 Every stop that changes the result is a work cap (`optimize.rounds`, `max_ripped`, `max_expansions`,
-`max_moves`, `search.reroute_rounds`, the fixed sweep caps of the descent and the via reduction); the
+`max_moves`, `search.reroute_rounds`, the fixed sweep caps of the descent); the
 randomness is ChaCha8 seeded by `Options::seed`. `run.timeout_s` is only an emergency stop: when it fires
 the result carries the warning "time budget hit: result may differ between runs". `TOPO_TIMES=1` prints
 phase times per route on stderr (never part of the result).
 
-## Via reduction after drawing (S4, plan P6)
+## No via reduction after drawing (FF-2, 2026-12-04)
 
-After all copper is drawn (`topo/reduce.rs`, `vias.reduce_after_drawing`), every wire with vias is tried
-again with one layer run moved onto the layer of an adjacent run (or all runs onto one layer), which drops
-the vias between them. Runs that touch an SMD pad keep the pad's layer; plane layers are not touched; wires of a net that has a pour stay as they are (a track over the pour may be what joins it). The
-wire is drawn again in its own sleeve (`Drawer::relayer` gives the passes their new layers and packs the
-changed edge-layers again, `draw_wire` draws it); the checker decides, and a rejected try puts the old
-tracks and vias back. At most 6 tries per wire and sweep, 3 sweeps; the clock is polled between wires only for the emergency stop.
-The run report has a `via reduction after drawing` line with the vias by cause before and after.
-`[vias] reduce_after_drawing = false` switches it off for a comparison. The topological (pre-drawing) variant and the clinch
-fixes of the plan are not implemented.
+The post-draw via reduction (S4, `topo/reduce.rs`, `[vias] reduce_after_drawing`) is gone (user 2026-12-03
+"clean slate"): the drawing changes no layer and removes no via; layers and vias are the plan's. The run
+report keeps a `vias by cause after drawing` line (SMD pads on different layers, crossings or capacity,
+A-B-A layer pairs, close via pairs, plane stub vias).
 
 ## Learning weights from hand routings (S3b)
 

@@ -118,7 +118,7 @@ fn undoing_every_fuse_move_gives_the_copper_without_the_fuse() {
     assert!(f.starts_with("fuse after drawing: 0 trace ends moved"), "the fuse line counts the moves kept: {f}");
     assert!(!all.warnings.iter().any(|w| w.contains("not in the drawing's index")), "{:?}", all.warnings.iter().filter(|w| w.starts_with("fuse")).collect::<Vec<_>>());
     let off = route(&m, &[smooth, ("fuse_branches", serde_json::json!(false))], &[]);
-    let diag = |r: &RouteResult| -> Vec<String> { r.warnings.iter().filter(|w| w.starts_with("fuse") || w.starts_with("via reduction") || w.starts_with("octilinear polish") || w.starts_with("TopoR loop (") || w.starts_with("pour stitching")).map(|w| w.chars().take(300).collect()).collect() };
+    let diag = |r: &RouteResult| -> Vec<String> { r.warnings.iter().filter(|w| w.starts_with("fuse") || w.starts_with("octilinear polish") || w.starts_with("TopoR loop (") || w.starts_with("pour stitching")).map(|w| w.chars().take(300).collect()).collect() };
     assert_eq!(all.total_length_nm, off.total_length_nm, "undo all:\n{:#?}\nfuse off:\n{:#?}", diag(&all), diag(&off));
     assert_eq!(copper(&all), copper(&off));
     // Octilinear: the polish line counts the polish moves kept (verify V5), here none.
@@ -175,8 +175,8 @@ fn a_hard_limit_reached_at_the_start_of_the_check_cuts_its_stitching() {
     let lr = r.limit.as_ref().expect("limit report");
     assert!(lr.reached && lr.cut_steps.contains(&"stitching".to_string()), "{lr:?}");
     // Only the stitching was cut: without the step set at the check's start the cut would be
-    // noted under the step before it (the drawing or the via reduction).
-    assert!(!lr.cut_steps.iter().any(|s| s == "drawing" || s == "via_reduction" || s == "plan"), "{lr:?}");
+    // noted under the step before it (the drawing).
+    assert!(!lr.cut_steps.iter().any(|s| s == "drawing" || s == "plan"), "{lr:?}");
 }
 
 /// Verify V10: `[search] fuse_pour_rounds`. Hook "fuse pour worse" judges the first round worse and

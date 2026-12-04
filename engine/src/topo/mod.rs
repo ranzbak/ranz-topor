@@ -34,7 +34,6 @@ pub mod planes;
 pub mod plandump;
 pub mod pourplan;
 pub mod padexit;
-pub mod reduce;
 pub mod schedule;
 pub mod sheet;
 pub mod radii;

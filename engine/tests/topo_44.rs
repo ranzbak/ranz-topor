@@ -216,7 +216,7 @@ fn a_soft_limit_passed_before_the_run_places_every_plane_stub() {
     let free = route_with(&m, &Options::default(), &RunControl::new());
     assert!(planes(&free).is_some_and(|w| w.ends_with("1 stub via(s) for 3 plane pad(s)")), "{:?}", free.warnings);
     // what tests/topo_m2_draw_once.rs plane_stubs() relies on: stub vias placed = a planes line
-    assert!(free.warnings.iter().any(|w| w.starts_with("via reduction after drawing:") && !w.contains("; 0 plane stub vias")), "{:?}", free.warnings);
+    assert!(free.warnings.iter().any(|w| w.starts_with("vias by cause after drawing:") && !w.contains("; 0 plane stub vias")), "{:?}", free.warnings);
     let ctl = RunControl::new();
     ctl.limit.init(1e-6);
     let late = route_with(&m, &Options::default(), &ctl);

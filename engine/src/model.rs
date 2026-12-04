@@ -1007,10 +1007,6 @@ pub struct Options {
     /// Topological core (S3, `topor.toml [search] reroute_rounds`): most rounds of negotiated
     /// rip-up-and-reroute after the first layer assignment (0 = off).
     pub reroute_rounds: usize,
-    /// Topological core (S4, `topor.toml [vias] reduce_after_drawing`): after drawing, try every
-    /// via-carrying wire with a layer run moved onto the layer of its neighbour run (dropping the
-    /// vias between), keep it where the checker accepts the redrawn wire.
-    pub via_reduce: bool,
     /// Topological core (D4, `topor.toml [planes] stitch_islands`): after routing, a piece of a
     /// pour net's copper that the routed copper cut off from the rest of its pour (an island of
     /// the estimated refill holding a pad or via of the net, or a pad whose thermal spokes are all
@@ -1854,7 +1850,6 @@ impl Default for Options {
             crossing_rules: true,
             detour_k: 0.0,
             reroute_rounds: 6,
-            via_reduce: true,
             stitch_islands: true,
             plane_join_islands: true,
             stitch_min_vias: 2,

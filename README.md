@@ -27,7 +27,7 @@ A new engine core, written after TopoR's approach: the board is projected into o
 holes, keepouts, copper graphics and the outline; every connection is searched there as a topological path
 (which side of each obstacle it passes), its net growing as a tree (a connection may end on a pad or a branch
 point of copper it joins, including through-pad junctions); layers are assigned afterwards (Polubasov's via
-minimisation), then rip-up and reroute, via reduction, and finally the drawing pulls each wire taut and checks
+minimisation), then rip-up and reroute, and finally the drawing pulls each wire taut and checks
 it against KiCad's rules. Plane pads get a stub and a via into their pour before any of this, so the planner
 routes around them (a pour that fills only the pad's own layers gets a track alone into the fill); a pad that
 no stub can serve is joined to its net's copper by a signal connection instead; pour pieces the routed copper
