@@ -90,6 +90,11 @@ CB-4 found two problems: wires drawn into room that the plan freed, and drawn wi
 
 The gate: CB-4 re-runs its `exit_taut = true` arm (3 units, its budget) on CB-2's main. The cached arm runs (qm 115, esp 38, bh26 132) are the comparison.
 
+## 7. As built (2026-12-04; user: "the code needs to be clean", CB-2 = unification only)
+- **Built**: `pack::static_free` + `Nb::{Obs, Edge, Holes, NoVia}` (the plan's `via_free_at`, the relocation's `gap_at` / `deficit_cost_k`, the drawing's `point_room`; sagitta included), `vias::net_clear` shared, drawing via room by the reach disc and `via_via_need` (own-net drills too), own-net hole_to_hole in the plan's via-to-via cut and site room (`ViaGeom::wires` holds the own net's wires), the worse of cut and drills counts (3-E c). layers.rs: the copper-only site count is deleted (no reader), not switched to the packer room.
+- **Not as planned**: `rule_gaps` one-scan iterator not built (the shared `static_free` makes gap and price one measure; a merge is not bit-identical, float order); no `Packer::via_via` memo (`via_via_need` is O(1)); DU-8 margin-inside-max left (equal at margin 0).
+- **Deferred to after the cleanup (lead 2026-12-04, not built)**: DR-3.3 drawing price for other wires' planned sites and the off-plan-room report line (section 6 items 2 and 3); S3 `site_price = "graded"` arm; `Nb::Holes` lacks `hole_clearance` from the via's copper to a foreign drill (NPTH; needs the hole's net in `pr.holes`), ignored test `the_plan_keeps_hole_clearance_to_a_foreign_drill`.
+
 ## Literature
 - Maley 1987 pp. 32-33 (a via is a feature in the cut).
 - Dayan & Dai 1991, UCSC-CRL-91-40 §6-7 p. 6 (other nets' vias are obstacles of each net's movable points).
