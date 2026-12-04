@@ -157,7 +157,8 @@ def _rust_pub_fields(root, struct):
 
     src = (root / "engine/src/model.rs").read_text()
     body = src.split(f"pub struct {struct} {{")[1].split("\n}\n")[0]
-    return re.findall(r"^\s+pub (\w+):", body, flags=re.M)
+    # a #[serde(skip)] field (Options::load_warnings) is no JSON key
+    return [n for skip, n in re.findall(r"^\s+(#\[serde\(skip\)\]\s+)?pub (\w+):", body, flags=re.M) if not skip]
 
 
 def test_default_options_lists_every_field(engine, root):
