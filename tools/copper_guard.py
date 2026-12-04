@@ -80,7 +80,11 @@ def build(rev):
         wh, tmp = f"{CACHE}/wheels-{rev}", site + ".tmp"
         shutil.rmtree(wh, ignore_errors=True)
         shutil.rmtree(tmp, ignore_errors=True)
-        sh([f"{AGENT}/slot.sh", f"{v}/bin/maturin", "build", "--release", "--manifest-path", f"{tree}/engine/Cargo.toml",
+        # touch the sources inside the slot, right before the build: a tree extracted while another guard waited for or
+        # held the slot is older than that build's artifacts, and cargo (same relative paths in the shared target dir)
+        # took the other rev's engine as up to date (2026-12-04: ca4807af/e30ac71b and b34b71a9/4eebb3a4 got one .so)
+        sh([f"{AGENT}/slot.sh", "bash", "-c", 'find "$1/engine" -type f -exec touch {} + && shift && exec "$@"', "_", tree,
+            f"{v}/bin/maturin", "build", "--release", "--manifest-path", f"{tree}/engine/Cargo.toml",
             "--features", "python", "--out", wh], env=env)
         sh([f"{v}/bin/python", "-m", "pip", "install", "-q", "--no-deps", "--target", tmp] + [f"{wh}/{w}" for w in os.listdir(wh)])
         os.rename(tmp, site)
