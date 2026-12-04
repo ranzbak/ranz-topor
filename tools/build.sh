@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Build the engine wheel and install the KiCad plugin files (31 §3.3).
 #   tools/build.sh          wheel -> plugin dir + plugin/wheels
-#   tools/build.sh --dev    additionally pip-reinstall the wheel into the dev venv and the KiCad venv
+#   tools/build.sh --dev    additionally pip-reinstall the wheel into the KiCad venv, and a wheel with the
+#                           Python test entry points (cargo feature test-hooks) into the dev venv
 # Environment overrides:
 #   TOPOR_WHEEL          an already built engine wheel to install (skips the maturin build)
 #   TOPOR_VENV           venv holding maturin/pip (default: <repo>/.venv)
@@ -40,7 +41,8 @@ if [ -n "${TOPOR_WHEEL:-}" ]; then
     WHEEL="$TOPOR_WHEEL"
     case "$(basename "$WHEEL")" in topor_engine-"$VERSION"-*.whl) ;; *) echo "TOPOR_WHEEL is not a topor_engine $VERSION wheel: $WHEEL" >&2; exit 1 ;; esac
 else
-    "$VENV/bin/maturin" build --release --manifest-path engine/Cargo.toml --features python --out target/wheels
+    # the plugin's wheel: no Python test entry points (cargo feature test-hooks, engine/Cargo.toml)
+    "$VENV/bin/maturin" build --release --manifest-path engine/Cargo.toml --no-default-features --features python --out target/wheels
     WHEEL="$(ls -t target/wheels/topor_engine-"$VERSION"-*.whl | head -1)"
 fi
 
@@ -73,7 +75,13 @@ cp "$WHEEL" "$ROOT/plugin/wheels/"
 cp "$PLUGIN_DIR/requirements.txt" "$ROOT/plugin/requirements.txt"
 
 if [ "$DEV" = 1 ]; then
-    "$VENV/bin/pip" install --force-reinstall --no-deps "$WHEEL"
+    # the dev venv runs the tests: its wheel keeps the test entry points (default features)
+    DEV_WHEEL="$WHEEL"
+    if [ -z "${TOPOR_WHEEL:-}" ]; then
+        "$VENV/bin/maturin" build --release --manifest-path engine/Cargo.toml --features python --out target/wheels-dev
+        DEV_WHEEL="$(ls -t target/wheels-dev/topor_engine-"$VERSION"-*.whl | head -1)"
+    fi
+    "$VENV/bin/pip" install --force-reinstall --no-deps "$DEV_WHEEL"
     KV="${TOPOR_KICAD_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/kicad/$KICAD_VER}/python-environments/$ID"
     if [ -x "$KV/bin/pip" ]; then
         "$KV/bin/pip" install --force-reinstall --no-deps "$WHEEL"

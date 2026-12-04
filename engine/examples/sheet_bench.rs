@@ -18,8 +18,8 @@ fn main() {
         Some(f) => Options::from_json(&std::fs::read_to_string(&f).expect("read")).expect("options"),
         None => Options::default(),
     };
-    let style = flag("--style").unwrap_or(o.draw_style.clone());
-    let bo = BuildOpts { existing_vias: true, keepouts: true, plane_layers: o.plane_signals != "forbidden", copper_shapes: true, ..BuildOpts::default() };
+    let style = flag("--style").map_or(o.draw_style, |v| serde_json::from_value(serde_json::Value::String(v)).expect("--style octilinear|smooth"));
+    let bo = BuildOpts { existing_vias: true, keepouts: true, plane_layers: o.plane_signals != topor_engine::model::Permit::Forbidden, copper_shapes: true, ..BuildOpts::default() };
     let t = std::time::Instant::now();
     let b = board::build_full(&m, &bo, &[], &[]).expect("projection");
     println!("projection: {} vertices, {} triangles, {:.3} s", b.proj.pos.len(), b.proj.tris.len(), t.elapsed().as_secs_f64());
@@ -29,7 +29,7 @@ fn main() {
         let terms: Vec<_> = b.proj.obstacles.iter().filter(|ob| ob.net.is_some() && (ob.drilled || ob.layers.has(l))).map(|ob| ob.center).collect();
         let inp = SheetInput { proj: &b.proj, outline: &outline, vias: &[], junctions: &[], terminals: &terms };
         for prune in if full { vec![true, false] } else { vec![true] } {
-            let so = SheetOpts { norm: Norm::for_style(&style), radius_nm: o.cut_radius_mm * 1e6, via_steps: 16, prune_walk: prune };
+            let so = SheetOpts { norm: Norm::for_style(style), radius_nm: o.cut_radius_mm * 1e6, via_steps: 16, prune_walk: prune };
             let t = std::time::Instant::now();
             let sh = LayerSheet::build(&inp, l, &so).expect("sheet");
             let s = sh.stats;

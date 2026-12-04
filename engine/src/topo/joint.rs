@@ -520,9 +520,9 @@ pub fn stub_out_of_pad(items: &mut [Item], full_w: f64, in_pad: &dyn Fn(crate::g
 
 /// The ERBS counts of the drawn wires `drawn` (one [`RunSrc`] per run) and of the joint commit `j`.
 /// O(runs).
-pub fn tally<'w>(drawn: impl Iterator<Item = &'w WireOut>, j: &JointState, keep: &str) -> ErbsRunReport {
+pub fn tally<'w>(drawn: impl Iterator<Item = &'w WireOut>, j: &JointState, keep: crate::model::KeepMode) -> ErbsRunReport {
     let mut r = ErbsRunReport {
-        keep: keep.to_string(),
+        keep,
         bands: j.bands,
         kept: j.kept.len(),
         rejected_static: j.n_static,
@@ -655,7 +655,7 @@ mod tests {
             RunSrc::Forced { erbs: false, class: CutClass::Predicted },
         ]);
         let j = JointState { bands: 9, n_static: 1, n_predicted: 2, n_gap: 3, comp_exact: 4, comp_greedy: 5, lost_to_other: 6, kept: [(1, 0), (2, 0)].into_iter().collect(), ..JointState::default() };
-        let r = tally([a, b].iter(), &j, "count");
+        let r = tally([a, b].iter(), &j, crate::model::KeepMode::Count);
         assert_eq!(r.runs, 11);
         assert_eq!((r.from_erbs, r.octi_form, r.octi_vs_band, r.replaced), (2, 1, 1, 1));
         assert_eq!(r.sequential, 6);
@@ -663,7 +663,7 @@ mod tests {
         assert_eq!((r.forced, r.forced_erbs), (2, 1));
         assert_eq!((r.bands, r.kept, r.rejected_static, r.rejected_predicted, r.rejected_gap), (9, 2, 1, 2, 3));
         assert_eq!((r.components_exact, r.components_greedy, r.lost_to_other), (4, 5, 6));
-        assert_eq!(r.keep, "count");
+        assert_eq!(r.keep, crate::model::KeepMode::Count);
         let t = drawn_text(&r);
         assert!(t.starts_with("drawn: 2 runs from their ERBS (1 in its octilinear form, 1 kept any-angle"), "{t}");
         assert!(t.contains(", 6 by the sequential attempts after the check rejected the ERBS, 1 replaced by a cheaper sequential run"), "{t}");
@@ -673,7 +673,7 @@ mod tests {
 
     #[test]
     fn sequential_runs_count_as_runs_only() {
-        let r = tally([wo(&[RunSrc::Seq, RunSrc::Seq])].iter(), &JointState::default(), "tier");
+        let r = tally([wo(&[RunSrc::Seq, RunSrc::Seq])].iter(), &JointState::default(), crate::model::KeepMode::Tier);
         assert_eq!((r.runs, r.from_erbs, r.cut_back, r.forced), (2, 0, 0, 0));
     }
 

@@ -65,7 +65,7 @@ fn route(m: &BoardModel, extra: &[(&str, serde_json::Value)]) -> RouteResult {
     for (k, v) in extra {
         val[*k] = v.clone();
     }
-    let o: Options = serde_json::from_value(val).unwrap();
+    let o = Options::from_value(val).unwrap();
     topor_engine::route::route_with(m, &o, &RunControl::new())
 }
 
@@ -180,7 +180,7 @@ fn route_h(m: &BoardModel, extra: &[(&str, serde_json::Value)], hooks: &'static 
     for (k, v) in extra {
         val[*k] = v.clone();
     }
-    let o: Options = serde_json::from_value(val).unwrap();
+    let o = Options::from_value(val).unwrap();
     let mut ctl = RunControl::new();
     ctl.set_test_hook(move |pt| hooks.contains(&pt));
     topor_engine::route::route_with(m, &o, &ctl)

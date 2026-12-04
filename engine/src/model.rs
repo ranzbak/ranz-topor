@@ -884,6 +884,172 @@ pub struct DrcSpot {
     pub net: i32,
 }
 
+/// One choice option of [`Options`] (OP-8): a serde enum whose JSON form is the snake_case
+/// variant name, so an unknown value fails [`Options::from_json`] loudly (fail fast) instead of
+/// picking an arm silently. The variant marked `#[default]` is the engine default.
+macro_rules! choice {
+    ($(#[$m:meta])* $name:ident { $($(#[$vm:meta])* $v:ident),* $(,)? }) => {
+        $(#[$m])*
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        pub enum $name {
+            $($(#[$vm])* $v,)*
+        }
+
+        /// The option's JSON value (the `topor.toml` word), for messages.
+        impl std::fmt::Display for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                match serde_json::to_value(self) {
+                    Ok(serde_json::Value::String(s)) => f.write_str(&s),
+                    _ => Err(std::fmt::Error),
+                }
+            }
+        }
+    };
+}
+
+choice!(
+    /// `[run] timeout_mode` ([`Options::timeout_mode`]).
+    TimeoutMode { #[default] Soft, Hard });
+choice!(
+    /// `[run] timeout_scope` ([`Options::timeout_scope`]).
+    TimeoutScope { #[default] Optimizing, All });
+choice!(
+    /// `[search] dangling_ends` ([`Options::dangling_ends`]).
+    DanglingEnds { #[default] Continue, Fixed, Drop });
+choice!(
+    /// `[planes] signals`, `[drawing] any_angle`, `[drawing] acute`: priced or not allowed.
+    Permit { #[default] Costly, Forbidden });
+choice!(
+    /// `[planes] stitch_lattice` ([`Options::stitch_lattice`]).
+    StitchLattice { #[default] Staggered, Straight });
+choice!(
+    /// `[planes] share_vias` ([`Options::plane_share_vias`]).
+    ShareVias { #[default] OutsideBga, Never, Always });
+choice!(
+    /// `[search] net_tree` ([`Options::net_tree`]).
+    NetTree { #[default] Free, Fixed });
+choice!(
+    /// `[search] length` ([`Options::search_length`]).
+    SearchLength { #[default] Taut, Even });
+choice!(
+    /// TW3 `[optimize] restart` ([`Options::restart`]; D7; Polubasov 2010 «Многовариантная
+    /// оптимизация»: "TopoR periodically stops working on the current variant and picks a variant
+    /// from the table at random").
+    Restart {
+        /// TW3 hybrid (lead 2026-11-18, the default): a stall (`restart_after` cycles without a gain
+        /// of the run's own pick, main's trigger, no cycle floor) restarts through the shared table;
+        /// the periodic re-lay check stays as the backstop (with its `restart_min_cycles` floor).
+        #[default]
+        Hybrid,
+        /// Periodic on the re-lay work clock: see [`crate::topo::optimise::optimise`].
+        Periodic,
+        /// After `restart_after` cycles without a gain of the run's own pick (the rule before TW3).
+        Stall,
+        /// Never.
+        Off,
+    });
+choice!(
+    /// `[optimize] loop_judge` ([`Options::loop_judge`]).
+    LoopJudge { #[default] Local, Global });
+choice!(
+    /// `[search] crossing_vias` ([`Options::crossing_vias`]).
+    CrossingVias { #[default] Crossing, Via });
+choice!(
+    /// `[optimize] objective` ([`Options::objective`]).
+    ObjectiveKind { #[default] LengthVias, Area });
+choice!(
+    /// `[optimize] pick` ([`Options::pick`]).
+    Pick { #[default] Best, Errors, Shortest, Vias, ErrorsWeighted, ErrorsViasLength });
+choice!(
+    /// `[vias] site_window` ([`Options::via_site_window`]).
+    ViaSiteWindow { #[default] Farthest, Taut });
+choice!(
+    /// `[drawing] style` ([`Options::draw_style`]).
+    DrawStyle { #[default] Octilinear, Smooth });
+choice!(
+    /// `[drawing] realise` ([`Options::realise`]).
+    Realise { #[default] Erbs, Sequential });
+choice!(
+    /// TW2 (`[drawing] erbs_conflict_keep`, [`Options::erbs_conflict_keep`]): which bands of a
+    /// conflict component are kept when the joint check finds two bands of different nets too close.
+    /// - `Tier`: the most kept bands of the highest priority tier, then of the next one.
+    /// - `Count`: the most kept bands over all tiers.
+    ///
+    /// Ties go by the yield rank: route order, the user rule "priority tier, then thick to thin, then
+    /// short to long". D12: in the ERBS drawing the sort only says who yields.
+    KeepMode { #[default] Tier, Count });
+choice!(
+    /// first-draw-45 P3 (`[drawing] octi_order`, [`Options::octi_order`]): how the drawing orders the
+    /// wires of the ERBS.
+    OctiOrder {
+        /// The bend relation (`topo::erbs::precedes`) plus the sweep relation
+        /// (`topo::erbs::sweep_scores`); a cycle is broken at the wire with the fewest unmet
+        /// predecessors. Fixes K5-type bundles; with P4 it draws long-chord pin-row bundles (U6) as
+        /// one parallel bundle. The default (first-draw-45 r9, lead decision on the r8 ladder).
+        #[default]
+        Sweep,
+        /// The bend relation only, a cycle broken at the earliest wire of the given order.
+        Bends,
+    });
+choice!(
+    /// `[vias] relocate_cost` ([`Options::via_relocate_cost`]).
+    ViaRelocateCost { #[default] Graded, Maximin });
+choice!(
+    /// `[drawing] grid_snap` ([`Options::grid_snap`], [`crate::topo::gridsnap`]).
+    GridSnap {
+        /// No grid price and no grid nodes: the copper is exactly the copper without the feature.
+        #[default]
+        Off,
+        /// Grid nodes only in a second octilinear pass, when the first one leaves an any-angle stretch
+        /// or a forced violation (the "last spacing fallback", user 2026-11-17).
+        Fallback,
+        /// Grid nodes and the grid price in every octilinear pass.
+        Prefer,
+    });
+choice!(
+    /// `[capacity] mixed_clearance` ([`Options::mixed_clearance`]).
+    MixedClearance { #[default] Conservative, Pairwise });
+choice!(
+    /// `[vias] site_price` ([`Options::via_site_price`]).
+    ViaSitePrice { #[default] Off, Graded });
+choice!(
+    /// `[vias] size` ([`Options::via_size`]).
+    ViaSize { #[default] NetClass, BoardMin });
+
+choice!(
+    /// `[run] stop_after` ([`Options::stop_after`]): `""` (default) = the full run, `"plan"` = stop
+    /// after the first cycle's plan.
+    StopAfter {
+        #[default]
+        #[serde(rename = "")]
+        Full,
+        Plan,
+    });
+
+/// PL-11 / OP-17: the switches for tests and debugging only, in one place ([`Options::test`];
+/// engine only, no `topor.toml` key; JSON `"test": {...}`). All off by default.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TestOpts {
+    /// `fuzz_items` (`crate::fuzz`) emits its items without the engine's self check (the fuzz
+    /// gate's control test); `route()` does not read it.
+    pub skip_self_check: bool,
+    /// Every refinement runs the serial in-place reference loop the lane executor is tested
+    /// against (`LayerParams::cap_reference`).
+    pub refine_reference: bool,
+    /// Every refinement epoch evaluates at least this many candidates, also past a kept one
+    /// ([`crate::topo::refine_par::lanes::with_window`]); 0 = off.
+    pub refine_test_window: usize,
+    /// The drawing's first units start late ([`crate::topo::par`] reverse hook), so with
+    /// several lanes they finish last; the copper must not change.
+    pub draw_test_reverse: bool,
+    /// Every row of the variant table a run gets is drawn in a draw-only round (TW3), so that
+    /// path is compared with the in-round drawing of the same row (was the env hook
+    /// `TOPO_TW3_DRAWONLY`).
+    pub draw_test_drawonly: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Options {
@@ -901,7 +1067,7 @@ pub struct Options {
     /// stops at once. `"hard"`: every step stops at the limit; a step cut there leaves the
     /// connections it had not reached unrouted, a TopoR loop cycle cut there is not kept (close to
     /// the behaviour before M2, not the same: Cancel in P2-P4 and draw once hold in both modes).
-    pub timeout_mode: String,
+    pub timeout_mode: TimeoutMode,
     /// time-limit-fix r2 (`[run] timeout_scope`, user 2026-11-22: "3600 s = 3600 s optimizing, the
     /// drawing afterwards is constant for a board so doesn't count"): what the time limit counts.
     /// `"optimizing"` (default): the optimizing phase only, the initial routing and the TopoR loop
@@ -911,7 +1077,7 @@ pub struct Options {
     /// the run's start + the limit + the grace, draw-bound 2026-12-02). `"all"`: the limit also counts
     /// the final drawing, as before 2026-11-22 (the hard limit, the overrun cap and
     /// `drawing_grace_s` act there).
-    pub timeout_scope: String,
+    pub timeout_scope: TimeoutScope,
     /// F3 `[run] timeout_overrun_s` (user 2026-11-13): seconds past `wall_clock_s` after which the
     /// soft limit acts as the hard one (the step that runs is cut, the kept plan is drawn in full,
     /// a loud warning). JSON: `"auto"` (default) = equal to `wall_clock_s`, so a direct engine
@@ -936,8 +1102,9 @@ pub struct Options {
     /// 2026-12-02) in the final drawing off the clock (`timeout_scope = "optimizing"`), where its
     /// optional passes stop at the run's start + the limit + this. Default 300 s.
     pub drawing_grace_s: f64,
-    /// An accepted path longer than this factor times its slot-free ghost counts as an absurd
-    /// detour and triggers rip-up of the blockers.
+    /// P2: a path longer than this factor times the straight distance of its connection is a
+    /// detour; the connection is searched again with cheaper crossings and layer fixings (the
+    /// cheapest last). `<= 0` = off.
     pub detour_factor: f64,
     /// Social factors (`topor.toml [factors]`): weight, scope and report level per factor name,
     /// used by the topological core (`topo::factors`).
@@ -945,8 +1112,15 @@ pub struct Options {
     /// `[optimize] seed`: seeds the fluctuating coefficients; run k of the best-of-N runs uses a
     /// seed derived from it. Default 0 = the schema default the plugin sends (user D8 2026-12-04).
     pub seed: u64,
+    /// What to route ([`Scope`]: pads, nets, area), built per run by the plugin from the KiCad
+    /// selection (`plugin/topor/scope.py`); the default (empty) = the whole board.
     pub scope: Scope,
-    pub skip_self_check: bool,
+    /// Test and debug switches ([`TestOpts`]); JSON `"test": {...}`.
+    pub test: TestOpts,
+    /// The warnings of [`Options::from_json`] (a removed key, ignored); [`crate::route::route_with`]
+    /// puts them in the result. Not an option (never read from or written to JSON).
+    #[serde(skip)]
+    pub load_warnings: Vec<String>,
     /// Router: per-net circular obstacles from the harness DRC loop.
     pub drc_spots: Vec<DrcSpot>,
     /// Router (A14, `topor.toml [search] dangling_ends`): what a connection that starts at the free
@@ -955,23 +1129,23 @@ pub struct Options {
     /// a fixed point and the new copper may leave at any angle; `"drop"`: the plugin rips the
     /// dangling stubs of the nets in scope before the run (the engine then sees none and routes
     /// from the pads; for the engine it behaves like `"fixed"`).
-    pub dangling_ends: String,
+    pub dangling_ends: DanglingEnds,
     /// Topological core (`topor.toml [planes] signals`): `"costly"` (default) lets signal copper
     /// use the plane layers at the `plane_signal` / `plane_cut` prices; `"forbidden"` keeps
     /// signals off them (only the routable layers are signal layers).
-    pub plane_signals: String,
+    pub plane_signals: Permit,
     /// Router (A10): when non-empty only these drills (nm) are used for the *alternative* via
     /// sizes (the pre-defined vias); the net's own class via is never dropped.
     pub allowed_drills_nm: Vec<i64>,
     /// Router (A10): allow via sites inside the net's own SMD pads (fab must fill and cap).
     pub via_in_pad: bool,
     /// Router (0.4.2): a terminal whose pour has fills only on plane (non-routed) layers is
-    /// joined by a through via onto the plane at a via site within `plane_via_max_nm` of its
-    /// copper (with `via_in_pad` the pad's own sites are the nearest). False: such a
+    /// joined by a through via onto the plane at the nearest via site of its copper (with
+    /// `via_in_pad` the pad's own sites are the nearest). False: such a
     /// connection fails with "terminal not on any routable layer".
     pub plane_vias: bool,
-    /// Net name -> priority tier `1..=4` (1 routed first and cheapest per length, 4 last; see
-    /// `search::tier_weight` / `via_weight`). Overrides the inferred tier (wide net 2, else 3).
+    /// Net name -> priority tier `1..=4` (1 routed first and cheapest per length, 4 last; read by
+    /// the decomposition, `decompose.rs`). Overrides the inferred tier (wide net 2, else 3).
     /// The plugin builds it from `@N` marker > `topor_pN` netclass > `[nets] priority` (1..3) and
     /// power-by-name (2); its numbers are the engine tiers 1:1. Values outside `1..=4` are
     /// ignored with a warning. Empty = inference.
@@ -1051,7 +1225,7 @@ pub struct Options {
     pub stitch_pitch_y_nm: i64,
     /// stitch-vias (`[planes] stitch_lattice`, default `"staggered"`; user 2026-11-22 "straight or
     /// staggered"): `"staggered"` shifts every other lattice row by half the x spacing.
-    pub stitch_lattice: String,
+    pub stitch_lattice: StitchLattice,
     /// stitch-vias (`[planes] stitch_on_grid`, default true; user 2026-11-22 "the vias should use
     /// that as well"): the stitching vias stand on the user's KiCad via grid (`grid_via_nm`, else
     /// `grid_track_nm`, from `grid_origin_nm`), the lattice pitch a multiple of it; independent of
@@ -1097,7 +1271,7 @@ pub struct Options {
     /// share freely; `"never"` (the 2026-11-12 rule: a shared
     /// via conducts heat worse, makes single-via current paths and adds inductance towards the
     /// power pins); `"always"`.
-    pub plane_share_vias: String,
+    pub plane_share_vias: ShareVias,
     /// Topological core (`topor.toml [planes] bga_refs`, default empty): overrides of the BGA
     /// detection behind `plane_share_vias = "outside_bga"` ([`crate::topo::planes::bga_footprints`]):
     /// "REF" counts footprint REF as a BGA (its whole pad box), "-REF" never.
@@ -1115,7 +1289,7 @@ pub struct Options {
     /// two parts of its net's routed copper it connects, at any pad of them or at a branch point
     /// (T-junction) on one of their routed traces, so the net's tree follows the routing;
     /// `"fixed"` = pad to pad as the decomposition planned (no branch points).
-    pub net_tree: String,
+    pub net_tree: NetTree,
     /// Topological core (shopping list 4.2, `topor.toml [search] steiner`): free points on a 2 mm
     /// grid in the open areas of the projection (Steiner points: junction candidates for a branch
     /// point on a trace, and extra triangulation vertices). `false` (default) = the projection's
@@ -1131,22 +1305,22 @@ pub struct Options {
     /// needed" (Polubasov 2010, «Начальная трассировка»; default since M0); `"even"` (the default
     /// before M0) = between evenly spaced points on each crossed edge, a poor estimate on long
     /// edges (the projection without the Steiner grid).
-    pub search_length: String,
+    pub search_length: SearchLength,
     /// `[optimize] loop_restart` (5.5): cycles without a gain of the picked
     /// variant after which the loop goes on from a variant of the archive drawn at random (seeded;
     /// Polubasov 2010 «Многовариантная оптимизация»); 0 = never.
     pub loop_restart: usize,
     /// TW3 `[optimize] restart` (docs/dev/design/tw3-table.md, D7): `"periodic"`
-    /// (default) = at every period boundary a run reads the call's one variant table and, when its
+    /// = at every period boundary a run reads the call's one variant table and, when its
     /// descent is free (made no new table row since the last boundary, or its state equals a lower
     /// run's), goes on from a row drawn at random (seeded; worse ones too, never its own state); a
     /// descent that still gains is never cut (Polubasov 2010 «Многовариантная оптимизация»:
     /// "periodically stops working on the current variant and picks one from the table at
     /// random"). `"stall"` = after `loop_restart` cycles without a gain of the run's own pick (the
-    /// rule before TW3), `"off"` = never; `"hybrid"` (default, lead 2026-11-18) = a stall
+    /// rule before TW3), `"off"` = never; `"hybrid"` (the default, lead 2026-11-18) = a stall
     /// (`loop_restart` cycles without a gain of the run's own pick, no cycle floor) restarts
     /// through the shared table, the periodic check stays as the backstop.
-    pub restart: String,
+    pub restart: Restart,
     /// TW3 `[optimize] restart_relays`: the period of `restart = "periodic"` on the work clock =
     /// re-lays tried in the descent (deterministic; TopoR's "time" since a re-lay is the unit of
     /// the loop's time after TW1).
@@ -1190,9 +1364,6 @@ pub struct Options {
     /// order (the plans and copper do not depend on it); only the time does.
     #[serde(with = "lanes_opt")]
     pub refine_lanes: usize,
-    /// Debug / tests (engine only, no `topor.toml` key): every refinement runs the serial in-place
-    /// reference loop the lane executor is tested against (`LayerParams::cap_reference`).
-    pub refine_reference: bool,
     /// `[optimize] measure_reuse` (par-refine item 3): the plan's measure takes the violations of
     /// the capacity model the layer refinement ended with ([`crate::topo::refine::FinalCap`])
     /// instead of building the model again from the same layers. Default true; false = the measure before par-refine.
@@ -1203,13 +1374,10 @@ pub struct Options {
     /// violations change by what changes on the edges they pass (Dayan 1997 pp. 55-57); the whole
     /// board is layered once per cycle (stage 2). `"global"` = every re-lay layers the whole board
     /// (the behaviour before loop-local). The cut capacity model always judges globally.
-    pub loop_judge: String,
+    pub loop_judge: LoopJudge,
     /// `[optimize] local_depth` (loop-local): the rings of crossing partners round the moved wires
     /// laid again with them (1 = the wires they cross; 2 = also the wires those cross).
     pub local_depth: usize,
-    /// Tests (engine only): every refinement epoch evaluates at least this many candidates, also
-    /// past a kept one ([`crate::topo::refine_par::lanes::with_window`]); 0 = off.
-    pub refine_test_window: usize,
     /// `[drawing] draw_lanes` (par-draw, docs/dev/design/par-draw.md): how many lanes compute the
     /// drawing's order-free units at once (the extended rubber band of every stretch, the cut
     /// measurement of every layer; [`crate::topo::par`]). JSON `"auto"` (default; 0 in Rust) = one
@@ -1218,13 +1386,6 @@ pub struct Options {
     /// it; only the time does.
     #[serde(with = "lanes_opt")]
     pub draw_lanes: usize,
-    /// Tests (engine only): the drawing's first units start late ([`crate::topo::par`] reverse
-    /// hook), so with several lanes they finish last; the copper must not change.
-    pub draw_test_reverse: bool,
-    /// Tests (engine only, was the env hook `TOPO_TW3_DRAWONLY`): every row of the variant table a
-    /// run gets is drawn in a draw-only round (TW3), so that path is compared with the in-round
-    /// drawing of the same row.
-    pub draw_test_drawonly: bool,
     /// `[optimize] loop_crossing` (5.2): the share of the `crossing` factor's
     /// weight the loop's layer-aware reroute keeps for a crossing itself. The loop prices the via
     /// a crossing implies against the crossed stretch's present layer as a via (Polubasov 2010
@@ -1237,7 +1398,7 @@ pub struct Options {
     /// makes; only a crossing no layer assignment separates (both wires held to one layer in its
     /// triangle) is priced as a violation (`overflow`); `"via"` = also price the via a crossing of
     /// two stretches held to the same layer implies, and keep the wire on the other layer after it.
-    pub crossing_vias: String,
+    pub crossing_vias: CrossingVias,
     /// Topological core (D5, `topor.toml [search] junction_pad_mm`): a branch point on a trace
     /// closer than this (mm) to a pad of the copper it joins is not used; the pad is the junction.
     /// 0 (default) = no such distance: the `junction_angle` factor prices a T next to a pad.
@@ -1296,7 +1457,7 @@ pub struct Options {
     /// Topological core (S3, `topor.toml [optimize] objective`): `"length_vias"` (Pareto archive
     /// over errors, vias, length and shrinkages; the final pick is set by `pick`) or `"area"` (fewest errors, then the least
     /// occupied area).
-    pub objective: String,
+    pub objective: ObjectiveKind,
     /// Topological core (S3, `topor.toml [optimize] mm_per_via`): the via price of the
     /// `errors_weighted` pick (TopoR: good results at 25 mm/via), also the P4 round pick and the
     /// archive's cap pruning.
@@ -1310,7 +1471,7 @@ pub struct Options {
     /// fewest errors). `"errors_weighted"` = `"best"` with the violation price (the order before
     /// 2026-11-10); `"errors_vias_length"` = errors, shorts, open, vias, length, shrinkages (the
     /// default 2026-11-10 to 2026-11-18). `objective = "area"` ignores it.
-    pub pick: String,
+    pub pick: Pick,
     /// Topological core (`topor.toml [optimize] pick_shorts`, user 2026-11-12 "shorts should be
     /// in the routing criteria"): connections with a short (copper over another net's copper:
     /// KiCad `shorting_items` / `tracks_crossing`) are a criterion right after the errors, before
@@ -1445,8 +1606,8 @@ pub struct Options {
     /// relocation alike. `"farthest"` (default, the design addendum r3) = at the crossing farthest
     /// out of the crossers' shifted lanes (a crosser may move past the via's taut position);
     /// `"taut"` = at their taut crossings (a crosser moves away from the via only; the room is
-    /// still measured with the slack). Any other value = `"farthest"`.
-    pub via_site_window: String,
+    /// still measured with the slack). An unknown value is an error at load (OP-8).
+    pub via_site_window: ViaSiteWindow,
     /// thick-layer M1 (`topor.toml [vias] priority_weight`): `[a_w, a_t]` of the priority weight
     /// of a wide wire's own vias, ω = 1 + a_w · max(0, width / Default width − 1) + a_t when wider
     /// than the Default netclass width ([`crate::topo::layers::Omega`]); multiplies only the
@@ -1455,7 +1616,7 @@ pub struct Options {
     /// M-45 (`topor.toml [drawing] style`): `"octilinear"` (default; straight and 45 degree
     /// segments, the hand boards' style; a stretch where 45 degrees does not fit stays any-angle
     /// and pays the `any_angle` factor) or `"smooth"` (the taut any-angle drawing).
-    pub draw_style: String,
+    pub draw_style: DrawStyle,
     /// TW3 (`[drawing] candidates`): how many of the call's four bests
     /// (overall, fewest errors, shortest, least vias of the one variant table) are drawn; rows that
     /// hold several bests are drawn once. 4 (default) = all of them, compared at 100 % drawn; 1 =
@@ -1464,10 +1625,10 @@ pub struct Options {
     /// M-45 (`[drawing] any_angle`): `"costly"` (default: a stretch that is not at 0/45/90
     /// degrees pays the `any_angle` factor and is reported) or `"forbidden"` (such a run counts
     /// as a drawing failure; never drop still writes it on the last resort).
-    pub any_angle: String,
+    pub any_angle: Permit,
     /// M-45 (`[drawing] acute`): `"costly"` (default: a bend sharper than 90 degrees pays the
     /// `acute_bend` factor and is reported) or `"forbidden"` (the octilinear drawing never makes one).
-    pub acute: String,
+    pub acute: Permit,
     /// M-45 (`[drawing] bend_mm`): price of one 45 degree bend of the octilinear drawing, in mm of
     /// length (90 degrees: twice); fewer bends where the length allows.
     pub bend_mm: f64,
@@ -1511,12 +1672,12 @@ pub struct Options {
     /// whose band is not kept, against every kept band, counted) or `"sequential"` (the wires one
     /// by one, each against the copper drawn before it, through the attempt ladder of
     /// `draw::Drawer::draw_wire`).
-    pub realise: String,
+    pub realise: Realise,
     /// TW2 (`[drawing] erbs_conflict_keep`): with realise = "erbs", which of two bands the joint
     /// check finds too close stays ([`crate::topo::erbs::KeepMode`]): `"tier"` (default; the most
     /// kept bands of the highest priority tier first, then of the next) or `"count"` (the most
     /// kept bands). Ties by route order.
-    pub erbs_conflict_keep: String,
+    pub erbs_conflict_keep: KeepMode,
     /// first-draw-45 P3 (`[drawing] octi_order`): with realise = "erbs", the order in which the
     /// wires whose band is not kept as is get their octilinear form ([`crate::topo::erbs::OctiOrder`]):
     /// `"sweep"` (default; Staepelaere 1992 OrderSegments, PDF pp. 22, 29: the bend relation plus
@@ -1525,7 +1686,7 @@ pub struct Options {
     /// K5-type bundles and draws U6 as one parallel bundle (the user-approved shape); on the r8
     /// ladder (det s0, 4 boards) it has 12 fewer new DRC items than bends with the same
     /// unconnected, vias and routed (first-draw-45 r9, lead decision 2026-11-21).
-    pub octi_order: String,
+    pub octi_order: OctiOrder,
     /// first-draw-45 P2 (`[drawing] octi_own_portals`): in the first draw's octilinear form, an
     /// edge the run's own taut path crosses (no portal of its sleeve) opens in the room the plan
     /// left free there (up to an undrawn wire's planned crossing less the spacing); false = the
@@ -1589,7 +1750,7 @@ pub struct Options {
     /// only when that price drops; equal prices (every site with room) by the maximin as before.
     /// Beside a coupled diff pair one extra clearance from the pair's envelope (r8).
     /// "maximin" = the largest smallest gap, never to a new violation (main).
-    pub via_relocate_cost: String,
+    pub via_relocate_cost: ViaRelocateCost,
     /// draw-absorb A3 (`[drawing] band_passes`, docs/dev/design/draw-absorb.md): with realise =
     /// "erbs", passes of the iterated band realise per layer before any copper: the band of each
     /// model gap's yielding wire is realised again with its partner's band as a sided obstacle
@@ -1621,7 +1782,7 @@ pub struct Options {
     /// first leaves an any-angle stretch or a forced violation) or `"prefer"` (every octilinear
     /// pass: grid nodes plus the `off_grid` price of every bend; vias prefer the via grid).
     /// [`crate::topo::gridsnap`].
-    pub grid_snap: String,
+    pub grid_snap: GridSnap,
     /// grid-snap: the track grid step `[x, y]` (nm, KiCad frame; 0 = none), from `[drawing]
     /// grid_mm` or KiCad's wire grid (pcbnew.json, resolved by the plugin).
     pub grid_track_nm: [i64; 2],
@@ -1633,11 +1794,12 @@ pub struct Options {
     /// (`topo::sheet`, `topo::cutflow`) spaces neighbours of different nets on a cut:
     /// `"conservative"` (default; every gap at the largest clearance of the cut's items, the
     /// additive territory model of Maley 1987 p. 29) or `"pairwise"` (KiCad's max of the two).
-    /// Read only by the measurement (U1) so far.
-    pub mixed_clearance: String,
+    /// Read by the measurements: U1 (`topo::cutflow`) and the compass's cut check (`topo::cutmodel`).
+    pub mixed_clearance: MixedClearance,
     /// Inflated sketch U0 (`[capacity] cut_radius_mm`): the per-layer cut set keeps only cuts at
     /// most this long (mm); 0 = off, the exact critical-cut set (with it on, the report says
-    /// "routability not proven", Maley p. 53). Read only by the measurement so far.
+    /// "routability not proven", Maley p. 53). Read by the measurements: U1 (`topo::cutflow`) and
+    /// the compass's cut check (`topo::cutmodel`).
     pub cut_radius_mm: f64,
     /// Inflated sketch U1 (`[capacity] cut_report`, debug): a directory; when set, the topological
     /// core builds the per-layer sheets and cut flows after P3, after every P4 round and for the
@@ -1702,7 +1864,7 @@ pub struct Options {
     /// measure for the plan, the drawing and the pad exits' via term, which it then replaces), and
     /// among site-less traversals the plan takes the one with the least deficit. "off" (default)
     /// = the count alone (as before).
-    pub via_site_price: String,
+    pub via_site_price: ViaSitePrice,
     /// TW6 part D (`[vias] pair_room`, docs/dev/design/tw6-via-sites.md D): the via relocation
     /// keeps two consecutive vias of a wire far enough apart for the other nets' wires that cross
     /// between them, and moves a via whose site predicts a violation only for a larger smallest
@@ -1737,7 +1899,7 @@ pub struct Options {
     /// after the plan of its first cycle (later cycles need the drawing's feedback), before the
     /// drawing; the result has no copper and its warnings carry the plan metrics line. `""`
     /// (default): the full run.
-    pub stop_after: String,
+    pub stop_after: StopAfter,
     /// D7 (`topor.toml [diffpair] enabled`): route the pairs of `rules.diff_pairs` as coupled
     /// pairs (true, default); false leaves their connections unrouted with the reason
     /// "diff pair: not in the rough version" (the behaviour before D7).
@@ -1758,7 +1920,7 @@ pub struct Options {
     /// pi x drill >= the track width (a diff pair: its `diff_pair_width`), rounded up to
     /// `via_drill_grid_nm`; diameter = max(min via diameter, drill + 2 x min annular ring)
     /// (user rule 2026-11-10, memory power-via-rules rule 0; [`crate::vias::rule_size`]).
-    pub via_size: String,
+    pub via_size: ViaSize,
     /// 5.4 (`[vias] drill_grid_mm`): with `via_size = "board_min"` the drill is rounded up to a
     /// multiple of this (nm; default 0.01 mm; a fab usually offers 0.05 mm steps). 0 = no rounding.
     pub via_drill_grid_nm: i64,
@@ -1810,8 +1972,8 @@ impl Default for Options {
         Options {
             margin_nm: 0,
             wall_clock_s: 600.0,
-            timeout_mode: "soft".into(),
-            timeout_scope: "optimizing".into(),
+            timeout_mode: TimeoutMode::default(),
+            timeout_scope: TimeoutScope::default(),
             timeout_overrun_s: OVERRUN_AUTO,
             limit_grace_s: 30.0,
             drawing_grace_s: 300.0,
@@ -1819,10 +1981,11 @@ impl Default for Options {
             factors: Default::default(),
             seed: 0,
             scope: Scope::default(),
-            skip_self_check: false,
+            test: TestOpts::default(),
+            load_warnings: Vec::new(),
             drc_spots: Vec::new(),
-            dangling_ends: "continue".into(),
-            plane_signals: "costly".into(),
+            dangling_ends: DanglingEnds::default(),
+            plane_signals: Permit::default(),
             allowed_drills_nm: Vec::new(),
             via_in_pad: false,
             plane_vias: true,
@@ -1843,22 +2006,22 @@ impl Default for Options {
             stitch_per_area: true,
             stitch_pitch_x_nm: 5_000_000,
             stitch_pitch_y_nm: 5_000_000,
-            stitch_lattice: "staggered".into(),
+            stitch_lattice: StitchLattice::default(),
             stitch_on_grid: true,
             stitch_nudge_nm: 0,
             stitch_dropped: true,
             stitch_thin_nm: 1_000_000,
             stitch_area: false,
             plane_terminals: true,
-            plane_share_vias: "outside_bga".into(),
+            plane_share_vias: ShareVias::default(),
             plane_bga_refs: Vec::new(),
             plane_bga_share_cost: 100.0,
             cleanup_safe: true,
-            net_tree: "free".into(),
+            net_tree: NetTree::default(),
             steiner: false,
-            search_length: "taut".into(),
+            search_length: SearchLength::default(),
             loop_restart: 2,
-            restart: "hybrid".into(),
+            restart: Restart::default(),
             restart_relays: 800,
             restart_min_cycles: 8,
             loop_relays: 0,
@@ -1870,16 +2033,12 @@ impl Default for Options {
             loop_time_share: 1.0,
             threads: 0,
             refine_lanes: 0,
-            refine_reference: false,
             measure_reuse: true,
-            loop_judge: "local".into(),
+            loop_judge: LoopJudge::default(),
             local_depth: 1,
-            refine_test_window: 0,
             draw_lanes: 0,
-            draw_test_reverse: false,
-            draw_test_drawonly: false,
             loop_crossing: 0.25,
-            crossing_vias: "crossing".into(),
+            crossing_vias: CrossingVias::default(),
             junction_pad_mm: 0.0,
             dangling_lead_mm: 0.0,
             dangling_lead_via: true,
@@ -1890,9 +2049,9 @@ impl Default for Options {
             topo_rounds: 30,
             max_ripped: 5000,
             max_expansions: 2_000_000,
-            objective: "length_vias".into(),
+            objective: ObjectiveKind::default(),
             mm_per_via: 25.0,
-            pick: "best".into(),
+            pick: Pick::default(),
             pick_shorts: true,
             short_weight: 1.0,
             error_weights: BTreeMap::new(),
@@ -1917,10 +2076,10 @@ impl Default for Options {
             neck_from_pad: true,
             exit_taut: false,
             pad_exit_stubs: false,
-            draw_style: "octilinear".into(),
+            draw_style: DrawStyle::default(),
             draw_candidates: 4,
-            any_angle: "costly".into(),
-            acute: "costly".into(),
+            any_angle: Permit::default(),
+            acute: Permit::default(),
             bend_mm: 0.25,
             bend_spacing_mm: 0.5,
             short_leg_mm: 2.0,
@@ -1929,9 +2088,9 @@ impl Default for Options {
             draw_pull_taut: true,
             neck_trim: true,
             pad_tip_anchor: true,
-            realise: "erbs".into(),
-            erbs_conflict_keep: "tier".into(),
-            octi_order: "sweep".into(),
+            realise: Realise::default(),
+            erbs_conflict_keep: KeepMode::default(),
+            octi_order: OctiOrder::default(),
             octi_own_portals: true,
             octi_straighten: true,
             straighten_passes: 4,
@@ -1941,13 +2100,13 @@ impl Default for Options {
             via_search_room: true,
             via_reach_short: true,
             via_shrink_price: 0.25,
-            via_relocate_cost: "graded".into(),
+            via_relocate_cost: ViaRelocateCost::default(),
             band_passes: 0,
             erbs_length_weight: 1.0,
             erbs_margin: 0.05,
             bundle_pull: 0.3,
             bundle_pull_range_mm: 0.0,
-            grid_snap: "off".into(),
+            grid_snap: GridSnap::default(),
             grid_track_nm: [0, 0],
             grid_via_nm: [0, 0],
             grid_origin_nm: [0, 0],
@@ -1956,9 +2115,9 @@ impl Default for Options {
             via_site_planned: false,
             via_site_lanes: false,
             via_site_slack: 1.0,
-            via_site_window: "farthest".into(),
+            via_site_window: ViaSiteWindow::default(),
             via_priority_weight: vec![0.0, 0.0],
-            mixed_clearance: "conservative".into(),
+            mixed_clearance: MixedClearance::default(),
             cut_radius_mm: 0.0,
             cut_report: String::new(),
             compass_cut_check: false,
@@ -1969,17 +2128,17 @@ impl Default for Options {
             via_over_ramp_mm: 0.0,
             oblique_price: 0.0,
             via_disc_height: false,
-            via_site_price: "off".into(),
+            via_site_price: ViaSitePrice::default(),
             via_pair_room: false,
             pad_exits: false,
             pad_exit_static: false,
             pour_cuts: false,
             pour_cut_cells: 1.0e5,
-            stop_after: String::new(),
+            stop_after: StopAfter::default(),
             diffpair_route: true,
             diffpair_zip_max_nm: 3_000_000,
             diffpair_via_axes: vec![0.0, 45.0, 90.0, 135.0],
-            via_size: "net_class".into(),
+            via_size: ViaSize::default(),
             via_drill_grid_nm: 10_000,
             via_pair_max_mm: 10.0,
             via_pair_move: true,
@@ -2060,14 +2219,105 @@ impl Options {
         if self.timeout_overrun_s == OVERRUN_AUTO { self.wall_clock_s.max(0.0) } else { self.timeout_overrun_s.max(0.0) }
     }
 
+    /// The options of an options JSON (fail fast, CH-15b, user 2026-12-04 "spelling should be
+    /// corrected"): see [`Options::from_value`]; value errors keep serde's line / column.
     pub fn from_json(s: &str) -> Result<Self, String> {
         if s.trim().is_empty() {
             return Ok(Options::default());
         }
-        // Keys this engine does not know (options of the classic router removed in the CL cleanup,
-        // e.g. `expert`, `threads`, `rip_pass`) are ignored, so old callers keep working.
-        serde_json::from_str(s).map_err(|e| format!("options json: {e}"))
+        let v: serde_json::Value = serde_json::from_str(s).map_err(|e| format!("options json: {e}"))?;
+        let warnings = check_options_keys(&v)?;
+        // parsed again from the text: serde's value errors keep their line / column
+        let o: Options = serde_json::from_str(s).map_err(|e| format!("options json: {e}"))?;
+        o.checked(warnings)
     }
+
+    /// The options of an options JSON value (the shared load check): an unknown key (top level,
+    /// `scope`, `test`, `factors`), value or `[factors]` factor name / value is an error naming the
+    /// key and the closest known one; a key of [`REMOVED_KEYS`] is ignored with a warning
+    /// ([`Options::load_warnings`]). O(keys x known keys).
+    pub fn from_value(v: serde_json::Value) -> Result<Self, String> {
+        let warnings = check_options_keys(&v)?;
+        let o: Options = serde_json::from_value(v).map_err(|e| format!("options json: {e}"))?;
+        o.checked(warnings)
+    }
+
+    /// `self` with the load `warnings` after the `[factors]` check (names and values).
+    fn checked(mut self, warnings: Vec<String>) -> Result<Self, String> {
+        crate::topo::factors::Registry::from_config(crate::topo::factors::standard_factors(), &self.factors).map_err(|e| format!("options json: {e}"))?;
+        self.load_warnings = warnings;
+        Ok(self)
+    }
+}
+
+/// The load warnings of the options JSON value `v`, or the error of its first unknown key.
+fn check_options_keys(v: &serde_json::Value) -> Result<Vec<String>, String> {
+    let known = serde_json::to_value(Options::default()).map_err(|e| format!("options json: {e}"))?;
+    let mut warnings = Vec::new();
+    check_keys(v, &known, None, &mut warnings)?;
+    for t in ["scope", "test", "factors"] {
+        check_keys(&v[t], &known[t], Some(t), &mut warnings)?;
+    }
+    Ok(warnings)
+}
+
+/// Options keys removed on purpose (the classic router's in the CL cleanup 2026-11-09, M6
+/// 2026-11-18, FF-1 / FF-2 / CH 2026-12-03..04; the test switches CH-15b moved into `test`): an
+/// old options JSON (a replayed run) that sets one loads with a warning, the key ignored. A key of
+/// a nested table is `table.key`.
+pub const REMOVED_KEYS: &[&str] = &[
+    "scope.unrouted_only",
+    "blame_vias", "capacity_model", "continue_rounds", "crossing_split", "detour_reference",
+    "detour_reference_budget_pct", "direction_cost", "draw_test_drawonly", "draw_test_reverse", "drawing_feedback",
+    "drc_loop_cap", "edges_test", "escape", "escape_budget", "escape_kappa", "escape_offer", "escape_share",
+    "escape_take", "escape_walk", "existing_copper", "exit_stubs", "expert", "failed_pressure", "feedback_max_rip",
+    "float_wire", "forced_shrink", "free_wire_cross", "history_fade", "initial", "junction_angle_exp",
+    "keep_failed_vias", "lane_walls", "layer_direction", "loop_history", "loop_history_fade", "loop_p4",
+    "loop_p4_test_fail", "loop_shadow", "max_vias_per_connection", "min_gain_pct", "neck_in_drawing",
+    "opt_branch_move", "opt_loop", "opt_site_move", "opt_site_move_detour", "osc_amp_max", "osc_amp_min",
+    "oscillation", "overflow_softness", "pad_bridge_max_nm", "partial_routes", "pathfinder_iter_cap", "patience",
+    "pattern_moves", "pattern_share", "pattern_stuck", "pinned", "plane_via_max_nm", "plane_via_ring",
+    "plane_via_share", "plane_via_share_max_nm", "pour_cut_cost_nm", "pour_listed_via_goals", "preloop_p4",
+    "profile", "reduction_len_slack_pct", "refine_reference", "refine_test_window", "refit_forced",
+    "relax_iter_cap", "relay_count_fade", "reserved_keep_neck", "rip_pass", "ripup_growth", "ripup_max_per_pair",
+    "skip_self_check", "soft_cuts", "stable_window", "stitch_pitch_nm", "strict_unfit_edges", "thermal_pad_vias",
+    "via_cost_by_code", "via_cost_by_net", "via_cost_nm", "via_pair_hold", "via_pair_min", "via_pair_one_side",
+    "via_reduce", "via_reduction", "via_relaxation", "via_shift_mm", "via_shove", "zero_slack_failed",
+    "zero_slack_retry",
+];
+
+/// The keys of the JSON object `got` checked against those of `known` (one table: the top level
+/// or `table`): unknown = `Err` with the closest known key, removed = a warning.
+fn check_keys(got: &serde_json::Value, known: &serde_json::Value, table: Option<&str>, warnings: &mut Vec<String>) -> Result<(), String> {
+    let (Some(got), Some(known)) = (got.as_object(), known.as_object()) else { return Ok(()) };
+    for k in got.keys().filter(|k| !known.contains_key(*k)) {
+        let at = table.map_or("at the top level".to_string(), |t| format!("in `{t}`"));
+        let full = table.map_or(k.clone(), |t| format!("{t}.{k}"));
+        if REMOVED_KEYS.contains(&full.as_str()) {
+            let moved = if table.is_none() && known["test"].get(k).is_some() { format!(" (now `test.{k}`)") } else { String::new() };
+            warnings.push(format!("options: `{full}` was removed{moved}; ignored"));
+            continue;
+        }
+        let near = known.keys().min_by_key(|c| edit_distance(k, c)).map_or(String::new(), |c| format!("; did you mean `{c}`?"));
+        return Err(format!("options json: unknown key `{k}` {at}{near}"));
+    }
+    Ok(())
+}
+
+/// Levenshtein distance of two keys (bytes). O(|a| x |b|).
+pub(crate) fn edit_distance(a: &str, b: &str) -> usize {
+    let b = b.as_bytes();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.bytes().enumerate() {
+        let mut diag = row[0];
+        row[0] = i + 1;
+        for j in 0..b.len() {
+            let up = row[j + 1];
+            row[j + 1] = (diag + usize::from(ca != b[j])).min(up + 1).min(row[j] + 1);
+            diag = up;
+        }
+    }
+    row[b.len()]
 }
 
 /// Engine output / writer input: a track item or a via.
@@ -2131,7 +2381,7 @@ mod tests {
     #[test]
     fn m0_defaults_are_the_topor_method() {
         let o = Options::default();
-        assert_eq!(o.search_length, "taut");
+        assert_eq!(o.search_length, super::SearchLength::Taut);
         assert!(o.via_relocate && o.via_between);
     }
 

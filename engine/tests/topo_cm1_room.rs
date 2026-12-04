@@ -99,7 +99,7 @@ fn without_via_cuts_the_plan_misses_the_gap() {
     // draw-loss-shorts r2 (rule 14c): the old model also relocates vias by maximin. The graded
     // relocation (E, `[vias] relocate_cost = "graded"`, default since r1) alone draws this board
     // clean (measured), so the case would not show.
-    let o = Options { via_relocate_cost: "maximin".into(), ..opts(false) };
+    let o = Options { via_relocate_cost: topor_engine::model::ViaRelocateCost::Maximin, ..opts(false) };
     let r = route_with(&m, &o, &RunControl::new());
     let rep = Checker::new(&m, &Options::default()).check_items(&r.items);
     let lp = r.warnings.iter().find(|w| w.starts_with("TopoR loop (")).expect("loop line");
@@ -507,6 +507,7 @@ fn nosite_measure(y: f64) -> (usize, Vec<f64>, f64, f64) {
 /// shortfall. With `[optimize] nosite_depth = 0` the two tie, as on main.
 #[test]
 fn the_pick_takes_the_plan_with_the_smaller_no_site_shortfall() {
+    use topor_engine::model::{ObjectiveKind, Pick};
     use topor_engine::topo::archive::{Archive, Objective, Variant};
     use topor_engine::topo::optimise::{criteria_of, Predicted};
     let (shallow, deep) = (nosite_measure(5.9), nosite_measure(5.7));
@@ -518,7 +519,7 @@ fn the_pick_takes_the_plan_with_the_smaller_no_site_shortfall() {
     assert!(shallow.2 > 0.0 && deep.2 > shallow.2 + 0.1, "a narrower gap, a deeper shortfall: {} vs {}", shallow.2, deep.2);
     for k in [1.0, 0.0] {
         let o = Options { nosite_depth: k, ..Options::default() };
-        let obj = Objective::from_options("length_vias", o.mm_per_via, "best");
+        let obj = Objective::from_options(ObjectiveKind::LengthVias, o.mm_per_via, Pick::Best);
         let crit = |m: &(usize, Vec<f64>, f64, f64)| criteria_of(Predicted::of((m.0, m.0 as f64), 0, 0).with_nosite(k * m.2).ranked_by(&o), 1.0, 1, 10.0, 0, 0.0);
         let mut a: Archive<&str> = Archive::new(4);
         a.offer(Variant { label: "deep".into(), crit: crit(&deep), payload: "deep" }, &obj);

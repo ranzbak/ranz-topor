@@ -1,13 +1,13 @@
 //! The `route()` entry of the topological core (two or more signal layers): plane stubs placed once
-//! on the static board, then `[optimize] runs` seeded runs of whole-route cycles (`route_round`):
-//! decomposition (diff pairs planned as one wire) -> projection (`board`) -> P2 initial routing
-//! (`init`, net trees, widest first) -> P3 layer assignment (`layers`, Polubasov, capacity
-//! refinement) -> crossing rules and P4 negotiated rip-up and reroute (optional moves) -> drawing
-//! (`draw`: vias, then wires; never drop) -> fuse, octilinear polish
-//! -> diff pair realisation -> `RouteResult`. The decomposition and the projection depend only on
-//! the fixed items: built once per call ([`Fixed`], shopping list 4.2) and read by every cycle.
-//! Each cycle's result is pour-stitched and offered to the run's archive; the drawing feeds back
-//! into the next cycle. `[run] stop_after = "plan"` ends a run after the plan of its first cycle.
+//! on the static board, then `[optimize] runs` seeded runs (`route_round`): decomposition (diff
+//! pairs planned as one wire) -> projection (`board`) -> P2 initial routing (`init`, net trees,
+//! widest first) -> P3 layer assignment (`layers`, Polubasov, capacity refinement) -> crossing
+//! rules and the P4 rip-up and reroute rounds -> the TopoR loop ([`super::optimise`]: cycles judged
+//! on the plan, the call's one variant table [`super::table`] keeps the four bests) -> the drawing,
+//! once, of the table's bests ([`DrawGate`]; `erbs` / `draw`: vias, then wires; never drop) ->
+//! fuse, octilinear polish -> diff pair realisation -> `RouteResult`. The decomposition and the
+//! projection depend only on the fixed items: built once per call ([`Fixed`], shopping list 4.2)
+//! and read by every cycle. `[run] stop_after = "plan"` ends a run after the plan of its first cycle.
 //!
 //! Every connection ends in one of three states, none of them silent:
 //! * routed: copper emitted, checked by the [`Checker`] against the board and all earlier copper;
@@ -34,7 +34,7 @@ use super::descent::{descend_labels, descend_topo};
 use super::moves::{Labels, Tally, Topo};
 use super::diffpair::{self, Pairs};
 use super::draw::{self, plan, Drawer, Plan, WireOut};
-use super::factors::{standard_factors, Event, Finding, Registry, Report, WireCtx};
+use super::factors::{Event, Finding, Registry, Report, WireCtx};
 use super::init::{Conn, InitWeights};
 use super::pack::Packer;
 use super::refine::CapModel;
@@ -47,7 +47,7 @@ use crate::control::{CutStep, RunControl};
 use crate::decompose::{decompose_with, TermKind, TermRef};
 use crate::geom::dist::seg_foot;
 use crate::geom::Vec2;
-use crate::model::{BoardModel, Item, Options};
+use crate::model::{BoardModel, CrossingVias, Item, LoopJudge, NetTree, Options, Permit, Pick, Realise, Restart, SearchLength, ShareVias, StopAfter, TimeoutMode, TimeoutScope, ViaRelocateCost, ViaSitePrice};
 use crate::route::{kicad, term_out, unrouted, ConnReport, NetRouteReport, RouteResult};
 use crate::vias::via_sizes;
 use std::collections::{BTreeMap, BTreeSet};
@@ -401,13 +401,15 @@ fn fail_as(o: &mut [Outcome], i: usize, kind: FailKind, reason: impl Into<String
 /// Iterations like TopoR (M-B0, [`super::schedule`]): `[optimize] runs` independent seeded runs
 /// (in parallel on the engine's thread pool), each a sequence of whole-route cycles with a
 /// fluctuation width that narrows and reheats, until its routes are stable (headless: then it
-/// ends) or the user's OK / Cancel, the safety cap `topo_rounds` or the emergency stop
-/// `wall_clock_s`. The best result by the objective over all runs is returned.
+/// ends) or the user's OK / Cancel, the safety cap `topo_rounds` or the time limit. The best
+/// result by the objective over all runs is returned.
 ///
 /// Reproducible: every stop that changes the result is a work cap or the stable test, which
-/// count cycles, never time. The time budget (`wall_clock_s`) is only an emergency stop; when
-/// it fires the result says so in a warning ([`TIME_HIT`]), because then it depends on the
-/// machine's speed and load. The user's OK after "Routes stable" ends a run on purpose.
+/// count cycles, never time, unless the time limit acts: `wall_clock_s` with `[run] timeout_mode` /
+/// `timeout_scope` (by default it counts the optimizing phase only), the overrun cap
+/// `timeout_overrun_s`, the final drawing's `drawing_grace_s` and the loop's own
+/// `loop_time_share` ([`super::limit_report`]); then the result says so in a warning
+/// ([`TIME_HIT`]), because then it depends on the machine's speed and load. The user's OK after "Routes stable" ends a run on purpose.
 /// `post` runs on the result before its run time and limit report are taken (the caller's
 /// finishing of the copper, `route::route_with`: ignored pads, edge trims, the Cleanup-safe tidy),
 /// so a wait of the drawing counts to the copper handed back.
@@ -425,7 +427,7 @@ pub fn route_topo(model: &BoardModel, opts: &Options, ctl: &RunControl, post: &m
         None => opts,
     };
     let n = opts.runs.max(1);
-    let obj = Objective::from_options(&opts.objective, opts.mm_per_via, &opts.pick).with_best_penalty(opts.best_penalty);
+    let obj = Objective::from_options(opts.objective, opts.mm_per_via, opts.pick).with_best_penalty(opts.best_penalty);
     ctl.update("setup", 0, 0, 0, 0, 0.0);
     ctl.with_progress(|p| {
         p.runs = n as u32;
@@ -435,15 +437,15 @@ pub fn route_topo(model: &BoardModel, opts: &Options, ctl: &RunControl, post: &m
     });
     ctl.stage(1, opts.topo_rounds.max(1) as u32, "plane stubs (pads of plane nets onto their pour)");
     ctl.limit.init(opts.wall_clock_s); // live limit (control::TimeLimit): the caller may change it during the run
-    ctl.limit.set_hard(opts.timeout_mode == "hard");
+    ctl.limit.set_hard(opts.timeout_mode == TimeoutMode::Hard);
     // F3 `[run] timeout_overrun_s` (the engine's own wall-clock limit; the plugin's CPU clock
     // hardens the limit itself, RouteJob.harden): past the limit by this much, the soft limit acts
     // as the hard one. "auto" (the engine's default, user 2026-11-13) = `wall_clock_s`.
-    ctl.limit.set_overrun_cap(if opts.timeout_mode == "hard" { 0.0 } else { opts.overrun_cap_s() });
+    ctl.limit.set_overrun_cap(if opts.timeout_mode == TimeoutMode::Hard { 0.0 } else { opts.overrun_cap_s() });
     // `[run] limit_grace_s`: how long the TopoR loop step may run on past the soft limit;
     // `[run] drawing_grace_s`: how long the drawing's optional passes may (soft limit only).
     ctl.limit.set_grace(opts.limit_grace_s);
-    ctl.limit.set_draw_grace(if opts.timeout_mode == "hard" { -1.0 } else { opts.drawing_grace_s });
+    ctl.limit.set_draw_grace(if opts.timeout_mode == TimeoutMode::Hard { -1.0 } else { opts.drawing_grace_s });
     // pour-pad-join (fail fast): a board whose every connection in scope is already made (KiCad's
     // connectivity: pads, tracks, vias, the pours' fill) has nothing to route. End here, before the
     // plane stubs and the projection (minutes on a large board) and before any TopoR loop: the
@@ -514,7 +516,7 @@ pub fn route_topo(model: &BoardModel, opts: &Options, ctl: &RunControl, post: &m
     // TW3: the four bests of the one variant table, drawn: compared at 100 % drawn by the same
     // roles ([`super::archive::bests`] on the drawn criteria); `[optimize] pick` names the one that
     // goes to KiCad ("best" = the overall best, the pick above).
-    let (bests_json, bests_line, role_result) = four_bests(&outs, &obj, &opts.pick);
+    let (bests_json, bests_line, role_result) = four_bests(&outs, &obj, opts.pick);
     if let Some((k, _)) = role_result.as_ref() {
         pick = *k;
     }
@@ -538,7 +540,7 @@ pub fn route_topo(model: &BoardModel, opts: &Options, ctl: &RunControl, post: &m
         stable_all: outs.iter().all(|o| o.stable_stop),
         // TW3 D2 (R1 verify r2): read before the pick is taken out of `outs` below
         relay_any: outs.iter().any(|o| o.relay_stop),
-        plan_only: opts.stop_after == "plan",
+        plan_only: opts.stop_after == StopAfter::Plan,
     };
     // the picked run's TopoR loop cycles
     let picked_cycles = outs[pick].loop_cycles;
@@ -594,7 +596,7 @@ pub fn route_topo(model: &BoardModel, opts: &Options, ctl: &RunControl, post: &m
 /// best, the run index (into `outs`) and the result of the drawn row holding that role among the
 /// drawn rows. The overall best is the objective's pick of the drawn variants (TopoR 6.3 manual pp.
 /// 72-73: violations first, then length at `mm_per_via`). O(rows).
-fn four_bests(outs: &[RunOut], obj: &Objective, pick: &str) -> (Vec<serde_json::Value>, Option<String>, Option<(usize, RouteResult)>) {
+fn four_bests(outs: &[RunOut], obj: &Objective, pick: Pick) -> (Vec<serde_json::Value>, Option<String>, Option<(usize, RouteResult)>) {
     use super::archive::{bests, Role};
     let rows: Vec<(usize, &Assigned, &Criteria, &RouteResult)> = outs.iter().enumerate().flat_map(|(i, o)| o.rows_drawn.iter().map(move |(a, c, r)| (i, a, c, r))).collect();
     if rows.is_empty() {
@@ -725,7 +727,7 @@ fn stitch_pours(model: &BoardModel, opts: &Options, best: &mut RouteResult, stop
         return 0;
     }
     let routed_pads = super::stitch::routed_pour_pads(model, &best.connections);
-    let (reg, _) = Registry::from_config(standard_factors(), &opts.factors);
+    let reg = Registry::of(&opts.factors);
     let t = Instant::now();
     let s = super::stitch::stitch_until(model, opts, &reg, &best.items, &routed_pads, None, stop);
     if s.before == 0 {
@@ -757,7 +759,7 @@ fn stitch_regions_on(model: &BoardModel, opts: &Options, best: &mut RouteResult,
         return;
     }
     let routed_pads = super::stitch::routed_pour_pads(model, &best.connections);
-    let (reg, _) = Registry::from_config(standard_factors(), &opts.factors);
+    let reg = Registry::of(&opts.factors);
     let t = Instant::now();
     let s = super::stitch::stitch_regions(model, opts, &reg, &best.items, &routed_pads, None, stop);
     if s.notes.is_empty() {
@@ -886,12 +888,6 @@ impl RoundOut {
     }
 }
 
-/// The fuse pass's report line (M6 F-3) from the fuses applied, each `(price gain, length gain
-/// mm)` as [`draw::fuse_candidates`] gives them: the length the moved ends saved in mm, and apart
-/// from it the drop of the `junction_angle` price and, in the octilinear style, of the DP's style
-/// price (bends, jogs, `any_angle`; octi-bundle r2) (price gain minus length gain; a price: it
-/// grows without bound for a branch that leaves its trunk tangentially, so it is never added to a
-/// length). O(fuses).
 /// draw-bound: the warning when the bound of the final drawing (off the clock) stopped its optional
 /// passes: run start + `timeout_s` (`limit_s`) + `drawing_grace_s` (`grace_s`), at `wall_s` on the run's clock. O(1).
 pub fn draw_bound_line(limit_s: f64, grace_s: f64, wall_s: f64, draw_s: f64) -> String {
@@ -905,6 +901,12 @@ pub fn draw_bound_line(limit_s: f64, grace_s: f64, wall_s: f64, draw_s: f64) -> 
 /// The start of [`draw_bound_line`].
 pub const DRAW_BOUND_LINE: &str = "drawing bound:";
 
+/// The fuse pass's report line (M6 F-3) from the fuses applied, each `(price gain, length gain
+/// mm)` as [`draw::fuse_candidates`] gives them: the length the moved ends saved in mm, and apart
+/// from it the drop of the `junction_angle` price and, in the octilinear style, of the DP's style
+/// price (bends, jogs, `any_angle`; octi-bundle r2) (price gain minus length gain; a price: it
+/// grows without bound for a branch that leaves its trunk tangentially, so it is never added to a
+/// length). O(fuses).
 pub fn fuse_line(fused: &[(f64, f64)]) -> String {
     let n_fused = fused.len();
     let len_gain_mm: f64 = fused.iter().map(|f| f.1).sum();
@@ -1071,7 +1073,6 @@ fn p4_victims(st: &State, cm: &CapModel, rank: &[usize], wire_conn: &[usize], pr
     Some(wt)
 }
 
-/// The projection options of a route (the same in every round, so edge ids stay comparable).
 /// The engine's reading of a board without routing (the plugin's fail-fast probe, run right
 /// after the board is read): the checks that would fail every connection of a route, i.e. the
 /// signal layer count and the projection ([`board::build`] with the options a route uses).
@@ -1119,10 +1120,11 @@ pub fn probe(model: &BoardModel, opts: &Options) -> Probe {
     out
 }
 
-/// The projection's build options of a route: `[search] steiner` adds the Steiner grid (4.2).
+/// The projection's build options of a route (the same in every round, so edge ids stay
+/// comparable): `[search] steiner` adds the Steiner grid (4.2).
 fn build_opts(opts: &Options) -> BuildOpts {
     let d = BuildOpts::default();
-    BuildOpts { steiner_mm: if opts.steiner { d.steiner_mm } else { 0.0 }, existing_vias: true, keepouts: true, plane_layers: opts.plane_signals != "forbidden", copper_shapes: true, kept_tracks: true, lead_margin_nm: opts.margin_nm.max(0) as f64 + super::pack::DRAW_TOL_NM, lead_choice: opts.dangling_lead_choice, ..d }
+    BuildOpts { steiner_mm: if opts.steiner { d.steiner_mm } else { 0.0 }, existing_vias: true, keepouts: true, plane_layers: opts.plane_signals != Permit::Forbidden, copper_shapes: true, kept_tracks: true, lead_margin_nm: opts.margin_nm.max(0) as f64 + super::pack::DRAW_TOL_NM, lead_choice: opts.dangling_lead_choice, ..d }
 }
 
 /// The failure reason of a connection whose ends the topological core does not route: an end on
@@ -1233,11 +1235,9 @@ impl<'a> RoundStop<'a> {
     }
 }
 
-/// One whole route. `hist0` is the per-edge over-full history of earlier rounds (empty = none);
-/// the third result is the history at the end of this one.
+/// One whole route of run `round` (0-based).
 /// `fluct0`: the call's configured fluctuation (the TopoR loop's coefficient schedule starts there;
 /// `opts.fluctuation` is this cycle's width).
-#[allow(clippy::too_many_arguments)]
 /// `gate`: the run (0-based), the call's [`DrawGate`] and objective (cancel-fix: after Cancel only
 /// one TopoR loop pick of the call is drawn), and the run's live report ([`LiveLoop`]: the TopoR
 /// loop calls it after its initial plan and every cycle, so its pick is Best so far and its stable
@@ -1251,6 +1251,7 @@ impl<'a> RoundStop<'a> {
 /// the pause points of its work without a stop test of their own (the via relocation, the
 /// octilinear straightening, the sheets' cancel tests) wait there while paused, also outside a
 /// step's `with_control` (the drawing of a pick).
+#[allow(clippy::too_many_arguments)]
 #[allow(clippy::type_complexity)]
 fn route_round(model: &BoardModel, opts: &Options, ctl: &RunControl, round: usize, stubs: &PlaneStubs, fx: &Fixed, fluct0: f64, gate: (usize, &DrawGate, &Objective, &dyn Fn(&LiveLoop)), draw_row: Option<&Assigned>) -> RoundOut {
     crate::control::with_gate(Some(ctl.limit.clone()), || route_round_in(model, opts, ctl, round, stubs, fx, fluct0, gate, draw_row))
@@ -1295,8 +1296,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
     for (net, r) in &dec.skipped {
         warnings.push(format!("net {net} skipped: {r}"));
     }
-    let (reg, problems) = Registry::from_config(standard_factors(), &opts.factors);
-    warnings.extend(problems);
+    let reg = Registry::of(&opts.factors);
     let base = match &fx.board {
         Ok(b) => b,
         Err(e) => return RoundOut::unrouted(unrouted(model, opts, &format!("projection failed: {e}"))),
@@ -1364,7 +1364,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         // final drawing after it is not counted, `[run] timeout_scope = "optimizing"`).
         let share = opts.loop_time_share.clamp(0.05, 1.0);
         let loop_deadline = || if share >= 1.0 { None } else { ctl.deadline().map(|d| t_loop_c + d.saturating_duration_since(t_loop_c).mul_f64(share)) };
-        let judge_local = opts.loop_judge != "global";
+        let judge_local = opts.loop_judge != LoopJudge::Global;
         let judge = Judge {
             model,
             opts,
@@ -1476,7 +1476,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         let params = LoopParams {
             // TW3: the dialog's loop has no cycle cap (OK / Cancel / the limit end it); `[run]
             // stop_after = "plan"` (a plan-only debug run, nothing drawn) keeps rounds as its cap
-            cycles: if dialog && opts.restart != "stall" && opts.restart != "off" && opts.stop_after != "plan" { usize::MAX - 1 } else { opts.topo_rounds.max(1) },
+            cycles: if dialog && !matches!(opts.restart, Restart::Stall | Restart::Off) && opts.stop_after != StopAfter::Plan { usize::MAX - 1 } else { opts.topo_rounds.max(1) },
             restart_after: opts.loop_restart,
             seed: seed_of(opts.seed, round, 5000),
             fluctuation: fluct0,
@@ -1490,7 +1490,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             stop_at_stable: opts.stop_when_stable || opts.finish_when_stable,
             emphasis: Emphasis { via_start: opts.loop_via_start, via_end: opts.loop_via_end },
             obj,
-            restart: super::optimise::Restart::parse(&opts.restart),
+            restart: opts.restart,
             restart_relays: opts.restart_relays,
             restart_min_cycles: opts.restart_min_cycles,
             relay_budget: opts.loop_relays,
@@ -1622,7 +1622,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             None
         } else {
             let mut rows = gate.1.assign(gate.0, compat, rstop.stop_now());
-            if !rows.is_empty() && opts.draw_test_drawonly {
+            if !rows.is_empty() && opts.test.draw_test_drawonly {
                 // test hook (tests/topo_tw3_drawonly.rs): every row in a draw-only round, so the
                 // draw-only path is compared with the in-round drawing of the same row
                 sp.restore(&arch.items[pick].payload.var);
@@ -1643,7 +1643,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         // not counted): the gate opened, every run has ended its loop and offered its pick; the final
         // drawing (the picked variants and their stitching) runs off the clock. The
         // first run here stops the clock (idempotent); a draw-only round finds it stopped.
-        if opts.timeout_scope != "all" {
+        if opts.timeout_scope != TimeoutScope::All {
             ctl.limit.enter_drawing();
         }
         if super::prof::on() {
@@ -1950,7 +1950,7 @@ mod tests {
         let sz = crate::vias::ViaSize { d: 600_000, drill: 300_000 };
         let mk = || Outcome { routed: true, items: vec![via(vec![])], vias: vec![(Vec2 { x: 7e6, y: -7e6 }, sz)], layers: vec![0, 2], ..Outcome::default() };
         let out = vec![mk(), mk()];
-        let (reg, _) = Registry::from_config(standard_factors(), &opts.factors);
+        let reg = Registry::of(&opts.factors);
         let a = super::assemble(&m, &dec, &out, &BTreeMap::new(), 0, &reg);
         assert_eq!(a.items.iter().filter(|it| matches!(it, Item::Via(_))).count(), 1, "one shared via");
         assert_eq!(a.tot_vias, 1, "and it counts once");
@@ -2183,10 +2183,11 @@ mod tests {
     }
 
     use super::*;
+    use crate::model::ObjectiveKind;
 
     fn coord_obj() -> Objective {
         let o = Options::default();
-        Objective::from_options(&o.objective, o.mm_per_via, &o.pick)
+        Objective::from_options(o.objective, o.mm_per_via, o.pick)
     }
 
     fn predicted(errors: usize) -> RunBest {
@@ -2722,7 +2723,7 @@ mod tests {
     fn progress_carries_the_last_round_and_the_best_in_the_pick_order() {
         let ctl = RunControl::new();
         ctl.with_progress(|p| p.error_weights = [3.0, 1.0, 1.0, 1.0, 1.0]);
-        let obj = Objective::from_options("length_vias", 25.0, "errors_vias_length");
+        let obj = Objective::from_options(ObjectiveKind::LengthVias, 25.0, Pick::ErrorsViasLength);
         let coord = Coord::new(&ctl, 2, obj, 1);
         let crit = |errors: usize, open: usize, vias: usize, length_mm: f64| Criteria { errors, open, violations: errors - open, vias, length_mm, shrinkages: 1, ..Criteria::default() };
         let round = |k: usize, cycle: usize, c: Criteria, best: Criteria, best_cycle: usize| {
@@ -2798,7 +2799,7 @@ mod tests {
     /// (same pre-loop key); a withdrawn run (not begun, nothing kept) is not waited for.
     #[test]
     fn the_draw_gate_gives_the_four_bests_rows_to_their_runs() {
-        let obj = Objective::from_options("length_vias", 25.0, "errors_vias_length");
+        let obj = Objective::from_options(ObjectiveKind::LengthVias, 25.0, Pick::ErrorsViasLength);
         let crit = |errors: usize, vias: usize, length_mm: f64| Criteria { errors, vias, length_mm, ..Criteria::default() };
         // run 3: fewest vias (the overall best), run 0: the shortest, run 2 is nobody's best: no row
         for (quota, cancel, want) in [(1usize, false, vec![3usize]), (2, false, vec![0, 3]), (2, true, vec![3]), (9, false, vec![0, 3])] {

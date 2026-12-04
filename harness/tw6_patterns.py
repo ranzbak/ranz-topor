@@ -21,18 +21,11 @@ from pathlib import Path
 from harness.fit_patterns import CLEAR, DEFAULT_CLASS, QFN_L, QFN_P, QFN_W, W_SIG, Fp, Keepout, Pad, Pattern, Track, Via, write_board
 from harness.fx_survivors import clearance_report
 from harness.radii_patterns import EPS
+from harness.patkit import plen as _len, r4 as _r
 
 STATUS = "PROPOSED (awaiting approval)"
 SMD = (1.0, 0.7)
 VIA_D = 0.6
-
-
-def _len(pts) -> float:
-    return sum(math.dist(a, b) for a, b in zip(pts, pts[1:]))
-
-
-def _r(x: float) -> float:
-    return round(x, 4)
 
 
 # ------------------------------------------------------------------------------------------------ 1. site_or_stay

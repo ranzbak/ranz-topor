@@ -63,10 +63,10 @@ fn board(w: f64, h: f64, pads: &[P], widths: &[f64]) -> BoardModel {
 
 fn opts54(steiner: bool) -> Options {
     Options {
-        via_size: "board_min".into(),
+        via_size: topor_engine::model::ViaSize::BoardMin,
         via_relocate: true,
         branch_relocate: true,
-        search_length: "taut".into(),
+        search_length: topor_engine::model::SearchLength::Taut,
         steiner,
         ..Options::default()
     }
@@ -111,7 +111,7 @@ fn via_size_rule_board_min() {
     }
     clean(&m, &r.items);
     // The old behaviour stays the default: the net class via.
-    let r0 = route_with(&m, &Options { search_length: "taut".into(), ..Options::default() }, &RunControl::new());
+    let r0 = route_with(&m, &Options { search_length: topor_engine::model::SearchLength::Taut, ..Options::default() }, &RunControl::new());
     assert!(vias(&r0.items).iter().all(|x| (x.2 - 0.8).abs() < 1e-6 && (x.3 - 0.4).abs() < 1e-6), "{:?}", vias(&r0.items));
 }
 
@@ -179,8 +179,8 @@ fn branch_point_relocate_octilinear_and_fermat() {
     // whole-route cycles; with the TopoR loop it misses the octilinear T (reported, not fixed here).
     {
         let lp = "topor";
-        for (style, at, len) in [("octilinear", (8.0, 7.0), 23.142), ("smooth", (5.887, 7.0), 22.660)] {
-            let r = route_with(&m, &Options { draw_style: style.into(), ..opts54(false) }, &RunControl::new());
+        for (style, at, len) in [(topor_engine::model::DrawStyle::Octilinear, (8.0, 7.0), 23.142), (topor_engine::model::DrawStyle::Smooth, (5.887, 7.0), 22.660)] {
+            let r = route_with(&m, &Options { draw_style: style, ..opts54(false) }, &RunControl::new());
             assert_eq!(r.failed, 0, "{lp} {style}: {:?}", r.warnings);
             let j = junctions(&r.items);
             assert!(j.iter().any(|p| (p.0 - at.0).hypot(p.1 - at.1) <= 0.15), "{lp} {style}: {j:?} {:?}", tracks(&r.items));

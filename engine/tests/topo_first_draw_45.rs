@@ -20,7 +20,7 @@ fn route(p: &str, extra: &[(&str, serde_json::Value)]) -> RouteResult {
     for (k, v) in extra {
         val[*k] = v.clone();
     }
-    let o: Options = serde_json::from_value(val).unwrap();
+    let o = Options::from_value(val).unwrap();
     topor_engine::route::route_with(&m, &o, &RunControl::new())
 }
 
@@ -196,14 +196,15 @@ fn u6_pinrow_long_bundle_is_one_octilinear_bundle() {
     }
 }
 
-/// An unknown value falls back to the default ("sweep") with a warning: on U6 (where the two
-/// orders leave different bundles) its copper is the default's (r9: kills a fallback to "bends").
+/// An unknown value is an error at load (CH-15b: no fallback; every enum's typos in model_json);
+/// on U6 the two orders leave different bundles, so a default that drifts to "bends" changes copper (r9).
 #[test]
-fn unknown_octi_order_warns() {
-    let r = route("pinrow_long_bundle", &[("octi_order", serde_json::json!("zigzag"))]);
-    assert!(r.warnings.iter().any(|w| w.contains("octi_order = \"zigzag\"")), "{:?}", r.warnings);
+fn unknown_octi_order_is_a_load_error() {
+    let mut val = serde_json::to_value(Options::default()).unwrap();
+    val["octi_order"] = serde_json::json!("zigzag");
+    let e = Options::from_json(&val.to_string()).unwrap_err();
+    assert!(e.contains("unknown variant `zigzag`"), "{e}");
     let d = route("pinrow_long_bundle", &[]);
-    assert_eq!(tracks(&r), tracks(&d), "the fallback is not the default's copper");
     let b = route("pinrow_long_bundle", &[("octi_order", serde_json::json!("bends"))]);
     assert_ne!(tracks(&b), tracks(&d), "the fixture no longer tells the two orders apart");
 }
@@ -224,7 +225,7 @@ fn straightening_reaches_its_fixpoint() {
     // The bends order (the default before r9): there the corner needs 3 passes; in the sweep
     // order its 2nd pass already changes nothing, which a bound of 2 would pass.
     val["octi_order"] = serde_json::json!("bends");
-    let o: Options = serde_json::from_value(val).unwrap();
+    let o = Options::from_value(val).unwrap();
     let r = topor_engine::route::route_with(&m, &o, &RunControl::new());
     let line = r.warnings.iter().find(|w| w.starts_with("octilinear straightening after drawing")).unwrap_or_else(|| panic!("no straightening line: {:?}", r.warnings));
     let passes: usize = line.split("draw order, ").nth(1).and_then(|x| x.split(' ').next()).and_then(|x| x.parse().ok()).expect("passes");
@@ -249,7 +250,7 @@ fn the_straightening_stops_at_the_drawing_bound() {
         val["wall_clock_s"] = serde_json::json!(8.0);
         val["timeout_overrun_s"] = serde_json::json!("none");
         val["drawing_grace_s"] = serde_json::json!(grace);
-        let o: Options = serde_json::from_value(val).unwrap();
+        let o = Options::from_value(val).unwrap();
         let mut ctl = RunControl::new();
         ctl.limit.init(o.wall_clock_s);
         let once = std::sync::atomic::AtomicBool::new(false);

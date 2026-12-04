@@ -53,7 +53,7 @@ fn route_m(hooks: &'static [&'static str], mirror: bool) -> Routed {
     val["runs"] = serde_json::json!(1);
     val["realise"] = serde_json::json!("erbs");
     val["erbs_margin"] = serde_json::json!(0.0);
-    let o: Options = serde_json::from_value(val).unwrap();
+    let o = Options::from_value(val).unwrap();
     let mut ctl = RunControl::new();
     let order = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     let rec = order.clone();

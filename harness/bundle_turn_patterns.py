@@ -25,6 +25,7 @@ from pathlib import Path
 
 from harness.fit_patterns import CLEAR, DEFAULT_CLASS, W_SIG, Fp, Keepout, Pad, Pattern, Track, write_board
 from harness.radii_patterns import EPS
+from harness.patkit import plen as _len, r4 as _r
 
 STATUS: dict[str, str] = {"turn_fork_corner": "APPROVED (user 2026-11-27)", "hole_bundle_room": "APPROVED (user 2026-11-27)"}
 SQ2 = math.sqrt(2.0)
@@ -35,16 +36,8 @@ LIT = ("TopoR 6.3 manual p. 237 (nominal clearance wherever wires can be set apa
        "Bast, Brosi & Storandt 2020 sec. 4.3 p. 7 (room kept for lines drawn later)")
 
 
-def _r(x: float) -> float:
-    return round(x, 4)
-
-
 def _pt(p) -> tuple[float, float]:
     return (_r(p[0]), _r(p[1]))
-
-
-def _len(pts) -> float:
-    return sum(math.dist(a, b) for a, b in zip(pts, pts[1:]))
 
 
 def _rect(ref: str, num: str, x0: float, x1: float, y0: float, y1: float) -> Pad:

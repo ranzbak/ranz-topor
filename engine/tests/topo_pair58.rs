@@ -93,7 +93,7 @@ fn pair_move_board() -> BoardModel {
 }
 
 fn opts58(steiner: bool, pair_move: bool, seed: u64) -> Options {
-    Options { search_length: "taut".into(), steiner, via_pair_move: pair_move, seed, ..Options::default() }
+    Options { search_length: topor_engine::model::SearchLength::Taut, steiner, via_pair_move: pair_move, seed, ..Options::default() }
 }
 
 /// Drawn length (mm) of net `net`'s straight segments.

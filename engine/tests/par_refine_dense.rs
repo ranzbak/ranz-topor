@@ -113,8 +113,8 @@ fn every_refinement_of_a_dense_board_equals_the_serial_one() {
     // with a window (the pool's races on top); tests/par_refine.rs has the plain lane counts.
     // The narrow gap (0.8 mm) makes kept moves that empty an edge-layer while passes of it are
     // left (the cursor's over-full test); the wider one (1.2 mm) long epochs and many memo fills.
-    let w1 = r#", "refine_lanes": 1, "refine_test_window": 64"#;
-    let w3 = r#", "refine_lanes": 3, "refine_test_window": 7"#;
+    let w1 = r#", "refine_lanes": 1, "test": {"refine_test_window": 64}"#;
+    let w3 = r#", "refine_lanes": 3, "test": {"refine_test_window": 7}"#;
     let cases: &[(usize, f64, &str)] = if cfg!(debug_assertions) { &[(10, 0.8, w1), (12, 1.2, w1)] } else { &[(10, 0.8, w1), (12, 1.2, w1), (12, 1.2, w3)] };
     for &(n, gap, extra) in cases {
         let m = dense(n, gap);

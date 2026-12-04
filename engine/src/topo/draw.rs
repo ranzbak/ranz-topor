@@ -2082,7 +2082,7 @@ impl<'a> Drawer<'a> {
             Some(f) => f * len,
             None => (*self.packer.taut(self.st, wq).at.get(self.pass_k[q])? - pp).dot((pr - pp) * (1.0 / len)),
         };
-        let erbs_x = (self.opts.realise == "erbs").then(|| self.erbs.get(&wq)).flatten().and_then(|v| {
+        let erbs_x = (self.opts.realise == crate::model::Realise::Erbs).then(|| self.erbs.get(&wq)).flatten().and_then(|v| {
             v.iter().filter(|b| b.layer == l).filter_map(|b| crossing(&b.path, pp, pr, anchor)).min_by(|a, b| (a - anchor).abs().total_cmp(&(b - anchor).abs()))
         });
         Some(erbs_x.unwrap_or(anchor))
@@ -4447,7 +4447,7 @@ impl<'a> Drawer<'a> {
         let st = self.st;
         let wi = &st.wires[w];
         let Run { k0, k1, layer, ref band, .. } = *run;
-        let ladder: Vec<isize> = if self.opts.realise == "erbs" {
+        let ladder: Vec<isize> = if self.opts.realise == crate::model::Realise::Erbs {
             if band.is_none() {
                 self.stats.erbs_none += 1;
             }
@@ -4732,7 +4732,7 @@ impl<'a> Drawer<'a> {
         run_prov("ladder", w, wi.net, layer, src, otag, &pts);
         out.items.extend(items);
         out.runs.push((layer, pts));
-        out.run_src.push(if self.opts.realise != "erbs" {
+        out.run_src.push(if self.opts.realise != crate::model::Realise::Erbs {
             super::joint::RunSrc::Seq
         } else if src < 0 {
             super::joint::RunSrc::Erbs { octi: rt.erbs_octi, octi_vs_band: rt.octi_vs_band }
@@ -4982,8 +4982,8 @@ impl<'a> Drawer<'a> {
         let n_items = items.len();
         out.items.extend(items);
         out.runs.push((layer, pts));
-        out.run_src.push(if self.opts.realise != "erbs" { super::joint::RunSrc::Seq } else { super::joint::RunSrc::Forced { erbs: src == "erbs", class: cut } });
-        let base = self.run_src(w, "forced_run", src, ftag, if self.opts.realise != "erbs" { "" } else { cut.name() }, r, rt.last_reason.contains("wrong side"), pneck.is_some(), &out.items[out.items.len() - n_items..]);
+        out.run_src.push(if self.opts.realise != crate::model::Realise::Erbs { super::joint::RunSrc::Seq } else { super::joint::RunSrc::Forced { erbs: src == "erbs", class: cut } });
+        let base = self.run_src(w, "forced_run", src, ftag, if self.opts.realise != crate::model::Realise::Erbs { "" } else { cut.name() }, r, rt.last_reason.contains("wrong side"), pneck.is_some(), &out.items[out.items.len() - n_items..]);
         self.tag_viols(&mut vs, &base);
         out.viol.extend(vs);
         true

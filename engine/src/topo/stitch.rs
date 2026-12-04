@@ -226,7 +226,7 @@ pub fn lattice_grid_notes(opts: &Options) -> Vec<String> {
 /// Whether the lattice is staggered (`[planes] stitch_lattice = "staggered"`): every other row
 /// shifted by half the x pitch.
 pub fn lattice_staggered(opts: &Options) -> bool {
-    opts.stitch_lattice == "staggered"
+    opts.stitch_lattice == crate::model::StitchLattice::Staggered
 }
 
 /// The stitching lattice's scalar pitch (nm): sqrt(x pitch · y pitch), so one via per pitch² is

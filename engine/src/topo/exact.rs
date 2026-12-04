@@ -2827,7 +2827,7 @@ mod tests {
     /// with `realise = "erbs"` and each undrawn wire's ERBS injected as its polyline.
     #[test]
     fn opened_edges_return_priced_bands_of_their_undrawn_wires() {
-        let erbs_opts: &'static Options = Box::leak(Box::new(Options { realise: "erbs".to_string(), ..Options::default() }));
+        let erbs_opts: &'static Options = Box::leak(Box::new(Options { realise: crate::model::Realise::Erbs, ..Options::default() }));
         let mut found = 0usize;
         with_octi_fields(&mut |dr, _g| {
             for l in dr.pass_layer.iter_mut() {
