@@ -53,13 +53,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 #[path = "slots.rs"]
 mod slots;
-pub use self::slots::*;
+use self::slots::*;
 #[path = "drawgate.rs"]
 mod drawgate;
-pub use self::drawgate::*;
+use self::drawgate::*;
 #[path = "limit_report.rs"]
 mod limit_report;
-pub use self::limit_report::*;
+pub(crate) use self::limit_report::*;
 
 const MM: f64 = 1e6;
 
