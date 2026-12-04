@@ -1117,6 +1117,10 @@ pub struct Options {
     pub scope: Scope,
     /// Test and debug switches ([`TestOpts`]); JSON `"test": {...}`.
     pub test: TestOpts,
+    /// The warnings of [`Options::from_json`] (a removed key, ignored); [`crate::route::route_with`]
+    /// puts them in the result. Not an option (never read from or written to JSON).
+    #[serde(skip)]
+    pub load_warnings: Vec<String>,
     /// Router: per-net circular obstacles from the harness DRC loop.
     pub drc_spots: Vec<DrcSpot>,
     /// Router (A14, `topor.toml [search] dangling_ends`): what a connection that starts at the free
@@ -1978,6 +1982,7 @@ impl Default for Options {
             seed: 0,
             scope: Scope::default(),
             test: TestOpts::default(),
+            load_warnings: Vec::new(),
             drc_spots: Vec::new(),
             dangling_ends: DanglingEnds::default(),
             plane_signals: Permit::default(),
@@ -2214,14 +2219,85 @@ impl Options {
         if self.timeout_overrun_s == OVERRUN_AUTO { self.wall_clock_s.max(0.0) } else { self.timeout_overrun_s.max(0.0) }
     }
 
+    /// The options of an options JSON (fail fast, CH-15b, user 2026-12-04 "spelling should be
+    /// corrected"): an unknown key (top level, `scope`, `test`, `factors`) or value is an error
+    /// naming the key and the closest known one; a key of [`REMOVED_KEYS`] is ignored with a
+    /// warning ([`Options::load_warnings`]). O(keys x known keys).
     pub fn from_json(s: &str) -> Result<Self, String> {
         if s.trim().is_empty() {
             return Ok(Options::default());
         }
-        // Keys this engine does not know (options of the classic router removed in the CL cleanup,
-        // e.g. `expert`, `threads`, `rip_pass`) are ignored, so old callers keep working.
-        serde_json::from_str(s).map_err(|e| format!("options json: {e}"))
+        let v: serde_json::Value = serde_json::from_str(s).map_err(|e| format!("options json: {e}"))?;
+        let known = serde_json::to_value(Options::default()).map_err(|e| format!("options json: {e}"))?;
+        let mut warnings = Vec::new();
+        check_keys(&v, &known, None, &mut warnings)?;
+        for t in ["scope", "test", "factors"] {
+            check_keys(&v[t], &known[t], Some(t), &mut warnings)?;
+        }
+        // parsed again from the text: serde's value errors keep their line / column
+        let mut o: Options = serde_json::from_str(s).map_err(|e| format!("options json: {e}"))?;
+        o.load_warnings = warnings;
+        Ok(o)
     }
+}
+
+/// Options keys removed on purpose (the classic router's in the CL cleanup 2026-11-09, M6
+/// 2026-11-18, FF-1 / FF-2 / CH 2026-12-03..04; the test switches CH-15b moved into `test`): an
+/// old options JSON (a replayed run) that sets one loads with a warning, the key ignored. A key of
+/// a nested table is `table.key`.
+pub const REMOVED_KEYS: &[&str] = &[
+    "scope.unrouted_only",
+    "blame_vias", "capacity_model", "continue_rounds", "crossing_split", "detour_reference",
+    "detour_reference_budget_pct", "direction_cost", "draw_test_drawonly", "draw_test_reverse", "drawing_feedback",
+    "drc_loop_cap", "edges_test", "escape", "escape_budget", "escape_kappa", "escape_offer", "escape_share",
+    "escape_take", "escape_walk", "existing_copper", "exit_stubs", "expert", "failed_pressure", "feedback_max_rip",
+    "float_wire", "forced_shrink", "free_wire_cross", "history_fade", "initial", "junction_angle_exp",
+    "keep_failed_vias", "lane_walls", "layer_direction", "loop_history", "loop_history_fade", "loop_p4",
+    "loop_p4_test_fail", "loop_shadow", "max_vias_per_connection", "min_gain_pct", "neck_in_drawing",
+    "opt_branch_move", "opt_loop", "opt_site_move", "opt_site_move_detour", "osc_amp_max", "osc_amp_min",
+    "oscillation", "overflow_softness", "pad_bridge_max_nm", "partial_routes", "pathfinder_iter_cap", "patience",
+    "pattern_moves", "pattern_share", "pattern_stuck", "pinned", "plane_via_max_nm", "plane_via_ring",
+    "plane_via_share", "plane_via_share_max_nm", "pour_cut_cost_nm", "pour_listed_via_goals", "preloop_p4",
+    "profile", "reduction_len_slack_pct", "refine_reference", "refine_test_window", "refit_forced",
+    "relax_iter_cap", "relay_count_fade", "reserved_keep_neck", "rip_pass", "ripup_growth", "ripup_max_per_pair",
+    "skip_self_check", "soft_cuts", "stable_window", "stitch_pitch_nm", "strict_unfit_edges", "thermal_pad_vias",
+    "via_cost_by_code", "via_cost_by_net", "via_cost_nm", "via_pair_hold", "via_pair_min", "via_pair_one_side",
+    "via_reduce", "via_reduction", "via_relaxation", "via_shift_mm", "via_shove", "zero_slack_failed",
+    "zero_slack_retry",
+];
+
+/// The keys of the JSON object `got` checked against those of `known` (one table: the top level
+/// or `table`): unknown = `Err` with the closest known key, removed = a warning.
+fn check_keys(got: &serde_json::Value, known: &serde_json::Value, table: Option<&str>, warnings: &mut Vec<String>) -> Result<(), String> {
+    let (Some(got), Some(known)) = (got.as_object(), known.as_object()) else { return Ok(()) };
+    for k in got.keys().filter(|k| !known.contains_key(*k)) {
+        let at = table.map_or("at the top level".to_string(), |t| format!("in `{t}`"));
+        let full = table.map_or(k.clone(), |t| format!("{t}.{k}"));
+        if REMOVED_KEYS.contains(&full.as_str()) {
+            let moved = if table.is_none() && known["test"].get(k).is_some() { format!(" (now `test.{k}`)") } else { String::new() };
+            warnings.push(format!("options: `{full}` was removed{moved}; ignored"));
+            continue;
+        }
+        let near = known.keys().min_by_key(|c| edit_distance(k, c)).map_or(String::new(), |c| format!("; did you mean `{c}`?"));
+        return Err(format!("options json: unknown key `{k}` {at}{near}"));
+    }
+    Ok(())
+}
+
+/// Levenshtein distance of two keys (bytes). O(|a| x |b|).
+fn edit_distance(a: &str, b: &str) -> usize {
+    let b = b.as_bytes();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.bytes().enumerate() {
+        let mut diag = row[0];
+        row[0] = i + 1;
+        for j in 0..b.len() {
+            let up = row[j + 1];
+            row[j + 1] = (diag + usize::from(ca != b[j])).min(up + 1).min(row[j] + 1);
+            diag = up;
+        }
+    }
+    row[b.len()]
 }
 
 /// Engine output / writer input: a track item or a via.

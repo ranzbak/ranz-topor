@@ -713,6 +713,7 @@ pub fn route_with(model: &BoardModel, opts: &Options, ctl: &RunControl) -> Route
         POOL_PROBE.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     let mut r = route_in_pool(model, opts, ctl);
+    r.warnings.extend(opts.load_warnings.iter().cloned());
     // OP-3: a set behaviour / scheduling switch is named in the result, never silent.
     r.warnings.extend(crate::dbg::warnings());
     r.debug_switches = crate::dbg::set_switches().into_iter().map(|(s, v)| (s.name.to_string(), v.to_string())).collect();

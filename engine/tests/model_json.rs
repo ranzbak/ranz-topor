@@ -62,13 +62,14 @@ fn options_defaults() {
     assert_eq!(o.margin_nm, 0);
     assert_eq!(o.wall_clock_s, 600.0);
     assert!(o.scope.is_whole_board());
-    // Options of the classic router removed in the CL cleanup are ignored, never an error.
+    // Options of the classic router removed in the CL cleanup are ignored with a warning, never an error.
     let old = Options::from_json(
         r#"{ "partial_routes": true, "rip_pass": true, "relax_iter_cap": 9,
              "expert": { "hist_fail": 2.0 }, "via_cost_nm": 1 }"#,
     )
     .unwrap();
-    assert_eq!(old, o);
+    assert_eq!(old.load_warnings.len(), 5, "{:?}", old.load_warnings);
+    assert_eq!(Options { load_warnings: Vec::new(), ..old }, o);
 }
 
 /// OP-8: every choice option, with every value it takes (the default first). Each value parses and
@@ -134,6 +135,35 @@ fn a_typo_in_any_choice_option_is_an_error_at_load() {
         let e = Options::from_json(&format!(r#"{{"{field}": 1}}"#)).expect_err(&format!("{field} = 1 must not parse"));
         assert!(e.starts_with("options json: ") && e.contains("line 1"), "{field} = 1: {e}");
     }
+}
+
+/// User 2026-12-04 ("spelling should be corrected"): an unknown key is an error at load naming
+/// its table and the closest known key; a key removed on purpose is ignored with a warning.
+#[test]
+fn an_unknown_key_is_an_error_with_the_closest_known_key() {
+    for (json, want) in [
+        (r#"{"wall_clock": 60}"#, "unknown key `wall_clock` at the top level; did you mean `wall_clock_s`?"),
+        (r#"{"test": {"skip_self_chek": true}}"#, "unknown key `skip_self_chek` in `test`; did you mean `skip_self_check`?"),
+        (r#"{"scope": {"net": ["GND"]}}"#, "unknown key `net` in `scope`; did you mean `nets`?"),
+        (r#"{"factors": {"weights": {}}}"#, "unknown key `weights` in `factors`; did you mean `weight`?"),
+    ] {
+        assert_eq!(Options::from_json(json).expect_err(json), format!("options json: {want}"));
+    }
+    // a removed key (here a test switch CH-15b moved into `test`): ignored, with a warning
+    let o = Options::from_json(r#"{"skip_self_check": true, "rip_pass": 3, "runs": 2, "scope": {"unrouted_only": true}}"#).expect("removed keys load");
+    assert!(!o.test.skip_self_check && o.runs == 2);
+    assert_eq!(
+        o.load_warnings,
+        ["options: `rip_pass` was removed; ignored", "options: `skip_self_check` was removed (now `test.skip_self_check`); ignored", "options: `scope.unrouted_only` was removed; ignored"]
+    );
+    // ... and the route names them in its warnings
+    let m = BoardModel::from_json(MIN_MODEL).unwrap();
+    let r = topor_engine::route::route(&m, &o);
+    assert!(o.load_warnings.iter().all(|w| r.warnings.contains(w)), "{:?}", r.warnings);
+    // every key the engine writes loads (and no removed key is a live one)
+    let d = serde_json::to_value(Options::default()).unwrap();
+    assert!(Options::from_json(&d.to_string()).is_ok_and(|o| o.load_warnings.is_empty()));
+    assert!(topor_engine::model::REMOVED_KEYS.iter().all(|k| d.pointer(&format!("/{}", k.replace('.', "/"))).is_none()));
 }
 
 #[test]

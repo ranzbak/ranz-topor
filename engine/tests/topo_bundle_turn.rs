@@ -123,7 +123,7 @@ fn route_pattern(p: &str, oblique: f64) -> (Vec<NetShape>, Vec<(String, usize)>,
     let m = BoardModel::from_json(&std::fs::read_to_string(&path).unwrap()).unwrap();
     let mut val = serde_json::to_value(Options::default()).unwrap();
     val["runs"] = serde_json::json!(1);
-    val["rounds"] = serde_json::json!(1);
+    val["topo_rounds"] = serde_json::json!(1);
     val["oblique_price"] = serde_json::json!(oblique);
     let o: Options = serde_json::from_value(val).unwrap();
     let r = topor_engine::route::route_with(&m, &o, &RunControl::new());

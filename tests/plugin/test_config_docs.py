@@ -109,6 +109,15 @@ def test_schema_defaults_match_engine_defaults(engine, monkeypatch):
         if e != v:
             diff[k] = (v, e)
     assert not diff, f"schema default != engine default (plugin value, engine value): {diff}"
+    # every key the plugin sends loads (an unknown key is an engine error since CH-15b r2)
+    engine.via_sizes(json.dumps({}), 1, json.dumps(sent))
+
+
+def test_engine_rejects_an_unknown_key_and_warns_on_a_removed_one(engine):
+    """User 2026-12-04 ("spelling should be corrected"): the engine side of CFG_UNKNOWN_KEY (Options::from_json)."""
+    with pytest.raises(ValueError, match=r"unknown key `wall_clock` at the top level; did you mean `wall_clock_s`\?"):
+        engine.via_sizes(json.dumps({}), 1, json.dumps({"wall_clock": 5.0}))
+    engine.via_sizes(json.dumps({}), 1, json.dumps({"rip_pass": 3}))  # removed on purpose: loads
 
 
 def test_every_schema_choice_parses_in_the_engine(engine):

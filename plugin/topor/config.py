@@ -8,6 +8,7 @@ Complexity: all operations are O(file size + #settings); no loops over board dat
 
 from __future__ import annotations
 
+import difflib
 import json
 import math
 import os
@@ -296,7 +297,7 @@ def render_toml(cfg: Config) -> str:
         "# Every key below is documented: meaning, [unit], default and allowed range.",
         "# A line '# key = value' is a DEFAULT: Topor follows its current default, so a new version can change it.",
         "# To set a value, remove the '# ' and edit it. To follow the defaults again, comment the line out or delete it.",
-        "# Unknown keys produce a warning. Things set in KiCad are listed at the end (not set here).",
+        "# An unknown key is an error (the run stops before routing). Things set in KiCad are listed at the end (not set here).",
         f"version = {CONFIG_VERSION}",
         "",
     ]
@@ -349,7 +350,8 @@ def _atomic_write(path: Path, text: str) -> None:
 def load_config(project_dir: Path) -> tuple[Config, list[Finding]]:
     """Load ``<project_dir>/topor.toml``; create it with all defaults when missing (CFG_CREATED).
 
-    Findings: CFG_CREATED (info), CFG_PARSE, CFG_VERSION, CFG_UNKNOWN_KEY, CFG_REMOVED_KEY (a key removed in
+    Findings: CFG_UNKNOWN_KEY (error: a typo, named with the closest known key; the run stops before routing),
+    CFG_CREATED (info), CFG_PARSE, CFG_VERSION, CFG_REMOVED_KEY (a key removed in
     the CL cleanup or M6: ignored), CFG_DEPRECATED_KEY (a deprecated key: ignored, its line named), CFG_PINNED_OLD_DEFAULT,
     CFG_VALUE, CFG_VALUE_BACKLOG (warnings; the default is used for the offending value) and CFG_WRITE (could not
     create the file). The two pinned-line codes name the line and carry ``(section.key,)`` as items: the pre-flight dialog's
@@ -386,8 +388,8 @@ def load_config(project_dir: Path) -> tuple[Config, list[Finding]]:
                 findings.append(_removed(sec, key, key_line(text, sec, key)))
             continue
         if sec not in SECTIONS or not isinstance(table, dict):
-            findings.append(Finding("CFG_UNKNOWN_KEY", "warning", f"Unknown section or key '{sec}' in {CONFIG_NAME} is ignored.",
-                                    f"Check the spelling; valid sections are {', '.join(SECTIONS)} ({DOCS_HINT}).", (sec,)))
+            findings.append(Finding("CFG_UNKNOWN_KEY", "error", f"Unknown section or key '{sec}' in {CONFIG_NAME}{_did_you_mean(sec, SECTIONS)}",
+                                    f"Correct the spelling; valid sections are {', '.join(SECTIONS)} ({DOCS_HINT}).", (sec,)))
             continue
         items = list(table.items())
         if sec == "layers":
@@ -416,8 +418,9 @@ def load_config(project_dir: Path) -> tuple[Config, list[Finding]]:
                 findings.append(_deprecated(sec, key, raw, key_line(text, sec, key)))
                 continue
             if s is None:
-                findings.append(Finding("CFG_UNKNOWN_KEY", "warning", f"Unknown key '{full}' in {CONFIG_NAME} is ignored.",
-                                        f"Check the spelling against {DOCS_HINT}.", (full,)))
+                near = _did_you_mean(key, [k for (sc, k) in SETTINGS_BY_KEY if sc == sec], f"{sec}.")
+                findings.append(Finding("CFG_UNKNOWN_KEY", "error", f"Unknown key '{key}' in [{sec}] of {CONFIG_NAME}{near}",
+                                        f"Correct the spelling against {DOCS_HINT}.", (full,)))
                 continue
             if isinstance(raw, str) and raw in BACKLOG_VALUES.get((sec, key), ()):
                 findings.append(Finding("CFG_VALUE_BACKLOG", "warning", f"{full} = {raw!r} is planned but not implemented; the default {s.default!r} is used.",
@@ -524,6 +527,13 @@ def comment_out_key(path: Path, full: str) -> int | None:
         lines[j] = "# " + lines[j]
     _atomic_write(path, "\n".join(lines))
     return line
+
+
+def _did_you_mean(name: str, known, prefix: str = "") -> str:
+    """``"; did you mean 'x'?"`` with the known name closest to `name` (difflib ratio), or ``"."`` when nothing is
+    close. O(len(known))."""
+    near = difflib.get_close_matches(name, list(known), n=1, cutoff=0.6)
+    return f"; did you mean '{prefix}{near[0]}'?" if near else "."
 
 
 def _removed(sec: str, key: str, line: int | None = None) -> Finding:

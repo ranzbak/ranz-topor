@@ -262,11 +262,11 @@ bug](../dev/debug.md#filing-a-bug). `[output] plan_report = false` stops writing
 
 ### CFG_UNKNOWN_KEY
 
-*Severity: warning.*
+*Severity: error.*
 
-**Cause.** topor.toml contains a section or key topor does not know (usually a typo); it is ignored.
+**Cause.** topor.toml contains a section or key topor does not know (usually a typo); the run stops before routing, so a misspelt setting never runs silently with its default. The finding names the closest known key.
 
-**Fix.** Correct the spelling against docs/user/configuration.md (e.g. run.timeout_s), or remove the entry.
+**Fix.** Correct the spelling (the finding's 'did you mean'; docs/user/configuration.md lists every key, e.g. run.timeout_s), or remove the entry. A key removed on purpose gives CFG_REMOVED_KEY (a warning) instead.
 
 ### CFG_VALUE
 

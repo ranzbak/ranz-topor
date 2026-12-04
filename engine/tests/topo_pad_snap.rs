@@ -27,7 +27,7 @@ fn route_opt(m: &serde_json::Value, realise: &str, set: &[(&str, serde_json::Val
     let m = BoardModel::from_json(&m.to_string()).unwrap();
     let mut val = serde_json::to_value(Options::default()).unwrap();
     val["runs"] = serde_json::json!(1);
-    val["rounds"] = serde_json::json!(1);
+    val["topo_rounds"] = serde_json::json!(1);
     val["realise"] = serde_json::json!(realise);
     for (k, v) in set {
         val[*k] = v.clone();

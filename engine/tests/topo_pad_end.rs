@@ -21,7 +21,7 @@ fn route(m: &serde_json::Value, realise: &str) -> RouteResult {
     let m = BoardModel::from_json(&m.to_string()).unwrap();
     let mut val = serde_json::to_value(Options::default()).unwrap();
     val["runs"] = serde_json::json!(1);
-    val["rounds"] = serde_json::json!(1);
+    val["topo_rounds"] = serde_json::json!(1);
     val["realise"] = serde_json::json!(realise);
     let o: Options = serde_json::from_value(val).unwrap();
     topor_engine::route::route_with(&m, &o, &RunControl::new())
