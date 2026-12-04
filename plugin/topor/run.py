@@ -1166,7 +1166,7 @@ class _RunFlow:
                                "scope": str(eng.get("scope") or out.time_limit.get("scope") or "optimizing")})
         tl = out.time_limit
         if reached and (tl["wait_s"] > 0 or tl["cycle_dropped"] or tl["draw_grace_hit"]):
-            log.line(f"time limit wait: {wait_log_text(tl)}")
+            log.line(f"{postrun.TIME_LIMIT_WAIT} {wait_log_text(tl)}")
         if reached:
             log.line(f"time limit ({out.time_limit['mode']}): reached during {out.time_limit['step'] or 'the run'}; "
                      + (f"the optimizing ended {out.time_limit['overrun_s']:.1f} s past the limit "
@@ -1269,13 +1269,13 @@ class _RunFlow:
             out.stop_reason = "timeout_cpu"
             changed = (f"; changed during the run, run.timeout_s = {limit_text(out.time_limit['start_s'])}"
                        if out.time_limit["changes"] else "")
-            cap_line = "WARNING: time limit overrun cap reached"
+            cap_line = postrun.OVERRUN_CAP_LINE
             # the engine's own cap line and time-budget line carry no CPU clock: the plugin's line below names the CPU limit
-            warns = [w for w in rr.get("warnings") or [] if not str(w).startswith((cap_line, "time budget hit"))]
+            warns = [w for w in rr.get("warnings") or [] if not str(w).startswith((cap_line, postrun.TIME_HIT))]
             # verify-sl4 N1: ... except its reason when it is the OK / stable one (OK at Routes stable, then the limit cut
             # the drawing of the stable plan): no clock in it, and the CPU line alone would hide why an OK ended in a
             # timeout
-            eng_hit = next((str(w) for w in rr.get("warnings") or [] if str(w).startswith("time budget hit")), "")
+            eng_hit = next((str(w) for w in rr.get("warnings") or [] if str(w).startswith(postrun.TIME_HIT)), "")
             why = eng_hit.split(" (", 1)[1] if " (" in eng_hit else ""
             why = why[:-1] if why.endswith(")") else why  # the line's own closing parenthesis only
             stable_why = f" ({why})" if "cut the drawing of the stable plan" in why else ""
@@ -1287,7 +1287,7 @@ class _RunFlow:
                         "timeout_s, or press Accept to stop by hand instead")
                 warns.append(f"{cap_line} (run.timeout_overrun_s = {self.cap:g} s past the {st.limit:.0f} s limit, CPU clock): {what}")
             rr = {**rr, "stop_reason": "timeout_cpu", "timed_out": True, "warnings": warns + [
-                f"time budget hit: CPU-time limit of {st.limit:.0f} s reached ({out.optimize_cpu_s:.0f} CPU s of "
+                f"{postrun.TIME_HIT}: CPU-time limit of {st.limit:.0f} s reached ({out.optimize_cpu_s:.0f} CPU s of "
                 f"optimizing, {st.opt_s:.0f} s on the clock, run.timeout_clock = cpu{changed}): result may differ between "
                 f"runs{stable_why}"]}
         elif out.stop_reason == "timeout":
@@ -1377,7 +1377,7 @@ class _RunFlow:
             log.line(f"error: {mismatch.message}")
             return self.fail(mismatch, rr, drc_src)
         engine_err = probe_mod.engine_failure(rr)  # robust-cdt: an engine error is loud, never a quiet empty run
-        nothing = next((str(w) for w in rr.get("warnings") or [] if str(w).startswith("ERROR: nothing to draw yet")), None)
+        nothing = next((str(w) for w in rr.get("warnings") or [] if str(w).startswith(f"ERROR: {postrun.NOTHING_TO_DRAW}")), None)
         if nothing is not None and not out.items:
             # M2.TL (fail fast): Cancel before any plan was kept is a loud error, never a quiet cancelled run
             engine_err = Finding("NOTHING_TO_DRAW", messages.MESSAGES["NOTHING_TO_DRAW"].severity, nothing.removeprefix("ERROR: "),
@@ -1708,7 +1708,7 @@ class EngineJobPoll:
         if (self.f.cpu_clock and self.limit_at is not None and self.cancelled_at is None and cap > 0 and not st.cap_hit
                 and not done and not p.drawing and p.opt_cpu_s - p.measure_s >= st.limit + cap):
             st.cap_hit = True
-            self.log.line(f"WARNING: time limit overrun cap reached: {p.opt_cpu_s - p.measure_s:.0f} CPU s of optimizing, "
+            self.log.line(f"{postrun.OVERRUN_CAP_LINE}: {p.opt_cpu_s - p.measure_s:.0f} CPU s of optimizing, "
                           f"limit {st.limit:.0f} s + run.timeout_overrun_s {cap:g} s; the step that runs is cut "
                           "and the kept plan is drawn in full (as with the hard limit; a drawing that runs is cut)")
             self.job.harden()

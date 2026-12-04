@@ -24,7 +24,7 @@ from toporlib import plandump
 from toporlib.detour import detour_line, detour_stats
 
 from .messages import CUT_TEXT
-from .postrun import POSTRUN_CODES
+from .postrun import POSTRUN_CODES, TIME_HIT
 
 
 def limit_text(seconds) -> str:
@@ -677,7 +677,7 @@ def build_report(result: dict, drc: dict | None, cfg, findings, scope, before_st
         "findings": list(findings or []),
         "variants": result.get("variants") or None, "moves": result.get("moves") or None,
         "bests": result.get("bests") or None,
-        "time_budget_hit": any(str(w).startswith("time budget hit") for w in result.get("warnings") or []) or None,
+        "time_budget_hit": any(str(w).startswith(TIME_HIT) for w in result.get("warnings") or []) or None,
         "non_defaults": nd, "non_default": len(nd), "defaults_used": len(SETTINGS) - len(nd),
     }
     if cfg is not None:

@@ -759,7 +759,7 @@ fn limit_report(ctl: &RunControl, opts: &Options, r: &mut RouteResult) -> Option
     if cap_hit {
         // F3 (user 2026-11-13): loud; says what the cap did (cut a step, cut the drawing, or nothing)
         r.warnings.push(format!(
-            "WARNING: time limit overrun cap reached ({}): past it the soft limit acted as the hard one: {as_hard}; raise [run] timeout_overrun_s or timeout_s, or press Accept to stop by hand instead",
+            "{OVERRUN_CAP_LINE} ({}): past it the soft limit acted as the hard one: {as_hard}; raise [run] timeout_overrun_s or timeout_s, or press Accept to stop by hand instead",
             cap_s.map_or("the caller's cap on its own clock".to_string(), |c| format!("[run] timeout_overrun_s = {c:.0} s past the {limit_s:.0} s limit, wall clock"))
         ));
     }
@@ -918,7 +918,7 @@ pub(crate) fn wait_line(w: &WaitFacts) -> String {
     };
     let tail = if in_drawing { String::new() } else { draw_note("; then the drawing: ") };
     format!(
-        "time limit wait: the limit was reached during {}{part}; {} {shown} s ({why}){tail}",
+        "{TIME_LIMIT_WAIT} the limit was reached during {}{part}; {} {shown} s ({why}){tail}",
         if w.step.is_empty() { "the run" } else { w.step.as_str() },
         if as_hard && (w.step_cut || w.cycle_dropped) { "that step stopped after" } else { "waited" }
     )
@@ -930,6 +930,12 @@ pub(crate) fn wait_line(w: &WaitFacts) -> String {
 pub(crate) fn wait_line_due(reached: bool, wait_s: f64, cycle_dropped: bool) -> bool {
     reached && (wait_s > 0.0 || cycle_dropped)
 }
+
+/// The start of the [`wait_line`] report line (the plugin's TIME_LIMIT_WAIT finding reads it).
+pub const TIME_LIMIT_WAIT: &str = "time limit wait:";
+
+/// The start of the overrun cap's warning in [`limit_report`] (the plugin's TIME_OVERRUN_CAP finding reads it).
+pub const OVERRUN_CAP_LINE: &str = "WARNING: time limit overrun cap reached";
 
 /// The reason of a connection the time limit left undrawn (the drawing was the step that ran).
 const DRAW_CUT: &str = "time limit reached before this connection was drawn";

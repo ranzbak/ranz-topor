@@ -24,6 +24,9 @@ class Msg:
 
 
 _CFG = "topor.toml (next to the .kicad_pro)"
+#: the start of the engine's progress stage once the first plan exists (engine/src/topo/core.rs PLAN_READY_STAGE;
+#: tests/plugin/test_engine_texts.py checks the copy)
+PLAN_READY = "first plan ready, Accept will draw it"
 
 
 #: What the time limit cut when it acted as hard (`hard`, or past run.timeout_overrun_s: one path, user
@@ -108,8 +111,8 @@ MESSAGES: dict[str, Msg] = {
         "The routing engine could not read this board: building its map of the board (one triangulation of every pad, via, rule area, copper graphic and the outline, on all layers at once) failed, so every connection would fail. Topor checks this right after reading the board and stopped before the pre-flight DRC and the settings dialog. The board was not changed. The message names the copper where it failed, with its layer, net and place.",
         "Look at the named copper (KiCad → Edit → Find by its footprint reference, or go to the coordinates): copper graphics, vias or rule areas whose outlines lie almost exactly on top of each other on different layers (e.g. a footprint's copper arcs and lines that meet end to end on two layers) are the usual cause. Move one by a few µm or merge the duplicates, save, and press the Topor button again. Please report the board (docs/dev/debug.md, TOPOR_DUMP_ENGINE_INPUT) so the engine can read it as it is."),
     "NOTHING_TO_DRAW": Msg("error",
-        "Accept came before the router had a first plan (before the topological search of any run had placed every connection), so there was nothing to draw: no copper was written and the board was not changed. From the first plan on (the progress dialog then says \"first plan ready, Accept will draw it\"), Accept draws the best plan so far, also during the layer assignment and rip-up that follow the search.",
-        "Route again and wait until the progress dialog says \"first plan ready, Accept will draw it\" (on a large board the topological search can take a minute or more), then press Accept; or let the time limit end the run (run.timeout_s: with timeout_mode = soft the layer assignment and rip-up stop at run.limit_grace_s past it and the plan so far is drawn)."),
+        f"Accept came before the router had a first plan (before the topological search of any run had placed every connection), so there was nothing to draw: no copper was written and the board was not changed. From the first plan on (the progress dialog then says \"{PLAN_READY}\"), Accept draws the best plan so far, also during the layer assignment and rip-up that follow the search.",
+        f"Route again and wait until the progress dialog says \"{PLAN_READY}\" (on a large board the topological search can take a minute or more), then press Accept; or let the time limit end the run (run.timeout_s: with timeout_mode = soft the layer assignment and rip-up stop at run.limit_grace_s past it and the plan so far is drawn)."),
     "ENGINE_FAILED": Msg("error",
         "All or most connections failed with the same routing-engine error (e.g. the board's projection could not be built), so this is not a normal run that happened to route nothing. No copper was written; the board was not changed.",
         "Read the engine message in the details; for a projection error look at the named copper as for ENGINE_BOARD_UNREADABLE (KiCad → Edit → Find by its footprint reference). Run again; if it recurs, file a bug with log.txt and result.json from the report folder (docs/dev/debug.md)."),
