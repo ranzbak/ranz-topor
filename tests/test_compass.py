@@ -7,7 +7,7 @@ MM = 1_000_000
 
 def conn(i, status="routed", length=10, ref=8, vias=0, width=0.25):
     return {"id": i, "name": f"N{i}", "status": status, "width": int(width * MM), "vias": vias,
-            "length_nm": int(length * MM), "ref_len_nm": int(ref * MM), "ghost_len_nm": int(ref * MM),
+            "length_nm": int(length * MM), "ghost_len_nm": int(ref * MM),
             "from": {"label": f"J1.{i}"}, "to": {"label": f"J2.{i}"}}
 
 

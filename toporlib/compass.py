@@ -330,7 +330,7 @@ def absorb_summary(route: dict, drawn_rows: list, kicad_f: Counter | None) -> di
 
 
 def connection_rows(route: dict) -> list:
-    """Per connection: drawn length, detour ratio against the engine's reference (``ref_len_nm``, else the ghost) and
+    """Per connection: drawn length, detour ratio against the ghost length and
     against the plan's own taut length, vias planned vs drawn, violations, the flags. A diff pair's N connection takes
     the plan entry of its P connection (the pair is one lead wire in the plan). O(connections)."""
     cp = route.get("compass") or {}
@@ -346,7 +346,7 @@ def connection_rows(route: dict) -> list:
         if c.get("status") == "ignored":
             continue
         length = c.get("length_nm") if c.get("status") == "routed" else None
-        ref = c.get("ref_len_nm") or c.get("ghost_len_nm")
+        ref = c.get("ghost_len_nm")
         pl = plan.get(cid)
         taut = pl.get("taut_nm") if pl else None
         ratio = round(length / ref, 3) if length and ref and ref > 0 else None
