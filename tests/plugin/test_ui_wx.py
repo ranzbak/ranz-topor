@@ -589,21 +589,21 @@ def test_progress_routes_stable_keeps_both_buttons(app):
     """M-B0 (user 2026-11-06): when the gain is below the threshold the dialog shows "Routes stable". Since
     2026-11-22 the buttons stay Accept / Cancel (no OK) and the run goes on; Accept then is a stable accept."""
     ui = _QuietUi()
-    p = Progress("route", 1, 300, 426, 150, 40.0, "drawing the traces", 3, 30, 45.0, gain_pct=2.5, runs=5,
-                 runs_stable=2, best_routed=341, best_total=426, best_length_mm=2310.0, best_vias=180, best_run=3,
-                 best_round=2, best_errors=85, best_open=85)
+    p = Progress("route", 1, 300, 426, 150, 40.0, "drawing the traces", 3, 30, 45.0, runs=5, runs_stable=2,
+                 best_routed=341, best_total=426, best_run=3, best_round=2,
+                 best_score=dict(errors=85, open=85, vias=180, length_mm=2310.0))
     assert ui.progress(p) is True
     dlg = ui._progress
     W = ui_wx.WORDING["progress"]
     assert dlg.phase.GetLabel() == "Routing — drawing the traces"
     assert dlg.cancel_button.GetLabel().replace("&", "") == "Cancel"
-    assert dlg.gain_value.GetLabel() == "2.5 % / 8 rounds"  # [optimize] loop_stable_window
+    assert not hasattr(dlg, "gain_value"), "the Gain row went with the cycles loop that filled it (CH-14)"
     assert dlg.runs_value.GetLabel() == "2 of 5 stable"
     assert _row7(dlg, "best") == ["3", "2", "85", "85", "180", "2.310 m", "drawn"]
     assert _row(dlg, "last") == ["–"] * len(ui_wx.SCORE_KEYS), "no round judged yet"
-    q = Progress("route", 1, 300, 426, 150, 60.0, "topological search", 7, 30, 65.0, stable=True, gain_pct=0.1,
-                 runs=5, runs_stable=5, best_routed=346, best_total=426, best_length_mm=2300.0, best_vias=181,
-                 best_run=1, best_round=4, best_errors=80, best_open=80)
+    q = Progress("route", 1, 300, 426, 150, 60.0, "topological search", 7, 30, 65.0, stable=True,
+                 runs=5, runs_stable=5, best_routed=346, best_total=426, best_run=1, best_round=4,
+                 best_score=dict(errors=80, open=80, vias=181, length_mm=2300.0))
     assert ui.progress(q) is True
     assert dlg.phase.GetLabel() == W["phase_stable"] == "Routes stable"
     assert dlg.cancel_button.GetLabel().replace("&", "") == "Cancel"  # no OK: the buttons never change
@@ -628,10 +628,10 @@ def _row7(dlg, row):
 
 
 def _scored(**kw):
-    base = dict(phase="route", total=426, routed=426, runs=5, best_run=1, best_round=1, best_errors=3, best_open=0,
-                best_vias=166, best_length_mm=7384.0, best_total=426, best_routed=426, last_run=3, last_round=2,
-                last_errors=5, last_open=0, last_vias=168, last_length_mm=7412.0, last_vs_best="worse",
-                last_decider="errors", last_delta=2.0)
+    base = dict(phase="route", total=426, routed=426, runs=5, best_run=1, best_round=1,
+                best_score=dict(errors=3, open=0, vias=166, length_mm=7384.0), best_total=426, best_routed=426,
+                last_run=3, last_round=2, last_score=dict(errors=5, open=0, vias=168, length_mm=7412.0),
+                last_vs_best="worse", last_decider="errors", last_delta=2.0)
     base.update(kw)
     return Progress(**base)
 
@@ -645,7 +645,7 @@ def test_score_rows_mark_worse_and_better_on_the_deciding_criterion():
                                   "length": "7.412 m", "source": "drawn"}
     assert pick(rows["best"]) == {"run": "1", "round": "1", "errors": "3", "open": "0", "vias": "166",
                                   "length": "7.384 m", "source": "drawn"}
-    assert set(rows["last"]) == set(ui_wx.SCORE_KEYS) and rows["last"]["short"] == "–", "an older engine: no row"
+    assert set(rows["last"]) == set(ui_wx.SCORE_KEYS) and rows["last"]["short"] == "0", "a row without kinds: 0 each"
     assert verdict == "Last round is worse than the best: errors +2."
     worse = "Last round is worse than the best: "
     assert ui_wx.score_rows(_scored(last_decider="vias", last_delta=2.0))[1] == worse + "vias +2."
@@ -679,8 +679,9 @@ def test_progress_dialog_shows_the_score_rows_at_its_size(app):
         assert _row7(dlg, "last") == ["3", "2", "5", "0", "168", "7.412 m", "drawn"]
         assert _row7(dlg, "best") == ["1", "1", "3", "0", "166", "7.384 m", "drawn"]
         assert dlg.score_verdict.GetLabel() == "Last round is worse than the best: errors +2."
-        dlg.update(_scored(last_run=2, last_round=3, last_errors=3, last_vias=166, last_length_mm=7350.0,
-                           best_run=2, best_round=3, best_length_mm=7350.0, last_vs_best="new best",
+        dlg.update(_scored(last_run=2, last_round=3, last_score=dict(errors=3, open=0, vias=166, length_mm=7350.0),
+                           best_run=2, best_round=3, best_score=dict(errors=3, open=0, vias=166, length_mm=7350.0),
+                           last_vs_best="new best",
                            last_decider="length", last_delta=-34.0))
         assert _row7(dlg, "last") == _row7(dlg, "best") == ["2", "3", "3", "0", "166", "7.350 m", "drawn"]
         assert dlg.score_verdict.GetLabel() == "Last round is the new best: length -0.034 m."
@@ -1202,7 +1203,7 @@ def test_score_rows_show_every_key_the_kinds_and_dashes_for_what_a_plan_cannot_p
     assert verdict == "Last round is better (errors -3.5 (short)), but the variant table kept the best."
     whole = ui_wx.score_rows(_scored(last_score=dict(row), error_weights=[1, 1, 1, 1, 1], last_decider_kind="hole"))
     assert whole[0]["last"]["errors"] == "7" and whole[1] == "Last round is worse than the best: errors +2 (hole)."
-    loop = _scored(loop_run=1, loop_cycle=4, loop_at_s=9.0, last_at_s=1.0, loop_errors=6, loop_vias=3,
+    loop = _scored(loop_run=1, loop_cycle=4, loop_at_s=9.0, last_at_s=1.0,
                    loop_score=dict(row, errors=6.0, kinds=[2, 0, 4, 0, 0]), error_weights=[1] * 5)
     last = ui_wx.score_rows(loop)[0]["last"]
     assert last["source"] == "predicted" and [last[k] for k in ui_wx.KINDS] == ["2", "–", "4", "–", "–"]

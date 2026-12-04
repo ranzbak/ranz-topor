@@ -355,6 +355,46 @@ impl LoopReport {
     }
 }
 
+/// Why a TopoR loop ended ([`LoopReport::stop`]). Its words ([`LoopStop::as_str`]) are the loop
+/// line's and result.json's `loop.stop` (the strings of before CH-14).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LoopStop {
+    /// The cycle cap (`LoopParams::cycles`).
+    #[default]
+    CycleCap,
+    /// `stop()` before a cycle or `inner()` inside one; the round then names who: Accept, the time
+    /// limit or the loop's time share.
+    TimeLimit,
+    Stable,
+    /// TW3 D2: the re-lay work cap.
+    RelayBudget,
+    /// A draw-only round: no loop ran.
+    DrawOnly,
+    Accept,
+    /// `[optimize] loop_time_share`.
+    LoopTimeShare,
+}
+
+impl LoopStop {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LoopStop::CycleCap => "cycle cap",
+            LoopStop::TimeLimit => "time limit",
+            LoopStop::Stable => "stable",
+            LoopStop::RelayBudget => "re-lay budget",
+            LoopStop::DrawOnly => "draw-only",
+            LoopStop::Accept => "Accept",
+            LoopStop::LoopTimeShare => "loop_time_share",
+        }
+    }
+}
+
+impl std::fmt::Display for LoopStop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// What [`optimise`] did.
 #[derive(Clone, Debug, Default)]
 pub struct LoopReport {
@@ -367,8 +407,8 @@ pub struct LoopReport {
     /// Seconds after the start when the first variant of a loop cycle was archived.
     pub first_variant_s: Option<f64>,
     pub stable_at: Option<usize>,
-    /// Why it ended: "stable", "cycle cap" or "time limit".
-    pub stop: String,
+    /// Why it ended ([`LoopStop`]).
+    pub stop: LoopStop,
     /// The pick's objective value after every offer (the initial plan first): never rises.
     pub pick_values: Vec<f64>,
     pub stats: CycleStats,
@@ -432,7 +472,7 @@ pub fn optimise<S: Space>(sp: &mut S, arch: &mut Archive<Gen<S::Var>>, p: &LoopP
 #[allow(clippy::too_many_arguments)]
 fn optimise_in<S: Space>(sp: &mut S, arch: &mut Archive<Gen<S::Var>>, p: &LoopParams, stop: &mut dyn FnMut() -> bool, inner: &mut dyn FnMut() -> bool, clock: &dyn Fn() -> f64, on_pick: &mut dyn FnMut(usize, &Criteria, bool), shared: Option<&dyn Shared<S::Var>>) -> LoopReport {
     let obj = p.obj;
-    let mut rep = LoopReport { stop: "cycle cap".into(), ..LoopReport::default() };
+    let mut rep = LoopReport::default();
     let mut rng = ChaCha8Rng::seed_from_u64(mix(p.seed, 0x5EED_7090));
     let mut sched = Schedule::new(p.fluctuation, p.narrowing, p.stuck, p.reheat);
     let mut meter = Meter::new(p.stable_window, p.stable_gain_pct);
@@ -489,11 +529,11 @@ fn optimise_in<S: Space>(sp: &mut S, arch: &mut Archive<Gen<S::Var>>, p: &LoopPa
     let mut check = super::table::CHECK_NONE;
     for cycle in 1..=p.cycles.max(1) {
         if stop() {
-            rep.stop = "time limit".into();
+            rep.stop = LoopStop::TimeLimit;
             break;
         }
         if p.relay_budget > 0 && rep.relays >= p.relay_budget {
-            rep.stop = "re-lay budget".into();
+            rep.stop = LoopStop::RelayBudget;
             break;
         }
         let (mut sync_s, mut restart_from) = (0.0f64, None);
@@ -511,7 +551,7 @@ fn optimise_in<S: Space>(sp: &mut S, arch: &mut Archive<Gen<S::Var>>, p: &LoopPa
                 v
             };
             let Some(view) = view else {
-                rep.stop = "time limit".into();
+                rep.stop = LoopStop::TimeLimit;
                 break;
             };
             rep.checks += 1;
@@ -522,7 +562,7 @@ fn optimise_in<S: Space>(sp: &mut S, arch: &mut Archive<Gen<S::Var>>, p: &LoopPa
             // cycle); the run ends after stable_patience cycles past it, as with its own meter (the
             // check at the cycle's end below, which needs no sync); patience 0 ends here
             if p.stop_at_stable && rep.stable_at.is_some_and(|s| cycle > s + p.stable_patience) {
-                rep.stop = "stable".into();
+                rep.stop = LoopStop::Stable;
                 break;
             }
             let (me, compat) = sh.me();
@@ -579,7 +619,7 @@ fn optimise_in<S: Space>(sp: &mut S, arch: &mut Archive<Gen<S::Var>>, p: &LoopPa
         if hit || inner() {
             rep.dropped = true;
             // cut short inside (Cancel): not a finished cycle, not a variant
-            rep.stop = "time limit".into();
+            rep.stop = LoopStop::TimeLimit;
             break;
         }
         gen += 1;
@@ -628,7 +668,7 @@ fn optimise_in<S: Space>(sp: &mut S, arch: &mut Archive<Gen<S::Var>>, p: &LoopPa
             if gained { " (new best)" } else { "" }
         ));
         if p.stop_at_stable && rep.stable_at.is_some_and(|s| cycle >= s + p.stable_patience) {
-            rep.stop = "stable".into();
+            rep.stop = LoopStop::Stable;
             break;
         }
     }
@@ -1189,7 +1229,7 @@ mod tests {
             n > 3
         };
         let rep = optimise(&mut sp, &mut a, &params(1, 2), &mut stop, &mut || false, &|| 0.0, &mut |_, _, _| {});
-        assert_eq!(rep.stop, "time limit");
+        assert_eq!(rep.stop, LoopStop::TimeLimit);
         assert_eq!(rep.cycles, 3);
         assert!(!a.items.is_empty());
     }
@@ -1205,7 +1245,7 @@ mod tests {
             n > 2
         };
         let rep = optimise(&mut sp, &mut a, &params(1, 2), &mut || false, &mut inner, &|| 0.0, &mut |_, _, _| {});
-        assert_eq!(rep.stop, "time limit");
+        assert_eq!(rep.stop, LoopStop::TimeLimit);
         assert_eq!(rep.cycles, 3, "the third cycle was cut inside");
         assert_eq!(rep.offered, 3, "the initial plan and the two finished cycles only");
     }
@@ -1216,7 +1256,7 @@ mod tests {
         let mut a = Archive::new(4);
         let p = LoopParams { stable_window: 2, stable_gain_pct: 50.0, ..params(1, 0) };
         let rep = optimise(&mut sp, &mut a, &p, &mut || false, &mut || false, &|| 0.0, &mut |_, _, _| {});
-        assert_eq!(rep.stop, "stable");
+        assert_eq!(rep.stop, LoopStop::Stable);
         assert_eq!(rep.stable_at, Some(2), "a gain below 50 % over 2 cycles");
         assert_eq!(rep.cycles, 2);
     }
@@ -1231,7 +1271,7 @@ mod tests {
         let rep = optimise(&mut sp, &mut a, &p, &mut || false, &mut || false, &|| 0.0, &mut |c, pick, st| seen.push((c, pick.errors, st)));
         assert_eq!(rep.stable_at, Some(2));
         assert_eq!(rep.cycles, 30, "ran to the cap");
-        assert_eq!(rep.stop, "cycle cap");
+        assert_eq!(rep.stop, LoopStop::CycleCap);
         // "Report stable live": the hook reports the pick after the initial plan and every cycle, and
         // stable from the cycle it is recorded on, while the loop goes on.
         assert_eq!(seen.iter().map(|s| s.0).collect::<Vec<_>>(), (0..=30).collect::<Vec<_>>());
@@ -1331,7 +1371,7 @@ mod tests {
         let t3 = ticks.clone();
         let mut stop = move || t3.get() >= limit; // the limit passed: no new cycle
         let rep = optimise(&mut sp, &mut a, &params(1, 0), &mut stop, &mut inner, &|| 0.0, &mut |_, _, _| {});
-        assert_eq!(rep.stop, "time limit");
+        assert_eq!(rep.stop, LoopStop::TimeLimit);
         assert_eq!(ticks.get(), limit + grace, "the wait is bounded by the grace: no check past it");
         assert_eq!(rep.offered, 1, "only the initial plan: the cycle cut short is not offered");
         assert_eq!(a.items.len(), 1);
@@ -1356,7 +1396,7 @@ mod tests {
             calls.get() == 4 // the 4th check says stop, every other check (also the re-check) passes
         };
         let rep = optimise(&mut sp, &mut a, &params(1, 0), &mut || false, &mut inner, &|| 0.0, &mut |_, _, _| {});
-        assert!(rep.dropped && rep.stop == "time limit", "{rep:?}");
+        assert!(rep.dropped && rep.stop == LoopStop::TimeLimit, "{rep:?}");
         assert_eq!(rep.offered, 1, "the cut cycle is not offered");
     }
 
@@ -1511,7 +1551,7 @@ mod tests {
         let mut a = Archive::new(6);
         let p = LoopParams { relay_budget: 10, ..params(0, 0) };
         let rep = optimise(&mut sp, &mut a, &p, &mut || false, &mut || false, &|| 0.0, &mut |_, _, _| {});
-        assert_eq!(rep.stop, "re-lay budget", "{rep:?}");
+        assert_eq!(rep.stop, LoopStop::RelayBudget, "{rep:?}");
         assert!(rep.relays >= 10 && rep.cycles < p.cycles, "{rep:?}");
     }
 
@@ -1585,11 +1625,11 @@ mod tests {
         let (_, _, off) = shared_run(2, None, Restart::Off, 16, true);
         assert!(off.iter().all(|r| r.restarts.is_empty()));
         for r in &reps {
-            if r.stop == "stable" {
+            if r.stop == LoopStop::Stable {
                 assert!(r.stable_at.is_some());
             }
         }
         // "off" uses the run's own meter as before (the toy's window is 30 = the cap)
-        assert!(off.iter().all(|r| r.stop != "stable" || r.stable_at.is_some()));
+        assert!(off.iter().all(|r| r.stop != LoopStop::Stable || r.stable_at.is_some()));
     }
 }

@@ -102,7 +102,7 @@ pub(super) fn loop_report_lines(f: &LoopFacts) -> (Vec<String>, String) {
         judge_line = judge.clone();
         lines.push(judge);
     }
-    if time_hit && rep.stop == "loop_time_share" {
+    if time_hit && rep.stop == super::super::optimise::LoopStop::LoopTimeShare {
         lines.push(format!("TopoR loop: its own time share ([optimize] loop_time_share = {share:.2} of the time left when it began) ended the loop at {:.1} s before its plan was stable; the time limit was not reached ({TIME_HIT})", ctl.limit.elapsed_s()));
     } else if time_hit {
         lines.push(format!("TopoR loop: the time limit ended the loop before its plan was stable ({TIME_HIT})"));
@@ -129,7 +129,7 @@ pub(super) fn loop_report_json(f: &LoopFacts) -> serde_json::Value {
         "layer_s": (rep.stats.layer_s * 1e3).round() / 1e3,
         "busy_s": (rep.stats.busy_s * 1e3).round() / 1e3,
         "cycles": rep.cycles,
-        "stop": rep.stop,
+        "stop": rep.stop.as_str(),
         "stable_at": rep.stable_at,
         "restarts": rep.restarts.len(),
         "restart": {"mode": opts.restart, "relays": opts.restart_relays, "min_cycles": opts.restart_min_cycles, "checks": rep.checks, "stall_restarts": rep.stall_restarts, "relays": rep.relays, "kept_gaining": rep.kept_gaining, "no_row": rep.no_row, "new_row": restarts_new_row, "from_other_run": rep.restart_from.iter().filter(|r| r.1 != run).count()},
