@@ -2229,12 +2229,12 @@ mod tests {
         assert!(!p.stable && p.best_total == 0 && p.runs_stable == 1, "stable, but Best so far empty: not shown");
         coord.report(0, |r| r.predicted = Some(RunBest { routed: 2, ..predicted(1) }));
         let p = ctl.snapshot();
-        assert!(p.stable && p.best_total == 3 && p.best_routed == 2 && p.best_errors == 1 && p.best_round == 1, "{p:?}");
+        assert!(p.stable && p.best_total == 3 && p.best_routed == 2 && p.best_score.errors == 1.0 && p.best_round == 1, "{p:?}");
         // the drawn pick replaces the predicted one in Best so far
         let drawn = RunBest { crit: Criteria { errors: 2, ..Criteria::default() }, routed: 3, total: 3, cycle: 1 };
         coord.ended(0, |r| r.best = Some(drawn), None);
         let p = ctl.snapshot();
-        assert!(p.stable && p.best_errors == 2 && p.best_routed == 3, "{p:?}");
+        assert!(p.stable && p.best_score.errors == 2.0 && p.best_routed == 3, "{p:?}");
         // a drawn pick alone (the cycles loop) is enough too
         let ctl = RunControl::new();
         let coord = Coord::new(&ctl, 1, coord_obj(), 1);
@@ -2248,7 +2248,7 @@ mod tests {
         coord.report(0, |r| r.predicted = Some(predicted(3)));
         coord.report(1, |r| r.predicted = Some(predicted(1)));
         let p = ctl.snapshot();
-        assert!(!p.stable && p.best_run == 2 && p.best_errors == 1, "{p:?}");
+        assert!(!p.stable && p.best_run == 2 && p.best_score.errors == 1.0, "{p:?}");
     }
 
     /// verify-sl2 V1: OK vs Cancel is what the progress showed at the first stop request, latched
@@ -2729,10 +2729,12 @@ mod tests {
         // Run 1, round 1: the first result is the best.
         let a = crit(3, 0, 166, 7380.0);
         let p = round(0, 1, a, a, 1);
-        assert_eq!((p.last_run, p.last_round, p.last_errors, p.last_open, p.last_vias, p.last_shrinkages), (1, 1, 3, 0, 166, 1));
+        let l = &p.last_score;
+        assert_eq!((p.last_run, p.last_round, l.errors, l.open, l.vias, l.shrinkages), (1, 1, 3.0, 0, 166, 1));
         assert_eq!(p.last_vs_best, "new best");
         assert_eq!((p.last_decider.as_str(), p.last_delta), ("", 0.0), "the first result has nothing to beat");
-        assert_eq!((p.best_run, p.best_round, p.best_errors, p.best_open, p.best_vias, p.best_violations), (1, 1, 3, 0, 166, 3));
+        let b = &p.best_score;
+        assert_eq!((p.best_run, p.best_round, b.errors, b.open, b.vias, b.violations), (1, 1, 3.0, 0, 166, 3));
         // Run 2, round 1: fewer vias but more errors: worse, on errors (the first criterion).
         let b = crit(5, 0, 150, 7000.0);
         let p = round(1, 1, b, b, 1);
@@ -2741,7 +2743,7 @@ mod tests {
         assert_eq!((p.last_score.errors, p.last_score.vias, p.last_score.length_mm, p.best_score.vias, p.best_score.shrinkages), (5.0, 150, 7000.0, 166, 1));
         assert_eq!(p.last_decider_kind, "open", "no kinds counted: the difference is in the connections of no kind");
         assert_eq!(p.error_weights, [3.0, 1.0, 1.0, 1.0, 1.0], "the run's weights, not the criteria's");
-        assert_eq!((p.best_run, p.best_round, p.best_errors), (1, 1, 3), "fewer vias do not outweigh errors");
+        assert_eq!((p.best_run, p.best_round, p.best_score.errors), (1, 1, 3.0), "fewer vias do not outweigh errors");
         // Run 1, round 2: worse on vias; its run keeps round 1.
         let p = round(0, 2, crit(3, 0, 168, 7300.0), a, 1);
         assert_eq!((p.last_vs_best.as_str(), p.last_decider.as_str(), p.last_delta), ("worse", "vias", 2.0));
@@ -2755,7 +2757,7 @@ mod tests {
         let p = round(1, 3, c, c, 3);
         assert_eq!((p.last_vs_best.as_str(), p.last_decider.as_str()), ("new best", "length"));
         assert!((p.last_delta + 30.0).abs() < 1e-9, "{}", p.last_delta);
-        assert_eq!((p.best_run, p.best_round, p.best_length_mm), (2, 3, 7350.0));
+        assert_eq!((p.best_run, p.best_round, p.best_score.length_mm), (2, 3, 7350.0));
         // A round not judged: a line, the last judged round stays on show.
         coord.ended(0, |r| r.done = true, Some((3, RoundEnd::NotJudged("cut short by the time limit or Accept"))));
         let p = ctl.snapshot();

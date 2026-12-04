@@ -175,8 +175,8 @@ fn progress_scores_every_round_and_its_best_is_the_result() {
         assert!(p.last_run >= 1 && p.last_round >= 1 && !p.last_vs_best.is_empty(), "{mode}: {p:?}");
         // The best shown is the board returned.
         assert!(p.best_run >= 1 && p.best_round >= 1, "{mode}: {p:?}");
-        assert_eq!((p.best_routed, p.best_vias), (r.routed, r.vias), "{mode}");
-        assert_eq!(p.best_open, r.connections_total - r.routed, "{mode}");
+        assert_eq!((p.best_routed, p.best_score.vias), (r.routed, r.vias), "{mode}");
+        assert_eq!(p.best_score.open, r.connections_total - r.routed, "{mode}");
         let picked = r.warnings.iter().find(|w| w.starts_with("best of 2 seeded runs")).expect("best-of line");
         assert!(picked.contains(&format!("run {} picked", p.best_run)), "{mode}: {picked}");
     }

@@ -333,13 +333,7 @@ impl<'a> Coord<'a> {
             if let Some((i, b)) = shown {
                 p.best_routed = b.routed;
                 p.best_total = b.total;
-                p.best_length_mm = b.crit.length_mm;
-                p.best_vias = b.crit.vias;
                 p.best_run = i as u32 + 1;
-                p.best_violations = b.crit.violations;
-                p.best_errors = b.crit.errors;
-                p.best_open = b.crit.open;
-                p.best_shrinkages = b.crit.shrinkages;
                 p.best_score = b.crit.score_row(&self.obj);
                 p.best_round = b.cycle as u32;
                 // last-preview: drawn (a run's drawn pick) or predicted (a TopoR loop's pick)
@@ -349,12 +343,6 @@ impl<'a> Coord<'a> {
                 if let Some((j, vs, dec, dk)) = judged {
                     p.last_run = k as u32 + 1;
                     p.last_round = cycle as u32;
-                    p.last_errors = j.crit.errors;
-                    p.last_open = j.crit.open;
-                    p.last_violations = j.crit.violations;
-                    p.last_vias = j.crit.vias;
-                    p.last_length_mm = j.crit.length_mm;
-                    p.last_shrinkages = j.crit.shrinkages;
                     p.last_score = j.crit.score_row(&self.obj);
                     p.last_routed = j.routed;
                     p.last_vs_best = vs.to_string();
@@ -404,12 +392,6 @@ pub(super) fn note_loop_cycle(p: &mut crate::control::Progress, run: u32, cycle:
     p.loop_run = run;
     p.loop_cycle = cycle as u32;
     p.loop_at_s = at;
-    p.loop_errors = c.errors;
-    p.loop_open = c.open;
-    p.loop_violations = c.violations;
-    p.loop_vias = c.vias;
-    p.loop_length_mm = c.length_mm;
-    p.loop_shrinkages = c.shrinkages;
     p.loop_score = c.score_row(obj);
 }
 
@@ -425,12 +407,6 @@ pub(super) fn note_run_pick(p: &mut crate::control::Progress, run: u32, cycle: u
     p.runbest_cycle = cycle as u32;
     p.runbest_at_s = at;
     p.runbest_kind = kind.into();
-    p.runbest_errors = c.errors;
-    p.runbest_open = c.open;
-    p.runbest_violations = c.violations;
-    p.runbest_vias = c.vias;
-    p.runbest_length_mm = c.length_mm;
-    p.runbest_shrinkages = c.shrinkages;
     p.runbest_score = c.score_row(obj);
 }
 

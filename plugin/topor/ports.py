@@ -128,38 +128,24 @@ class Progress:
     draw_s: float = 0.0
     drawing: bool = False
     opt_cpu_s: float = 0.0
-    # M-B0 (iterations like TopoR): "Routes stable" (the gain of the best result over the last
-    # [optimize] loop_stable_window rounds is below stable_gain_pct in every run), that gain (None before a
-    # full window), the best of N runs and the best result so far (what Accept keeps).
+    # M-B0 (iterations like TopoR): "Routes stable" (the gain of the best result over the last [optimize]
+    # loop_stable_window loop cycles is below stable_gain_pct in every run), the best of N runs and the best result so
+    # far (what Accept keeps): routed of total, its run and round; its score is best_score (OP-7: each score once).
     stable: bool = False
-    gain_pct: float | None = None
     runs: int = 0
     runs_stable: int = 0
     best_routed: int = 0
     best_total: int = 0
-    best_length_mm: float = 0.0
-    best_vias: int = 0
     best_run: int = 0
-    best_violations: int = 0  # M-B1 never drop: rule violations of the best result's copper
-    # Score display (user 2026-11-11): the best's score in the pick order ([optimize] pick: errors, open, vias,
-    # length, shrinkages) and its round; the round judged last (any run) with the same criteria, how it compares
+    # Score display (user 2026-11-11): the best's round; the round judged last (any run), how it compares
     # with the best ("new best" | "tie" (same score, the best now: ties go to the lower run) | "worse" | "same" |
     # "better"; "" = none yet), the criterion that decides
     # ("errors" | "open" | "vias" | "length" | "shrinkages" | "score" | "area"; "" = none) and last minus best on
     # it (count, mm or mm²); the rounds ended so far and the log lines of the last ones (round_lines[i] is round
     # number rounds_ended - len(round_lines) + i + 1), which the run flow writes to log.txt once each.
-    best_errors: int = 0
-    best_open: int = 0
-    best_shrinkages: int = 0
     best_round: int = 0
     last_run: int = 0
     last_round: int = 0
-    last_errors: int = 0
-    last_open: int = 0
-    last_violations: int = 0
-    last_vias: int = 0
-    last_length_mm: float = 0.0
-    last_shrinkages: int = 0
     last_routed: int = 0
     last_vs_best: str = ""
     last_decider: str = ""
@@ -178,33 +164,22 @@ class Progress:
     limit_step: str = ""
     notice: str = ""
     # last-preview (user 2026-11-19, "I would like the last round result to be displayed"; engine control::Progress):
-    # the TopoR loop cycle that finished last (any run; cycle 0 = the initial plan) with its own state's PREDICTED
-    # score (the plan, nothing drawn) and the restarts of that run's loop so far; the loop cycles finished over all
-    # runs (never goes back: the dialog's count); when the judged round ended (s since the job started); the run whose
-    # own pick changed last ("Last run": its cycle, "plan" = predicted / "copper" = drawn, its score); per run the
-    # cycle its pick came from; whether the best is predicted ("plan") or drawn ("copper"); the sketches published.
+    # the TopoR loop cycle that finished last (any run; cycle 0 = the initial plan; its own state's PREDICTED score,
+    # the plan, nothing drawn, is loop_score) and the restarts of that run's loop so far; the loop cycles finished
+    # over all runs (never goes back: the dialog's count); when the judged round ended (s since the job started); the
+    # run whose own pick changed last ("Last run": its cycle, "plan" = predicted / "copper" = drawn; its score is
+    # runbest_score); per run the cycle its pick came from; whether the best is predicted ("plan") or drawn
+    # ("copper"); the sketches published.
     loop_run: int = 0
     loop_cycle: int = 0
     loop_restarts: int = 0
     loop_at_s: float = 0.0
-    loop_errors: int = 0
-    loop_open: int = 0
-    loop_violations: int = 0
-    loop_vias: int = 0
-    loop_length_mm: float = 0.0
-    loop_shrinkages: int = 0
     cycles_total: int = 0
     last_at_s: float = 0.0
     runbest_run: int = 0
     runbest_cycle: int = 0
     runbest_at_s: float = 0.0
     runbest_kind: str = ""
-    runbest_errors: int = 0
-    runbest_open: int = 0
-    runbest_violations: int = 0
-    runbest_vias: int = 0
-    runbest_length_mm: float = 0.0
-    runbest_shrinkages: int = 0
     pick_cycles: list = field(default_factory=list)
     best_kind: str = ""
     sketch_seq: int = 0
@@ -226,30 +201,23 @@ class Progress:
     last_decider_kind: str = ""
     error_weights: list = field(default_factory=list)
 
-    _INT = ("best_errors", "best_open", "best_shrinkages", "best_round", "last_run", "last_round", "last_errors",
-            "last_open", "last_violations", "last_vias", "last_shrinkages", "last_routed", "rounds_ended",
-            "loop_run", "loop_cycle", "loop_restarts", "loop_errors", "loop_open", "loop_violations", "loop_vias",
-            "loop_shrinkages", "cycles_total", "runbest_run", "runbest_cycle", "runbest_errors", "runbest_open",
-            "runbest_violations", "runbest_vias", "runbest_shrinkages", "sketch_seq", "cycles_logged")
+    _INT = ("best_round", "last_run", "last_round", "last_routed", "rounds_ended", "loop_run", "loop_cycle",
+            "loop_restarts", "cycles_total", "runbest_run", "runbest_cycle", "sketch_seq", "cycles_logged")
     _SCORE = ("best_score", "last_score", "loop_score", "runbest_score")
-    _FLOAT = ("loop_at_s", "loop_length_mm", "last_at_s", "runbest_at_s", "runbest_length_mm", "paused_s")
+    _FLOAT = ("loop_at_s", "last_at_s", "runbest_at_s", "paused_s")
 
     @staticmethod
     def from_json(d: dict) -> "Progress":
-        g = d.get("gain_pct")
         return Progress(str(d.get("phase", "")), int(d.get("iteration", 0)), int(d.get("routed", 0)),
                         int(d.get("total", 0)), int(d.get("vias", 0)), float(d.get("elapsed_s", 0.0)),
                         str(d.get("stage", "") or ""), int(d.get("round", 0) or 0), int(d.get("rounds", 0) or 0),
-                        stable=bool(d.get("stable", False)), gain_pct=None if g is None else float(g),
+                        stable=bool(d.get("stable", False)),
                         measure_s=float(d.get("measure_s", 0.0) or 0.0),
                         optimize_s=float(d.get("optimize_s", 0.0) or 0.0),
                         draw_s=float(d.get("draw_s", 0.0) or 0.0), drawing=bool(d.get("drawing", False)),
                         runs=int(d.get("runs", 0) or 0), runs_stable=int(d.get("runs_stable", 0) or 0),
                         best_routed=int(d.get("best_routed", 0) or 0), best_total=int(d.get("best_total", 0) or 0),
-                        best_length_mm=float(d.get("best_length_mm", 0.0) or 0.0),
-                        best_vias=int(d.get("best_vias", 0) or 0), best_run=int(d.get("best_run", 0) or 0),
-                        best_violations=int(d.get("best_violations", 0) or 0),
-                        last_length_mm=float(d.get("last_length_mm", 0.0) or 0.0),
+                        best_run=int(d.get("best_run", 0) or 0),
                         last_vs_best=str(d.get("last_vs_best", "") or ""),
                         last_decider=str(d.get("last_decider", "") or ""),
                         last_delta=float(d.get("last_delta", 0.0) or 0.0),

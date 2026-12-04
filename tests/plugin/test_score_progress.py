@@ -57,17 +57,16 @@ def test_cycle_log_lines_writes_each_cycle_once_and_says_a_gap():
 
 
 def test_progress_from_json_reads_the_score():
-    d = {"phase": "route", "best_run": 1, "best_round": 1, "best_errors": 3, "best_open": 0, "best_vias": 166,
-         "best_length_mm": 7384.0, "best_shrinkages": 1, "last_run": 2, "last_round": 1, "last_errors": 5,
-         "last_open": 0, "last_violations": 5, "last_vias": 168, "last_length_mm": 7412.0, "last_shrinkages": 1,
-         "last_routed": 426, "last_vs_best": "worse", "last_decider": "errors", "last_delta": 2.0,
+    best = {"errors": 3.0, "open": 0, "vias": 166, "length_mm": 7384.0, "shrinkages": 1}
+    last = {"errors": 5.0, "open": 0, "violations": 5, "vias": 168, "length_mm": 7412.0, "shrinkages": 1}
+    d = {"phase": "route", "best_run": 1, "best_round": 1, "best_score": best, "last_run": 2, "last_round": 1,
+         "last_score": last, "last_routed": 426, "last_vs_best": "worse", "last_decider": "errors", "last_delta": 2.0,
          "rounds_ended": 2, "round_lines": [L1, L2]}
     p = Progress.from_json(d)
-    assert (p.best_run, p.best_round, p.best_errors, p.best_open, p.best_vias) == (1, 1, 3, 0, 166)
-    assert p.best_shrinkages == 1
-    assert (p.last_run, p.last_round, p.last_errors, p.last_open, p.last_violations) == (2, 1, 5, 0, 5)
-    assert p.last_vias == 168
-    assert (p.last_length_mm, p.last_shrinkages, p.last_routed) == (7412.0, 1, 426)
+    # OP-7: the score rows are the only copy of a score (no scalar best_errors / last_vias / ... besides them)
+    assert (p.best_run, p.best_round, p.best_score) == (1, 1, best)
+    assert (p.last_run, p.last_round, p.last_score, p.last_routed) == (2, 1, last, 426)
+    assert not hasattr(p, "best_errors") and not hasattr(p, "last_vias")
     assert (p.last_vs_best, p.last_decider, p.last_delta) == ("worse", "errors", 2.0)
     assert (p.rounds_ended, p.round_lines) == (2, [L1, L2])
     assert Progress.from_json({"phase": "x"}).round_lines == []
@@ -81,10 +80,10 @@ from topor.fake import ScriptedUi  # noqa: E402
 
 # per poll: (rounds_ended, round_lines, score fields)
 SCRIPT = [
-    (1, [L1], dict(cycles_logged=1, cycle_lines=[C1], best_run=1, best_round=1, best_errors=3, best_vias=166, best_length_mm=7384.0, last_run=1,
-                   last_round=1, last_errors=3, last_vias=166, last_length_mm=7384.0, last_vs_best="new best")),
-    (3, [L1, L2, L3], dict(cycles_logged=3, cycle_lines=[C1, C2, C3], best_run=1, best_round=1, best_errors=3, best_vias=166, best_length_mm=7384.0,
-                           last_run=2, last_round=1, last_errors=5, last_vias=168, last_length_mm=7412.0,
+    (1, [L1], dict(cycles_logged=1, cycle_lines=[C1], best_run=1, best_round=1, best_score=dict(errors=3, vias=166, length_mm=7384.0),
+                   last_run=1, last_round=1, last_score=dict(errors=3, vias=166, length_mm=7384.0), last_vs_best="new best")),
+    (3, [L1, L2, L3], dict(cycles_logged=3, cycle_lines=[C1, C2, C3], best_run=1, best_round=1, best_score=dict(errors=3, vias=166, length_mm=7384.0),
+                           last_run=2, last_round=1, last_score=dict(errors=5, vias=168, length_mm=7412.0),
                            last_vs_best="worse", last_decider="errors", last_delta=2.0)),
 ]
 
@@ -118,6 +117,6 @@ def test_run_flow_logs_every_round_once_and_shows_the_score(app, eprom, tmp_path
     shown = [c[1][0] for c in ui.calls if c[0] == "progress" and c[1][0].last_round]
     assert shown, "the UI got the score"
     last = shown[-1]
-    assert (last.last_run, last.last_round, last.last_errors) == (2, 1, 5)
+    assert (last.last_run, last.last_round, last.last_score["errors"]) == (2, 1, 5)
     assert (last.last_vs_best, last.last_decider) == ("worse", "errors")
-    assert (last.best_run, last.best_round, last.best_errors, last.best_vias) == (1, 1, 3, 166)
+    assert (last.best_run, last.best_round, last.best_score["errors"], last.best_score["vias"]) == (1, 1, 3, 166)

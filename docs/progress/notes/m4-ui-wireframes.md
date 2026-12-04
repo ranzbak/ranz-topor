@@ -582,9 +582,7 @@ title/label/button/checkbox/choice/heading/text).
 | progress | pause_tip | text | Pause: the router stops within about a second and uses no CPU, so you can use the computer for other work. Paused time does not count toward the time limit. Resume goes on with the same run (the same result as without the pause); Accept and Cancel also work while paused. |
 | progress | phase_paused | text | Paused {t}: no CPU used, the time limit stands still. Resume goes on. |
 | progress | round_value | text | {round} |
-| progress | gain_label | label | Gain |
-| progress | gain_value | text | {gain} % / {window} rounds |
-| progress | gain_pending | text | – |
+| progress | runs_pending | text | – |
 | progress | runs_label | label | Runs |
 | progress | runs_value | text | {stable} of {runs} stable |
 | progress | score_head_run | label | Run |

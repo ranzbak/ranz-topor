@@ -73,10 +73,6 @@ pub struct Progress {
     /// time-limit-fix r2: the final drawing runs off the clock (`[run] timeout_scope = "optimizing"`).
     #[serde(default)]
     pub drawing: bool,
-    /// M-B0: gain (%) of the best result over the last `stable_window` cycles (the largest over
-    /// the runs still going); `None` before a full window.
-    #[serde(default)]
-    pub gain_pct: Option<f64>,
     /// M-B0: fluctuation width of the cycle that started last.
     #[serde(default)]
     pub width: f64,
@@ -94,45 +90,19 @@ pub struct Progress {
     #[serde(default)]
     pub best_total: usize,
     #[serde(default)]
-    pub best_length_mm: f64,
-    #[serde(default)]
-    pub best_vias: usize,
-    #[serde(default)]
     pub best_run: u32,
-    /// M-B1 never drop: rule violations of the best result's written copper.
-    #[serde(default)]
-    pub best_violations: usize,
-    /// Score of the best result in the pick order (`[optimize] pick`, `Objective::better`): errors
-    /// (open connections plus connections with violations), open connections, shrinkages, and the
-    /// round (cycle, 1-based) of its run it came from. The best is exactly what the final pick
-    /// takes now: the best over the runs' picks, ties to the lower run.
-    #[serde(default)]
-    pub best_errors: usize,
-    #[serde(default)]
-    pub best_open: usize,
-    #[serde(default)]
-    pub best_shrinkages: usize,
+    /// The round (cycle, 1-based) of its run the best came from. The best is exactly what the
+    /// final pick takes now: the best over the runs' picks, ties to the lower run; its score in the
+    /// pick order (`[optimize] pick`, `Objective::better`) is `best_score`.
     #[serde(default)]
     pub best_round: u32,
-    /// The round judged last (any run): run and round (1-based; 0 = none yet) and the criteria the
-    /// variant table judges it by (the better of its variants, as drawn, with the pour
-    /// stitching counted).
+    /// The round judged last (any run): run and round (1-based; 0 = none yet) and its routed
+    /// connections; `last_score` = the criteria the variant table judges it by (the better of its
+    /// variants, as drawn, with the pour stitching counted).
     #[serde(default)]
     pub last_run: u32,
     #[serde(default)]
     pub last_round: u32,
-    #[serde(default)]
-    pub last_errors: usize,
-    #[serde(default)]
-    pub last_open: usize,
-    #[serde(default)]
-    pub last_violations: usize,
-    #[serde(default)]
-    pub last_vias: usize,
-    #[serde(default)]
-    pub last_length_mm: f64,
-    #[serde(default)]
-    pub last_shrinkages: usize,
     #[serde(default)]
     pub last_routed: usize,
     /// The last round against the best: `"new best"` (it is the best now; `last_decider` /
@@ -152,8 +122,9 @@ pub struct Progress {
     #[serde(default)]
     pub last_decider_kind: String,
     /// error-kinds: the score rows of the best, the last judged round, the last loop cycle and
-    /// the last run's pick (the `best_*`, `last_*`, `loop_*`, `runbest_*` numbers with every pick
-    /// key; the older fields stay for the harness).
+    /// the last run's pick, every pick key. OP-7 (CH-14): the only copy of a score: the scalar
+    /// copies (`best_errors`, `last_vias`, ...: unweighted counts that disagreed with the ranked
+    /// `errors` here once `error_weights` were set) are gone.
     #[serde(default)]
     pub best_score: ScoreRow,
     #[serde(default)]
@@ -203,7 +174,7 @@ pub struct Progress {
     /// last-preview (user 2026-11-19, "I would like the last round result to be displayed"): the
     /// TopoR loop cycle that finished last (any run): run (1-based; 0 = none yet), cycle (0 = the
     /// initial plan), when it finished (seconds since the job started) and its own state's
-    /// *predicted* criteria (the plan's measure, nothing drawn; not the archive's pick).
+    /// *predicted* criteria (`loop_score`: the plan's measure, nothing drawn; not the archive's pick).
     /// TopoR loop cycles finished so far over all runs (never goes back: the dialog's count).
     #[serde(default)]
     pub cycles_total: u64,
@@ -216,23 +187,11 @@ pub struct Progress {
     pub loop_cycle: u32,
     #[serde(default)]
     pub loop_at_s: f64,
-    #[serde(default)]
-    pub loop_errors: usize,
-    #[serde(default)]
-    pub loop_open: usize,
-    #[serde(default)]
-    pub loop_violations: usize,
-    #[serde(default)]
-    pub loop_vias: usize,
-    #[serde(default)]
-    pub loop_length_mm: f64,
-    #[serde(default)]
-    pub loop_shrinkages: usize,
     /// last-preview (user 2026-11-19, the "Last run" row): the run whose own pick changed last
     /// (of the N seeded runs; a run's pick = the best of its own variants, predicted in the TopoR
     /// loop, as judged once drawn): run (1-based; 0 = none yet), the cycle its pick came from, when
     /// it changed (seconds since the job started), `"plan"` (predicted) or `"copper"` (drawn) and
-    /// the pick's criteria.
+    /// the pick's criteria (`runbest_score`).
     /// Per run (index = run - 1) the loop cycle (TopoR loop) or round (drawn) its pick came from.
     #[serde(default)]
     pub pick_cycles: Vec<u32>,
@@ -248,18 +207,6 @@ pub struct Progress {
     pub runbest_at_s: f64,
     #[serde(default)]
     pub runbest_kind: String,
-    #[serde(default)]
-    pub runbest_errors: usize,
-    #[serde(default)]
-    pub runbest_open: usize,
-    #[serde(default)]
-    pub runbest_violations: usize,
-    #[serde(default)]
-    pub runbest_vias: usize,
-    #[serde(default)]
-    pub runbest_length_mm: f64,
-    #[serde(default)]
-    pub runbest_shrinkages: usize,
     /// When the round judged last (`last_*`) ended, seconds since the job started (0 = none yet).
     #[serde(default)]
     pub last_at_s: f64,
