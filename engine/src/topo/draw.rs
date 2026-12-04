@@ -2058,10 +2058,17 @@ impl<'a> Drawer<'a> {
         let (e, l, i, _, _) = self.slot[pid]?;
         let ln = self.lanes.get(&(e, l))?;
         let j = if after { i + 1 } else { i.checked_sub(1)? };
-        let q = *ln.pids.get(j)?;
+        self.planned_x(*ln.pids.get(j)?, l)
+    }
+
+    /// GE-4: the planned crossing (nm along its edge from the edge's first end) of pass `q` on
+    /// layer `l`, the one rule for an undrawn wire's place on an edge: where its ERBS on `l`
+    /// crosses the edge (nearest its taut crossing), else its taut crossing ([`Packer::taut`]).
+    /// `None` on an edge shorter than 1 nm or without a taut point. O(ERBS points) plus the cached taut.
+    pub(super) fn planned_x(&self, q: PassId, l: usize) -> Option<f64> {
         let wq = self.st.passes[q].wire;
         let at = *self.packer.taut(self.st, wq).at.get(self.pass_k[q])?;
-        let [p, r] = self.b.proj.edges[e];
+        let [p, r] = self.b.proj.edges[self.st.passes[q].edge];
         let (pp, pr) = (self.b.proj.pos[p], self.b.proj.pos[r]);
         let len = (pr - pp).len();
         if len < 1.0 {
@@ -2074,24 +2081,13 @@ impl<'a> Drawer<'a> {
         Some(erbs_x.unwrap_or(taut_x))
     }
 
-    /// The planned point of pass index `k` of wire `wq` on its edge, on layer `l`: where its ERBS
-    /// on `l` crosses the edge (nearest its taut crossing), else the taut crossing (the same rule as
-    /// [`Drawer::neighbour_x`]). O(ERBS points) plus the cached taut.
+    /// The planned point of pass index `k` of wire `wq` on its edge, on layer `l`
+    /// ([`Drawer::planned_x`]). O(ERBS points) plus the cached taut.
     fn planned_pass_point(&self, wq: WireId, k: usize, l: usize) -> Option<Vec2> {
         let q = *self.st.wires[wq].passes.get(k)?;
-        let at = *self.packer.taut(self.st, wq).at.get(k)?;
         let [p, r] = self.b.proj.edges[self.st.passes[q].edge];
         let (pp, pr) = (self.b.proj.pos[p], self.b.proj.pos[r]);
-        let len = (pr - pp).len();
-        if len < 1.0 {
-            return None;
-        }
-        let u = (pr - pp) * (1.0 / len);
-        let taut_x = (at - pp).dot(u);
-        let erbs_x = (self.opts.realise == "erbs").then(|| self.erbs.get(&wq)).flatten().and_then(|v| {
-            v.iter().filter(|b| b.layer == l).filter_map(|b| crossing(&b.path, pp, pr, taut_x)).min_by(|a, b| (a - taut_x).abs().total_cmp(&(b - taut_x).abs()))
-        });
-        Some(pp + u * erbs_x.unwrap_or(taut_x))
+        Some(pp + (pr - pp) * (1.0 / (pr - pp).len()) * self.planned_x(q, l)?)
     }
 
     /// bundle-turn (1), reserve-planned-room at a fork: the undrawn lane neighbour of pass `k` of
