@@ -42,7 +42,7 @@ fn counters_do_not_touch_the_copper_and_add_up() {
 
         let stages = rep["stages"].as_array().expect("stages");
         let names: Vec<&str> = stages.iter().map(|s| s["stage"].as_str().unwrap()).collect();
-        for want in ["stubs", "projection", "p2_p4", "loop", "drawing", "via_reduction", "tail"] {
+        for want in ["stubs", "projection", "p2_p4", "loop", "drawing", "post_passes", "tail"] {
             assert!(names.contains(&want), "{f}: stage {want} missing in {names:?}");
         }
         let sum: f64 = stages.iter().map(|s| s["wall_s"].as_f64().unwrap()).sum();

@@ -1,8 +1,8 @@
 //! `[run] drawing_grace_s` (user 2026-11-17, B3): with the soft time limit, the drawing's optional
-//! passes (the via reduction; ERBS with `realise = "erbs"`) stop once the drawing ran this long past
+//! passes (ERBS with `realise = "erbs"`; off the clock also straightening, fuse and polish) stop once the drawing ran this long past
 //! the later of the limit and its own start. Every wire is still drawn and the pour stitching is
-//! never cut by it (never drop). Synthetic board: three crossing two-pin nets on two layers (vias for
-//! the reduction) and a GND pour on F.Cu the top-layer copper cuts (pieces for the stitching).
+//! never cut by it (never drop). Synthetic board: three crossing two-pin nets on two layers (a via)
+//! and a GND pour on F.Cu the top-layer copper cuts (pieces for the stitching).
 //! time-limit-fix r2: these tests check the time limit inside the final drawing, which only
 //! `[run] timeout_scope = "all"` counts (the default "optimizing" keeps it off the clock), so
 //! their options set it.
@@ -59,9 +59,9 @@ fn board() -> BoardModel {
     BoardModel::from_json(&s).expect("board parses")
 }
 
-fn opts(grace: f64, reduce: bool, realise: &str) -> Options {
+fn opts(grace: f64, realise: &str) -> Options {
     Options::from_json(&format!(
-        r#"{{"timeout_scope": "all", "wall_clock_s": 86400.0, "timeout_overrun_s": "none", "runs": 1, "topo_rounds": 1, "drawing_grace_s": {grace}, "via_reduce": {reduce}, "realise": "{realise}"}}"#
+        r#"{{"timeout_scope": "all", "wall_clock_s": 86400.0, "timeout_overrun_s": "none", "runs": 1, "topo_rounds": 1, "drawing_grace_s": {grace}, "realise": "{realise}"}}"#
     ))
     .expect("options parse")
 }
@@ -99,50 +99,22 @@ fn statuses(r: &RouteResult) -> Vec<(i32, String)> {
 }
 
 #[test]
-fn the_fixture_has_vias_to_reduce_and_pour_pieces_to_stitch() {
-    let r = run(&opts(60.0, false, "sequential"), None);
+fn the_fixture_has_vias_and_pour_pieces_to_stitch() {
+    let r = run(&opts(60.0, "sequential"), None);
     assert_eq!(r.routed, r.connections_total, "{:?}", r.connections);
     assert!(r.vias > 0, "the crossing nets need a via: {}", r.vias);
+    // FF-2 (CB-5 done-when): the drawing removes no via and changes no layer: the drawn wire vias are the plan's.
+    let pd = r.warnings.iter().find(|w| w.starts_with("vias, plan vs drawn:")).unwrap_or_else(|| panic!("{:?}", r.warnings));
+    let n = |k: &str| pd.split(k).next().and_then(|t| t.rsplit(' ').next()).and_then(|x| x.parse::<usize>().ok()).unwrap_or_else(|| panic!("{k}: {pd}"));
+    assert_eq!(n(" wire vias, drawn"), n(" wire vias (+"), "{pd}");
+    assert!(!r.warnings.iter().any(|w| w.contains("via reduction")), "{:?}", r.warnings);
     assert!(r.warnings.iter().any(|w| w.starts_with("pour stitching:")), "the top copper cuts the pour: {:?}", r.warnings);
-}
-
-/// grace 0, limit reached just before the via reduction: the reduction stops at its first check, so
-/// the copper is exactly the copper as drawn (the run without the reduction): every wire, the same
-/// pour stitching (no island lost), nothing else changed.
-#[test]
-fn grace_zero_stops_only_the_via_reduction_and_never_a_wire_or_an_island() {
-    let as_drawn = run(&opts(-1.0, false, "sequential"), Some("via reduction begin"));
-    let bounded = run(&opts(0.0, true, "sequential"), Some("via reduction begin"));
-    let l = bounded.limit.as_ref().expect("limit report");
-    assert!(l.reached && l.draw_grace_hit && l.draw_grace_s == Some(0.0) && l.cut == "none", "{l:?}");
-    assert!(bounded.warnings.iter().any(|w| w.starts_with("via reduction after drawing") && w.contains("stopped by [run] drawing_grace_s")), "{:?}", bounded.warnings);
-    assert_eq!(statuses(&bounded), statuses(&as_drawn), "every wire is drawn");
-    assert_eq!(bounded.routed, bounded.connections_total);
-    assert_eq!(stitch_line(&bounded), stitch_line(&as_drawn), "the stitching is not cut");
-    assert!(!stitch_line(&bounded).is_empty());
-    assert_eq!(copper(&bounded), copper(&as_drawn), "only the via reduction was left out");
-    assert!(!bounded.timed_out, "a bounded reduction is no cut-short result");
-    let w = bounded.warnings.iter().find(|w| w.starts_with("time limit wait:")).unwrap_or_else(|| panic!("{:?}", bounded.warnings));
-    assert!(w.contains("(part of the drawing)") && w.contains("drawing_grace_s = 0 s ran out"), "{w}");
-}
-
-/// Any negative value = no bound: the reduction runs to its end, the same copper as with no limit.
-#[test]
-fn a_negative_grace_lets_the_via_reduction_finish() {
-    let free = run(&opts(60.0, true, "sequential"), None);
-    for g in [-1.0, -5.0] {
-        let r = run(&opts(g, true, "sequential"), Some("via reduction begin"));
-        let l = r.limit.as_ref().expect("limit report");
-        assert!(l.reached && !l.draw_grace_hit && l.draw_grace_s.is_none(), "{g}: {l:?}");
-        assert_eq!(copper(&r), copper(&free), "{g}: unbounded = the run without a limit");
-        assert!(r.warnings.iter().any(|w| w.starts_with("time limit wait:") && w.contains("drawing_grace_s is unbounded")), "{g}: {:?}", r.warnings);
-    }
 }
 
 /// Without a limit the bound changes nothing (read only once the limit passed).
 #[test]
 fn without_a_limit_the_drawing_bound_changes_nothing() {
-    let (a, b, c) = (run(&opts(60.0, true, "sequential"), None), run(&opts(0.0, true, "sequential"), None), run(&opts(-5.0, true, "sequential"), None));
+    let (a, b, c) = (run(&opts(60.0, "sequential"), None), run(&opts(0.0, "sequential"), None), run(&opts(-5.0, "sequential"), None));
     assert_eq!(copper(&a), copper(&b));
     assert_eq!(copper(&a), copper(&c));
     assert!(a.limit.as_ref().is_some_and(|l| !l.reached && !l.draw_grace_hit));
@@ -152,8 +124,8 @@ fn without_a_limit_the_drawing_bound_changes_nothing() {
 /// before the drawing sends every stretch the sequential way (counted), every wire still drawn.
 #[test]
 fn erbs_stretches_past_the_bound_are_drawn_the_sequential_way() {
-    let free = run(&opts(60.0, false, "erbs"), Some("loop ended"));
-    let bounded = run(&opts(0.0, false, "erbs"), Some("loop ended"));
+    let free = run(&opts(60.0, "erbs"), Some("loop ended"));
+    let bounded = run(&opts(0.0, "erbs"), Some("loop ended"));
     let l = bounded.limit.as_ref().expect("limit report");
     assert!(l.reached && l.draw_grace_hit && l.draw_grace_erbs > 0, "{l:?} {:?}", bounded.warnings.iter().filter(|w| w.to_lowercase().contains("erbs")).collect::<Vec<_>>());
     assert_eq!(statuses(&bounded), statuses(&free), "every wire is drawn");
@@ -171,7 +143,7 @@ fn erbs_stretches_past_the_bound_are_drawn_the_sequential_way() {
 #[test]
 fn an_overrun_cap_that_fires_during_erbs_stops_it() {
     let o = Options::from_json(
-        r#"{"timeout_scope": "all", "wall_clock_s": 86400.0, "timeout_overrun_s": 1.5, "runs": 1, "topo_rounds": 1, "drawing_grace_s": -1.0, "via_reduce": false, "realise": "erbs"}"#,
+        r#"{"timeout_scope": "all", "wall_clock_s": 86400.0, "timeout_overrun_s": 1.5, "runs": 1, "topo_rounds": 1, "drawing_grace_s": -1.0, "realise": "erbs"}"#,
     )
     .expect("options parse");
     let mut ctl = RunControl::new();
@@ -195,7 +167,7 @@ fn an_overrun_cap_that_fires_during_erbs_stops_it() {
 /// bounded at the run's start + `timeout_s` + `drawing_grace_s`; options with a 1 ms limit that the drawing always passes.
 fn off_clock(grace: f64) -> Options {
     Options::from_json(&format!(
-        r#"{{"wall_clock_s": 0.001, "timeout_overrun_s": "none", "runs": 1, "topo_rounds": 1, "drawing_grace_s": {grace}, "via_reduce": true, "realise": "sequential"}}"#
+        r#"{{"wall_clock_s": 0.001, "timeout_overrun_s": "none", "runs": 1, "topo_rounds": 1, "drawing_grace_s": {grace}, "realise": "sequential"}}"#
     ))
     .expect("options parse")
 }
@@ -212,7 +184,7 @@ fn an_off_clock_drawing_past_its_bound_warns_names_the_passes_and_still_draws_ev
     assert!(l.draw_grace_hit && l.draw_grace_s == Some(0.0), "{l:?}");
     let b = bound_lines(&r);
     assert_eq!(b.len(), 1, "{:?}", r.warnings);
-    for pass in ["via reduction", "straightening", "ERBS", "fuse", "octilinear polish", "timeout_s = 0.001 s", "drawing_grace_s = 0 s"] {
+    for pass in ["straightening", "ERBS", "fuse", "octilinear polish", "timeout_s = 0.001 s", "drawing_grace_s = 0 s"] {
         assert!(b[0].contains(pass), "{pass}: {}", b[0]);
     }
     assert_eq!(r.routed, r.connections_total, "never drop: every wire drawn");
@@ -225,18 +197,18 @@ fn an_off_clock_drawing_past_its_bound_warns_names_the_passes_and_still_draws_ev
     }
 }
 
-/// The limit never reached while optimizing, the final drawing (a hook sleeps before its via reduction) passes timeout_s +
+/// The limit never reached while optimizing, the final drawing (a hook sleeps before its post passes) passes timeout_s +
 /// drawing_grace_s: the bound is hit and reported (not only when the limit was reached: kills `reached && hit` in limit_report).
 #[test]
 fn a_drawing_bound_is_reported_although_the_optimizing_never_reached_the_limit() {
     let o = Options::from_json(
-        r#"{"wall_clock_s": 1.5, "timeout_overrun_s": "none", "runs": 1, "topo_rounds": 1, "drawing_grace_s": 0.0, "via_reduce": true, "realise": "sequential"}"#,
+        r#"{"wall_clock_s": 1.5, "timeout_overrun_s": "none", "runs": 1, "topo_rounds": 1, "drawing_grace_s": 0.0, "realise": "sequential"}"#,
     )
     .expect("options parse");
     let mut ctl = RunControl::new();
     ctl.limit.init(o.wall_clock_s);
     ctl.set_test_hook(|p| {
-        if p == "via reduction begin" {
+        if p == "post passes begin" {
             std::thread::sleep(std::time::Duration::from_millis(1700));
         }
         false

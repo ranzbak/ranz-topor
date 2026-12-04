@@ -9,11 +9,11 @@ use topor_engine::route::{route, RouteResult};
 
 const MM: f64 = 1e6;
 
-/// defaults-flip-a1: the A0/A1 fixtures are scenarios where the plan does not neck the gap, so the
-/// drawing has to (or forces the run). With `[search] exit_taut` on (still opt-in: defaults-flip-a1
-/// measured its flip and the lead reverted it, 2026-11-27) the plan judges these exits by the taut path and necks most of them itself; the file pins
-/// exit_taut false so the drawing's step stays under test whatever the default
-/// (`a_planned_neck_with_the_taut_exit_needs_no_shrink` checks exit_taut on with the A1 default on the same fixture).
+/// The fixtures here are scenarios where the plan does not neck the gap, so the run is forced.
+/// With `[search] exit_taut` on (still opt-in, lead 2026-11-27) the plan judges these exits by the
+/// taut path and necks most of them itself; the file pins exit_taut false so the forced run stays
+/// under test whatever the default (`a_planned_neck_with_the_taut_exit_needs_no_shrink` checks
+/// exit_taut on with the same fixture).
 fn opts() -> Options {
     Options::from_json(r#"{"runs": 1, "wall_clock_s": 60.0, "topo_rounds": 3, "exit_taut": false}"#).expect("options parse")
 }
@@ -188,18 +188,12 @@ fn a_band_kept_across_a_model_gap_is_tagged_gap_kept() {
     }
 }
 
-// ---- draw-absorb A1 (`[drawing] forced_shrink`) ----
+// ---- forced runs and planned necks (draw-absorb A1 deleted, FF-2 DR-11) ----
 
 fn with(m: &str, f: impl Fn(&mut serde_json::Value)) -> BoardModel {
     let mut j: serde_json::Value = serde_json::from_str(m).unwrap();
     f(&mut j);
     BoardModel::from_json(&j.to_string()).expect("fixture parses")
-}
-
-fn opts_shrink(base: &Options, on: bool) -> Options {
-    let mut val = serde_json::to_value(base).unwrap();
-    val["forced_shrink"] = serde_json::json!(on);
-    serde_json::from_value(val).unwrap()
 }
 
 /// Track widths (nm) and lengths (nm) of the routed copper.
@@ -292,278 +286,36 @@ fn valleys(m: &BoardModel, r: &RouteResult) -> Vec<(i32, u32, Vec<i64>)> {
         .collect()
 }
 
-/// A1 pattern `wide_bottleneck_neck` on fx_narrow_gap: the 0.25 mm track's only way is a gap
-/// that fits it only at 0.1 mm (the net's floor: min track width 0.1 mm). Main (forced_shrink
-/// off) draws it forced at full width, 2 clearance violations of 75 um. On (r2, lead 2026-11-27,
-/// user "never widen again after a neck"): the forced run is necked from the gap to the nearer
-/// run end, one stretch (r1 necked the gap only and widened again on both sides: the verifier's
-/// valley), no violation, one neck warning; the other pad end keeps 0.25 mm and both ends stay
-/// at their pad centres.
+/// Pattern `wide_bottleneck_neck` on fx_narrow_gap: the 0.25 mm track's only way is a gap that
+/// fits it only at 0.1 mm (the net's floor: min track width 0.1 mm) and the plan (exit_taut off)
+/// does not neck it. FF-2 (DR-11, 2026-12-04): the drawing decides no neck, so never drop draws
+/// the run once at the plan's full width: 2 clearance violations, the wire named in the forced
+/// list with them. The plan-side neck (CB-4) replaces the deleted draw-time shrink.
 #[test]
-fn a_forced_run_shrinks_from_the_gap_to_the_nearer_end_instead_of_violating() {
+fn a_forced_run_keeps_the_plan_width_and_its_violations() {
     let m = with(include_str!("fixtures/fx-narrow-gap.json"), |j| j["rules"]["min_track_width"] = serde_json::json!(100_000));
-    let off = route(&m, &opts_shrink(&opts(), false));
-    assert_eq!(off.violations.len(), 2, "main: the forced run at full width: {:?}", off.violations);
-    assert!(tracks(&off).iter().all(|t| t.0 == 250_000));
-    let on = route(&m, &opts_shrink(&opts(), true));
-    assert_eq!((on.routed, on.violations.len()), (1, 0), "{:?}", on.violations);
-    assert_eq!((off.erbs.as_ref().unwrap().forced_shrunk, on.erbs.as_ref().unwrap().forced_shrunk), (0, 1), "one forced run shrunk");
-    let necks: Vec<&String> = on.warnings.iter().filter(|w| w.contains("necked from 0.250 mm to 0.100 mm")).collect();
-    assert_eq!(necks.len(), 1, "one shrinkage warning: {:?}", on.warnings);
-    let ts = tracks(&on);
-    assert!(ts.iter().all(|t| t.0 >= 100_000 && t.0 <= 250_000), "{ts:?}");
-    let thin: f64 = ts.iter().filter(|t| t.0 < 250_000).map(|t| t.1).sum();
-    let all: f64 = ts.iter().map(|t| t.1).sum();
-    // The gap's walls span x 14.5 .. 15.5, the pads sit at x 3 and 27: from the gap's far side to
-    // the nearer pad is over 11 mm, the other side keeps its width.
-    assert!(thin > 11.0 * MM && thin < 0.75 * all, "necked {} of {} mm", thin / MM, all / MM);
-    assert!(valleys(&m, &on).is_empty(), "one necked stretch, touching an end: {:?}", chains(&m, &on));
-    let at = |x: f64| on.items.iter().filter_map(|it| match it {
-        topor_engine::model::Item::Track(t) => Some((t.prim.start(), t.prim.end(), t.width)),
-        _ => None,
-    }).filter(|(a, b, _)| [a, b].iter().any(|p| (p.x as f64 - x * MM).abs() < 1e3 && (p.y as f64 - 10.0 * MM).abs() < 1e3)).map(|x| x.2).collect::<Vec<_>>();
-    let (a, b) = (at(3.0), at(27.0));
-    assert!(a.len() == 1 && b.len() == 1, "a track ends at each pad centre: {a:?} {b:?}");
-    assert!((a[0] < 250_000) != (b[0] < 250_000), "necked at one pad end, full width at the other: {a:?} {b:?}");
+    let r = route(&m, &opts());
+    assert_eq!((r.routed, r.violations.len()), (1, 2), "the forced run at full width: {:?}", r.violations);
+    assert!(tracks(&r).iter().all(|t| t.0 == 250_000), "{:?}", tracks(&r));
+    assert!(!r.warnings.iter().any(|w| w.contains("necked from")), "no draw-time neck: {:?}", r.warnings);
+    let forced: Vec<&String> = r.warnings.iter().filter(|w| w.starts_with("never drop, forced wires:")).collect();
+    assert!(forced.len() == 1 && forced[0].contains(" 2 violations"), "{:?}", r.warnings);
+    // FF-2 r2: every named wire carries the labels of a result.json connection
+    assert!(r.connections.iter().any(|c| forced[0].contains(&format!("({} -> {})", c.from.label, c.to.label))), "{:?} vs {:?}", forced, r.connections.iter().map(|c| (&c.from.label, &c.to.label)).collect::<Vec<_>>());
+    assert_eq!(topor_engine::topo::tidy::off_centre_pad_ends(&m, &r.items).0, 0);
 }
 
-/// defaults-flip-a1 (`[drawing] forced_shrink` on by default, `[search] exit_taut` on here: its
-/// flip was reverted, lead 2026-11-27): on the A1 pattern fixture the plan's taut exit test sees the gap and necks the wire itself, so
-/// nothing is forced and A1 has nothing to shrink: no violation, one neck from a pad end, no
-/// valley, both ends at their pad centres.
+/// `[search] exit_taut` on (opt-in, its flip was reverted, lead 2026-11-27): on the same fixture
+/// the plan's taut exit test sees the gap and necks the wire itself, so nothing is forced: no
+/// violation, one neck from a pad end, no valley, both ends at their pad centres.
 #[test]
 fn a_planned_neck_with_the_taut_exit_needs_no_shrink() {
     let m = with(include_str!("fixtures/fx-narrow-gap.json"), |j| j["rules"]["min_track_width"] = serde_json::json!(100_000));
     let d = route(&m, &Options::from_json(r#"{"runs": 1, "wall_clock_s": 60.0, "topo_rounds": 3, "exit_taut": true}"#).unwrap());
-    assert_eq!((d.routed, d.violations.len(), d.erbs.as_ref().unwrap().forced_shrunk), (1, 0, 0), "{:?}", d.violations);
+    assert_eq!((d.routed, d.violations.len()), (1, 0), "{:?}", d.violations);
     assert!(valleys(&m, &d).is_empty(), "{:?}", chains(&m, &d));
     assert!(tracks(&d).iter().any(|t| t.0 < 250_000), "the plan necks the gap: {:?}", tracks(&d));
     assert_eq!(topor_engine::topo::tidy::off_centre_pad_ends(&m, &d.items).0, 0);
-}
-
-/// The floor is the nominal width (min track width 0.25 mm): nothing to shrink, the copper is
-/// main's whether forced_shrink is on or off.
-#[test]
-fn no_floor_below_the_width_no_shrink() {
-    let m = with(include_str!("fixtures/fx-narrow-gap.json"), |j| j["rules"]["min_track_width"] = serde_json::json!(250_000));
-    let (off, on) = (route(&m, &opts_shrink(&opts(), false)), route(&m, &opts_shrink(&opts(), true)));
-    assert_eq!(off.items, on.items);
-    assert_eq!(off.violations.len(), on.violations.len());
-}
-
-/// A gap too narrow even for the floor (the fixture's 0.2 mm: 50 um short per side after necking): the
-/// shrink is graded, it is taken where it makes the violations shallower, never deeper.
-#[test]
-fn a_shrink_that_cannot_clear_still_shallows() {
-    let m = with(include_str!("fixtures/fx-narrow-gap.json"), |j| j["rules"]["min_track_width"] = serde_json::json!(200_000));
-    let (off, on) = (route(&m, &opts_shrink(&opts(), false)), route(&m, &opts_shrink(&opts(), true)));
-    let d = |r: &RouteResult| r.violations.iter().map(|v| v.depth_nm).max().unwrap_or(0);
-    assert!(!on.violations.is_empty() && d(&on) < d(&off), "off {:?} on {:?}", off.violations, on.violations);
-    assert!(tracks(&on).iter().all(|t| t.0 >= 200_000));
-}
-
-/// A1 pattern `neck_not_at_pad`: as above with the gap 0.6 mm from pad A1's edge (walls at x
-/// 4.1 .. 5.1, the pad's edge at 3.5). The neck may reach back to the pad (neck from pad), but no
-/// width step lies inside the pad (KiCad's Cleanup would delete the narrow piece as a track in the
-/// pad), and the track still ends at the pad's centre.
-#[test]
-fn a_shrink_next_to_a_pad_has_no_width_step_in_the_pad() {
-    let m = with(include_str!("fixtures/fx-narrow-gap.json"), |j| {
-        j["rules"]["min_track_width"] = serde_json::json!(100_000);
-        for p in j["pads"].as_array_mut().unwrap() {
-            if p["ref"].as_str().unwrap().starts_with('W') {
-                p["center"][0] = serde_json::json!(4_600_000);
-            }
-        }
-    });
-    assert!(!route(&m, &opts_shrink(&opts(), false)).violations.is_empty(), "main: forced at full width");
-    let on = route(&m, &opts_shrink(&opts(), true));
-    assert_eq!((on.routed, on.violations.len()), (1, 0), "{:?}", on.violations);
-    let segs: Vec<(f64, f64, i64)> = on.items.iter().filter_map(|it| match it {
-        topor_engine::model::Item::Track(t) => Some((t.prim.start().x as f64 / MM, t.prim.end().x as f64 / MM, t.width)),
-        _ => None,
-    }).collect();
-    assert!(segs.iter().any(|s| s.2 < 250_000), "necked: {segs:?}");
-    assert!(segs.iter().any(|s| (s.0 - 3.0).abs() < 1e-3 || (s.1 - 3.0).abs() < 1e-3), "ends at the pad centre: {segs:?}");
-    // A width step = the joint of two tracks of different width; none inside the pad (x < 3.5).
-    for a in &segs {
-        for b in &segs {
-            if a.2 != b.2 && (a.1 - b.0).abs() < 1e-6 {
-                assert!(a.1 > 3.5, "width step inside pad A1 at x {}: {segs:?}", a.1);
-            }
-        }
-    }
-}
-
-/// A1 in the joint commit (erbs/gap_squeeze, smooth): two bands kept across a model gap. With the
-/// net's floor below the width (min track width 0.15 mm), forced_shrink realises one band necked
-/// over the gap against the other: the pair is resolved (`gap_shrunk`), the gap is no violation
-/// any more, the neck is warned, and nothing is narrower than the floor.
-#[test]
-fn a_gap_kept_band_is_necked_against_its_partner() {
-    let path = format!("{}/tests/fixtures/erbs/model-gap_squeeze.json", env!("CARGO_MANIFEST_DIR"));
-    let m = with(&std::fs::read_to_string(&path).unwrap(), |j| j["rules"]["min_track_width"] = serde_json::json!(150_000));
-    let mut val = serde_json::to_value(Options::default()).unwrap();
-    val["runs"] = serde_json::json!(1);
-    val["topo_rounds"] = serde_json::json!(1);
-    val["draw_style"] = serde_json::json!("smooth");
-    let o: Options = serde_json::from_value(val).unwrap();
-    let (off, on) = (route(&m, &opts_shrink(&o, false)), route(&m, &opts_shrink(&o, true)));
-    let gap = |r: &RouteResult| r.violations.iter().filter(|v| v.prov.as_ref().is_some_and(|p| p.mech == "gap_kept")).count();
-    let (eo, en) = (off.erbs.as_ref().unwrap(), on.erbs.as_ref().unwrap());
-    assert!(eo.gap_kept > 0 && gap(&off) > 0 && eo.gap_shrunk == 0, "{eo:?}");
-    assert!(en.gap_shrunk > 0 && en.gap_kept + en.gap_shrunk == eo.gap_kept, "{en:?}");
-    assert!(gap(&on) < gap(&off), "off {} on {}", gap(&off), gap(&on));
-    assert!(on.violations.len() < off.violations.len(), "off {:?}\non {:?}", off.violations, on.violations);
-    assert!(on.warnings.iter().any(|w| w.contains("necked from 0.250 mm")), "{:?}", on.warnings);
-    assert!(tracks(&on).iter().all(|t| t.0 >= 150_000), "{:?}", tracks(&on));
-    assert_eq!(on.routed, off.routed);
-}
-
-/// r3 (vfy-draw-absorb r2 finding 2, mutant `shrink_not_strict`): a forced run whose violation no
-/// width changes. Both pads and the whole way between them lie inside a track keepout on both
-/// layers (no wall): the run's only violation is the keepout, gap 0 at any width (the checker's
-/// containment test), so its severity key is the same at every width in `[floor, nominal]`. A1
-/// takes a neck only where the key gets strictly better: none here, the copper and the
-/// violations are main's, no neck warning, and no forced run counts as shrunk
-/// (`route.erbs.forced_shrunk`). Non-strict (mutant `shrink_not_strict`), the bisection ends
-/// ~37 nm under nominal (`(w - floor) / 4096`), the trim drops the zone (no violation fewer
-/// without it), and the run was taken as shrunk for nothing: counted, its wire marked as A1's for
-/// the supply-width warning, its collinear pieces merged.
-#[test]
-fn a_forced_run_no_width_helps_is_not_necked() {
-    let m = with(include_str!("fixtures/fx-narrow-gap.json"), |j| {
-        j["rules"]["min_track_width"] = serde_json::json!(100_000);
-        j["pads"].as_array_mut().unwrap().retain(|p| !p["ref"].as_str().unwrap().starts_with('W'));
-        let r = |x: i64, y: i64| serde_json::json!([x, y]);
-        j["keepouts"] = serde_json::json!([{"name": "no tracks", "layers": [0, 2], "poly": [r(1_000_000, 6_000_000), r(29_000_000, 6_000_000), r(29_000_000, 14_000_000), r(1_000_000, 14_000_000)], "no_tracks": true, "no_vias": true}]);
-    });
-    let (off, on) = (route(&m, &opts_shrink(&opts(), false)), route(&m, &opts_shrink(&opts(), true)));
-    assert!(!off.violations.is_empty() && off.violations.iter().all(|v| v.depth_nm <= 1), "main: forced inside the keepout, gap 0: {:?}", off.violations);
-    assert_eq!(off.items, on.items, "no width helps: main's copper");
-    assert_eq!(off.violations.len(), on.violations.len());
-    assert!(!on.warnings.iter().any(|w| w.contains("necked from")), "no neck warning: {:?}", on.warnings);
-    assert!(tracks(&on).iter().all(|t| t.0 == 250_000));
-    assert_eq!(on.erbs.as_ref().unwrap().forced_shrunk, 0, "nothing shrunk: {:?}", on.erbs);
-}
-
-/// r3 (vfy-draw-absorb r2 finding 1, merge with neck-regrow): erbs/qfn_fan (smooth, one cycle,
-/// min track width 0.1 mm) keeps one band pair across a model gap. The yielding band (net 3, x 8 ..
-/// 31 mm) gets two spots; the deepest one lies in mid-band, its circle (r 4.03 mm round x 12.0)
-/// misses the band's start at x 8.0. A1 puts the spots in the mid slots (`exact::MID_ZONE`..),
-/// which narrow every piece inside their circle; in the end slots 0/1 (the r2 code on main's
-/// neck-regrow `neck_items`) slot 0 narrows only the stretch from the wire's own end, so the
-/// deepest hit kept its width and the pair stayed a violation (2 violations, gap_kept 1).
-#[test]
-fn a_mid_band_gap_spot_is_necked_where_it_hits() {
-    let m = with(&std::fs::read_to_string(format!("{}/tests/fixtures/erbs/model-qfn_fan.json", env!("CARGO_MANIFEST_DIR"))).unwrap(), |j| j["rules"]["min_track_width"] = serde_json::json!(100_000));
-    let o = one_cycle("smooth");
-    let (off, on) = (route(&m, &opts_shrink(&o, false)), route(&m, &opts_shrink(&o, true)));
-    let (eo, en) = (off.erbs.as_ref().unwrap(), on.erbs.as_ref().unwrap());
-    assert!(eo.gap_kept >= 1 && !off.violations.is_empty() && eo.gap_shrunk == 0, "main keeps the gap: {eo:?}");
-    assert!(en.gap_shrunk >= 1 && en.gap_kept + en.gap_shrunk == eo.gap_kept, "{en:?}");
-    assert!(on.violations.is_empty(), "{:?}", on.violations);
-    assert!(valleys(&m, &on).is_empty(), "{:?}", chains(&m, &on));
-    assert!(tracks(&on).iter().all(|t| t.0 >= 100_000));
-    assert_eq!(on.routed, off.routed);
-}
-
-/// fx_narrow_gap with one wall per `(x mm, gap centre y mm)` (1 mm thick, a 0.5 mm gap, on both
-/// layers): the 0.25 mm track from A1 (3, 10) to B1 (27, 10) has to pass every gap. The pad
-/// order and the layer order inside a wall are the fixture's (the plan necks the run itself, so
-/// nothing is forced, with another order). `b1_back`: B1 on B.Cu at x 27, so the run ends in a via.
-fn multi_gap(min_w: i64, gaps: &[(f64, f64)], b1_back: bool) -> BoardModel {
-    with(include_str!("fixtures/fx-narrow-gap.json"), |j| {
-        j["rules"]["min_track_width"] = serde_json::json!(min_w);
-        let pads = j["pads"].as_array_mut().unwrap();
-        let mut sig: Vec<serde_json::Value> = pads.iter().filter(|p| p["net"] == 1).cloned().collect();
-        if b1_back {
-            sig[1]["layers"] = serde_json::json!([2]);
-            sig[1]["shapes"] = serde_json::json!({"2": {"kind": "rect", "w": 1_000_000, "h": 1_000_000}});
-        }
-        let wall = pads.iter().find(|p| p["ref"] == "WNF").cloned().unwrap();
-        pads.clear();
-        let mut k = 0;
-        for &(x, gy) in gaps {
-            for (y0, y1) in [(0.0, gy - 0.25), (gy + 0.25, 20.0)] {
-                for layer in [2, 0] {
-                    let mut p = wall.clone();
-                    p["ref"] = serde_json::json!(format!("W{k}"));
-                    p["uuid"] = serde_json::json!(format!("{k:08x}-7c3f-41b0-91fb-a89f87e7d2a5"));
-                    p["center"] = serde_json::json!([(x * MM) as i64, ((y0 + y1) / 2.0 * MM) as i64]);
-                    p["layers"] = serde_json::json!([layer]);
-                    p["shapes"] = serde_json::json!({ layer.to_string(): {"kind": "rect", "w": 1_000_000, "h": ((y1 - y0) * MM) as i64} });
-                    pads.push(p);
-                    k += 1;
-                }
-            }
-        }
-        pads.extend(sig);
-    })
-}
-
-/// vfy-draw-absorb r3 survivor `mid_zone_3` (`exact::MID_ZONE` 2 -> 3, which leaves A1 three mid
-/// slots): a forced run with FOUR hit tracks (one per gap of four, alternating y 7 / 13 mm, so
-/// each gap is passed by its own short track; main: 8 violations) gets one neck zone per hit in
-/// the four mid slots. With three slots `hit_zones` merges all four into one centroid circle: the
-/// same widths and no violation, but the neck starts 0.8 um further on (the one full-width stub
-/// before it is 1.85 um long, with the merged zone 1.07 um) and every later vertex moves with it,
-/// so the test pins the stub and the first necked track to 0.3 um. Qmtech has A1 runs with 4-6
-/// spots (r2 ABSORBDBG: 24 of 117).
-#[test]
-fn a_forced_run_with_four_hit_spots_uses_all_four_mid_slots() {
-    let m = multi_gap(100_000, &[(9.0, 7.0), (14.0, 13.0), (19.0, 7.0), (24.0, 13.0)], false);
-    let off = route(&m, &opts_shrink(&opts(), false));
-    assert!(off.violations.len() >= 8, "main: two violations per gap: {}", off.violations.len());
-    let on = route(&m, &opts_shrink(&opts(), true));
-    assert_eq!((on.routed, on.violations.len(), on.erbs.as_ref().unwrap().forced_shrunk), (1, 0, 1), "{:?}", on.violations);
-    assert!(valleys(&m, &on).is_empty(), "{:?}", chains(&m, &on));
-    let ts = tracks(&on);
-    let w: Vec<i64> = ts.iter().map(|t| t.0).collect();
-    assert_eq!(&w[..5], &[250_000, 250_000, 250_000, 250_000, 100_000], "{w:?}");
-    assert!(w[4..].iter().all(|&x| x == 100_000), "one necked stretch to the far end: {w:?}");
-    assert!((ts[3].1 - 1_850.0).abs() < 300.0, "the full-width stub before the neck: {} nm", ts[3].1);
-    assert!((ts[4].1 - 1_417_418.0).abs() < 300.0, "the first necked track: {} nm", ts[4].1);
-}
-
-/// defaults-flip-a1 (user 2026-11-27: one never-widen implementation; re-expresses r4's
-/// `a1_necks_a_run_to_its_via_in_one_stretch`, which pinned A1's own per-run one-stretch step,
-/// now removed). One gap at x 15 mm and B1 on the other layer (the wire A1 -> via -> B1): the hit
-/// zone's neck lies in mid-run. A1 draws it there; `Drawer::monotone_necks` (main's step for every
-/// wire, `[search] neck_from_pad`) then makes the whole wire's profile monotone from its cheaper
-/// end: necked from the pad A1 over the gap (12.71 mm at 0.1 mm), full width after it, across the
-/// via (5.29 mm F.Cu + 6.00 mm B.Cu at 0.25 mm). r4's step necked run 0 on to its via instead
-/// (18.00 mm at 0.1 mm), 5.29 mm more narrowed copper for the same violations (0). With
-/// `neck_from_pad` off the mid-run neck stays where it is (wanted there, as in main).
-/// Runs with `[search] exit_taut` false (the default before defaults-flip-a1): with the taut exit
-/// test the plan necks the wire from B1 (`nb` 2), the forced run takes another candidate and A1's
-/// trimmed zone covers the whole first run (18.00 mm at 0.1 mm), so no mid-run neck is left for
-/// `monotone_necks` to join (flip report, finding on A1's trim).
-#[test]
-fn a1_neck_on_a_via_wire_runs_from_the_cheaper_wire_end() {
-    let m = multi_gap(100_000, &[(15.0, 10.0)], true);
-    let et = ("exit_taut", serde_json::json!(false));
-    let on = route(&m, &opts_with(&opts_shrink(&opts(), true), std::slice::from_ref(&et)));
-    assert_eq!((on.violations.len(), on.erbs.as_ref().unwrap().forced_shrunk), (0, 1), "{:?}", on.violations);
-    let ts = tracks(&on);
-    assert_eq!(ts.iter().map(|t| t.0).collect::<Vec<_>>(), [100_000, 250_000, 250_000], "necked from the pad A1, full width from the gap on: {ts:?}");
-    let mm: Vec<f64> = ts.iter().map(|t| t.1 / MM).collect();
-    assert!((mm[0] - 12.71).abs() < 0.01 && (mm[1] - 5.29).abs() < 0.01 && (mm[2] - 6.0).abs() < 0.01, "{mm:?}");
-    assert!(valleys(&m, &on).is_empty(), "{:?}", chains(&m, &on));
-    let mid = route(&m, &opts_with(&opts_shrink(&opts(), true), &[et, ("neck_from_pad", serde_json::json!(false))]));
-    let w: Vec<i64> = tracks(&mid).iter().map(|t| t.0).collect();
-    assert!(w.len() >= 3 && w[0] == 250_000 && w.contains(&100_000) && w[w.len() - 1] == 250_000, "neck_from_pad off: the neck stays in mid-run: {w:?}");
-}
-
-/// The neck takes the widest width that clears, not the floor: with a floor of 0.05 mm the gap
-/// (0.5 mm between the walls, 0.2 mm clearance each side) is cleared at about 0.1 mm.
-#[test]
-fn a_forced_shrink_takes_the_widest_width_that_clears() {
-    let m = with(include_str!("fixtures/fx-narrow-gap.json"), |j| j["rules"]["min_track_width"] = serde_json::json!(50_000));
-    let on = route(&m, &opts_shrink(&opts(), true));
-    assert_eq!(on.violations.len(), 0, "{:?}", on.violations);
-    let thin = tracks(&on).iter().map(|t| t.0).min().unwrap();
-    assert!(thin > 90_000 && thin <= 100_000, "neck width {thin}");
 }
 
 // ---- draw-absorb A3 (`[drawing] band_passes`) ----
@@ -580,14 +332,6 @@ fn one_cycle(style: &str) -> Options {
     opts_with(&Options::default(), &[("runs", serde_json::json!(1)), ("topo_rounds", serde_json::json!(1)), ("draw_style", serde_json::json!(style)), ("exit_taut", serde_json::json!(false))])
 }
 
-/// The A3 tests' options: A3 is measured against the drawing without A1 (`forced_shrink` false,
-/// the default when they were written; defaults-flip-a1 turned it on). With A1 on, a model-gap
-/// pair is necked by the joint commit before A3's passes see it (dvn_crop_q2: the swap case
-/// then has nothing left to swap).
-fn a3_cycle(style: &str) -> Options {
-    opts_shrink(&one_cycle(style), false)
-}
-
 fn fixture(dir: &str, p: &str) -> BoardModel {
     let path = format!("{}/tests/fixtures/{dir}/model-{p}.json", env!("CARGO_MANIFEST_DIR"));
     BoardModel::from_json(&std::fs::read_to_string(&path).unwrap()).unwrap()
@@ -600,7 +344,7 @@ fn fixture(dir: &str, p: &str) -> BoardModel {
 #[test]
 fn a_band_pass_pushes_a_model_gap_apart() {
     let m = fixture("erbs", "qfn_fan");
-    let o = a3_cycle("smooth");
+    let o = one_cycle("smooth");
     let off = route(&m, &opts_with(&o, &[("band_passes", serde_json::json!(0))]));
     let on = route(&m, &opts_with(&o, &[("band_passes", serde_json::json!(1))]));
     let (eo, en) = (off.erbs.as_ref().unwrap(), on.erbs.as_ref().unwrap());
@@ -618,7 +362,7 @@ fn a_band_pass_pushes_a_model_gap_apart() {
 #[test]
 fn a_band_pass_never_changes_the_class() {
     let m = fixture("erbs", "serpentine_bundle");
-    let o = a3_cycle("smooth");
+    let o = one_cycle("smooth");
     let off = route(&m, &opts_with(&o, &[("band_passes", serde_json::json!(0))]));
     let on = route(&m, &opts_with(&o, &[("band_passes", serde_json::json!(3))]));
     let (eo, en) = (off.erbs.as_ref().unwrap(), on.erbs.as_ref().unwrap());
@@ -631,123 +375,14 @@ fn a_band_pass_never_changes_the_class() {
 #[test]
 fn no_band_pass_is_main() {
     let m = fixture("erbs", "river_wrap");
-    let o = a3_cycle("smooth");
+    let o = one_cycle("smooth");
     let a = route(&m, &o);
     let b = route(&m, &opts_with(&o, &[("band_passes", serde_json::json!(0))]));
     assert_eq!(a.items, b.items);
     assert_eq!(a.erbs.as_ref().unwrap().band_pass_gaps_before, 0);
 }
 
-/// A1 in the joint commit, octilinear (dvn_crop_q2, one cycle): the model-gap pair of
-/// Net-(U9-~{RST}) is resolved by necking its band (`gap_shrunk`). The octilinear form is drawn
-/// at the neck's zones and width (`a1z`), and the pad-tip re-anchor leaves the band alone
-/// (`tip_anchor_reserved` skips a band with its own zones): the drawn copper keeps the neck
-/// (about 0.103 mm over several mm), and nothing gets worse.
-#[test]
-fn a_gap_neck_survives_the_octilinear_form_and_the_reanchor() {
-    let m = fixture("dvn", "dvn_crop_q2");
-    let o = one_cycle("octilinear");
-    let (off, on) = (route(&m, &opts_shrink(&o, false)), route(&m, &opts_shrink(&o, true)));
-    let (eo, en) = (off.erbs.as_ref().unwrap(), on.erbs.as_ref().unwrap());
-    assert!(eo.gap_kept == 1 && eo.gap_shrunk == 0, "{eo:?}");
-    assert!(en.gap_kept == 0 && en.gap_shrunk == 1, "{en:?}");
-    assert!(on.warnings.iter().any(|w| w.starts_with("Net-(U9-~{RST})") && w.contains("necked from 0.250 mm")), "{:?}", on.warnings);
-    let thin = |r: &RouteResult| tracks(r).iter().filter(|t| t.0 > 95_000 && t.0 < 200_000).map(|t| t.1).sum::<f64>();
-    assert_eq!(thin(&off), 0.0);
-    assert!(thin(&on) > 2.0e6, "necked copper drawn {} nm", thin(&on));
-    assert!(on.violations.len() <= off.violations.len(), "off {:?}\non {:?}", off.violations, on.violations);
-    assert_eq!(on.routed, off.routed);
-}
 
-
-// ---- draw-absorb A1 r2: the invariants over every A1 path ----
-
-/// The A1 fixtures, each with its options: forced runs (fx_narrow_gap at four floors, the gap
-/// next to a pad), joint-commit necks (gap_squeeze smooth; dvn_crop_q2 octilinear: the adopted
-/// band's octilinear form at its neck, `a1z`), and a1b_octi_crop (a public qmtech crop; it was
-/// A1b's fixture, the A1b option `reserved_keep_neck` is dropped, user 2026-11-27) with A1 on.
-fn a1_cases() -> Vec<(&'static str, BoardModel, Options)> {
-    let gap = |w: i64| with(include_str!("fixtures/fx-narrow-gap.json"), move |j| j["rules"]["min_track_width"] = serde_json::json!(w));
-    let at_pad = with(include_str!("fixtures/fx-narrow-gap.json"), |j| {
-        j["rules"]["min_track_width"] = serde_json::json!(100_000);
-        for p in j["pads"].as_array_mut().unwrap() {
-            if p["ref"].as_str().unwrap().starts_with('W') {
-                p["center"][0] = serde_json::json!(4_600_000);
-            }
-        }
-    });
-    let squeeze = {
-        let path = format!("{}/tests/fixtures/erbs/model-gap_squeeze.json", env!("CARGO_MANIFEST_DIR"));
-        with(&std::fs::read_to_string(&path).unwrap(), |j| j["rules"]["min_track_width"] = serde_json::json!(150_000))
-    };
-    vec![
-        ("gap 0.1", gap(100_000), opts()),
-        ("gap 0.05", gap(50_000), opts()),
-        ("gap 0.2", gap(200_000), opts()),
-        ("gap at pad", at_pad, opts()),
-        ("gap_squeeze", squeeze, one_cycle("smooth")),
-        ("dvn_crop_q2", fixture("dvn", "dvn_crop_q2"), one_cycle("octilinear")),
-        ("a1b_octi_crop", fixture("dvn", "a1b_octi_crop"), one_cycle("octilinear")),
-    ]
-}
-
-/// verifier F1 (user "never widen again after a neck"): on every A1 fixture the copper with
-/// forced_shrink on has no chain that widens again after a neck that main's copper does not
-/// have too (main's own plan-neck shapes are branch neck-regrow's), and A1 necked something on
-/// the cases built for it.
-#[test]
-fn a1_never_widens_again_after_a_neck() {
-    for (name, m, o) in a1_cases() {
-        let (off, on) = (route(&m, &opts_shrink(&o, false)), route(&m, &opts_shrink(&o, true)));
-        let vo = valleys(&m, &off);
-        let new: Vec<_> = valleys(&m, &on).into_iter().filter(|v| !vo.contains(v)).collect();
-        assert!(new.is_empty(), "{name}: A1 widens again after a neck: {new:?}");
-        if name.starts_with("gap") || name == "dvn_crop_q2" {
-            let thin = |r: &RouteResult| tracks(r).iter().filter(|t| t.0 < 250_000).count();
-            assert!(thin(&on) > thin(&off), "{name}: A1 necked nothing");
-        }
-    }
-}
-
-/// verifier F2 (qmtech det s0: A1 track ends off their pad centre 29 -> 34): on every A1 fixture
-/// the copper with forced_shrink on has no more track ends inside a pad off its centre than
-/// main's (tidy's own count, the one the report gives), and every pad end of an A1 neck is
-/// still a track end at the pad centre.
-#[test]
-fn a1_keeps_the_pad_centre_ends() {
-    for (name, m, o) in a1_cases() {
-        let (off, on) = (route(&m, &opts_shrink(&o, false)), route(&m, &opts_shrink(&o, true)));
-        let n = |r: &RouteResult| topor_engine::topo::tidy::off_centre_pad_ends(&m, &r.items).0;
-        assert!(n(&on) <= n(&off), "{name}: ends off centre {} -> {}", n(&off), n(&on));
-    }
-}
-
-/// lead 2026-11-27 (POWER-NECK-MONOTONE): an A1 neck on a supply-width net (wider than the
-/// board's default width) is warned on its own, graded by the width share lost times its length;
-/// a net at the default width gets no such warning.
-#[test]
-fn an_a1_neck_on_a_supply_width_net_is_warned_graded() {
-    let supply = with(include_str!("fixtures/fx-narrow-gap.json"), |j| {
-        j["rules"]["min_track_width"] = serde_json::json!(100_000);
-        j["rules"]["default"]["width"] = serde_json::json!(200_000);
-        j["rules"]["per_net"] = serde_json::json!({"1": {"clearance": 200_000, "width": 250_000, "via_d": 600_000, "via_drill": 300_000, "netclass": "Power", "width_source": "netclass", "min_width": 0}});
-    });
-    let on = route(&supply, &opts_shrink(&opts(), true));
-    assert_eq!(on.violations.len(), 0, "{:?}", on.violations);
-    let w: Vec<&String> = on.warnings.iter().filter(|w| w.contains("supply-width net necked by draw-absorb A1")).collect();
-    assert_eq!(w.len(), 1, "{:?}", on.warnings);
-    assert!(w[0].starts_with("SIG (") && w[0].contains("0.250 mm (board default 0.200 mm) to 0.100 mm") && w[0].contains("40 % of its width left"), "{}", w[0]);
-    let len: f64 = tracks(&on).iter().filter(|t| t.0 < 250_000).map(|t| t.1).sum::<f64>() / MM;
-    let sev: f64 = w[0].rsplit("severity ").next().unwrap().split(' ').next().unwrap().parse().unwrap();
-    assert!((sev - 0.6 * len).abs() < 0.02, "severity {sev} = 0.6 x {len} mm");
-    assert!(route(&supply, &opts_shrink(&opts(), false)).warnings.iter().all(|w| !w.contains("supply-width net necked")));
-    let dflt = with(include_str!("fixtures/fx-narrow-gap.json"), |j| j["rules"]["min_track_width"] = serde_json::json!(100_000));
-    assert!(route(&dflt, &opts_shrink(&opts(), true)).warnings.iter().all(|w| !w.contains("supply-width net necked")), "a default-width net is no supply net");
-    // Only A1's necks: the plan's own necks of wide nets (main, A1 off) keep their NECKED lines only.
-    for (name, m, o) in a1_cases() {
-        assert!(route(&m, &opts_shrink(&o, false)).warnings.iter().all(|w| !w.contains("supply-width net necked")), "{name}: off warns an A1 neck");
-    }
-}
 
 /// A3's partner swap (design note §4 A1: the band that yields by key first, then the other) on
 /// dvn_crop_q2 (smooth, one cycle, 3 passes): a first yielder whose wall-pushed realise is not
@@ -756,51 +391,12 @@ fn an_a1_neck_on_a_supply_width_net_is_warned_graded() {
 #[test]
 fn a_band_pass_lets_the_partner_yield_when_the_first_yielder_is_put_back() {
     let m = fixture("dvn", "dvn_crop_q2");
-    let o = a3_cycle("smooth");
+    let o = one_cycle("smooth");
     let off = route(&m, &opts_with(&o, &[("band_passes", serde_json::json!(0))]));
     let on = route(&m, &opts_with(&o, &[("band_passes", serde_json::json!(3))]));
     let en = on.erbs.as_ref().unwrap();
     assert!(en.band_pass_moved >= 3, "{en:?}");
     assert!(on.violations.len() < off.violations.len(), "off {} on {}", off.violations.len(), on.violations.len());
-    assert_eq!(on.routed, off.routed);
-}
-
-/// Tracks (start to end) off the 45 degree directions (more than 0.01 degrees), over 50 um long.
-fn any_angle(r: &RouteResult) -> usize {
-    r.items
-        .iter()
-        .filter_map(|it| match it {
-            topor_engine::model::Item::Track(t) => {
-                let (a, b) = (t.prim.start(), t.prim.end());
-                Some(((b.x - a.x) as f64, (b.y - a.y) as f64))
-            }
-            _ => None,
-        })
-        .filter(|&(dx, dy)| dx.hypot(dy) > 50_000.0 && {
-            let deg = dy.atan2(dx).to_degrees().rem_euclid(45.0);
-            deg.min(45.0 - deg) > 0.01
-        })
-        .count()
-}
-
-/// A1 r2 (qm JS1_4 RCA) on a1b_octi_crop (octilinear, one cycle): the joint commit necks
-/// Net 7's band against a gap partner; its necked octilinear form breaks a rule, so the band
-/// takes main's realise of the same form (necked at the pad end only) instead of losing the form
-/// (r1: the band fell back to its any-angle ERBS, necked 0.140 mm over 0.9 mm). Any-angle
-/// tracks: main 13, r2 14, r1's reject 17; nothing worse.
-/// octi-tighten r2: A1 adds 2 any-angle tracks, both on the necked Net-(U1-Out_1-) at its neck
-/// widths (the same copper as main c138b7aa); main's +1 only held because one of FPGA_UART1_RTS's
-/// two free-angle tracks vanished in the on arm. With via legs priced, both arms draw USB_VBUS and
-/// FPGA_UART1_RTS octilinear (off 12 -> 7, on 13 -> 9, same lengths, vias and violations).
-#[test]
-fn a_necked_band_that_breaks_a_rule_keeps_its_octilinear_form() {
-    let (_, m, o) = a1_cases().into_iter().find(|c| c.0 == "a1b_octi_crop").unwrap();
-    let (off, on) = (route(&m, &opts_shrink(&o, false)), route(&m, &opts_shrink(&o, true)));
-    let (eo, en) = (off.erbs.as_ref().unwrap(), on.erbs.as_ref().unwrap());
-    assert!(en.gap_shrunk >= 1, "{en:?}");
-    assert!(en.octi_form >= eo.octi_form, "octi forms off {} on {}", eo.octi_form, en.octi_form);
-    assert!(any_angle(&on) <= any_angle(&off) + 2, "any-angle off {} on {}", any_angle(&off), any_angle(&on));
-    assert!(on.violations.len() <= off.violations.len());
     assert_eq!(on.routed, off.routed);
 }
 

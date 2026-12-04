@@ -3,7 +3,7 @@
 //! decomposition (diff pairs planned as one wire) -> projection (`board`) -> P2 initial routing
 //! (`init`, net trees, widest first) -> P3 layer assignment (`layers`, Polubasov, capacity
 //! refinement) -> crossing rules and P4 negotiated rip-up and reroute (optional moves) -> drawing
-//! (`draw`: vias, then wires; feedback redraw; never drop) -> via reduction, fuse, octilinear polish
+//! (`draw`: vias, then wires; feedback redraw; never drop) -> fuse, octilinear polish
 //! -> diff pair realisation -> `RouteResult`. The decomposition and the projection depend only on
 //! the fixed items: built once per call ([`Fixed`], shopping list 4.2) and read by every cycle.
 //! Each cycle's result is pour-stitched and offered to the run's archive; the drawing feeds back
@@ -110,14 +110,6 @@ fn free_snap(stage: &str, drawn: &BTreeMap<WireId, WireOut>, st: &State) {
     }
 }
 
-/// draw-absorb A1 r2: the grade of a neck from width `w` to `to` over `len` (nm) on a supply-width
-/// net: (the share of its width left, the severity = width share lost x length in mm). Graded, no
-/// cutoff: a deeper or longer neck is more severe. O(1).
-pub(crate) fn a1_supply_grade(w: f64, to: f64, len: f64) -> (f64, f64) {
-    let left = if w > 0.0 { (to / w).clamp(0.0, 1.0) } else { 1.0 };
-    (left, (1.0 - left) * len / MM)
-}
-
 /// The round line's text for a decider `(name, delta)` of [`archive::Objective::decider`].
 fn round_delta((name, d): (&str, f64)) -> String {
     match name {
@@ -189,18 +181,6 @@ pub(crate) fn whole_supply_neck(w: f64, to: f64, neck_len: f64, wire_len: f64, d
     to < w - 0.5 && neck_len >= wire_len - 1_000.0 && w > dflt_w + 0.5
 }
 
-/// draw-loss-shorts D (r5, `[drawing] keep_failed_vias`): never drop takes the vias kept from a
-/// wire's failed drawing over a fresh placement only when the fresh one has no legal site (`fresh`:
-/// the [`draw::viol_key`] of its forced vias' violations, `None`: no site at all) and the kept vias
-/// (their key now, `kept`) are cheaper: shorts first, then the total violation amount; a tie keeps
-/// the fresh placement, so a fresh legal placement (key 0) always wins. O(1).
-pub(crate) fn kept_vias_win(kept: (f64, f64), fresh: Option<(f64, f64)>) -> bool {
-    match fresh {
-        None => true,
-        Some(f) => kept.0 < f.0 || (kept.0 <= f.0 && kept.1 < f.1),
-    }
-}
-
 /// draw-loss-shorts D (r6, lead 2026-11-28: reserve planned room, graded, never a free reuse): the
 /// short a via of diameter `dv` adds by taking free room `room` (nm, [`draw::Drawer::via_room`]:
 /// drawn copper and the planned chords of the wires through its triangle) below 0: a violation as
@@ -211,16 +191,6 @@ pub(crate) fn room_short(room: f64, dv: f64) -> f64 {
         return 0.0;
     }
     super::viaopt::short_ramp(-room, super::factors::violation_amount(-room, dv))
-}
-
-/// draw-loss-shorts D (r6): never drop's key of a via placement `vs` of wire `w` with violations
-/// `viols`: [`draw::viol_key`] plus, as shorts, the [`room_short`] of every via, its free room
-/// lowered by `extra` (nm; a test hook's), the same price for the kept vias and the fresh
-/// placement, so a kept via in an undrawn wire's planned room pays for it. O(vias x objects nearby).
-fn via_set_key(dr: &draw::Drawer, w: WireId, vs: &[(usize, Vec2, crate::vias::ViaSize)], viols: &[draw::Viol], extra: f64) -> (f64, f64) {
-    let (s, t) = draw::viol_key(viols);
-    let r: f64 = vs.iter().map(|&(k, p, sz)| room_short(dr.via_room(w, k, p, sz.d as f64) - extra, sz.d as f64)).sum();
-    (s + r, t + r)
 }
 
 /// draw-loss-shorts r5 (lead 2026-11-27: report per net which vias shrink and why): the vias of
@@ -252,51 +222,6 @@ fn shrunk_text(n: usize, per: &BTreeMap<(String, i64, i64, &'static str), usize>
     let nets: BTreeSet<&String> = per.keys().map(|k| &k.0).collect();
     let items: Vec<String> = per.iter().map(|((net, dc, d, why), c)| format!("{net} {:.2}->{:.2} mm x{c} ({why})", *dc as f64 / 1e6, *d as f64 / 1e6)).collect();
     format!("vias smaller than the net class via ([drawing] via_size_room, via_search_room, via_shrink_price): {n} on {} nets: {}", nets.len(), items.join("; "))
-}
-
-/// draw-loss-shorts D (r7, lead 2026-11-28: reserve planned room, adapt on conflict, price not
-/// gate): wire `w` failed in the main pass beside the vias `kept` from earlier failed wires. They
-/// step aside: `w` is drawn again without them; a kept via set its copper now takes (a violation
-/// of one of its vias against `w`'s new copper) gives way for good, its wire placing its vias
-/// afresh in never drop (counted in `yielded`); every other set goes back as it was. The
-/// reservation keeps a failed wire's site only where no later wire needs it (qm real r25: kept
-/// vias forced ADV_SDA over DDCSCL's via and DDCSDA across ADV_INT). O(kept vias x checker query
-/// + one drawing).
-#[allow(clippy::type_complexity)]
-pub(super) fn draw_beside_kept(dr: &mut draw::Drawer, w: WireId, plans: &BTreeMap<WireId, draw::Plan>, vias: &[(usize, Vec2, crate::vias::ViaSize)], ids: &mut Vec<usize>, kept: &mut BTreeMap<WireId, (Vec<(usize, Vec2, crate::vias::ViaSize)>, Vec<usize>)>, yielded: &mut usize) -> WireOut {
-    for (_, hs) in kept.values() {
-        for &h in hs {
-            dr.uncommit(h);
-        }
-    }
-    let wo = dr.draw_wire(w, &plans[&w], vias, ids);
-    let mine: BTreeSet<usize> = if wo.ok { wo.handles.iter().map(|&h| dr.handles[h].0).collect() } else { BTreeSet::new() };
-    let held: Vec<WireId> = kept.keys().copied().collect();
-    for f in held {
-        let vs = kept[&f].0.clone();
-        let viols: Vec<draw::Viol> = vs.iter().flat_map(|&(_, p, sz)| dr.via_site_viols(f, p, sz)).collect();
-        if viols.iter().any(|v| draw::against_item(&v.against).is_some_and(|i| mine.contains(&i))) {
-            kept.remove(&f);
-            *yielded += 1;
-            continue;
-        }
-        let mut hs = Vec::new();
-        dr.commit_vias(f, &plans[&f], &vs, Vec::new(), &mut hs);
-        kept.insert(f, (vs, hs));
-    }
-    wo
-}
-
-/// The warning line of `[drawing] keep_failed_vias` (draw-loss-shorts D, r5): of the wires whose
-/// drawing failed in the main pass with their vias kept, how many never drop placed again on a
-/// legal site (`repicked`), redrew on the kept vias (`reused`: the placement had no legal site
-/// and the kept vias were cheaper) and left undrawn (`released`: no drawing on either, or never
-/// drop did not reach the wire); r7: `yielded` of them gave their kept vias up to a later wire
-/// whose drawing needed the room ([`draw_beside_kept`]; not in the other three). O(1).
-pub(crate) fn kept_vias_line(repicked: usize, reused: usize, released: usize, yielded: usize) -> String {
-    format!(
-        "kept failed vias ([drawing] keep_failed_vias): of the wires whose drawing failed with their vias kept, never drop placed {repicked} again on a legal site, redrew {reused} on the kept vias (no legal site, the kept vias cheaper) and left {released} undrawn (their kept vias released); {yielded} more gave their kept vias up to a later trace that needed the room (placed afresh in never drop)"
-    )
 }
 
 /// `octi`: the octilinear style is on; every stretch not at 0/45/90 degrees and every acute bend
@@ -768,7 +693,7 @@ fn nothing_to_draw(model: &BoardModel, opts: &Options, ctl: &RunControl, why: &s
 /// `r.warnings` that name what the limit did: with the soft limit the step that ran finished; when
 /// it acted as hard (`hard`, or past the overrun cap) the step that ran was cut and the kept plan
 /// drawn in full (one path for both, user 2026-11-13), or a step of the drawing itself was cut
-/// (the drawing: connections left unrouted; the via reduction; the pour stitching), or nothing
+/// (the drawing: connections left unrouted; the pour stitching), or nothing
 /// was cut (it passed after the steps it stops had ended). What was cut is what the stop tests
 /// noted ([`crate::control::TimeLimit::cut_steps`], verify-m2c 4), not the connections' reasons
 /// (a Cancel leaves its own). `None` without a limit. O(connections).
@@ -777,7 +702,7 @@ fn limit_report(ctl: &RunControl, opts: &Options, r: &mut RouteResult) -> Option
     // The limit's own clock (its `start`, taken when the caller built the RunControl), not `r.runtime_s`
     // (from `route_topo`'s `t0`, later): a limit reached just before the run ended would read "not
     // reached" while a stop test had already cut a step on it (limit-flake 2026-11-18: cut_steps
-    // named the via reduction with reached = false and no step).
+    // named a drawing step with reached = false and no step).
     // time-limit-fix r2: once the final drawing ran off the clock, the limit's clock stood still
     // there (optimizing time); `r.runtime_s` then holds the drawing too.
     let runtime_s = if ctl.limit.in_drawing() { ctl.limit.elapsed_s() } else { ctl.limit.elapsed_s().max(r.runtime_s) };
@@ -799,7 +724,6 @@ fn limit_report(ctl: &RunControl, opts: &Options, r: &mut RouteResult) -> Option
             .iter()
             .map(|s| match s {
                 CutStep::Drawing => format!("the drawing of the traces was cut: {} of {} connections drawn, {undrawn} left undrawn by the cut", r.routed, r.connections_total),
-                CutStep::ViaReduction => "the via reduction was cut (the vias it had not removed yet stay)".to_string(),
                 _ => "the pour stitching was cut (pour pieces it had not joined stay apart: open connections in KiCad's DRC)".to_string(),
             })
             .collect();
@@ -900,7 +824,7 @@ pub(crate) struct WaitFacts {
     /// wire was drawn, even after a drawing-bound hit.
     pub draw_cut: bool,
     /// The final drawing is off the clock (`timeout_scope = "optimizing"`): its straightening, fuse and polish are bounded too;
-    /// on a drawing the limit counts only the via reduction and ERBS are.
+    /// on a drawing the limit counts only ERBS is.
     pub off_clock: bool,
     /// The unrounded wait (s).
     pub wait_s: f64,
@@ -934,7 +858,7 @@ pub(crate) fn wait_line(w: &WaitFacts) -> String {
                 "{lead}{}[run] drawing_grace_s = {} s ran out, so the drawing's optional passes stopped ({}{}); raise drawing_grace_s to let them finish{}",
                 if w.draw_cut { "" } else { "every wire was drawn; " },
                 secs_text(g),
-                if w.off_clock { "the via reduction, straightening, fuse, octilinear polish" } else { "the via reduction" },
+                if w.off_clock { "ERBS, straightening, fuse, octilinear polish" } else { "ERBS" },
                 if w.draw_grace_erbs > 0 { format!("; {} wire(s) drawn the sequential way instead of by their ERBS", w.draw_grace_erbs) } else { String::new() },
                 if w.draw_cut { "; then the limit, acting as hard, cut the drawing of the traces (wires it had not drawn stay undrawn)" } else { "" }
             ),
@@ -1028,8 +952,8 @@ struct RunOut {
     /// The cycles of its TopoR loop (0 without one), and when the loop ended (s on the limit's clock).
     loop_cycles: usize,
     loop_end_s: f64,
-    /// The time limit, acting as hard, cut the one drawing of its TopoR loop pick (the traces, the
-    /// via reduction or the pour stitching): its board is drawn only in part, whatever ended the
+    /// The time limit, acting as hard, cut the one drawing of its TopoR loop pick (the traces or
+    /// the pour stitching): its board is drawn only in part, whatever ended the
     /// loop (verify-sl3 F1: an OK at Routes stable then a hard limit in the drawing).
     draw_cut: bool,
     /// Its routes were stable (at some cycle), however the run ended.
@@ -1492,14 +1416,12 @@ struct RunBest {
     cycle: usize,
 }
 
-/// A round as the variant table judged it: the better of its variants (as drawn, after the via
-/// reduction), with the pour stitching counted; `as_drawn`: that one is the variant as drawn.
+/// A round as the variant table judged it: its drawn variant, with the pour stitching counted.
 #[derive(Clone, Copy, Debug)]
 struct Judged {
     crit: Criteria,
     routed: usize,
     total: usize,
-    as_drawn: bool,
 }
 
 /// How a round ended for the score display and the per-round log line ([`Coord::ended`]).
@@ -1656,7 +1578,7 @@ impl<'a> Coord<'a> {
                     (Some((i, b)), Some(d)) => format!("worse than the best ({}): {}", at(i, b.cycle), round_delta(d)),
                 };
                 let line = format!(
-                    "{}: errors {}, open {}, vias {}, length {:.3} m, shrinkages {}; rule violations {}{}, routed {} of {}{}: {against}",
+                    "{}: errors {}, open {}, vias {}, length {:.3} m, shrinkages {}; rule violations {}{}, routed {} of {}: {against}",
                     at(k, cycle),
                     c.errors,
                     c.open,
@@ -1667,7 +1589,6 @@ impl<'a> Coord<'a> {
                     if c.shorts > 0 { format!(" ({} connections with a short)", c.shorts) } else { String::new() },
                     j.routed,
                     j.total,
-                    if j.as_drawn { " (as drawn, before the via reduction)" } else { "" },
                 );
                 let dk = match (dec, reference) {
                     (Some(("errors", _)), Some((_, b))) => super::archive::decider_kind(&j.crit, &b.crit).unwrap_or(""),
@@ -1999,9 +1920,9 @@ impl Run {
         };
         // The round's score: the better of the variants it offered (`None`: none offered).
         let mut judged: Option<Judged> = None;
-        let mut note_judged = |crit: Criteria, routed: usize, as_drawn: bool| {
+        let mut note_judged = |crit: Criteria, routed: usize| {
             if judged.is_none_or(|j| obj.better(&crit, &j.crit)) {
-                judged = Some(Judged { crit, routed, total, as_drawn });
+                judged = Some(Judged { crit, routed, total });
             }
         };
         // last-preview: the copper of the variant the round is judged by (only while the caller
@@ -2068,8 +1989,7 @@ impl Run {
             // uncounted, so it would look better than it is: offered only when nothing else is
             // there, like an interrupted cycle (M-B2: measurement runs cut at 600 s picked such
             // variants and KiCad found the GND pieces open).
-            let empty = self.arch.items.is_empty();
-            let RoundOut { result, crit, pre, .. } = ro;
+            let RoundOut { result, crit, .. } = ro;
             // TW3-R5: a draw-only round ran no loop: its rows carry the counts of this run's loop.
             let lines = self.loop_lines.clone();
             let with_counts = |mut r: RouteResult| -> RouteResult {
@@ -2088,25 +2008,13 @@ impl Run {
                 }
             };
             let tag = drew.as_ref().map(|d| format!(" (table row {}: {})", d.label, d.roles.iter().map(|r| r.name()).collect::<Vec<_>>().join(", "))).unwrap_or_default();
-            if let Some((c, r)) = pre.filter(|_| !cancel_cut) {
-                if crate::dbg::on("TOPO_FUSEDBG") {
-                    eprintln!("STITCH variant: round {cycle} as drawn");
-                }
-                let (r, c) = stitched(with_counts(r), c);
-                if !past() || empty {
-                    note_judged(c, r.routed, true);
-                    keep_items(&c, &r);
-                    note_row(c, &r);
-                    self.arch.offer(Variant { label: format!("round {cycle} as drawn{tag}"), crit: c, payload: Drawn { cycle, result: r } }, &obj);
-                }
-            }
             if crate::dbg::on("TOPO_FUSEDBG") {
-                eprintln!("STITCH variant: round {cycle} (reduced + fused)");
+                eprintln!("STITCH variant: round {cycle}");
             }
             let (r, c) = stitched(with_counts(result), crit);
             (cyc_err, cyc_viol) = (c.errors, c.violations);
             if !past() || self.arch.items.is_empty() {
-                note_judged(c, r.routed, false);
+                note_judged(c, r.routed);
                 keep_items(&c, &r);
                 note_row(c, &r);
                 self.arch.offer(Variant { label: format!("round {cycle}{tag}"), crit: c, payload: Drawn { cycle, result: r } }, &obj);
@@ -2186,7 +2094,7 @@ impl Run {
         } else {
             self.time_hit = interrupted;
         }
-        // The loop's one drawing (draw once): the limit cut its traces / via reduction
+        // The loop's one drawing (draw once): the limit cut its traces
         // (`interrupted`; a Cancel cuts nothing of it, `draw_through`) or its pour stitching.
         self.draw_cut = interrupted || cycle_stitch_cut;
         self.done = self.queue.is_empty();
@@ -2358,15 +2266,10 @@ fn stitch_regions_on(model: &BoardModel, opts: &Options, best: &mut RouteResult,
     }
 }
 
-/// Outcomes and necked stretches of a route at one moment (the variant before the via reduction).
-type Snapshot = (Vec<Outcome>, Vec<(usize, Event)>);
-
-/// One whole route: the final result, the variant before the via reduction (when it ran), and
-/// their criteria.
+/// One whole route: the final result and its criteria.
 struct RoundOut {
     result: RouteResult,
     crit: Criteria,
-    pre: Option<(Criteria, RouteResult)>,
     /// `[optimize] loop = "topor"`: how the loop ended.
     lp: Option<LoopEnd>,
     /// M2 draw once ([`DrawGate`]): this run's TopoR loop pick is not drawn (another run's is), why;
@@ -2464,7 +2367,7 @@ struct LoopEnd {
 
 impl RoundOut {
     fn unrouted(r: RouteResult) -> RoundOut {
-        RoundOut { crit: Criteria { errors: r.failed, open: r.failed, ..Criteria::default() }, result: r, pre: None, lp: None, skipped: None, nothing: None, draw_exempt: false, drew: None, extra: Vec::new() }
+        RoundOut { crit: Criteria { errors: r.failed, open: r.failed, ..Criteria::default() }, result: r, lp: None, skipped: None, nothing: None, draw_exempt: false, drew: None, extra: Vec::new() }
     }
 
     /// A round that draws nothing: `skipped` (another run's pick is drawn) or `nothing` (no plan
@@ -2485,7 +2388,7 @@ impl RoundOut {
 /// passes: run start + `timeout_s` (`limit_s`) + `drawing_grace_s` (`grace_s`), at `wall_s` on the run's clock. O(1).
 pub fn draw_bound_line(limit_s: f64, grace_s: f64, wall_s: f64, draw_s: f64) -> String {
     format!(
-        "{DRAW_BOUND_LINE} [run] timeout_s = {} s + [run] drawing_grace_s = {} s passed during the final drawing ({wall_s:.0} s into the run, {draw_s:.0} s into the drawing): its optional passes (via reduction, straightening, ERBS, fuse, octilinear polish) were skipped from then on; every wire is drawn. Raise drawing_grace_s (negative = no bound) to let them finish",
+        "{DRAW_BOUND_LINE} [run] timeout_s = {} s + [run] drawing_grace_s = {} s passed during the final drawing ({wall_s:.0} s into the run, {draw_s:.0} s into the drawing): its optional passes (straightening, ERBS, fuse, octilinear polish) were skipped from then on; every wire is drawn. Raise drawing_grace_s (negative = no bound) to let them finish",
         secs_text(limit_s),
         secs_text(grace_s)
     )
@@ -3391,7 +3294,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
     // F3: past `[run] timeout_overrun_s` the soft limit acts as the hard one, read live: it cuts the
     // step that runs. "Draw what exists" (user 2026-11-13, for the cap and for `hard` alike, one
     // path): a limit that acted as hard before the drawing began cuts the planning step that ran
-    // and does not cut the drawing of the kept plan (its via reduction included; TopoR judges the
+    // and does not cut the drawing of the kept plan (TopoR judges the
     // variants before any copper and draws the chosen one, 6.3 manual pp. 72-73, p. 237); a limit
     // that passes while the drawing runs cuts it (the drawing is then the step that ran).
     let soft = || !ctl.limit.is_hard();
@@ -5882,7 +5785,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         };
         // time-limit-fix r2 (user 2026-11-22: the limit is optimizing time, the drawing afterwards is
         // not counted): the gate opened, every run has ended its loop and offered its pick; the final
-        // drawing (the picked variants, their via reduction and stitching) runs off the clock. The
+        // drawing (the picked variants and their stitching) runs off the clock. The
         // first run here stops the clock (idempotent); a draw-only round finds it stopped.
         if opts.timeout_scope != "all" {
             ctl.limit.enter_drawing();
@@ -6817,10 +6720,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
     let octi_on = dr.octi.on;
     let mut drawn: BTreeMap<WireId, WireOut> = BTreeMap::new();
     let mut via_h: BTreeMap<WireId, Vec<usize>> = BTreeMap::new();
-    // draw-loss-shorts D (`[drawing] keep_failed_vias`): the placed vias (sites, handles) of each
-    // wire whose drawing failed in the main pass, still committed until never drop redraws it.
-    let mut kept_vias: BTreeMap<WireId, (Vec<(usize, Vec2, crate::vias::ViaSize)>, Vec<usize>)> = BTreeMap::new();
-    let mut kept_yielded = 0usize;
     dline(format!("drawing {} wires", live.len()));
     for (i, &w) in live.iter().enumerate() {
         if i > 0 && i % 25 == 0 {
@@ -6851,18 +6750,10 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         if let Some((key, q)) = joint_of(w, &drawn, &plans) {
             dr.end_at.insert(key, q);
         }
-        // test-only: the first drawing of a wire beside kept vias fails (the adapt step below)
-        let mut wo = if !kept_vias.is_empty() && ctl.test_point("main pass: a wire beside kept vias fails once") {
-            WireOut { reason: "drawing: injected by the test hook (beside kept vias)".into(), ..WireOut::default() }
-        } else {
-            dr.draw_wire(w, &plans[&w], &placed[&w], &mut ids)
-        };
+        let mut wo = dr.draw_wire(w, &plans[&w], &placed[&w], &mut ids);
         if !wo.ok && dr.split_at.remove(&w).is_some() {
             // 5.4: the moved junction did not draw; the wire as before.
             wo = dr.draw_wire(w, &plans[&w], &placed[&w], &mut ids);
-        }
-        if !wo.ok && !kept_vias.is_empty() {
-            wo = draw_beside_kept(&mut dr, w, &plans, &placed[&w], &mut ids, &mut kept_vias, &mut kept_yielded);
         }
         if wo.ok {
             via_h.insert(w, vh);
@@ -6870,17 +6761,9 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             settle(octi_on, &mut out, &mut necking, ci, w, &wo, b, &st, model.rules.default.width as f64);
             drawn.insert(w, wo);
         } else {
-            // draw-loss-shorts D: the failed wire's placed vias stay committed (its planned room,
-            // reserved for never drop); only its run copper goes.
-            let nv = vh.len();
-            let keep = opts.keep_failed_vias && opts.allow_violations && nv > 0;
-            for (j, id) in ids.into_iter().enumerate() {
-                if !keep || j >= nv {
-                    dr.uncommit(id);
-                }
-            }
-            if keep {
-                kept_vias.insert(w, (placed[&w].clone(), vh));
+            // its copper and placed vias go (no copper without a drawn wire)
+            for id in ids {
+                dr.uncommit(id);
             }
             fail(&mut out, ci, wo.reason);
         }
@@ -6896,10 +6779,14 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         dr.release_bands(w);
     }
     // ---- Never drop (M-B1): every wire still without copper (its drawing found no legal
-    // geometry) is drawn on its best geometry against all copper
-    // drawn so far; the rules it breaks are recorded with it and priced by the `violation` factor.
+    // geometry) is drawn once more, in force mode, against all copper drawn so far: its vias
+    // placed once (legal sites first, else the least violating one) and the wire drawn once on its
+    // best geometry; the rules it breaks are recorded with it and priced by the `violation` factor
+    // (costly, not failed). FF-2 (user 2026-12-03 "clean slate"): no probe drawings, no kept vias,
+    // no second drawing; a wire this one drawing cannot place stays unrouted.
     let mut n_forced = 0usize;
-    let (mut kept_reused, mut kept_repicked, mut kept_released) = (0usize, 0usize, 0usize);
+    // the forced wires (connection, violations), named in the report
+    let mut forced_list: Vec<(usize, usize)> = Vec::new();
     if opts.allow_violations {
         dr.force = true;
         ctl.test_point("never drop");
@@ -6920,163 +6807,27 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             if !out[ci].reason.starts_with("drawing:") {
                 continue;
             }
-            // draw-loss-shorts D (r5): the vias it kept from its failed drawing held their room
-            // until now; they are released and the vias placed again, legal sites first (main's
-            // never drop). Only where that placement has no legal site (it forces a via, or finds
-            // none) do the kept vias come back, as the fallback, when their violations against the
-            // copper now ([`Drawer::via_site_viols`]) are cheaper ([`viol_key`]: shorts first,
-            // then the total; a tie keeps the fresh placement). A kept via was itself a search
-            // pick that could take a neighbour's planned room (qm MAX_LRCLK: room -0.337 mm); a
-            // forced redraw pinned on it ran over ADV_SDA's via where a fresh placement had a
-            // legal site (verifier r1). r6 (lead 2026-11-28): both sides of that comparison also
-            // pay, as shorts, the planned room of undrawn wires their vias take ([`via_set_key`],
-            // graded): a kept via is never reused for free (qm real r25: a kept via in that room
-            // won once and forced DDCSDA across ADV_INT).
-            let mut fallback: Option<(Vec<(usize, Vec2, crate::vias::ViaSize)>, Vec<super::draw::Viol>, (f64, f64))> = None;
-            let mut kept_extra = 0.0;
-            if let Some((vs, hs)) = kept_vias.remove(&w) {
-                for h in hs {
-                    dr.uncommit(h);
-                }
-                let viols: Vec<super::draw::Viol> = vs.iter().flat_map(|&(_, p, sz)| dr.via_site_viols(w, p, sz)).collect();
-                // r6: a kept via in an undrawn wire's planned room pays that as a short (test hook:
-                // every kept via 0.1 mm deeper in planned room)
-                let extra = if ctl.test_point("never drop: kept vias take planned room") { 100_000.0 } else { 0.0 };
-                kept_extra = extra;
-                let key = via_set_key(&dr, w, &vs, &viols, extra);
-                fallback = Some((vs, viols, key));
-            }
-            let stats0 = dr.stats;
             let mut ids: Vec<usize> = Vec::new();
             dr.via_viol.remove(&w);
-            let mut fresh = dr.place_vias(w, &plans[&w], &mut ids);
-            if fallback.is_some() && ctl.test_point("never drop: no fresh via site") {
-                // test-only: the fresh placement finds no site (the kept vias' fallback)
-                for id in ids.drain(..) {
+            let Ok(vs) = dr.place_vias(w, &plans[&w], &mut ids) else {
+                for id in ids {
                     dr.uncommit(id);
                 }
                 dr.via_viol.remove(&w);
-                fresh = Err("test hook: no fresh via site".into());
+                continue;
+            };
+            let vh = ids[..vs.len().min(ids.len())].to_vec();
+            if let Some((key, q)) = joint_of(w, &drawn, &plans) {
+                dr.end_at.insert(key, q);
             }
-            if fallback.is_some() && fresh.is_ok() && ctl.test_point("never drop: fresh via forced") {
-                // test-only: the fresh placement counts as forced (a clearance deficit at its first via)
-                let at = fresh.as_ref().ok().and_then(|v| v.first()).map_or(Vec2::default(), |v| v.1);
-                dr.via_viol.entry(w).or_default().push(super::draw::Viol { kind: "clearance", at, layer: u32::MAX, depth_nm: 50_000.0, len_nm: 600_000.0, against: "test hook".into(), via: true, src: super::draw::ViolSrc::default() });
-            }
-            let fresh_key = fresh.as_ref().ok().map(|vs| via_set_key(&dr, w, vs, dr.via_viol.get(&w).map_or(&[][..], |v| &v[..]), 0.0));
-            let had_kept = fallback.is_some();
-            let mut kept_first = fallback.as_ref().is_some_and(|(_, _, kk)| kept_vias_win(*kk, fresh_key));
-            let mut fresh = Some((fresh, ids));
-            // r8 (lead 2026-11-28, costly not failed): with both via sets at hand, the forced drawing
-            // on each is priced ([`via_set_key`] of the run's violations: a crossing of drawn copper
-            // is a short) and the cheaper is drawn (qm real r25: DDCSDA's forced run on the fresh
-            // vias crossed ADV_INT, the vias alone could not tell). A tie keeps the via-key order.
-            if let (Some((kvs, kv, _)), Some((Ok(fvs), _))) = (fallback.as_ref(), fresh.as_ref()) {
-                let (kvs, kv, fvs) = (kvs.clone(), kv.clone(), fvs.clone());
-                let once = dr.drawn_once[w];
-                // r9: the probe drawings leave no count behind (the joint's too: erbs.forced_shrunk)
-                let joint0 = dr.joint.clone();
-                let probe = |dr: &mut draw::Drawer, vs: &[(usize, Vec2, crate::vias::ViaSize)], ids: &mut Vec<usize>, extra: f64| -> Option<(f64, f64)> {
-                    if let Some((key, q)) = joint_of(w, &drawn, &plans) {
-                        dr.end_at.insert(key, q);
-                    }
-                    let wo = dr.draw_wire(w, &plans[&w], vs, ids);
-                    let k = wo.ok.then(|| via_set_key(dr, w, vs, &wo.viol, extra));
-                    for id in ids.drain(..) {
-                        dr.uncommit(id);
-                    }
-                    dr.via_viol.remove(&w);
-                    k
-                };
-                let Some((_, mut fids)) = fresh.take() else { unreachable!() };
-                let fk = probe(&mut dr, &fvs, &mut fids, 0.0);
-                // test-only: the forced drawing on the fresh vias crosses drawn copper (one short more)
-                let fk = fk.map(|k| if ctl.test_point("never drop: the fresh drawing crosses drawn copper") { (k.0 + 1.0, k.1 + 1.0) } else { k });
-                let mut kids = Vec::new();
-                dr.commit_vias(w, &plans[&w], &kvs, kv, &mut kids);
-                let kk = probe(&mut dr, &kvs, &mut kids, kept_extra);
-                // test-only: both drawings cost the same (the via keys' order stands)
-                let kk = if ctl.test_point("never drop: the probe drawings tie") { fk } else { kk };
-                dr.stats = stats0;
-                dr.joint = joint0;
-                dr.drawn_once[w] = once;
-                if let (Some(k), Some(f)) = (kk, fk) {
-                    if k != f {
-                        kept_first = kept_vias_win(k, Some(f));
-                    }
+            let wo = dr.draw_wire(w, &plans[&w], &vs, &mut ids);
+            if !wo.ok {
+                for id in ids {
+                    dr.uncommit(id);
                 }
+                dr.via_viol.remove(&w);
+                continue;
             }
-            let mut drawn_w: Option<(Vec<(usize, Vec2, crate::vias::ViaSize)>, Vec<usize>, WireOut)> = None;
-            let mut on_kept = false;
-            for kept_try in if kept_first { [true, false] } else { [false, true] } {
-                if kept_try {
-                    let Some((vs, kv, _)) = fallback.take() else { continue };
-                    if let Some((_, ids)) = fresh.take() {
-                        // the fresh placement goes: the kept vias take their sites back
-                        for id in ids {
-                            dr.uncommit(id);
-                        }
-                        dr.stats = stats0;
-                    }
-                    let mut ids: Vec<usize> = Vec::new();
-                    dr.commit_vias(w, &plans[&w], &vs, kv, &mut ids);
-                    let vh = ids.clone();
-                    if let Some((key, q)) = joint_of(w, &drawn, &plans) {
-                        dr.end_at.insert(key, q);
-                    }
-                    let wo = dr.draw_wire(w, &plans[&w], &vs, &mut ids);
-                    if wo.ok {
-                        drawn_w = Some((vs, vh, wo));
-                        on_kept = true;
-                        break;
-                    }
-                    for id in ids {
-                        dr.uncommit(id);
-                    }
-                    dr.via_viol.remove(&w);
-                } else {
-                    let (res, mut ids) = match fresh.take() {
-                        Some(x) => x,
-                        None => {
-                            let mut ids: Vec<usize> = Vec::new();
-                            dr.via_viol.remove(&w);
-                            (dr.place_vias(w, &plans[&w], &mut ids), ids)
-                        }
-                    };
-                    let vs = match res {
-                        Ok(v) => v,
-                        Err(_) => {
-                            for id in ids {
-                                dr.uncommit(id);
-                            }
-                            dr.via_viol.remove(&w);
-                            continue;
-                        }
-                    };
-                    let vh = ids[..vs.len().min(ids.len())].to_vec();
-                    if let Some((key, q)) = joint_of(w, &drawn, &plans) {
-                        dr.end_at.insert(key, q);
-                    }
-                    let wo = dr.draw_wire(w, &plans[&w], &vs, &mut ids);
-                    if wo.ok {
-                        drawn_w = Some((vs, vh, wo));
-                        break;
-                    }
-                    for id in ids {
-                        dr.uncommit(id);
-                    }
-                    dr.via_viol.remove(&w);
-                }
-            }
-            if had_kept {
-                // the wire had kept vias: drawn on them, re-placed (the fresh placement won), or neither
-                match (&drawn_w, on_kept) {
-                    (Some(_), true) => kept_reused += 1,
-                    (Some(_), false) => kept_repicked += 1,
-                    (None, _) => kept_released += 1,
-                }
-            }
-            let Some((vs, vh, wo)) = drawn_w else { continue };
             n_forced += 1;
             if out[ci].cause.is_empty() {
                 out[ci].cause = out[ci].reason.clone();
@@ -7084,17 +6835,10 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             placed.insert(w, vs);
             via_h.insert(w, vh);
             settle(octi_on, &mut out, &mut necking, ci, w, &wo, b, &st, model.rules.default.width as f64);
+            forced_list.push((ci, out[ci].viol.len()));
             drawn.insert(w, wo);
         }
         dr.force = false;
-    }
-    // draw-loss-shorts D: kept vias of wires never drop did not redraw (time limit, a reason other
-    // than the drawing) go now: no copper without a drawn wire.
-    for (_, (_, hs)) in std::mem::take(&mut kept_vias) {
-        kept_released += 1;
-        for h in hs {
-            dr.uncommit(h);
-        }
     }
     // r8 RCA (`TOPO_VIAFINAL`, copper-neutral): every placed via's violations against the final
     // copper, as the drawing's checker sees them (det qm: a via KiCad finds on C22.1).
@@ -7106,9 +6850,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                 eprintln!("VIAFINAL wire {w} net {} k {k} at ({:.4},{:.4}) d {} viols {} deepest {:.0} [{}]", st.wires[w].net, p.x / 1e6, -p.y / 1e6, sz.d, v.len(), deep, v.iter().map(|x| format!("{} {} {:.0}", x.kind, x.against, x.depth_nm)).collect::<Vec<_>>().join("; "));
             }
         }
-    }
-    if kept_reused + kept_repicked + kept_released + kept_yielded > 0 {
-        warnings.push(kept_vias_line(kept_repicked, kept_reused, kept_released, kept_yielded));
     }
     // draw-loss-shorts r5 (invariant 0): no via is left in the drawing's copper without its wire
     // drawn (a kept via not released would be an obstacle no wire owns).
@@ -7325,15 +7066,8 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             warnings.push(format!("net trees per net (branch point / another pad of the tree / separate trace to the planned pad): {}", rows.join(", ")));
         }
     }
-    // ---- Via reduction (S4, plan P6): measure the vias by cause, then drop the redundant ones ----
+    // ---- The vias by cause (report line) ----
     let end_pads = |w: WireId| [st.wires[w].pa, st.wires[w].pb];
-    let end_fixed = |w: WireId| {
-        let [pa, pb] = end_pads(w);
-        [b.smd_layer(pa).is_some(), b.smd_layer(pb).is_some()]
-    };
-    // Wires at a junction keep their layers (the tee rule holds as drawn).
-    let in_tree: BTreeSet<WireId> = if tree_free { tree::junctions(&st).iter().flat_map(|j| [j.0, j.2]).collect() } else { BTreeSet::new() };
-    let frozen = |w: WireId| in_tree.contains(&w) || model.pours.iter().any(|z| z.net == st.wires[w].net);
     let causes = |plans: &BTreeMap<WireId, Plan>, drawn: &BTreeMap<WireId, WireOut>| -> String {
         let (mut total, mut pad_forced, mut crossing, mut close, mut one_via, mut pairs_aba) = (0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
         for (w, wo) in drawn {
@@ -7364,10 +7098,9 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             plane_res.iter().filter(|(_, r)| r.as_ref().is_ok_and(|o| o.via.is_some())).count()
         )
     };
-    let causes_before = causes(&plans, &drawn);
     tlog("drawing + feedback", t_draw);
     if ctl.is_discarded() {
-        // limit-p3p4: the dialog's Cancel came while the traces were drawn: no via reduction,
+        // limit-p3p4: the dialog's Cancel came while the traces were drawn: no fuse,
         // polish or stitching for a job that is abandoned.
         return RoundOut::not_drawn(model, opts, None, Some(DISCARDED.to_string()), None);
     }
@@ -7473,61 +7206,12 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         }
     }
     free_snap("straighten", &drawn, &st);
-    ctl.stage(rnd, rnds, "via reduction and fuse");
-    dline(format!("via reduction and fuse ({} copper objects; straightening trials {})", dr.ents.len(), dr.stats.straighten_trials));
+    ctl.stage(rnd, rnds, "fuse and polish");
     let t_red = Instant::now();
-    // The result as drawn is a variant of its own (more vias, maybe shorter).
-    let mut pre_snap: Option<Snapshot> = None;
-    let mut vias_reduced = 0usize;
-    if opts.via_reduce {
-        pre_snap = Some((out.clone(), necking.clone()));
-        // M2.TL soft limit: the via reduction belongs to the one drawing of the picked variant and
-        // runs to its end (Cancel still ends it, anytime; verify-m2 F2: past the soft limit it got
-        // 0 s, "0 relabels tried"). A limit acting as hard (`hard`, or past the overrun cap, read
-        // live) cuts it only when it passed after the drawing began (`draw_exempt`).
-        cut_step.set(CutStep::ViaReduction);
-        // `[run] drawing_grace_s` (soft limit): the via reduction is an optional pass (anytime: every
-        // relabel accepted so far stays); past the drawing bound it stops, every wire stays drawn.
-        ctl.test_point("via reduction begin");
-        let grace_stop = std::cell::Cell::new(false);
-        let draw_grace_over = || {
-            let over = !ctl.is_cancelled() && ctl.limit.draw_grace_over(t_draw_c);
-            if over {
-                grace_stop.set(true);
-            }
-            over
-        };
-        let (rs, changed) = super::reduce::reduce_vias(&mut dr, &mut drawn, &mut placed, &mut plans, &mut via_h, &end_fixed, &frozen, b.n_signal, None, &|| ctl.is_cancelled() || limit_cut() || draw_grace_over());
-        // Cancel / OK ends the via reduction (cancel-fix; anytime: every relabel accepted so far
-        // stays; measured on qmtech it took 12-22 s for 0-10 of ~110 vias). In the TopoR loop pick's
-        // one drawing that keeps the result complete; only the time limit makes it a cut-short one.
-        vias_reduced = rs.vias_removed;
-        // Soft limit (before its overrun cap): the limit stops nothing, so a stopped reduction is a Cancel's.
-        let red_limit_cut = rs.timed_out && limit_cut();
-        let red_grace_cut = rs.timed_out && !red_limit_cut && grace_stop.get() && !ctl.is_cancelled();
-        let cancel_cut = rs.timed_out && !red_limit_cut && !red_grace_cut;
-        timed_out |= red_limit_cut || cancel_cut && !draw_through.get();
-        for w in changed {
-            let ci = conn_of[wire_conn[w]];
-            necking.retain(|(c, _)| *c != ci);
-            settle(octi_on, &mut out, &mut necking, ci, w, &drawn[&w], b, &st, model.rules.default.width as f64);
-        }
-        warnings.push(format!(
-            "via reduction after drawing: {} wires with vias, {} relabels tried in {} sweeps, {} accepted, {} vias removed ({:.1} s{}); before: {}; after: {}",
-            rs.wires_with_vias,
-            rs.tried,
-            rs.sweeps,
-            rs.accepted,
-            rs.vias_removed,
-            t_red.elapsed().as_secs_f64(),
-            if red_limit_cut { ", stopped by the time budget" } else if red_grace_cut { ", stopped by [run] drawing_grace_s (every wire drawn)" } else if cancel_cut { ", stopped by Cancel / OK" } else { "" },
-            causes_before,
-            causes(&plans, &drawn)
-        ));
-    } else {
-        warnings.push(format!("via reduction after drawing: off; {causes_before}"));
-    }
-    free_snap("reduce", &drawn, &st);
+    ctl.test_point("post passes begin");
+    dline(format!("fuse and polish ({} copper objects; straightening trials {})", dr.ents.len(), dr.stats.straighten_trials));
+    // FF-2 (clean slate, RB-3): no via reduction after the drawing; the vias are the plan's.
+    warnings.push(format!("vias by cause after drawing: {}", causes(&plans, &drawn)));
     // ---- Fuse (D6b): a branch that leaves its junction (or a pad) beside its trunk leaves the
     // trunk's copper where the two part (TopoR FreeStyle auto move of T-points, black-box E8c-e;
     // overlap removal, REPORT section 4.C). Geometric, after everything is drawn: the checker sees
@@ -8098,7 +7782,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         // draw-bound (user 2026-12-02): loud, the final drawing off the clock had its optional passes cut
         warnings.push(draw_bound_line(ctl.limit.seconds().unwrap_or(0.0), ctl.limit.draw_grace_s().unwrap_or(0.0), ctl.limit.wall_s(), t_draw.elapsed().as_secs_f64()));
     }
-    tlog("via reduction", t_red);
+    tlog("post passes", t_red);
     if let Some(path) = crate::dbg::val("TOPO_DUMP") {
         // One file per whole-route round, like `TOPO_DIAG`.
         let _ = std::fs::write(format!("{path}.s{}.r{round}", opts.seed), dr.dump());
@@ -8205,44 +7889,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             ex.join("; ")
         ));
     }
-    // draw-absorb A1 r2 (lead 2026-11-27; POWER-NECK-MONOTONE): every neck of a wire A1 necked
-    // (`[drawing] forced_shrink`: a joint-commit band or a forced run) on a supply-width net (wider
-    // than the board's default width) gets a warning of its own, graded by the width it loses
-    // times its length (its narrowest part sets the current), the most severe first.
-    {
-        let dflt = model.rules.default.width as f64;
-        let net_name = |net: i32| model.nets.iter().find(|n| n.code == net).map_or(String::new(), |n| n.name.clone());
-        let mut lines: Vec<(f64, String)> = Vec::new();
-        for (&w, wo) in &drawn {
-            let wi = &st.wires[w];
-            if !dr.joint.a1_wires.contains(&w) || wi.w <= dflt + 0.5 {
-                continue;
-            }
-            let ci = conn_of[wire_conn[w]];
-            for &(_, to, len) in &wo.necks {
-                if to >= wi.w - 0.5 || len <= 0.0 {
-                    continue;
-                }
-                let (left, sev) = a1_supply_grade(wi.w, to, len);
-                lines.push((
-                    sev,
-                    format!(
-                        "{} ({}): supply-width net necked by draw-absorb A1 ([drawing] forced_shrink): {:.3} mm (board default {:.3} mm) to {:.3} mm over {:.2} mm, {:.0} % of its width left (its narrowest part sets its current); severity {:.2} (width lost x mm)",
-                        net_name(wi.net),
-                        dec.connections[ci].from.label,
-                        wi.w / MM,
-                        dflt / MM,
-                        to / MM,
-                        len / MM,
-                        100.0 * left,
-                        sev
-                    ),
-                ));
-            }
-        }
-        lines.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-        warnings.extend(lines.into_iter().map(|l| l.1));
-    }
     if dr.stats.octi_asis > 0 {
         // first-draw-45 P1: counted, not hidden (the free-angle count does not see them: they are
         // octilinear).
@@ -8267,14 +7913,13 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         let plane_vias = plane_res.iter().filter(|(_, r)| r.as_ref().is_ok_and(|o| o.via.is_some())).count();
         let lost: usize = plans.iter().filter(|(w, _)| !drawn.contains_key(w)).map(|(_, p)| p.vias.len()).sum();
         warnings.push(format!(
-            "vias, plan vs drawn: plan {plan_vias} wire vias, drawn {drawn_vias} wire vias (+ {plane_vias} plane stub vias decided before the topology); placements: {} at the planned site, {} by the drawing's site search ({} of them where the planned site was not free), {} by force (never drop); {} out of the plan's class (no site in it); {} added joining a branch to its trunk by force; {} removed by the via reduction; {} planned vias on wires not drawn; {} corners removed by the taut pull of the drawn runs (P6 c, [drawing] pull_taut)",
+            "vias, plan vs drawn: plan {plan_vias} wire vias, drawn {drawn_vias} wire vias (+ {plane_vias} plane stub vias decided before the topology); placements: {} at the planned site, {} by the drawing's site search ({} of them where the planned site was not free), {} by force (never drop); {} out of the plan's class (no site in it); {} added joining a branch to its trunk by force; {} planned vias on wires not drawn; {} corners removed by the taut pull of the drawn runs (P6 c, [drawing] pull_taut)",
             dr.stats.planned_sites,
             dr.stats.via_searched,
             dr.stats.planned_sites_missed,
             dr.stats.via_forced,
             dr.stats.via_out_of_class,
             junction_join_vias,
-            vias_reduced,
             lost,
             dr.stats.pulled
         ));
@@ -8301,9 +7946,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         let real_checker = Checker::new(model_real, opts);
         warnings.extend(realise_pairs(model_real, opts, pairs, &mut out, &mut necking, octi_on, &real_checker, dec));
         tlog("diff pairs", t_dp);
-        if let Some((o, nk)) = pre_snap.as_mut() {
-            let _ = realise_pairs(model_real, opts, pairs, o, nk, octi_on, &real_checker, dec);
-        }
     }
     let isl = planes::islands(model, b, &out_vias(&out, &plane_reqs), &plane_reqs);
     warnings.extend(isl);
@@ -8325,16 +7967,8 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
     if crate::dbg::on("TOPO_FUSEDBG") {
         // Debug: the connections each variant counts as an error (open or violating), to compare.
         let errs = |o: &[Outcome]| -> Vec<usize> { o.iter().enumerate().filter(|(_, x)| !x.routed || !x.viol.is_empty()).map(|(i, _)| i).collect() };
-        eprintln!("VARIANT reduced+fused errors {:?}", errs(&out));
-        if let Some((o, _)) = pre_snap.as_ref() {
-            eprintln!("VARIANT as drawn errors {:?}", errs(o));
-        }
+        eprintln!("VARIANT fused errors {:?}", errs(&out));
     }
-    let pre_parts = pre_snap.as_ref().map(|(o, nk)| {
-        let a = assemble(model, dec, o, &term_over, first_layer, &reg);
-        let c = criteria(model, model_real, dec, &a, o, warn_n(nk), n_copper, &reg, opts);
-        (c, a)
-    });
     let Assembled { items, item_conn, reports, nets, length_by_layer, tot_len, tot_vias, violations: viol_list, diff_pairs: dp_list } = asm;
     if edge_ignored {
         let rule = model.rules.edge_clearance as f64;
@@ -8483,6 +8117,15 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         if let Some(line) = forced_free_line(octi_on, &forced_stats) {
             warnings.push(line);
         }
+        // FF-2: every wire never drop drew by force, by name, with its violations (one drawing each)
+        if !forced_list.is_empty() {
+            let name = |ci: usize| {
+                // the report's labels (the ones result.json connections and violations carry), not the plan's ends
+                let (c, r) = (&dec.connections[ci], &reports[ci]);
+                format!("{} ({} -> {})", name_of(c.net), r.from.label, r.to.label)
+            };
+            warnings.push(format!("never drop, forced wires: {}", forced_list.iter().map(|&(ci, n)| format!("{} {n} violations", name(ci))).collect::<Vec<_>>().join("; ")));
+        }
         // Q14b: a trace whose copper overlaps copper of another net (a pad, an existing via, a
         // copper shape, a routed track or via) or runs inside a no-tracks rule area is a short
         // the optimiser could not take out; like a crossing on one layer (above), the user sees it
@@ -8595,8 +8238,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
 
         plan: plan_dump,
     };
-    let pre = pre_parts.map(|(c, a)| (c, with_parts(&result, a)));
-    RoundOut { result, crit: crit_main, pre, lp: loop_end, skipped: None, nothing: None, draw_exempt: draw_exempt.get(), drew: drew_row, extra: extra_rows }
+    RoundOut { result, crit: crit_main, lp: loop_end, skipped: None, nothing: None, draw_exempt: draw_exempt.get(), drew: drew_row, extra: extra_rows }
 }
 
 /// D7: realise every coupled pair connection of `out`: the lead's drawn centre line becomes the P
@@ -8776,30 +8418,6 @@ fn realise_pairs(model: &BoardModel, opts: &Options, pairs: &Pairs, out: &mut [O
 /// Seed of a fluctuation stream: the run's seed, the whole-route round and the stage.
 fn seed_of(seed: u64, round: usize, stage: usize) -> u64 {
     seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ ((round as u64) << 32) ^ stage as u64
-}
-
-/// `r` with the connections, items, nets and totals of `a` (the variant before the via reduction).
-fn with_parts(r: &RouteResult, a: Assembled) -> RouteResult {
-    let routed = a.reports.iter().filter(|c| c.status == "routed").count();
-    RouteResult {
-        items: a.items,
-        // the tidy that fills it runs after (route.rs finish_copper), on the result handed back
-        remove_uuids: Vec::new(),
-        item_conn: a.item_conn,
-        connections_total: a.reports.len(),
-        routed,
-        failed: a.reports.len() - routed,
-        connections: a.reports,
-        nets_routed: a.nets.iter().filter(|n| n.connections > 0 && n.status == "routed").count(),
-        nets: a.nets,
-        total_length_nm: a.tot_len,
-        length_outside_pads_nm: a.tot_len,
-        vias: a.tot_vias,
-        length_by_layer_nm: a.length_by_layer,
-        violations: a.violations,
-        diff_pairs: a.diff_pairs,
-        ..r.clone()
-    }
 }
 
 /// draw-loss-shorts r9 (lead 2026-11-28, bh26 USB_VBUS: two wires' forced vias on one terminal
@@ -9215,23 +8833,6 @@ mod tests {
         assert_eq!(a.tot_vias, 1, "and it counts once");
     }
 
-    /// draw-loss-shorts r5 (verifier r1 fix 1): the kept vias win only where the fresh placement
-    /// has no legal site and they are cheaper, shorts first; a tie and a legal placement keep the
-    /// fresh one.
-    #[test]
-    fn kept_vias_are_never_drop_fallback_only() {
-        use super::kept_vias_win as k;
-        assert!(!k((0.0, 0.0), Some((0.0, 0.0))), "a legal fresh placement wins over legal kept vias (tie)");
-        assert!(!k((0.0, 0.5), Some((0.0, 0.0))), "a legal fresh placement wins over kept vias with clearance deficits");
-        assert!(!k((1.0, 1.0), Some((0.0, 0.0))), "a legal fresh placement wins over shorting kept vias");
-        assert!(k((0.0, 0.0), Some((0.0, 0.3))), "kept legal vias win over a forced fresh via");
-        assert!(k((0.0, 0.2), Some((0.0, 0.3))), "the smaller total wins");
-        assert!(!k((0.0, 0.3), Some((0.0, 0.3))), "a tie keeps the fresh placement");
-        assert!(k((0.0, 9.0), Some((0.1, 0.1))), "shorts first: less short wins whatever the total");
-        assert!(!k((0.1, 0.1), Some((0.0, 9.0))), "shorts first, the other way");
-        assert!(k((5.0, 5.0), None), "no fresh site: the kept vias");
-    }
-
     /// draw-loss-shorts D (r6): a via in planned room pays a graded short: 0 with room to spare
     /// and at room 0, growing with the deficit (continuous from 0, near a full violation's amount
     /// a few um in, deeper and wider costs more).
@@ -9245,17 +8846,6 @@ mod tests {
         assert!(a < b && b < c, "grows with the deficit: {a} {b} {c}");
         assert!(c > 0.99 * crate::topo::factors::violation_amount(1e5, 8e5), "a 0.1 mm deficit is a full short: {c}");
         assert!(r(-1e5, 9e5) > c, "a larger via over the same deficit costs more");
-    }
-
-    /// draw-loss-shorts r5: the kept-vias line names the three outcomes with their counts.
-    #[test]
-    fn kept_vias_line_counts_each_outcome() {
-        let l = super::kept_vias_line(3, 2, 1, 4);
-        assert!(l.ends_with("; 4 more gave their kept vias up to a later trace that needed the room (placed afresh in never drop)"), "{l}");
-        assert!(l.starts_with("kept failed vias ([drawing] keep_failed_vias): "), "{l}");
-        assert!(l.contains("never drop placed 3 again on a legal site"), "{l}");
-        assert!(l.contains("redrew 2 on the kept vias (no legal site, the kept vias cheaper)"), "{l}");
-        assert!(l.contains("left 1 undrawn (their kept vias released)"), "{l}");
     }
 
     /// draw-loss-shorts r5 (lead 2026-11-27: report per net which vias shrink and why): one entry
@@ -9374,7 +8964,7 @@ mod tests {
         // hard mode: cut, or no stop check left; never "the soft limit"
         let hard = wait_line(&WaitFacts { hard: true, step: "projection of the board".into(), step_cut: true, cut_words: "a planning step".into(), ..loop_.clone() });
         assert!(hard.contains("timeout_mode = hard: the limit cut this step") && hard.contains("(part of the initial routing)") && hard.contains("a planning step"), "{hard}");
-        let hard_end = wait_line(&WaitFacts { hard: true, step: "via reduction and fuse".into(), ..loop_.clone() });
+        let hard_end = wait_line(&WaitFacts { hard: true, step: "fuse and polish".into(), ..loop_.clone() });
         assert!(hard_end.contains("did not cut this step") && !hard_end.contains("soft limit"), "{hard_end}");
         // soft, the initial routing: runs to its end
         let init = wait_line(&WaitFacts { step: "topological search".into(), ..loop_.clone() });
@@ -9402,9 +8992,9 @@ mod tests {
         let d = wait_line(&draw);
         assert!(d.contains("(part of the drawing)") && d.contains("every wire was drawn") && d.contains("within [run] drawing_grace_s = 60 s"), "{d}");
         let dh = wait_line(&WaitFacts { draw_grace_hit: true, draw_grace_erbs: 3, ..draw.clone() });
-        assert!(dh.contains("drawing_grace_s = 60 s ran out") && dh.contains("3 wire(s) drawn the sequential way") && dh.contains("(the via reduction;"), "{dh}");
+        assert!(dh.contains("drawing_grace_s = 60 s ran out") && dh.contains("3 wire(s) drawn the sequential way") && dh.contains("(ERBS;"), "{dh}");
         let dof = wait_line(&WaitFacts { draw_grace_hit: true, off_clock: true, ..draw.clone() });
-        assert!(dof.contains("(the via reduction, straightening, fuse, octilinear polish)"), "{dof}");
+        assert!(dof.contains("(ERBS, straightening, fuse, octilinear polish)"), "{dof}");
         let du = wait_line(&WaitFacts { draw_grace_s: None, ..draw.clone() });
         assert!(du.contains("drawing_grace_s is unbounded"), "{du}");
         // a limit in the loop, then the drawing bound ran out in the drawing after it
@@ -9977,7 +9567,7 @@ mod tests {
         let coord = Coord::new(&ctl, 2, obj, 1);
         let crit = |errors: usize, open: usize, vias: usize, length_mm: f64| Criteria { errors, open, violations: errors - open, vias, length_mm, shrinkages: 1, ..Criteria::default() };
         let round = |k: usize, cycle: usize, c: Criteria, best: Criteria, best_cycle: usize| {
-            let j = Judged { crit: c, routed: 20 - c.open, total: 20, as_drawn: false };
+            let j = Judged { crit: c, routed: 20 - c.open, total: 20 };
             coord.ended(k, |r| r.best = Some(RunBest { crit: best, routed: 20 - best.open, total: 20, cycle: best_cycle }), Some((cycle, RoundEnd::Judged(j))));
             ctl.snapshot()
         };

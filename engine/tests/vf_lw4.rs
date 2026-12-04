@@ -1,5 +1,5 @@
 //! `[run] drawing_grace_s` (user 2026-11-17, B3): with the soft time limit, the drawing's optional
-//! passes (the via reduction; ERBS with `realise = "erbs"`) stop once the drawing ran this long past
+//! passes (ERBS with `realise = "erbs"`) stop once the drawing ran this long past
 //! the later of the limit and its own start. Every wire is still drawn and the pour stitching is
 //! never cut by it (never drop). Synthetic board: three crossing two-pin nets on two layers (vias for
 //! the reduction) and a GND pour on F.Cu the top-layer copper cuts (pieces for the stitching).
@@ -62,7 +62,7 @@ fn board() -> BoardModel {
 /// ERBS run with the limit reached at "loop ended" and a nap of `nap_ms` before ERBS works.
 fn erbs_run(grace: f64, cap: f64, nap_ms: u64) -> RouteResult {
     let o = Options::from_json(&format!(
-        r#"{{"timeout_scope": "all", "wall_clock_s": 86400.0, "timeout_overrun_s": {cap}, "runs": 1, "topo_rounds": 1, "drawing_grace_s": {grace}, "via_reduce": false, "realise": "erbs"}}"#
+        r#"{{"timeout_scope": "all", "wall_clock_s": 86400.0, "timeout_overrun_s": {cap}, "runs": 1, "topo_rounds": 1, "drawing_grace_s": {grace}, "realise": "erbs"}}"#
     ))
     .expect("options parse");
     let mut ctl = RunControl::new();

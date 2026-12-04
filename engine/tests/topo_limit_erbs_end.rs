@@ -103,7 +103,7 @@ fn apply(l: &RunControl, acts: &[Act]) {
 
 fn run(c: &Case) -> RouteResult {
     let o = Options::from_json(&format!(
-        r#"{{"timeout_scope": "all", "wall_clock_s": {}, "timeout_mode": "{}", "timeout_overrun_s": {}, "runs": 1, "topo_rounds": 1, "drawing_grace_s": {}, "via_reduce": false, "realise": "erbs"}}"#,
+        r#"{{"timeout_scope": "all", "wall_clock_s": {}, "timeout_mode": "{}", "timeout_overrun_s": {}, "runs": 1, "topo_rounds": 1, "drawing_grace_s": {}, "realise": "erbs"}}"#,
         c.wall,
         if c.hard { "hard" } else { "soft" },
         c.cap,

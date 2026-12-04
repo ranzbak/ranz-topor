@@ -119,9 +119,9 @@ class RunOutcome:
     #: the time limit of the routing: {"clock": wall|cpu, "start_s", "final_s" (0 = none), "changes": [{"at_s",
     #: "limit_s"}], "cap_s" (run.timeout_overrun_s in effect, None = no cap), "cap_hit" (it fired: the soft limit then
     #: acted as the hard one), "cut" (what the limit acting as hard cut: "plan" = a planning step, the kept plan was
-    #: drawn in full; "drawing" = a step of the drawing (the traces: connections left unrouted; the via reduction; the
+    #: drawn in full; "drawing" = a step of the drawing (the traces: connections left unrouted; the
     #: pour stitching); "none"), "cut_steps" (the engine's names of the steps cut: plan, plane_stubs, drawing,
-    #: via_reduction, stitching), plus mode / reached / step /
+    #: stitching), plus mode / reached / step /
     #: overrun_s (M2.TL), wait_s (how long the soft step the limit fell in ran past it), cycle_dropped,
     #: grace_s / grace_hit (run.limit_grace_s, None = unbounded), draw_grace_s / draw_grace_hit / draw_grace_erbs
     #: (run.drawing_grace_s)}; changes are the user's, made in the

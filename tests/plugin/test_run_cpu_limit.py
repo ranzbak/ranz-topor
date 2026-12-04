@@ -223,11 +223,11 @@ def test_the_engines_cut_steps_reach_result_json(app, eprom, tmp_path, reports, 
     # verify-m2d O4: time_limit.cut / cut_steps of the engine's limit report are carried into result.json
     cfg = CFG.with_values({("run", "timeout_clock"): "cpu", ("run", "timeout_s"): 3.0, ("run", "timeout_mode"): "hard"})
     lim = {"limit_s": 0.0, "mode": "hard", "reached": True, "step": "drawing the traces", "overrun_s": 0.0,
-           "cap_s": None, "cap_hit": False, "cut": "drawing", "cut_steps": ["drawing", "via_reduction"]}
+           "cap_s": None, "cap_hit": False, "cut": "drawing", "cut_steps": ["drawing", "stitching"]}
     eng = RecordingEngine(hold=12, patch=_as("timeout_cpu", timed_out=True, limit=lim))
     _, _, out = do_run(eprom, tmp_path, ui=ScriptedUi(accept=False), cfg=cfg, engine=eng)
     tl = _result_json(out)["time_limit"]
-    assert tl["cut"] == "drawing" and tl["cut_steps"] == ["drawing", "via_reduction"], tl
+    assert tl["cut"] == "drawing" and tl["cut_steps"] == ["drawing", "stitching"], tl
 
 
 # ------------------------------------------------------------------ stop_reason x clock x dialog/headless

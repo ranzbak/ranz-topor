@@ -141,17 +141,6 @@ fn a_limit_reached_before_the_run_draws_the_initial_plan() {
     let r = route_with(&m, &topor(r#", "runs": 1"#), &ctl);
     let free = initial_plan_free(&m, r#", "runs": 1"#);
     assert_eq!(plan_core(&r), plan_core(&free), "the plan drawn is the initial plan");
-    assert!(via_reduction(&free).1.is_empty(), "{:?}", via_reduction(&free));
-    assert_eq!(via_reduction(&r), via_reduction(&free), "the soft limit does not cut the via reduction");
-}
-
-/// The via reduction's counts (wires with vias, relabels tried, sweeps, accepted, vias removed),
-/// without its time; and how it ended (a stop by the time budget or Cancel / OK, or none).
-fn via_reduction(r: &RouteResult) -> (String, String) {
-    let w = r.warnings.iter().find(|w| w.starts_with("via reduction after drawing:")).unwrap_or_else(|| panic!("via reduction line: {:?}", r.warnings));
-    let counts = w.split(" (").next().expect("counts").to_string();
-    let stop = ["stopped by the time budget", "stopped by Cancel / OK"].into_iter().find(|s| w.contains(s)).unwrap_or("").to_string();
-    (counts, stop)
 }
 
 /// The start of the planes line (stub vias, plane pads): "planes as terminals ([planes]
@@ -160,10 +149,10 @@ fn via_reduction(r: &RouteResult) -> (String, String) {
 const PLANES_LINE: [&str; 2] = ["planes as terminals ([planes] terminals)", "shared plane vias ([planes] share_vias)"];
 
 /// The plane stubs placed before the topology (stub vias, plane pads), from the planes line; a
-/// board without a planes line must have no plane stub via (the via reduction's line counts them,
+/// board without a planes line must have no plane stub via (the vias-by-cause line counts them,
 /// always written): else the line was renamed and this fails loudly (verify-m2c 2).
 fn plane_stubs(r: &RouteResult) -> String {
-    let red = r.warnings.iter().find(|w| w.starts_with("via reduction after drawing:")).unwrap_or_else(|| panic!("via reduction line: {:?}", r.warnings));
+    let red = r.warnings.iter().find(|w| w.starts_with("vias by cause after drawing:")).unwrap_or_else(|| panic!("vias by cause line: {:?}", r.warnings));
     let stub_vias: usize = red.split(" plane stub vias").next().and_then(|t| t.rsplit(' ').next()).and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("plane stub via count: {red}"));
     match r.warnings.iter().find(|w| PLANES_LINE.iter().any(|p| w.starts_with(p))) {
         Some(w) => w.rsplit("; ").next().expect("stub count").to_string(),
@@ -202,14 +191,12 @@ fn fixture(fx: &str) -> BoardModel {
 fn a_limit_reached_in_p3_p4_still_draws_the_initial_plan_on(crops: &[&str]) {
     // The limit is reached while the layer assignment and the rip-up rounds run (as the plugin's
     // CPU clock does it): they finish, and their plan is drawn, completely: the drawing's own
-    // steps too (verify-m2 F2: the via reduction got 0 s past the limit, and the plane stubs
-    // stopped at it): their counts are those of the same plan drawn without a limit.
+    // steps too (verify-m2 F2: the plane stubs stopped at it): their counts are those of the same plan drawn without a limit.
     for fx in crops.iter().copied() {
         let m = fixture(fx);
         let o = topor(r#", "runs": 1"#);
         // The reference: the initial plan drawn with no limit.
         let free = initial_plan_free(&m, r#", "runs": 1"#);
-        assert!(via_reduction(&free).1.is_empty(), "{fx}: {:?}", via_reduction(&free));
         let ctl = RunControl::new();
         ctl.limit.init(o.wall_clock_s);
         let c2 = ctl.clone();
@@ -236,7 +223,6 @@ fn a_limit_reached_in_p3_p4_still_draws_the_initial_plan_on(crops: &[&str]) {
         assert!(l.reached && l.step.contains("layer assignment") && l.cut == "none", "{fx}: {l:?}");
         assert!(r.warnings.iter().any(|w| w.contains(": 0 cycles") && w.contains("ended by time limit")), "{fx}: no loop cycle after the limit: {:?}", r.warnings);
         assert_eq!(plan_core(&r), plan_core(&free), "{fx}: the plan drawn is the initial plan");
-        assert_eq!(via_reduction(&r), via_reduction(&free), "{fx}: the soft limit does not cut the via reduction");
         assert_eq!(plane_stubs(&r), plane_stubs(&free), "{fx}");
     }
 }
@@ -303,7 +289,7 @@ fn cancel_in_p3_p4_draws_the_plan_so_far_on(crops: &[&str]) {
         ctl.request_cancel();
         // limit-p3p4: the stop ends the planning within a move; the plan so far is then drawn (not
         // counted here: the drawing of a kept plan runs to its end, as the TopoR loop's pick does).
-        while !(h.is_finished() || ["picking", "drawing", "via reduction", "pour stitching"].iter().any(|k| ctl.snapshot().stage.contains(k))) {
+        while !(h.is_finished() || ["picking", "drawing", "fuse and polish", "pour stitching"].iter().any(|k| ctl.snapshot().stage.contains(k))) {
             std::thread::sleep(Duration::from_millis(2));
         }
         let planned_s = t.elapsed().as_secs_f64();
@@ -408,7 +394,6 @@ fn a_hard_limit_before_the_drawing_draws_the_kept_plan_in_full() {
     let undrawn: Vec<_> = r.connections.iter().filter(|c| c.reason.contains("before this connection was drawn")).collect();
     assert!(undrawn.is_empty(), "the hard limit did not cut the drawing of the kept plan: {undrawn:?}");
     assert!(r.routed > 0 && !r.items.is_empty(), "{:?}", r.warnings);
-    assert_eq!(via_reduction(&r).1, "", "the via reduction of the kept plan runs to its end: {:?}", via_reduction(&r));
     assert!(r.warnings.iter().any(|w| w.starts_with("time limit (hard, [run] timeout_mode)") && w.contains("the step that ran then was cut and the kept plan")), "{:?}", r.warnings);
     assert_eq!(plane_stubs(&r), plane_stubs(&soft), "the plane stubs were placed before the limit");
 }
@@ -485,34 +470,6 @@ fn a_hard_limit_reached_in_the_drawing_cuts_it_loudly() {
     assert!(r.warnings.iter().any(|w| w.starts_with("time limit (hard, [run] timeout_mode)") && w.contains("the drawing was the step that ran then: the drawing of the traces was cut")), "{:?}", r.warnings);
     let want = format!("{DRAWING_CUT_LINE} (the drawing of the traces): {} of {} connections drawn, {undrawn} left undrawn by the cut; use [run] timeout_mode = \"soft\" or a longer [run] timeout_s for a complete board", r.routed, r.connections_total);
     assert!(r.warnings.iter().any(|w| w.starts_with(&want)), "{want}\n{:?}", r.warnings);
-}
-
-#[test]
-fn a_hard_limit_reached_in_the_via_reduction_names_that_step() {
-    // verify-m2d O2: the step the limit cut is the via reduction (its own CutStep), not the drawing
-    // that precedes it: cut_steps names it and the report line says the vias it had not removed stay.
-    // Deterministic (limit-flake 2026-11-18): the hook reaches the limit at the via reduction's start,
-    // so a stop test inside it always cuts; the caller builds its RunControl 300 ms before the run
-    // starts, the run is then over within a few ms of the reach, i.e. less than the limit's own clock
-    // (`reached` read the run's later clock: cut_steps named the step with reached = false).
-    let m = crop(SMALL_CROP);
-    let o = topor(r#", "runs": 1, "timeout_mode": "hard", "topo_rounds": 1"#);
-    let mut ctl = RunControl::new();
-    ctl.limit.init(o.wall_clock_s);
-    let l2 = ctl.limit.clone();
-    ctl.set_test_hook(move |p| {
-        if p == "via reduction begin" {
-            l2.reach();
-        }
-        false
-    });
-    std::thread::sleep(Duration::from_millis(300));
-    let r = route_with(&m, &o, &ctl);
-    let l = r.limit.as_ref().expect("limit report");
-    assert!(l.reached && l.mode == "hard", "{l:?}");
-    assert!(!l.step.is_empty(), "the step the limit fell in is named: {l:?}");
-    assert!(l.cut_steps.contains(&"via_reduction".to_string()), "the via reduction is the step cut: {l:?}");
-    assert!(r.warnings.iter().any(|w| w.contains("the via reduction was cut (the vias it had not removed yet stay)")), "{:?}", r.warnings);
 }
 
 #[test]
@@ -638,7 +595,7 @@ fn a_hard_limit_before_the_drawing_does_not_cut_the_pour_stitching() {
     let l = r.limit.as_ref().expect("limit report");
     // (the initial routing ends within its 1 s floor here, so the limit may have cut nothing)
     assert!(l.reached && l.mode == "hard" && l.cut != "drawing", "{l:?}");
-    assert!(!l.cut_steps.iter().any(|s| s == "stitching" || s == "drawing" || s == "via_reduction"), "the drawing's steps were not cut: {l:?}");
+    assert!(!l.cut_steps.iter().any(|s| s == "stitching" || s == "drawing"), "the drawing's steps were not cut: {l:?}");
     assert_eq!(stitching(&r), stitching(&free), "the stitching of the kept plan runs to its end");
     assert!(!r.warnings.iter().any(|w| w.starts_with(DRAWING_CUT_LINE)), "{:?}", r.warnings);
 }
@@ -651,17 +608,17 @@ fn the_pour_stitching_after_a_drawing_the_limit_cut_is_cut_too() {
     // at its start and ran in full). The drawing itself is not cut: a round gets at least 1 s,
     // and this board's round takes less; the stitching has no such floor.
     // The board's drawing takes milliseconds: a loaded machine may not let this thread see it, so
-    // a run whose limit came too late (not while the drawing or the via reduction ran) is tried again.
+    // a run whose limit came too late (not while the drawing or its post passes ran) is tried again.
     let m = pour_cut_board();
     let o = topor(r#", "runs": 1, "timeout_mode": "hard""#);
     let in_time = std::sync::atomic::AtomicBool::new(false);
     let r = (0..40)
         .find_map(|_| {
             in_time.store(false, std::sync::atomic::Ordering::Relaxed);
-            let (r, hit) = act_at(&m, &o, &["drawing the traces", "via reduction"], |c| {
+            let (r, hit) = act_at(&m, &o, &["drawing the traces", "fuse and polish"], |c| {
                 c.limit.reach();
                 let st = c.snapshot().stage;
-                in_time.store(st.contains("drawing the traces") || st.contains("via reduction"), std::sync::atomic::Ordering::Relaxed);
+                in_time.store(st.contains("drawing the traces") || st.contains("fuse and polish"), std::sync::atomic::Ordering::Relaxed);
             });
             (hit && in_time.load(std::sync::atomic::Ordering::Relaxed)).then_some(r)
         })

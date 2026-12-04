@@ -175,6 +175,15 @@ The undo primitives exist: `uncommit` (`draw.rs:3308`) and `restore_wire` (`draw
   `overfull_nearby`, `edge_overpredict` (movable/static); F7 `pad_exit`; F6 every other plan class.
 
 ### A1. Shrink before violate (TopoR shrinkage in the forced path)
+
+**A1 DELETED (FF-2 clean slate, user 2026-12-03, branch draw-repairs).** The drawing no longer narrows what the plan
+did not narrow. Removed: the option `[drawing] forced_shrink` (schema REMOVED), `shrink_forced` / `hit_zones`
+(draw.rs), `neck_band` / `a1_finish` / `merge_collinear` / `neck_of` and the band zones (joint.rs), the `a1z` arm of
+the band realise, the supply-width A1 warning (core.rs) and the counters `route.erbs.gap_shrunk`, `a1_stub_out`,
+`forced_shrunk`. A forced run (never drop, drawn once) and a gap-kept band keep the plan's width and report the
+violation. At ea3d0ba6 det s0 A1 shrank 7 forced runs and 9 gap bands on qmtech, 3 and 1 on esp-rust-board. The
+replacement is a plan-side neck (CB-4 neck-one). The plan's own necks and `monotone_necks` stay. The record below is
+historical.
 - **What.** In `pick_forced` (`draw.rs:3024`), add one candidate: the best forced path, necked over the hit stretch to
   the width that clears the hit copper.
   - The floor is `st.w_min` (net class / board minimum; board rules are the authority).

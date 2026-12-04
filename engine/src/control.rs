@@ -135,8 +135,8 @@ pub struct Progress {
     #[serde(default)]
     pub best_round: u32,
     /// The round judged last (any run): run and round (1-based; 0 = none yet) and the criteria the
-    /// variant table judges it by (the better of its variants, as drawn and after the via
-    /// reduction, with the pour stitching counted).
+    /// variant table judges it by (the better of its variants, as drawn, with the pour
+    /// stitching counted).
     #[serde(default)]
     pub last_run: u32,
     #[serde(default)]
@@ -512,7 +512,7 @@ const CLOCK_FROZEN: u64 = 1 << 63;
 
 /// What the soft time limit lets finish (operate.md, `timeout_mode`): with `[optimize] loop =
 /// "topor"` the initial routing (plane stubs, projection, topological search, layer assignment and
-/// rip-up), the TopoR loop and the drawing (traces, via reduction, fuse, pour stitching); with
+/// rip-up), the TopoR loop and the drawing (traces, fuse, pour stitching); with
 /// `loop = "cycles"` the whole-route cycle. The wait TIME_LIMIT_WAIT reports is that of the soft
 /// step the limit fell in (lead 2026-11-17), not of one progress stage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -545,7 +545,7 @@ pub const SOFT_STAGES: [(&str, SoftStep); 10] = [
     ("TopoR loop", SoftStep::Loop),
     ("picking the variant to draw", SoftStep::Drawing),
     ("drawing the traces", SoftStep::Drawing),
-    ("via reduction", SoftStep::Drawing),
+    ("fuse and polish", SoftStep::Drawing),
     ("pour stitching", SoftStep::Drawing),
 ];
 
@@ -591,14 +591,12 @@ pub enum CutStep {
     PlaneStubs,
     /// The drawing of the traces (vias, wires, the feedback redraw, never-drop).
     Drawing,
-    /// The via reduction after the drawing.
-    ViaReduction,
     /// The pour stitching (D4) of a drawn variant.
     Stitching,
 }
 
 impl CutStep {
-    pub const ALL: [CutStep; 5] = [CutStep::Plan, CutStep::PlaneStubs, CutStep::Drawing, CutStep::ViaReduction, CutStep::Stitching];
+    pub const ALL: [CutStep; 4] = [CutStep::Plan, CutStep::PlaneStubs, CutStep::Drawing, CutStep::Stitching];
 
     fn bit(self) -> u8 {
         1 << (self as u8)
@@ -610,7 +608,6 @@ impl CutStep {
             CutStep::Plan => "plan",
             CutStep::PlaneStubs => "plane_stubs",
             CutStep::Drawing => "drawing",
-            CutStep::ViaReduction => "via_reduction",
             CutStep::Stitching => "stitching",
         }
     }
@@ -621,14 +618,13 @@ impl CutStep {
             CutStep::Plan => "a planning step",
             CutStep::PlaneStubs => "the plane stubs",
             CutStep::Drawing => "the drawing of the traces",
-            CutStep::ViaReduction => "the via reduction",
             CutStep::Stitching => "the pour stitching",
         }
     }
 
     /// A step of the drawing (cut: the board is drawn only in part, or not finished).
     pub fn in_drawing(self) -> bool {
-        matches!(self, CutStep::Drawing | CutStep::ViaReduction | CutStep::Stitching)
+        matches!(self, CutStep::Drawing | CutStep::Stitching)
     }
 }
 
@@ -926,7 +922,7 @@ impl TimeLimit {
     }
 
     /// `[run] drawing_grace_s`: seconds the drawing may run past the later of the limit and its own
-    /// start before its optional passes (via reduction, ERBS) stop; `< 0` / non-finite = no bound,
+    /// start before its optional passes (straightening, fuse, polish, ERBS) stop; `< 0` / non-finite = no bound,
     /// `0` = they stop at their first check past the limit. O(1).
     pub fn set_draw_grace(&self, seconds: f64) {
         let ns = if seconds.is_finite() && seconds >= 0.0 { ((seconds * 1e9) as u64).min(LIMIT_NONE - 1) } else { LIMIT_NONE };
@@ -1077,8 +1073,8 @@ impl TimeLimit {
 
     /// time-limit-fix r2: the optimizing phase has ended and the final drawing begins now (the
     /// TopoR loop's draw gate opened: every run has ended its loop). The limit's clock stops and
-    /// the limit no longer applies to what follows (the drawing of the picked variants, their via
-    /// reduction and pour stitching): the drawing is not counted. The first call counts. O(1).
+    /// the limit no longer applies to what follows (the drawing of the picked variants, their
+    /// pour stitching): the drawing is not counted. The first call counts. O(1).
     pub fn enter_drawing(&self) {
         let ns = self.clock_ns().clamp(1, LIMIT_NONE - 1);
         let _ = self.draw_ns.compare_exchange(LIMIT_NONE, ns, Ordering::Relaxed, Ordering::Relaxed);
@@ -2096,7 +2092,7 @@ mod tests {
         assert!(n >= 8, "found {n} stage literals");
         assert_eq!(soft_step_of("projection of the board"), Some(SoftStep::Initial));
         assert_eq!(soft_step_of("TopoR loop on the topology"), Some(SoftStep::Loop));
-        assert_eq!(soft_step_of("via reduction and fuse"), Some(SoftStep::Drawing));
+        assert_eq!(soft_step_of("fuse and polish"), Some(SoftStep::Drawing));
         assert_eq!(soft_step_of("routing"), None);
         assert_eq!(soft_step_of(crate::topo::core::PLAN_READY_STAGE), Some(SoftStep::Initial));
     }

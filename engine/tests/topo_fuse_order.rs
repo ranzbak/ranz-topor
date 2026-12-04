@@ -190,9 +190,8 @@ const FREE_TRUNK: [(f64, f64); 3] = [(5.0, 5.0), (25.0, 15.0), (11.0, 25.0)];
 
 fn free_trunk(hooks: &'static [&'static str]) -> RouteResult {
     let m = model(FREE_TRUNK.iter().zip(["A", "B", "C"]).map(|(&(x, y), n)| pad(n, 1, x, y, 1.0)).collect());
-    // `via_reduce` off: the variant before the via reduction (no fuse, no polish) is not a
-    // candidate, so the result is the fused and polished copper.
-    route_h(&m, &[("factors", serde_json::json!({"weight": {"any_angle": 0.0}})), ("via_reduce", serde_json::json!(false))], hooks)
+    // the result is the fused and polished copper (FF-2: there is no variant before the fuse).
+    route_h(&m, &[("factors", serde_json::json!({"weight": {"any_angle": 0.0}}))], hooks)
 }
 
 /// H1 part 1 (qmtech JS2_9 r3, main's JS1_2): the polish keeps a fused foot on a free-angle trunk
@@ -300,7 +299,7 @@ const CUT_PART: [(f64, f64); 4] = [(5.0, 5.0), (25.0, 15.0), (11.0, 25.0), (25.5
 
 fn cut_part(hooks: &'static [&'static str]) -> RouteResult {
     let m = model(CUT_PART.iter().zip(["A", "B", "C", "D"]).map(|(&(x, y), n)| pad(n, 1, x, y, 1.0)).collect());
-    route_h(&m, &[("factors", serde_json::json!({"weight": {"any_angle": 0.0}})), ("via_reduce", serde_json::json!(false))], hooks)
+    route_h(&m, &[("factors", serde_json::json!({"weight": {"any_angle": 0.0}}))], hooks)
 }
 
 /// The skip finds the copper on the geometry: with the bookkeeping anchors taken away (hook "fuse
@@ -334,7 +333,7 @@ fn the_split_guard_refuses_a_fuse_that_cuts_away_joined_copper() {
 fn the_fuse_and_the_polish_stop_at_the_drawing_bound() {
     let m = model(FREE_TRUNK.iter().zip(["A", "B", "C"]).map(|(&(x, y), n)| pad(n, 1, x, y, 1.0)).collect());
     let arm = |fuse: bool, grace: f64| {
-        let extra = [("factors", serde_json::json!({"weight": {"any_angle": 0.0}})), ("via_reduce", serde_json::json!(false)), ("fuse_branches", serde_json::json!(fuse)),
+        let extra = [("factors", serde_json::json!({"weight": {"any_angle": 0.0}})), ("fuse_branches", serde_json::json!(fuse)),
                      ("wall_clock_s", serde_json::json!(0.001)), ("drawing_grace_s", serde_json::json!(grace)), ("timeout_overrun_s", serde_json::json!("none"))];
         route_h(&m, &extra, &[])
     };

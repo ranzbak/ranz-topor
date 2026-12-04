@@ -1337,8 +1337,6 @@ pub struct Drawer<'a> {
     ent_wire: BTreeMap<usize, usize>,
     /// Diagnosis: ignore the copper drawn so far.
     pub(super) only_static: std::sync::atomic::AtomicBool,
-    /// Trial drawing (via reduction): a rejected run is not diagnosed or recorded.
-    pub quiet: bool,
     /// Per-stretch widths (the drawing witness); `None`: every wire has its own single width.
     pub widths: Option<Widths<'a>>,
     /// D0 experiment, off by default (the drawing witness sets it with `--tight`): the funnel of
@@ -1412,7 +1410,7 @@ pub struct Drawer<'a> {
     /// [`Drawer::draw_wire`] releases them). Always false in real runs.
     pub test_fail_via_wire: bool,
     /// Test-only (hook "fail via wire in main pass"): as `test_fail_via_wire`, but only outside
-    /// force mode, so never drop redraws the wire (draw-loss-shorts D: kept vias).
+    /// force mode, so never drop draws the wire once by force.
     pub test_fail_via_wire_main: bool,
     /// Test-only (hook "joint conflict"): the joint check sees a conflict between every two bands
     /// next in the draw order ([`Drawer::reserve_bands`]), so bands it rejects reach the octilinear
@@ -1501,7 +1499,6 @@ impl<'a> Drawer<'a> {
             n_static: 0,
             ent_wire: BTreeMap::new(),
             only_static: std::sync::atomic::AtomicBool::new(false),
-            quiet: false,
             widths: None,
             tight: false,
             prov_layer: Vec::new(),
@@ -3032,34 +3029,11 @@ impl<'a> Drawer<'a> {
         vs
     }
 
-    /// draw-loss-shorts r5: the vias placed for wires (`place_vias`, [`Drawer::commit_vias`]) that
-    /// are still in the copper while their wire is not drawn (`drawn(w)` false): an invariant 0
-    /// after never drop (a kept via left committed would be an obstacle no wire owns). O(vias).
+    /// draw-loss-shorts r5: the vias placed for wires (`place_vias`) that are still in the copper
+    /// while their wire is not drawn (`drawn(w)` false): an invariant 0 after never drop (a via
+    /// left committed would be an obstacle no wire owns). O(vias).
     pub fn orphan_vias(&self, drawn: &dyn Fn(WireId) -> bool) -> usize {
         self.via_marks.iter().filter(|m| !drawn(m.0) && self.handles.get(m.5).is_some_and(|h| self.ents.get(h.1).is_some_and(|e| e.live))).count()
-    }
-
-    /// draw-loss-shorts r5 (`[drawing] keep_failed_vias`): commit the vias `vs` of wire `w` (plan
-    /// `plan`) again, as [`Drawer::place_vias`] commits them (the via marks with the plan's layers
-    /// on either side), their handles appended to `ids`; `viols` (their violations now,
-    /// [`Drawer::via_site_viols`]) are recorded with the wire like a forced via's. Never drop's
-    /// fallback when the vias kept from the wire's failed drawing are cheaper than a fresh
-    /// placement. O(vias).
-    pub fn commit_vias(&mut self, w: WireId, plan: &Plan, vs: &[(usize, Vec2, ViaSize)], viols: Vec<Viol>, ids: &mut Vec<usize>) {
-        let net = self.st.wires[w].net;
-        for (i, &(k, p, sz)) in vs.iter().enumerate() {
-            let id = self.commit(&via_item(net, p, sz, Some(w)));
-            let (la, lb) = (plan.layers.get(i).copied().unwrap_or(0), plan.layers.get(i + 1).copied().unwrap_or(0));
-            self.via_marks.push((w, k, p, la, lb, id));
-            ids.push(id);
-        }
-        self.via_viol.remove(&w);
-        if !viols.is_empty() {
-            let mut viols = viols;
-            let base = ViolSrc { mech: "kept_via", cand: "via", w_nm: self.st.wires[w].w, w_min_nm: self.st.w_min(net, self.st.wires[w].w), ..ViolSrc::default() };
-            self.tag_viols(&mut viols, &base);
-            self.via_viol.insert(w, viols);
-        }
     }
 
     /// `[vias] reach_price` (Options `via_reach_price`, default off): the price a via site pays for
@@ -4171,70 +4145,6 @@ impl<'a> Drawer<'a> {
         self.joint.on_uncommit(handle, i);
     }
 
-    /// Give the passes of wire `w` the layers of `layers` (runs separated at the traversals
-    /// `cuts`, the vias kept, their discs too) and pack again the edge-layers whose passes
-    /// changed (via reduction trial). Returns the previous layer and disc of every pass of the
-    /// wire, for [`Drawer::restore_layers`].
-    pub fn relayer(&mut self, w: WireId, layers: &[usize], cuts: &[usize]) -> (Vec<i32>, Vec<Disc>) {
-        let st = self.st;
-        let ps = &st.wires[w].passes;
-        let n = ps.len();
-        let old: (Vec<i32>, Vec<Disc>) = (ps.iter().map(|&p| self.pass_layer[p]).collect(), ps.iter().map(|&p| self.pass_disc[p]).collect());
-        for r in 0..layers.len() {
-            let k0 = if r == 0 { 0 } else { cuts[r - 1] };
-            let k1 = if r == layers.len() - 1 { n } else { cuts[r] };
-            for &p in &ps[k0.min(n)..k1.min(n)] {
-                self.pass_layer[p] = layers[r] as i32;
-            }
-        }
-        let dmax = old.1.iter().map(|d| d[0].max(d[1])).fold(0.0, f64::max);
-        let mut disc = wire_discs(st, w, cuts, &vec![dmax; cuts.len()]);
-        // TW6 part A: a kept via keeps the height its disc had (`[capacity] via_disc_height`).
-        for (k, d) in disc.iter_mut().enumerate() {
-            if d[0].max(d[1]) > 0.0 && old.1[k][0].max(old.1[k][1]) > 0.0 {
-                d[2] = old.1[k][2];
-            }
-        }
-        for (k, &p) in ps.iter().enumerate() {
-            self.pass_disc[p] = disc[k];
-        }
-        self.repack(w, &old);
-        old
-    }
-
-    /// Put back the pass layers and discs `old` of wire `w`.
-    pub fn restore_layers(&mut self, w: WireId, old: &(Vec<i32>, Vec<Disc>)) {
-        let ps = &self.st.wires[w].passes;
-        let cur: (Vec<i32>, Vec<Disc>) = (ps.iter().map(|&p| self.pass_layer[p]).collect(), ps.iter().map(|&p| self.pass_disc[p]).collect());
-        for (k, &p) in ps.iter().enumerate() {
-            self.pass_layer[p] = old.0[k];
-            self.pass_disc[p] = old.1[k];
-        }
-        self.repack(w, &cur);
-    }
-
-    fn repack(&mut self, w: WireId, was: &(Vec<i32>, Vec<Disc>)) {
-        let st = self.st;
-        let nl = self.b.proj.n_layers;
-        let mut todo: std::collections::BTreeSet<(EdgeId, usize)> = std::collections::BTreeSet::new();
-        for (k, &p) in st.wires[w].passes.iter().enumerate() {
-            if self.pass_disc[p] != was.1[k] {
-                for l in 0..nl {
-                    todo.insert((st.passes[p].edge, l));
-                }
-            } else if self.pass_layer[p] != was.0[k] {
-                for l in [was.0[k], self.pass_layer[p]] {
-                    if l >= 0 && (l as usize) < nl {
-                        todo.insert((st.passes[p].edge, l as usize));
-                    }
-                }
-            }
-        }
-        for (e, l) in todo {
-            self.pack(e, l);
-        }
-    }
-
     /// Draw wire `w` with its `plan` and placed `vias`; on success its copper is indexed.
     /// `ids` collects the indexed item ids for a rollback by the caller.
     pub fn draw_wire(&mut self, w: WireId, plan: &Plan, vias: &[(usize, Vec2, ViaSize)], ids: &mut Vec<usize>) -> WireOut {
@@ -4463,9 +4373,6 @@ impl<'a> Drawer<'a> {
                 } else {
                     self.run_items(w, layer, &pts)
                 };
-                // draw-absorb A1: the zones of an adopted band the joint commit necked against a
-                // gap partner (its warnings name them; its octilinear form keeps them).
-                let a1z: Option<super::exact::Neck> = adopted.as_ref().and_then(|x| x.zones.map(|ends| super::exact::Neck { min_w: x.pneck.map_or(0.0, |p| p.0), ends }));
                 let mut pneck_out: Option<(f64, [f64; super::exact::NECK_ZONES])> = if restored {
                     kept.as_ref().and_then(|k| k.4)
                 } else {
@@ -4551,30 +4458,7 @@ impl<'a> Drawer<'a> {
                         let exits = [if ps { self.pad_exit(w, 0, pts[1]) } else { None }, if pe { self.pad_exit(w, 1, pts[pts.len() - 2]) } else { None }];
                         let got = self.octilinear(w, k0, k1, layer, &pts, wneck, exits, None);
                         let dbg = crate::dbg::on("TOPO_OCTIDBG");
-                        // draw-absorb A1: an adopted band necked against a gap partner takes its
-                        // octilinear form at its neck (zones and width), never wider.
-                        let real = |o_pts: &[Vec2]| match &a1z {
-                            Some(z) => {
-                                // r2: zone cuts merged, pad stubs kept (`a1_finish`).
-                                let (its, _) = self.a1_finish(w, self.neck_items(w, lid, o_pts, z, z.min_w).0);
-                                let mut ls = [0.0; super::exact::NECK_ZONES];
-                                if let (Some((_, _, l)), Some(i)) = (super::joint::neck_of(&its, wi.w), z.ends.iter().position(Option::is_some)) {
-                                    ls[i] = l;
-                                }
-                                if self.checker.check_against(&self.idx, &its, &[]).violations.is_empty() && self.track_own_pad_ok(w, &its) {
-                                    return Some((its, Some((z.min_w, ls))));
-                                }
-                                // r2 (a1b_octi_crop): a necked form that breaks a rule falls back
-                                // to main's realise of the same form (legal or None), so the
-                                // band never loses its octilinear form to the neck.
-                                let main = self.realise(w, layer, lid, o_pts, &pneck);
-                                if crate::dbg::on("TOPO_ABSORBDBG") {
-                                    eprintln!("ABSORBDBG a1z octi fail wire {w} net {} run {r}: main realise {}", wi.net, if main.is_some() { "ok" } else { "none" });
-                                }
-                                main
-                            }
-                            None => self.realise(w, layer, lid, o_pts, &pneck),
-                        };
+                        let real = |o_pts: &[Vec2]| self.realise(w, layer, lid, o_pts, &pneck);
                         let tag = match got {
                             Some(o) => match real(&o.pts) {
                                 Some((its, pn)) => {
@@ -4723,7 +4607,7 @@ impl<'a> Drawer<'a> {
                         self.tag_viols(&mut gv, &base);
                         out.viol.extend(gv);
                     }
-                    if let (Some((wn, ls)), Some(pn)) = (pneck_out, a1z.as_ref().or(pneck.as_ref())) {
+                    if let (Some((wn, ls)), Some(pn)) = (pneck_out, pneck.as_ref()) {
                         if wn < wi.w {
                             for (z, l) in pn.ends.iter().zip(ls) {
                                 if let (Some((c, _)), true) = (z, l > 0.0) {
@@ -5000,33 +4884,6 @@ impl<'a> Drawer<'a> {
                             }
                         }
                     }
-                    // draw-absorb A1 (`[drawing] forced_shrink`): shrink before violate.
-                    if self.opts.forced_shrink && !vs.is_empty() {
-                        if let Some((its, neck, fix, v2)) = self.shrink_forced(w, lid, &pts, &items, &vs) {
-                            // defaults-flip-a1 forensics (`TOPO_ABSORBDBG`, copper-neutral): one line
-                            // per forced shrink: the neck and the violations it removed, each with
-                            // the wire it hit (the A1 neck list of the flip report).
-                            if crate::dbg::on("TOPO_ABSORBDBG") {
-                                let nm = |n: i32| self.model.nets.iter().find(|x| x.code == n).map_or("?".to_string(), |x| x.name.clone());
-                                let hit = |v: &Viol| against_item(&v.against).and_then(|id| self.wire_of_item(id)).map_or(v.against.clone(), |(hw, _)| format!("w{hw} {}", nm(self.st.wires[hw].net)));
-                                let q = |p: Vec2| ((p.x / 1e3).round() / 1e3, (-p.y / 1e3).round() / 1e3);
-                                eprintln!(
-                                    "ABSORBDBG forced shrink wire {w} net {} run {r} L{} w {:.3} neck {:?} before {:?} after {}",
-                                    nm(wi.net), lid, wi.w / 1e6,
-                                    neck.map(|(c, wn, l)| (q(c), wn / 1e6, l / 1e6)),
-                                    vs.iter().map(|v| (v.kind, hit(v), (v.depth_nm / 1e3).round() / 1e3, q(v.at))).collect::<Vec<_>>(),
-                                    v2.len()
-                                );
-                            }
-                            items = its;
-                            vs = v2;
-                            // One neck entry per run (monotone_necks makes the profile).
-                            fnecks.extend(neck);
-                            self.joint.a1_forced += 1;
-                            self.joint.a1_wires.insert(w);
-                            self.joint.a1_stubs += fix.stubs;
-                        }
-                    }
                     let first = committed.len();
                     for it in &items {
                         let id = self.commit(it);
@@ -5058,16 +4915,6 @@ impl<'a> Drawer<'a> {
                 // drawing failure, so the never-drop pass draws it (its key is "drawing:") and the
                 // report names why.
                 last_reason = failed_run_reason(std::mem::take(&mut last_reason), self.model, lid);
-                if self.quiet {
-                    for id in committed {
-                        self.uncommit(id);
-                    }
-                    out.ok = false;
-                    out.reason = last_reason;
-                    out.items.clear();
-                    out.runs.clear();
-                    return out;
-                }
                 if let (Some(v), Some(pts)) = (last_viol.as_ref(), tried.last()) {
                     let pts = pts.clone();
                     self.diagnose(w, layer, k0, k1, s, e, v, &pts);
@@ -5830,108 +5677,6 @@ impl<'a> Drawer<'a> {
             return Some((wn, items, lens));
         }
         Some((wn, items, lens))
-    }
-
-    /// draw-absorb A1: neck zones over the tracks of `items` (wire `w`) that the violations of
-    /// `rep` passing `keep` name: one per track round its middle, half its length plus one pitch
-    /// (the trim shrinks it to what the checker needs), the deepest first; more tracks than `free`
-    /// zones: one zone over all of them. O(violations).
-    pub(super) fn hit_zones(&self, w: WireId, items: &[Item], rep: &CheckReport, keep: &dyn Fn(&Violation) -> bool, free: usize) -> Vec<(Vec2, f64)> {
-        let wi = &self.st.wires[w];
-        let mut segs: BTreeMap<usize, (i64, Vec2, Vec2)> = BTreeMap::new();
-        for v in rep.violations.iter().filter(|v| keep(v)) {
-            let Some(Item::Track(t)) = items.get(v.item) else { continue };
-            let (a, b) = (t.prim.start(), t.prim.end());
-            let (a, b) = (Vec2 { x: f64::from(a.x), y: -f64::from(a.y) }, Vec2 { x: f64::from(b.x), y: -f64::from(b.y) });
-            let e = segs.entry(v.item).or_insert((0, a, b));
-            e.0 = e.0.max(v.required - v.gap);
-        }
-        let mut z: Vec<(i64, Vec2, Vec2)> = segs.into_values().collect();
-        z.sort_by_key(|p| std::cmp::Reverse(p.0));
-        let pitch = wi.w + wi.s;
-        if z.len() <= free {
-            return z.iter().map(|&(_, a, b)| ((a + b) * 0.5, 0.5 * (b - a).len() + pitch)).collect();
-        }
-        if free == 0 {
-            return Vec::new();
-        }
-        let n = z.len() as f64;
-        let c = z.iter().fold(Vec2::default(), |s, &(_, a, b)| s + (a + b) * 0.5) * (1.0 / n);
-        vec![(c, z.iter().map(|&(_, a, b)| (a - c).len().max((b - c).len())).fold(0.0, f64::max) + pitch)]
-    }
-
-    /// draw-absorb A1 (`[drawing] forced_shrink`, docs/dev/design/draw-absorb.md): the forced run
-    /// `pts` (its `items` all at the wire's width; violations `vs`) necked over the stretches it
-    /// violates ([`Drawer::hit_zones`]), at the widest width in `[floor, nominal]`
-    /// whose severity key is the floor's, each zone trimmed to what the checker needs and never
-    /// ending inside the run's own end pad (`neck_out_of_pads`). TopoR 6.3 manual p. 56 (minimum
-    /// width in bottlenecks), p. 72 (shrinkages). `None` unless the key ([`viol_key`]: shorts,
-    /// then amount) gets strictly better; a run the plan or a pad end already necks is left to
-    /// those necks (never widened). `(items, zones, width, necked length per zone, violations)`.
-    /// O(14 checks of the run + the trim).
-    #[allow(clippy::type_complexity)]
-    fn shrink_forced(&self, w: WireId, lid: u32, pts: &[Vec2], items: &[Item], vs: &[Viol]) -> Option<(Vec<Item>, Option<(Vec2, f64, f64)>, super::joint::A1Fix, Vec<Viol>)> {
-        let wi = &self.st.wires[w];
-        let min_w = self.st.w_min(wi.net, wi.w);
-        if min_w >= wi.w - 0.5 || pts.len() < 2 || items.iter().any(|i| matches!(i, Item::Track(t) if (t.width as f64) < wi.w - 0.5)) {
-            return None;
-        }
-        let rep = self.checker.check_against(&self.idx, items, &[]);
-        // r3 (vfy-draw-absorb r2 finding 1): the hit zones lie in mid-run, so they take the mid
-        // slots ([`super::exact::MID_ZONE`]..): in slots 0/1 `neck_items` (neck-regrow) narrows
-        // only the stretch from the wire's own end, so the deepest hits got no neck unless their
-        // circle held the run's start (then the whole run).
-        let zs = self.hit_zones(w, items, &rep, &|_| true, super::exact::NECK_ZONES - super::exact::MID_ZONE);
-        if zs.is_empty() {
-            return None;
-        }
-        let mut ends = [None; super::exact::NECK_ZONES];
-        for (z, v) in ends.iter_mut().skip(super::exact::MID_ZONE).zip(zs) {
-            *z = Some(v);
-        }
-        let nk0 = super::exact::Neck { min_w, ends };
-        // r2: the copper as drawn: zone cuts merged, pad stubs kept ([`Drawer::a1_finish`]).
-        let eval = |nk: &super::exact::Neck, wn: f64| {
-            let (its, fix) = self.a1_finish(w, self.neck_items(w, lid, pts, nk, wn).0);
-            let rep = self.checker.check_against(&self.idx, &its, &[]);
-            let mut v2 = self.viols_of(&its, &rep);
-            v2.extend(self.graze_viols(w, &its));
-            (its, fix, v2)
-        };
-        let better = |k: (f64, f64)| {
-            let b = viol_key(vs);
-            key_le(k, b) && (k.0 < b.0 - 1e-9 || k.1 < b.1 - 1e-9)
-        };
-        let kf = viol_key(&eval(&nk0, min_w).2);
-        if !better(kf) {
-            return None;
-        }
-        let (mut lo, mut hi) = (min_w, wi.w);
-        for _ in 0..12 {
-            let mid = 0.5 * (lo + hi);
-            if key_le(viol_key(&eval(&nk0, mid).2), kf) {
-                lo = mid;
-            } else {
-                hi = mid;
-            }
-        }
-        let wn = lo.floor().max(min_w);
-        let mut pick: Option<(Vec<Item>, super::joint::A1Fix, Vec<Viol>)> = None;
-        for nk in [self.neck_out_of_pads(w, lid, pts, self.trim_neck(w, lid, pts, &nk0, wn)), self.neck_out_of_pads(w, lid, pts, nk0)] {
-            let (its, fix, v2) = eval(&nk, wn);
-            // The trimmed zones first; the whole zones only where they are strictly better.
-            let k = viol_key(&v2);
-            if better(k) && pick.as_ref().is_none_or(|p| {
-                let b = viol_key(&p.2);
-                key_le(k, b) && (k.0 < b.0 - 1e-9 || k.1 < b.1 - 1e-9)
-            }) {
-                pick = Some((its, fix, v2));
-            }
-        }
-        pick.map(|(its, fix, v2)| {
-            let neck = super::joint::neck_of(&its, wi.w);
-            (its, neck, fix, v2)
-        })
     }
 
     /// draw-via-neck B (`[drawing] neck_trim`, lead 2026-11-24): the neck width of the run `pts`
@@ -7522,42 +7267,6 @@ mod tests {
         let vias = dr.place_vias(w, &plan, &mut ids).expect("never drop: a via");
         assert_eq!((vias.len(), vias[0].2.d), (1, 400_000), "{vias:?} {:?}", dr.stats);
         assert_eq!((dr.stats.via_forced, dr.stats.via_out_of_class), (1, 0), "{:?}", dr.stats);
-    }
-
-    /// draw-loss-shorts r9 (verifier mutant A4): a wire drawn beside kept via sets
-    /// ([`super::super::core::draw_beside_kept`]) leaves every set its copper does not touch in the
-    /// copper again (the reservation stays), and the set it runs over gives way.
-    #[test]
-    fn kept_vias_beside_a_drawn_wire_stay_committed() {
-        let j = fx_json(&[(1, 5.0, 15.0), (1, 35.0, 15.0), (2, 5.0, 25.0), (2, 35.0, 25.0)], false);
-        let m = BoardModel::from_json(&j.to_string()).unwrap();
-        let b = super::super::board::build(&m, &super::super::board::BuildOpts::default()).unwrap();
-        let pr = &b.proj;
-        let o = Options::default();
-        let ck = Checker::new(&m, &o);
-        let mut st = State::new(&b.proj);
-        let obs = |x: f64, y: f64| (0..pr.obstacles.len()).find(|&i| (pr.obstacles[i].center - fp(x, y)).len() < 1e3).unwrap();
-        let w = fx_wire(&mut st, &b, obs(5.0, 15.0), obs(35.0, 15.0));
-        let (a, z) = (b.centre[obs(5.0, 25.0)].unwrap(), b.centre[obs(35.0, 25.0)].unwrap());
-        let mk = |st: &mut State| st.insert(super::super::state::Wire { net: 2, w: 0.25 * FMM, s: 0.2 * FMM, a, b: z, pa: obs(5.0, 25.0), pb: obs(35.0, 25.0), turns: vec![], passes: vec![], tris: vec![], alive: true }, &[], vec![b.proj.vert_tris[a][0]]);
-        let (f, g) = (mk(&mut st), mk(&mut st));
-        let sz = ViaSize { d: 600_000, drill: 300_000 };
-        let plans: BTreeMap<WireId, Plan> = [(w, Plan { layers: vec![0], vias: vec![], at: vec![] }), (f, Plan { layers: vec![0, 1], vias: vec![(0, 0)], at: vec![0] }), (g, Plan { layers: vec![0, 1], vias: vec![(0, 0)], at: vec![0] })].into_iter().collect();
-        let mut dr = Drawer::new(&m, &o, &b, &st, &ck);
-        let mut kept = BTreeMap::new();
-        // f's kept via far from w's track, g's on it
-        for (x, at) in [(f, fp(20.0, 25.0)), (g, fp(20.0, 15.0))] {
-            let vs = vec![(0, at, sz)];
-            let mut hs = Vec::new();
-            dr.commit_vias(x, &plans[&x], &vs, Vec::new(), &mut hs);
-            kept.insert(x, (vs, hs));
-        }
-        let (mut ids, mut yielded) = (Vec::new(), 0);
-        let wo = super::super::core::draw_beside_kept(&mut dr, w, &plans, &[], &mut ids, &mut kept, &mut yielded);
-        assert!(wo.ok, "{:?}", wo.reason);
-        assert_eq!((yielded, kept.keys().copied().collect::<Vec<_>>()), (1, vec![f]), "g's via was on w's copper");
-        assert_eq!(kept[&f].1.len(), 1);
-        assert_eq!(dr.orphan_vias(&|x| x == w), 1, "f's kept via is in the copper again");
     }
 
     /// Math-frame point of the KiCad-frame mm coordinates.

@@ -324,9 +324,9 @@ fn discard_at(m: &BoardModel, o: &Options, at: &'static str, nth: usize) -> (Rou
 }
 
 /// The steps a discarded run must not begin after its Cancel: the drawing (its first test point)
-/// and the via reduction after it.
+/// and the post passes after it.
 fn began_after(asked: &[String]) -> Vec<&String> {
-    asked.iter().filter(|p| *p == "no sequential run" || *p == "via reduction begin").collect()
+    asked.iter().filter(|p| *p == "no sequential run" || *p == "post passes begin").collect()
 }
 
 fn nothing_taken(r: &RouteResult, what: &str) {
@@ -353,7 +353,7 @@ fn cancel_in_mid_refinement_ends_the_engine_at_once_and_draws_nothing() {
 #[test]
 fn cancel_while_the_traces_are_drawn_ends_the_drawing_and_takes_nothing() {
     // The dialog's Cancel once the drawing began ("no sequential run" is asked as it begins):
-    // the drawing stops at its next check, no via reduction or stitching follows, nothing is taken.
+    // the drawing stops at its next check, no post passes or stitching follow, nothing is taken.
     let m = dense(DRAWN, 1);
     let o = opts(30.0, 0.0);
     let mut ctl = RunControl::new();
@@ -384,7 +384,7 @@ fn cancel_while_the_traces_are_drawn_ends_the_drawing_and_takes_nothing() {
     let after = t.elapsed().as_secs_f64();
     nothing_taken(&r, "Cancel in the drawing");
     let asked = asked.lock().unwrap().clone();
-    assert!(!asked.iter().any(|p| p == "via reduction begin"), "after the Cancel the via reduction began: {asked:?}");
+    assert!(!asked.iter().any(|p| p == "post passes begin"), "after the Cancel the post passes began: {asked:?}");
     assert!(after < DISCARD_S, "the engine ran {after:.2} s after the Cancel (bound {DISCARD_S} s)");
     eprintln!("Cancel in the drawing: the call ended {after:.2} s after it");
 }

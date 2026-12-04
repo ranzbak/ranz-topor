@@ -429,18 +429,6 @@ pub struct ErbsRunReport {
     pub gap_kept: usize,
     pub gap_kept_max_mm: f64,
     pub gap_kept_list: Vec<ErbsGapKept>,
-    /// draw-absorb A1 (`[drawing] forced_shrink`): model-gap pairs resolved by realising one band
-    /// with its plan's neck against the other (not kept as a violation).
-    pub gap_shrunk: usize,
-    /// draw-absorb A1 r2 (`Drawer::a1_finish`): the narrowed pad-end stubs moved out of KiCad's
-    /// in-pad delete (the trace keeps its pad centre end). defaults-flip-a1: A1's own one-stretch
-    /// count (`a1_one_stretch`, `a1_one_stretch_mm`) is gone; the neck profile is
-    /// `Drawer::monotone_necks`' (the "neck profile" line).
-    pub a1_stub_out: usize,
-    /// draw-absorb A1 (`[drawing] forced_shrink`): forced runs (never drop) necked over their
-    /// violating stretches, each taken only where it makes the violations strictly fewer or
-    /// shallower (the severity key: shorts, then amount).
-    pub forced_shrunk: usize,
     /// draw-absorb A3 (`[drawing] band_passes`): passes run, yielding bands realised again and
     /// kept, model gaps between two bands before the passes and after them (the ERBS check).
     pub band_passes: usize,
@@ -494,11 +482,11 @@ pub struct LimitReport {
     /// What the limit cut when it acted as hard (`hard`, or past the overrun cap; user
     /// 2026-11-13: one path for both): `"plan"` = a planning step was cut and the kept plan drawn
     /// in full; `"drawing"` = the drawing was the step that ran and was cut (connections left
-    /// unrouted, or its via reduction or pour stitching cut); `"none"` = nothing (the soft limit,
+    /// unrouted, or its pour stitching cut); `"none"` = nothing (the soft limit,
     /// or it passed after the steps it stops).
     pub cut: String,
     /// The steps the limit cut, as the stop tests noted them (`crate::control::CutStep::name`:
-    /// `plan`, `plane_stubs`, `drawing`, `via_reduction`, `stitching`); empty when `cut` is `"none"`.
+    /// `plan`, `plane_stubs`, `drawing`, `stitching`); empty when `cut` is `"none"`.
     pub cut_steps: Vec<String>,
     /// `[run] limit_grace_s` (`None` = no bound): seconds past the limit the TopoR loop step may run.
     pub grace_s: Option<f64>,
@@ -510,7 +498,7 @@ pub struct LimitReport {
     /// A TopoR loop cycle was cut by the limit (grace or cap) and dropped: the best variant so far was drawn.
     pub cycle_dropped: bool,
     /// `[run] drawing_grace_s` (`None` = no bound, or hard mode): seconds the drawing may run past the
-    /// later of the limit and its start before its optional passes (via reduction, ERBS) stop.
+    /// later of the limit and its start before its optional passes (straightening, fuse, polish, ERBS) stop.
     pub draw_grace_s: Option<f64>,
     /// The drawing bound ran out: an optional pass stopped (every wire still drawn).
     pub draw_grace_hit: bool,

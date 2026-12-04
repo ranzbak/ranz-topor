@@ -140,7 +140,7 @@ fn cancel_in_p3_p4_ends_quickly() {
         ctl.request_cancel();
         // limit-p3p4: the stop ends the planning within a move; the plan so far is then drawn (not
         // counted here: the drawing of a kept plan runs to its end, as the TopoR loop's pick does).
-        while !(h.is_finished() || ["picking", "drawing", "via reduction", "pour stitching"].iter().any(|k| ctl.snapshot().stage.contains(k))) {
+        while !(h.is_finished() || ["picking", "drawing", "fuse and polish", "pour stitching"].iter().any(|k| ctl.snapshot().stage.contains(k))) {
             std::thread::sleep(Duration::from_millis(2));
         }
         let planned_s = t.elapsed().as_secs_f64();

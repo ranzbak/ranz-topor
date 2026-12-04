@@ -217,7 +217,7 @@ def test_time_limit_text_takes_any_grace_the_schema_accepts():
 def test_draw_grace_text_drops_every_wire_drawn_when_the_cap_then_cut_the_traces():
     """verify-limit-wait r5 finding 1 (vf_lw5 s_both_g0_bound_first / s_both_g03_bound_first: the drawing bound ran out,
     then the overrun cap cut the drawing, routed 0/3): neither the log's wait line nor the report's limit phrase says
-    'every wire was drawn'; a cut of the via reduction alone (cut 'drawing', cut_steps without 'drawing') still does."""
+    'every wire was drawn'; a cut of the pour stitching alone (cut 'drawing', cut_steps without 'drawing') still does."""
     from topor.report import draw_grace_text, time_limit_text, wait_log_text
     for g in (0.0, 0.3):
         tl = {"clock": "wall", "start_s": 5.0, "final_s": 5.0, "changes": [], "cap_s": 1.5, "mode": "soft", "reached": True,
@@ -228,8 +228,8 @@ def test_draw_grace_text_drops_every_wire_drawn_when_the_cap_then_cut_the_traces
             assert "every wire was drawn" not in t and "drawing_grace_s" in t and "cut the drawing of the traces" in t, (g, t)
         old = {**tl, "cut_steps": None}  # a record without cut_steps: the cut alone says it
         assert "every wire was drawn" not in draw_grace_text(old)
-        via = {**tl, "cut_steps": ["via_reduction"]}
-        assert "every wire was drawn" in draw_grace_text(via)
+        stitch = {**tl, "cut_steps": ["stitching"]}
+        assert "every wire was drawn" in draw_grace_text(stitch)
         free = {**tl, "cap_hit": False, "cut": "none", "cut_steps": []}
         assert "every wire was drawn" in draw_grace_text(free)
 
@@ -405,4 +405,4 @@ def test_draw_grace_text_names_only_the_bounded_passes_of_a_drawing_on_the_clock
     base = {"draw_grace_s": 60, "draw_grace_hit": True}
     assert "straightening" in draw_grace_text({**base, "scope": "optimizing"})
     t = draw_grace_text({**base, "scope": "all"})
-    assert "via reduction" in t and "straightening" not in t and "fuse" not in t
+    assert "ERBS" in t and "straightening" not in t and "fuse" not in t
