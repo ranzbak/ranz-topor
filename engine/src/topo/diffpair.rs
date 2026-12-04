@@ -278,8 +278,7 @@ pub fn alias(model: &BoardModel, pairs: &Pairs, opts: &Options) -> BoardModel {
                 });
             }
         }
-        let (rp, rn) = (model.rules.net_rule(p).clone(), model.rules.net_rule(n).clone());
-        let mut nr = rp.clone();
+        let mut nr = model.rules.net_rule(p).clone();
         nr.width = cp.envelope().round() as i64;
         nr.clearance = model.rules.clearance_of(p).max(model.rules.clearance_of(n));
         nr.min_width = cp.rule.width;
