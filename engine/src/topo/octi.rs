@@ -3241,6 +3241,17 @@ pub fn bundle_bends(runs: &[(usize, i32, usize, &[Vec2])], pitch: &dyn Fn(usize)
 mod tests {
     use super::*;
 
+    /// The `[drawing] grid_snap` mode reaches the octilinear pass (vfy CH-15b m5: no cargo test
+    /// routes with grid_snap on).
+    #[test]
+    fn grid_snap_mode_reaches_the_octi_config() {
+        use crate::model::GridSnap;
+        for m in [GridSnap::Off, GridSnap::Fallback, GridSnap::Prefer] {
+            let o = crate::model::Options { grid_snap: m, grid_track_nm: [254_000, 254_000], ..Default::default() };
+            assert_eq!(OctiCfg::from_opts(&o).grid_mode, m);
+        }
+    }
+
     /// fuse-octi r2: the jog penalty and its leg (`jog_leg` = min(L_pref, 2 pitch)) in `style_price`.
     #[test]
     fn style_price_pays_the_jog_penalty_on_the_pitch_scale() {

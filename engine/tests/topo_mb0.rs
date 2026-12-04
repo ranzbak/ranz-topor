@@ -57,6 +57,14 @@ fn a_dialog_run_goes_on_past_stable_to_the_cycle_cap() {
     assert_eq!(by, "cycle", "ended by the cycle cap");
 }
 
+/// ... and with `restart = "off"` (vfy CH-15b m2: no test ran the dialog with off).
+#[test]
+fn a_dialog_run_without_restarts_keeps_the_cycle_cap() {
+    let o = opts(r#"{"runs": 1, "wall_clock_s": 120.0, "stop_when_stable": false, "topo_rounds": 12, "restart": "off"}"#);
+    let (n, _, by) = loop_line(&route(&eprom(), &o));
+    assert_eq!((n, by.as_str()), (12, "cycle"), "the dialog with restart = off obeys rounds");
+}
+
 /// A dialog run that ends at the cycle cap says so: stable was recorded on the way, but the run did
 /// not END because of it, so its stop reason is "round cap", never "stable" (the plugin shows it).
 #[test]

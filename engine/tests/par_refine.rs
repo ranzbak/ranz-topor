@@ -46,7 +46,7 @@ fn key(r: &RouteResult) -> String {
     fn untimed(v: &mut serde_json::Value) {
         match v {
             serde_json::Value::Object(m) => {
-                m.retain(|k, _| !(k.ends_with("_s") || k.starts_with("ms_") || k.starts_with("us_") || k == "layer_share_pct" || k == "cut_split" || k == "move_cost"));
+                m.retain(|k, _| !(k.ends_with("_s") || k.ends_with("_ms") || k.starts_with("ms_") || k.starts_with("us_") || k == "layer_share_pct" || k == "cut_split" || k == "move_cost"));
                 m.values_mut().for_each(untimed);
             }
             serde_json::Value::Array(a) => a.iter_mut().for_each(untimed),

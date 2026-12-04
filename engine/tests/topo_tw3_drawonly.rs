@@ -43,6 +43,9 @@ fn a_row_drawn_in_a_draw_only_round_is_the_same_copper() {
     let only = run(&m, &Options { test: TestOpts { draw_test_drawonly: true, ..TestOpts::default() }, ..o.clone() }, 2);
     assert_eq!(own.bests.len(), 1);
     assert_eq!(only.bests.len(), 1, "{:?}", only.warnings);
+    // the hook ran (vfy CH-15b m4: else `only` is the same run as `own` and the compare is empty)
+    let hook = |r: &RouteResult| r.warnings.iter().any(|w| w.contains("draw_test_drawonly: its rows are drawn in draw-only rounds"));
+    assert!(hook(&only) && !hook(&own), "{:?}", only.warnings);
     assert_eq!(own.bests[0]["row"], only.bests[0]["row"]);
     assert_eq!(copper(&own), copper(&only));
     assert_eq!(own.bests[0]["drawn"], only.bests[0]["drawn"]);

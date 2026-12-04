@@ -196,14 +196,15 @@ fn u6_pinrow_long_bundle_is_one_octilinear_bundle() {
     }
 }
 
-/// An unknown value falls back to the default ("sweep") with a warning: on U6 (where the two
-/// orders leave different bundles) its copper is the default's (r9: kills a fallback to "bends").
+/// An unknown value is an error at load (CH-15b: no fallback; every enum's typos in model_json);
+/// on U6 the two orders leave different bundles, so a default that drifts to "bends" changes copper (r9).
 #[test]
-fn unknown_octi_order_warns() {
-    let r = route("pinrow_long_bundle", &[("octi_order", serde_json::json!("zigzag"))]);
-    assert!(r.warnings.iter().any(|w| w.contains("octi_order = \"zigzag\"")), "{:?}", r.warnings);
+fn unknown_octi_order_is_a_load_error() {
+    let mut val = serde_json::to_value(Options::default()).unwrap();
+    val["octi_order"] = serde_json::json!("zigzag");
+    let e = Options::from_json(&val.to_string()).unwrap_err();
+    assert!(e.contains("unknown variant `zigzag`"), "{e}");
     let d = route("pinrow_long_bundle", &[]);
-    assert_eq!(tracks(&r), tracks(&d), "the fallback is not the default's copper");
     let b = route("pinrow_long_bundle", &[("octi_order", serde_json::json!("bends"))]);
     assert_ne!(tracks(&b), tracks(&d), "the fixture no longer tells the two orders apart");
 }
