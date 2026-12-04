@@ -31,7 +31,12 @@ fn check_trace(name: &str, r: &RouteResult) {
     assert_eq!(t["format"], "topor-trace");
     let items = t["items"].as_array().expect("items");
     assert_eq!(items.len(), r.items.len(), "{name}: one origin per output item");
-    assert_eq!(t["unknown"], serde_json::json!([]), "{name}: output items without an origin");
+    let unknown: Vec<String> = t["unknown"].as_array().expect("unknown").iter().map(|i| {
+        let i = i.as_u64().unwrap_or(0) as usize;
+        let c = r.item_conn.get(i).copied().unwrap_or(usize::MAX);
+        format!("item {i} conn {c} {:?} (wires of the conn: {:?})", r.items[i], t["wires"].as_object().map(|m| m.iter().filter(|(_, w)| w["conn"].as_u64() == Some(c as u64)).map(|(k, w)| (k.clone(), w["runs"].clone(), w["vias"].clone())).collect::<Vec<_>>()))
+    }).collect();
+    assert!(unknown.is_empty(), "{name}: output items without an origin: {unknown:#?}");
     for (i, o) in items.iter().enumerate() {
         let src = o["source"].as_str().unwrap_or("");
         assert!(!src.is_empty() && src != "unknown", "{name}: item {i} has no origin: {o}");

@@ -182,6 +182,9 @@ pub struct WireSrc {
     pub w: f64,
     /// Per run: KiCad layer id, its points (math frame), how it came about.
     pub runs: Vec<(u32, Vec<Vec2>, String)>,
+    /// The drawn tracks (KiCad layer id, ends in the math frame; an arc as start-mid-end): the run's
+    /// polyline is the band before its octilinear form, the tracks are the copper written.
+    pub segs: Vec<(u32, Vec<Vec2>)>,
     /// Per placed via: centre (math frame), diameter, how it was placed ([`super::draw::Drawer::via_why`]).
     pub vias: Vec<(Vec2, i64, Value)>,
     /// The wire's trigger at the end (violations, necks).
@@ -270,19 +273,24 @@ pub fn origin(src: &Src, by_conn: &BTreeMap<usize, Vec<WireId>>, it: &Item, conn
                 TrackPrim::Arc { mid, .. } => kpt(mid.x.into(), mid.y.into()),
                 _ => (kpt(a.x.into(), a.y.into()) + kpt(b.x.into(), b.y.into())) * 0.5,
             };
-            let mut best: Option<(f64, WireId, usize)> = None;
+            // the wire whose written tracks hold the item's middle (the tidy merges collinear
+            // tracks and splits at joins, so the middle stays on one of them)
+            let on = |pts: &[Vec2]| pts.windows(2).map(|x| seg_dist(m, x[0], x[1])).fold(f64::INFINITY, f64::min);
+            let mut best: Option<(f64, WireId)> = None;
             for &w in ws {
-                for (r, (l, pts, _)) in src.wires[&w].runs.iter().enumerate() {
-                    if *l != t.layer {
-                        continue;
-                    }
-                    let d = pts.windows(2).map(|x| seg_dist(m, x[0], x[1])).fold(f64::INFINITY, f64::min);
-                    if best.is_none_or(|b| d < b.0) {
-                        best = Some((d, w, r));
+                for (l, pts) in &src.wires[&w].segs {
+                    let d = on(pts);
+                    if *l == t.layer && best.is_none_or(|b| d < b.0) {
+                        best = Some((d, w));
                     }
                 }
             }
-            if let Some((d, w, r)) = best.filter(|b| b.0 <= (0.5 * t.width as f64).max(5_000.0)) {
+            // the item's own wire label first (the tidy keeps one label when it merges collinear
+            // tracks, so the middle can lie on a neighbour's part), else the geometry
+            let best = t.wire.filter(|w| src.wires.get(w).is_some_and(|s| s.conn == conn)).map(|w| (src.wires[&w].segs.iter().filter(|x| x.0 == t.layer).map(|x| on(&x.1)).fold(f64::INFINITY, f64::min), w)).or(best.filter(|b| b.0 <= (0.5 * t.width as f64).max(5_000.0)));
+            // its run: the one on that layer nearest to the middle
+            let run_of = |w: WireId| src.wires[&w].runs.iter().enumerate().filter(|(_, x)| x.0 == t.layer).map(|(r, x)| (on(&x.1), r)).min_by(|a, b| a.0.total_cmp(&b.0)).map(|x| x.1);
+            if let Some((d, w, r)) = best.and_then(|(d, w)| run_of(w).map(|r| (d, w, r))) {
                 let s = &src.wires[&w];
                 let ev = src.hist.ev.get(&w).map_or(&[][..], |v| v.as_slice());
                 let mut o = json!({"source": "wire run", "conn": conn, "wire": w, "run": r, "run_src": s.runs[r].2, "w_mm": mm(t.width as f64), "nominal_w_mm": mm(s.w), "pass": last_pass(ev, r, false), "off_run_mm": mm(d)});

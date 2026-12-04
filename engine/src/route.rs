@@ -831,11 +831,11 @@ fn finish_copper(model: &BoardModel, opts: &Options, r: &mut RouteResult) {
     // draw-absorb A0: the drawn compass and fault class of every violation, and their counts
     crate::topo::compass::absorb_meter(r);
     // copper-trace: every output item's origin, after the last step that changes the copper
-    if let Some(src) = r.trace_src.take() {
-        let t = crate::topo::trace::json(&src, &r.items, &r.item_conn, &after);
-        debug_assert!(t["unknown"].as_array().is_some_and(|u| u.is_empty()), "copper-trace: output items without an origin: {}", t["unknown"]);
-        r.trace = Some(t.to_string());
-    }
+    // (a result without a drawing, e.g. nothing to route: only stitches and stubs can be there)
+    let src = r.trace_src.take().unwrap_or_default();
+    let t = crate::topo::trace::json(&src, &r.items, &r.item_conn, &after);
+    debug_assert!(t["unknown"].as_array().is_some_and(|u| u.is_empty()), "copper-trace: output items without an origin: {}", t["unknown"]);
+    r.trace = Some(t.to_string());
 }
 
 /// pad-centre-price: the report line of the centre-distance hints ([`crate::topo::tidy::PadEndBreach::hint`]).

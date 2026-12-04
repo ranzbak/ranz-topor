@@ -2021,7 +2021,19 @@ fn trace_src(ri: &RoundIn, st: &State, wire_conn: &[usize], conn_of: &[usize], d
             let runs = wo.runs.iter().enumerate().map(|(r, (l, pts))| (sig.get(*l).copied().unwrap_or(u32::MAX), pts.clone(), wo.run_src.get(r).map_or_else(|| "sequential".to_string(), |s| run_src_name(*s)))).collect();
             let vias = wo.vias.iter().enumerate().map(|(i, &(p, sz))| (p, sz.d, dr.via_why.get(&(w, i)).cloned().unwrap_or(serde_json::Value::Null))).collect();
             let conn = wire_conn.get(w).filter(|&&c| c != usize::MAX).map_or(usize::MAX, |&c| conn_of[c]);
-            (w, WireSrc { conn, net: st.wires[w].net, w: st.wires[w].w, runs, vias, trigger: super::super::trace::trigger(wo) })
+            let k = |p: crate::geom::quant::IVec2| Vec2 { x: f64::from(p.x), y: -f64::from(p.y) };
+            let segs = wo
+                .items
+                .iter()
+                .filter_map(|it| match it {
+                    Item::Track(t) => Some((t.layer, match t.prim {
+                        crate::geom::quant::TrackPrim::Seg { a, b } => vec![k(a), k(b)],
+                        crate::geom::quant::TrackPrim::Arc { start, mid, end } => vec![k(start), k(mid), k(end)],
+                    })),
+                    _ => None,
+                })
+                .collect();
+            (w, WireSrc { conn, net: st.wires[w].net, w: st.wires[w].w, runs, segs, vias, trigger: super::super::trace::trigger(wo) })
         })
         .collect();
     let stubs = ri.stubs.res.iter().filter_map(|(c, r)| r.as_ref().ok().map(|o| (*c, o.dec.clone()))).collect();
