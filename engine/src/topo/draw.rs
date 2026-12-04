@@ -2198,29 +2198,7 @@ impl<'a> Drawer<'a> {
     /// drawn tracks, any layer) and to the packed chords of the other nets' wires through that
     /// triangle. O(objects nearby + traversals of the triangle).
     pub fn via_room(&self, w: WireId, k: usize, p: Vec2, d: f64) -> f64 {
-        let (st, pr) = (self.st, &self.b.proj);
-        let wi = &st.wires[w];
-        let own = self.model.rules.net_rule(wi.net).clearance as f64;
-        let mut room = f64::INFINITY;
-        let reach = 2.0e6 + d;
-        let mut ids = self.grid.query(bbox_of(&[p]).grow(reach));
-        ids.sort_unstable();
-        ids.dedup();
-        for id in ids {
-            let e = &self.ents[id];
-            if !e.live || e.net == Some(wi.net) {
-                continue;
-            }
-            let dist = match &e.core {
-                Core::Poly(q) => poly_dist(p, q),
-                Core::Seg(a, b) => seg_dist(p, *a, *b),
-                Core::Pt(q) => (p - *q).len(),
-            };
-            let need = if e.fixed { e.clear } else { e.clear.max(own) };
-            room = room.min(dist - e.grow - 0.5 * d - need);
-        }
-        let _ = pr;
-        room.min(self.chord_room(w, k, p, d, false))
+        self.point_room(p, d, self.st.wires[w].net).min(self.chord_room(w, k, p, d, false))
     }
 
     /// The part of [`Drawer::via_room`] the packed chords of the other nets' wires through the
@@ -2340,7 +2318,7 @@ impl<'a> Drawer<'a> {
                         eprintln!("VIAPLANP wire {w} at ({:.3},{:.3}) other {o} net {} ok {ok} dist {:.3} depth {:.3} pitch {:.3}", p.x / 1e6, -p.y / 1e6, oi.net, dist / 1e6, depth / 1e6, pitch / 1e6);
                     }
                     let x = depth / pitch;
-                    parts.push(pitch * (x + x * x));
+                    parts.push(pitch * graded(x));
                 }
             }
         }
@@ -2384,7 +2362,7 @@ impl<'a> Drawer<'a> {
             return 0.0;
         }
         let x = depth / pitch;
-        self.octi.room * pitch * (x + x * x)
+        self.octi.room * pitch * graded(x)
     }
 
     /// M3 slack: wire `o`'s planned (taut) track crosses the segment `q`-`p` (between two vias of
@@ -2664,10 +2642,10 @@ impl<'a> Drawer<'a> {
                         // copper; where nothing is planned this orders the sites by room as before.
                         let dv = (sz.d as f64).max(1.0);
                         let xq = (dv - room).max(0.0) / dv;
-                        let squeeze = self.octi.room * dv * (xq + xq * xq);
+                        let squeeze = self.octi.room * dv * graded(xq);
                         // P6 (d): away from a planned site that was not free, graded.
                         let xm = missed.map_or(0.0, |p0| (p - p0).len() / dv);
-                        let squeeze = squeeze + self.octi.room * dv * (xm + xm * xm);
+                        let squeeze = squeeze + self.octi.room * dv * graded(xm);
                         // 5.4 task 1: the via as its reach disc (the hole rule included).
                         let dr = 2.0 * crate::vias::via_reach(&self.model.rules, net, sz);
                         let plan_p = self.via_plan_price(w, ka, kb.max(ka), p, dr);
@@ -3655,6 +3633,12 @@ fn room_size_better(best: Option<f64>, pp: f64) -> bool {
     best.is_none_or(|b| pp < b - 1e-6)
 }
 
+/// The graded price shape `x + x^2` (smooth, growing, no cutoff; Dayan & Dai 1991 §8 p. 6) of
+/// every room / shrink / squeeze price here: callers scale it (`pitch x (x + x^2)` and the like). O(1).
+pub fn graded(x: f64) -> f64 {
+    x + x * x
+}
+
 /// draw-loss-shorts r5 (`[drawing] via_shrink_price`, lead 2026-11-27: the net class via is the
 /// default, a smaller one only as a graded price): the price of a via of diameter `d` where the
 /// net class via is `d_class`, at weight `k` and the `planned_room` weight `room`:
@@ -3663,7 +3647,7 @@ fn room_size_better(best: Option<f64>, pp: f64) -> bool {
 /// the room it gives back; the same convex form, Dayan & Dai 1991 §8 p. 6). O(1).
 pub fn via_shrink_price(k: f64, room: f64, d_class: f64, d: f64) -> f64 {
     let x = ((d_class - d) / d_class.max(1.0)).max(0.0);
-    k * room * d_class * (x + x * x)
+    k * room * d_class * graded(x)
 }
 
 /// draw-loss-shorts r5 (power via rule, memory "power via rules"): of the via sizes (net class
@@ -3683,7 +3667,7 @@ pub fn carry_price(w: f64, drill: f64, class: bool) -> f64 {
         return 0.0;
     }
     let x = ((w - std::f64::consts::PI * drill) / w).max(0.0);
-    x + x * x
+    graded(x)
 }
 
 /// Why a via is smaller than its net class via (draw-loss-shorts r5, reported per net): at the
@@ -3712,7 +3696,7 @@ pub const SHRINK_OTHER: &str = "a lead via of a continued end";
 /// same proportion as the plan's site price (step = graded part at a deficit of `d + s`). O(1).
 pub fn search_short_price(room: f64, dv: f64, c: f64, w: f64) -> f64 {
     let x = 2.0 + c / dv.max(1.0);
-    super::viaopt::short_ramp(-room, w * dv * (x + x * x))
+    super::viaopt::short_ramp(-room, w * dv * graded(x))
 }
 
 /// draw-loss-shorts r4: the free room the via search prices as a short ([`search_short_price`]):
@@ -5248,7 +5232,7 @@ impl<'a> Drawer<'a> {
                 let depth = reach - d;
                 if depth > 0.0 {
                     let x = depth / pitch;
-                    tot += pitch * (x + x * x);
+                    tot += pitch * graded(x);
                 }
             }
             tot
