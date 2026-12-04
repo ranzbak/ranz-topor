@@ -21,7 +21,7 @@
 
 use super::demand::{need_in, Bound, Item};
 use crate::cdt::{Cdt, CdtFailure, CdtReport};
-use crate::geom::Vec2;
+use crate::geom::{Seg, Vec2};
 use std::collections::BTreeMap;
 
 pub type VertId = usize;
@@ -220,17 +220,7 @@ pub struct Projection {
     pub cdt: CdtReport,
 }
 
-pub fn point_in_poly(p: Vec2, poly: &[Vec2]) -> bool {
-    let n = poly.len();
-    let mut inside = false;
-    for i in 0..n {
-        let (a, b) = (poly[i], poly[(i + 1) % n]);
-        if (a.y > p.y) != (b.y > p.y) && p.x < a.x + (p.y - a.y) / (b.y - a.y) * (b.x - a.x) {
-            inside = !inside;
-        }
-    }
-    inside
-}
+pub use crate::geom::dist::point_in_poly;
 
 /// Even-odd test against an unordered set of segments (the board outline).
 pub fn point_in_segments(p: Vec2, segs: &[(Vec2, Vec2)]) -> bool {
@@ -1111,7 +1101,7 @@ impl<'p> State<'p> {
         let too_close_by = |stretch: &[Vec2], slack: f64| -> Option<(ObsId, f64)> {
             for &(a, b, nd, o) in &walls {
                 for sgm in stretch.windows(2) {
-                    let d = seg_seg_dist(sgm[0], sgm[1], a, b);
+                    let d = crate::geom::seg_seg(&Seg { a: sgm[0], b: sgm[1] }, &Seg { a, b });
                     if d < nd - slack {
                         return Some((o, d));
                     }
@@ -2021,20 +2011,6 @@ fn seg_seg_closest(a: Vec2, b: Vec2, c: Vec2, d: Vec2) -> (f64, Vec2, Vec2) {
     let cands = [(a, pt(a, c, d)), (b, pt(b, c, d)), (pt(c, a, b), c), (pt(d, a, b), d)];
     let (x, y) = cands.into_iter().min_by(|m, n| (m.0 - m.1).len().total_cmp(&(n.0 - n.1).len())).unwrap();
     ((x - y).len(), x, y)
-}
-
-/// Distance between the segments `a-b` and `c-d`.
-fn seg_seg_dist(a: Vec2, b: Vec2, c: Vec2, d: Vec2) -> f64 {
-    let pt = |p: Vec2, u: Vec2, v: Vec2| {
-        let e = v - u;
-        let l2 = e.len2();
-        let t = if l2 > 0.0 { ((p - u).dot(e) / l2).clamp(0.0, 1.0) } else { 0.0 };
-        (u + e * t - p).len()
-    };
-    if interleave_seg(a, b, c, d) {
-        return 0.0;
-    }
-    pt(a, c, d).min(pt(b, c, d)).min(pt(c, a, b)).min(pt(d, a, b))
 }
 
 /// Whether the segments `a-b` and `c-d` cross properly.

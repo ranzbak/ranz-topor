@@ -22,6 +22,7 @@
 //! crossing test.
 
 use crate::geom::Vec2;
+use crate::geom::dist::seg_dist;
 use super::state::point_in_poly;
 
 /// One obstacle or outline side.
@@ -49,13 +50,6 @@ pub struct Foot {
     pub t: f64,
     pub at: Vec2,
     pub d: f64,
-}
-
-fn seg_dist(p: Vec2, a: Vec2, b: Vec2) -> f64 {
-    let d = b - a;
-    let l2 = d.len2();
-    let t = if l2 > 0.0 { ((p - a).dot(d) / l2).clamp(0.0, 1.0) } else { 0.0 };
-    (p - (a + d * t)).len()
 }
 
 /// Whether segments `pq` and `rs` touch or cross.
