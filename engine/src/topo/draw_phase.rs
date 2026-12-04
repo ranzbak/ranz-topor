@@ -189,45 +189,13 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
     // M1 compass: the same plan's predicted items per violation class (structured, measurement
     // only), carried to this round's result below.
     let mut compass_plan: Option<super::super::compass::Compass>;
-    let mut plan_dump: Option<String> = None;
+    let mut plan_dump: Option<String>;
     {
         let m = plan_metrics(&st, &cm_plan, &lr, round, unlayerable_errors, &dropped, &mut loop_json);
         warnings.push(format!("plan metrics: {m}"));
         // M1 compass, after the plan metrics (its read-only cut test must not enter their meters).
-        {
-            let lname = |l: usize| b.signal_layers.get(l).and_then(|&id| model.layers.iter().find(|x| x.id == id)).map_or(format!("layer {l}"), |x| x.name.clone());
-            let wc = |w: WireId| conn_of_wire(&wire_conn, conn_of, w);
-            let fset = forced.borrow().clone();
-            // `[capacity] compass_cut_check` (model = "edges"): the read-only cut test runs after the
-            // drawing (end of this round), outside the time limit.
-            // `pad_exits`: with 5.10's stubs on, the planned stubs and the needed exits no legal stub
-            // realises (compass::exit_stub_items); off: no pad-exit plan object (not predicted).
-            let mut px = opts.pad_exit_stubs.then(|| super::super::compass::exit_stub_items(b, &st, &wc, &lname));
-            // tw4-r2 (1) `[capacity] pad_exits`: the plan's own exits with an over-full term.
-            if packer.pad_exits {
-                px.get_or_insert_with(Vec::new).extend(super::super::compass::plan_exit_items(&cm_plan.exit_items(), &wc, &lname));
-            }
-            let view = super::super::compass::PlanView { st: &st, lr: &lr, cm_edge: &cm_plan, cm_cut: None, bottom, conn: &wc, layer: &lname, forced: &fset, pad_exits: px.as_deref() };
-            let mut cp = super::super::refine::meter::suspended(|| super::super::compass::plan_compass(&view, round));
-            cp.loop_predicted = m.get("loop").and_then(|l| l.get("predicted")).and_then(|p| p.get("violations")).and_then(|v| v.as_u64()).map(|v| v as usize);
-            // thick-layer F4 (`[output] plan_report`): the plan of this row as the drawing gets
-            // it, carried with the round's result (the result handed back is a drawn row's, so it
-            // carries that row's plan). Measurement only; its time (well under a second on qmtech)
-            // is router time: moving the limit by it (`RunControl::measured`) would make the
-            // result's `limit.limit_s` differ between two equal runs.
-            if opts.plan_report {
-                let names: Vec<String> = (0..b.n_signal).map(lname).collect();
-                let net_name = |code: i32| model.net_name(code).map_or(String::new(), String::from);
-                let row = super::super::plandump::Row {
-                    label: drew_row.as_ref().map(|a| a.label.as_str()),
-                    roles: drew_row.as_ref().map_or_else(Vec::new, |a| a.roles.iter().map(|r| r.name()).collect()),
-                    round,
-                    seed: opts.seed,
-                };
-                plan_dump = Some(super::super::refine::meter::suspended(|| super::super::plandump::plan_json(&st, &lr, bottom, &cm_plan, Some(&cp), &wc, &net_name, &names, fc_plan.0, &row)).to_string());
-            }
-            compass_plan = Some(cp);
-        }
+        let (cp, pd) = plan_compass_report(ri, &cx, &st, &lr, &wire_conn, &cm_plan, &m, drew_row.as_ref(), fc_plan.0);
+        (compass_plan, plan_dump) = (Some(cp), pd);
         if opts.stop_after == "plan" {
             let mut r = unrouted(model_real, opts, "not drawn: [run] stop_after = \"plan\" ends each run after the plan of its first cycle");
             r.warnings.extend(warnings);
