@@ -70,7 +70,7 @@ fn via(net: i32, x: f64, y: f64, d: f64) -> Item {
 }
 
 fn reg() -> Registry {
-    Registry::from_config(standard_factors(), &FactorConfig::default()).0
+    Registry::from_config(standard_factors(), &FactorConfig::default()).expect("factors")
 }
 
 fn cut(m: &BoardModel, items: &[Item], label: &str) -> bool {

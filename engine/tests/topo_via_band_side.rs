@@ -24,7 +24,7 @@ fn route(extra: &[(&str, serde_json::Value)], hooks: &'static [&'static str]) ->
     for (k, v) in extra {
         val[*k] = v.clone();
     }
-    let o: Options = serde_json::from_value(val).unwrap();
+    let o = Options::from_value(val).unwrap();
     let mut ctl = RunControl::new();
     ctl.set_test_hook(move |pt| hooks.contains(&pt));
     topor_engine::route::route_with(&m, &o, &ctl)
@@ -91,7 +91,7 @@ fn vias_of_wires_the_limit_cuts_before_drawing_are_released() {
     val["timeout_scope"] = serde_json::json!("all");
     val["topo_rounds"] = serde_json::json!(1);
     val["runs"] = serde_json::json!(1);
-    let o: Options = serde_json::from_value(val).unwrap();
+    let o = Options::from_value(val).unwrap();
     let mut ctl = RunControl::new();
     ctl.limit.init(o.wall_clock_s);
     let l2 = ctl.limit.clone();
@@ -139,7 +139,7 @@ fn a_failed_wire_stays_unrouted_when_never_drop_is_cut() {
     val["timeout_scope"] = serde_json::json!("all");
     val["topo_rounds"] = serde_json::json!(1);
     val["runs"] = serde_json::json!(1);
-    let o: Options = serde_json::from_value(val).unwrap();
+    let o = Options::from_value(val).unwrap();
     let mut ctl = RunControl::new();
     ctl.limit.init(o.wall_clock_s);
     let l2 = ctl.limit.clone();

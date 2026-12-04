@@ -45,7 +45,7 @@ fn route(m: &BoardModel, extra: &[(&str, serde_json::Value)], hooks: &'static [&
     for (k, v) in extra {
         val[*k] = v.clone();
     }
-    let o: Options = serde_json::from_value(val).unwrap();
+    let o = Options::from_value(val).unwrap();
     let mut ctl = RunControl::new();
     ctl.set_test_hook(move |pt| hooks.contains(&pt));
     topor_engine::route::route_with(m, &o, &ctl)
@@ -151,7 +151,7 @@ fn a_hard_limit_reached_at_the_start_of_the_check_cuts_its_stitching() {
     // time-limit-fix r2: the limit acts in the final drawing only with timeout_scope = "all"
     val["timeout_scope"] = serde_json::json!("all");
     val["wall_clock_s"] = serde_json::json!(if cfg!(debug_assertions) { 900.0 } else { 120.0 });
-    let o: Options = serde_json::from_value(val).unwrap();
+    let o = Options::from_value(val).unwrap();
     let mut ctl = RunControl::new();
     ctl.limit.init(o.wall_clock_s);
     let lim = ctl.limit.clone();

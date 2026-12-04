@@ -44,15 +44,20 @@ def test_refill_after_accept_key(tmp_path):
     assert [f.code for f in findings] == ["CFG_PINNED_OLD_DEFAULT"] and "2026-11-17" in findings[0].message
 
 
-def test_unknown_key_warns_not_ignored(tmp_path):
+def test_unknown_key_is_an_error_with_the_closest_key(tmp_path):
+    """User 2026-12-04 ("spelling should be corrected"): a typo stops the run before routing (an error finding)
+    and names the table, the key and the closest known key; a removed key stays a warning."""
     (tmp_path / "topor.toml").write_text(
-        'version = 1\n[run]\ntimeut_s = 5\n[bogus]\nx = 1\n'
+        'version = 1\n[run]\ntimeut_s = 5\n[optimise]\nruns = 2\n[bogus]\nx = 1\n[vias]\nvia_cost_mm = 3\n'
     )
     cfg, findings = load_config(tmp_path)
-    unknown = [f for f in findings if f.code == "CFG_UNKNOWN_KEY"]
-    assert len(unknown) == 2
-    assert all(f.severity == "warning" for f in unknown)
-    assert any("run.timeut_s" in f.message for f in unknown)
+    unknown = {f.items[0]: f for f in findings if f.code == "CFG_UNKNOWN_KEY"}
+    assert set(unknown) == {"run.timeut_s", "optimise", "bogus"}
+    assert all(f.severity == "error" for f in unknown.values())
+    assert unknown["run.timeut_s"].message.endswith("Unknown key 'timeut_s' in [run] of topor.toml; did you mean 'run.timeout_s'?")
+    assert unknown["optimise"].message.endswith("did you mean 'optimize'?")
+    assert unknown["bogus"].message.endswith("Unknown section or key 'bogus' in topor.toml.")
+    assert [f.severity for f in findings if f.code == "CFG_REMOVED_KEY"] == ["warning"]
     assert cfg.get("run", "timeout_s") == 600
 
 

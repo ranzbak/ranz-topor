@@ -202,8 +202,7 @@ fn e7b_with(d: f64, weights: &[(&str, f64)]) -> usize {
     let b = board::build(&m, &BuildOpts::default()).unwrap();
     let conns = b.connections(&m);
     let mut st = State::new(&b.proj);
-    let (reg, problems) = Registry::from_config(standard_factors(), &cfg(weights));
-    assert!(problems.is_empty(), "{problems:?}");
+    let reg = Registry::from_config(standard_factors(), &cfg(weights)).expect("factors");
     route_all_reg(&mut st, &conns, &reg, 2_000_000, 400_000.0);
     st.total_crossings()
 }
@@ -217,7 +216,7 @@ fn p2_takes_its_prices_from_the_factors() {
     // A dear crossing flips the long case: the 41 mm detour beats 100 mm.
     assert_eq!(e7b_with(25.0, &[("crossing", 100.0)]), 0);
     // The resolved P2 costs are the factor weights.
-    let (reg, _) = Registry::from_config(standard_factors(), &cfg(&[("crossing", 7.0), ("via", 11.0), ("length", 2.0)]));
+    let reg = Registry::from_config(standard_factors(), &cfg(&[("crossing", 7.0), ("via", 11.0), ("length", 2.0)])).expect("factors");
     let w = InitWeights::from_registry(&reg, &WireCtx::default());
     assert_eq!((w.cross_mm, w.forced_layer_mm, w.smd_over_mm, w.length_mm, w.overflow_mm), (7.0, 11.0, 11.0, 2.0, 50.0));
 }

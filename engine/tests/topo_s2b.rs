@@ -129,7 +129,7 @@ fn a_plane_layer_is_a_projection_layer_that_signals_avoid_while_a_via_is_cheaper
 fn forbidden_plane_signals_leave_the_plane_out_of_the_projection() {
     let mut m = board(3, &triple());
     m.layers[1].routable = false;
-    let o = Options { plane_signals: "forbidden".into(), ..Options::default() };
+    let o = Options { plane_signals: topor_engine::model::Permit::Forbidden, ..Options::default() };
     let r = route_with(&m, &o, &RunControl::new());
     assert_eq!((r.routed, r.failed), (3, 0));
     assert!(!r.warnings.iter().any(|w| w.starts_with("planes (")));

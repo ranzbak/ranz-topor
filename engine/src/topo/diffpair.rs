@@ -323,7 +323,7 @@ pub fn via_of(model: &BoardModel, r: &DiffPairRule, opts: &Options) -> (i64, i64
         let s = pair_floor(&model.rules, r, ViaSize { d: r.via_d, drill: r.via_drill });
         return (s.d, s.drill);
     }
-    if opts.via_size == "board_min" {
+    if opts.via_size == crate::model::ViaSize::BoardMin {
         let w = if r.width > 0 { r.width } else { model.rules.net_rule(r.p).width };
         let s = pair_floor(&model.rules, r, rule_size(&model.rules, w, opts.via_drill_grid_nm, &opts.allowed_drills_nm));
         return (s.d, s.drill);

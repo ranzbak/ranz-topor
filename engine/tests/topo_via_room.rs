@@ -29,7 +29,7 @@ fn run_defaults(m: &BoardModel, extra: &[(&str, serde_json::Value)]) -> RouteRes
     for (k, v) in extra {
         val[*k] = v.clone();
     }
-    let o: Options = serde_json::from_value(val).unwrap();
+    let o = Options::from_value(val).unwrap();
     let ctl = RunControl::new();
     ctl.limit.init(86400.0);
     route_with(m, &o, &ctl)
@@ -130,7 +130,7 @@ fn via_pair_room(extra: &[(&str, serde_json::Value)]) -> (RouteResult, Vec<(i32,
     for (k, v) in extra {
         val[*k] = v.clone();
     }
-    let o: Options = serde_json::from_value(val).expect("options parse");
+    let o = Options::from_value(val).expect("options parse");
     let ctl = RunControl::new();
     ctl.limit.init(86400.0);
     let r = route_with(&m, &o, &ctl);

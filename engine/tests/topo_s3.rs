@@ -19,8 +19,7 @@ fn with_p2<R>(m: &BoardModel, weights: &[(&str, f64)], f: impl FnOnce(&State, &b
     let b = board::build(m, &BuildOpts::default()).unwrap();
     let conns = b.connections(m);
     let mut st = State::new(&b.proj);
-    let (reg, problems) = Registry::from_config(standard_factors(), &cfg(weights));
-    assert!(problems.is_empty(), "{problems:?}");
+    let reg = Registry::from_config(standard_factors(), &cfg(weights)).expect("factors");
     let rep = route_all_reg(&mut st, &conns, &reg, 2_000_000, 400_000.0);
     assert!(rep.failed.is_empty(), "every connection routes");
     f(&st, &b)
@@ -226,6 +225,6 @@ fn a_path_through_the_last_free_sector_costs_the_blocks_pad_price_more() {
     let evs = events(&st, &mv);
     let blocks: Vec<&Event> = evs.iter().filter(|e| matches!(e, Event::BlocksPad { .. })).collect();
     assert_eq!(blocks.len(), 1, "{evs:?}");
-    let price = |w: f64| Registry::from_config(standard_factors(), &cfg(&[("blocks_pad", w)])).0.cost(&st, &mv, &WireCtx { net: 4, tier: 3 });
+    let price = |w: f64| Registry::from_config(standard_factors(), &cfg(&[("blocks_pad", w)])).expect("factors").cost(&st, &mv, &WireCtx { net: 4, tier: 3 });
     assert!((price(30.0) - price(0.0) - 30.0).abs() < 1e-9, "the pad adds exactly its price");
 }

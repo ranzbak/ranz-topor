@@ -168,7 +168,7 @@ SETTINGS: list[Setting] = [
        range=(0, None), engine="plane_bga_share_cost"),
     _s("vias", "via_in_pad", "bool", False, "Allow vias inside the net's own SMD pads (two extra via sites per pad, on its long axis); the run report lists every via placed in a pad. Pre-flight warns when KiCad's via protection is not filled and capped.",
        kicad="KiCad → File → Board Setup → Board Stackup → Board Finish → Via protection", engine="via_in_pad"),
-    _s("vias", "plane_vias", "bool", True, "A pad whose net's pour lies only on plane layers (role gnd / pwr, not routed) gets a through via onto the plane at the nearest via site within plane_via_max_mm of the pad (inside the pad when via_in_pad is on); false reports such pads as 'terminal not on any routable layer'.",
+    _s("vias", "plane_vias", "bool", True, "A pad whose net's pour lies only on plane layers (role gnd / pwr, not routed) gets a through via onto the plane at the nearest via site of the pad (inside the pad when via_in_pad is on); false reports such pads as 'terminal not on any routable layer'.",
        kicad="KiCad → File → Board Setup → Board Editor Layers (layer roles)", engine="plane_vias"),
     _s("vias", "allowed_drills_mm", "list", [], "Optional fab filter: of the smaller alternative vias (KiCad's pre-defined vias) only these drill diameters may be used; empty = no filter. A net class via is always used as set in KiCad (the pre-flight warns when its drill is not listed).",
        unit="mm", elem="float", engine="allowed_drills_nm"),
@@ -596,7 +596,6 @@ ENGINE_INTERNAL = {
     "finish_when_stable": "deprecated in topor.toml 2026-11-17 ([optimize] finish_when_stable, CFG_DEPRECATED_KEY): the plugin always sends false, so with the progress dialog nothing ends the run at Routes stable; kept in the engine for direct callers",
     "finish_patience": "deprecated in topor.toml 2026-11-17 ([optimize] finish_patience, CFG_DEPRECATED_KEY): the plugin always sends 0; kept in the engine for direct callers",
     "drc_spots": "set by the DRC loop from KiCad's own violations, not a user choice",
-    "skip_self_check": "test-only switch that disables the engine's self check",
     "scope": "built per run from the KiCad selection and scope_mode, not stored",
     "grid_track_nm": "grid-snap: set per run by the plugin (topor/grid.py) from [drawing] grid_mm or KiCad's pcbnew.json track grid",
     "grid_via_nm": "grid-snap: set per run by the plugin (topor/grid.py) from [drawing] grid_mm or KiCad's pcbnew.json via grid override",
@@ -605,10 +604,7 @@ ENGINE_INTERNAL = {
     "exclude_nets": "built per run from [nets] do_not_touch (patterns expanded against the board's net names)",
     "ignore_pads": "passed through from [nets] ignore_pads (REF.PAD strings) by run.build_options",
     "pour_served": "passed through from [nets] pour_served (boolean entries only) by run.build_options",
-    "refine_reference": "test/debug switch: run the serial reference refine instead of the lane executor (same result by construction)",
-    "refine_test_window": "test-only switch that caps the lane look-ahead window to force speculation conflicts",
-    "draw_test_reverse": "test-only switch: the drawing's first lane units start late, so they finish last (par-draw determinism tests)",
-    "draw_test_drawonly": "test-only switch: every row a run gets is drawn in a TW3 draw-only round (topo_tw3_drawonly tests)",
+    "test": "test and debug switches only (TestOpts: skip_self_check for fuzz_items, refine_reference, refine_test_window, draw_test_reverse, draw_test_drawonly); never sent by the plugin",
 }
 
 # KiCad-owned behaviours, written as comment-only entries: (name, place)

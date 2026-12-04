@@ -152,7 +152,7 @@ def test_full_route_leaves_locked_copper_untouched_and_drc_clean_of_it(tmp_path)
     del orig
 
     r = run_bench(BOARD, tmp_path / "run", router=route_router, rip="all", threads=4,
-                  options={"wall_clock_s": 60, "partial_routes": False})
+                  options={"wall_clock_s": 60})
     out = tmp_path / "run"
     routed = pcbnew.LoadBoard(str(out / f"{BOARD}-work" / src.name))
     got = sorted(_geom(t) for t in _locked(routed))

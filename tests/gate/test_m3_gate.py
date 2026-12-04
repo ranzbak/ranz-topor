@@ -52,7 +52,7 @@ def test_m3_gate_eprom_two_layers(engine, tmp_path):
 def test_m3_gate_wiccon(engine, tmp_path):
     src = BENCH_BOARDS["wiccon-2023"]
     hashes = sha256_tree(src.parent)
-    r = run_bench("wiccon-2023", tmp_path, router=route_router, rip="all", threads=4, options={"partial_routes": False})
+    r = run_bench("wiccon-2023", tmp_path, router=route_router, rip="all", threads=4, options=None)
     rep, rt, drc = r["router_report"], r["route"], r["routed_drc"]
     sig = [c for c in rep["connections"] if c["to"]["kind"] != "pour"]
     sig_routed = sum(1 for c in sig if c["status"] == "routed")
@@ -84,7 +84,7 @@ def test_m3_router_other_boards_complete(board, tmp_path):
     src = BENCH_BOARDS[board]
     hashes = sha256_tree(src.parent)
     r = run_bench(board, tmp_path, router=route_router, rip="all", threads=4,
-                  options={"wall_clock_s": 60, "partial_routes": False})
+                  options={"wall_clock_s": 60})
     rt, rep, dt, pe = r["route"], r["router_report"], r.get("detour") or {}, r["preexisting"]
     print(f"GATE-INFO M3 {board} (M3-R13 info only): pcb {r['pcb_sha256'][:12]} "
           f"routed {rt['routed']}/{rt['connections']} failed {rt['failed']} "

@@ -57,6 +57,14 @@ fn a_dialog_run_goes_on_past_stable_to_the_cycle_cap() {
     assert_eq!(by, "cycle", "ended by the cycle cap");
 }
 
+/// ... and with `restart = "off"` (vfy CH-15b m2: no test ran the dialog with off).
+#[test]
+fn a_dialog_run_without_restarts_keeps_the_cycle_cap() {
+    let o = opts(r#"{"runs": 1, "wall_clock_s": 120.0, "stop_when_stable": false, "topo_rounds": 12, "restart": "off"}"#);
+    let (n, _, by) = loop_line(&route(&eprom(), &o));
+    assert_eq!((n, by.as_str()), (12, "cycle"), "the dialog with restart = off obeys rounds");
+}
+
 /// A dialog run that ends at the cycle cap says so: stable was recorded on the way, but the run did
 /// not END because of it, so its stop reason is "round cap", never "stable" (the plugin shows it).
 #[test]
@@ -87,7 +95,7 @@ fn a_headless_run_waits_stable_patience_not_finish_patience() {
 #[test]
 fn a_headless_shared_table_run_waits_stable_patience() {
     let o = opts(r#"{"runs": 2, "wall_clock_s": 300.0, "topo_rounds": 60, "stable_patience": 3, "finish_patience": 7}"#);
-    assert_eq!(o.restart, "hybrid", "premise: the default shares the table");
+    assert_eq!(o.restart, topor_engine::model::Restart::Hybrid, "premise: the default shares the table");
     let r = route(&eprom(), &o);
     let lines: Vec<&String> = r.warnings.iter().filter(|w| w.starts_with("TopoR loop (")).collect();
     assert!(!lines.is_empty(), "{:?}", r.warnings);

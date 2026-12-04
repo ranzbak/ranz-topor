@@ -51,7 +51,7 @@ def test_fuzz_negative_margin_is_caught_by_kicad(fixture_board, engine, tmp_path
     # Control: margin -20_000 nm must give clearance violations, proving the oracle sees
     # what the fuzz places.
     out, c, rep, _ = fuzz_drc(fixture_board, engine, tmp_path, 7, 200,
-                              {"margin_nm": -20000, "skip_self_check": True})
+                              {"margin_nm": -20000, "test": {"skip_self_check": True}})
     print(f"negative-margin control: clearance={c['by_type_new'].get('clearance', 0)}")
     assert len(out["items"]) == 200
     assert c["by_type_new"].get("clearance", 0) > 0, summarise("control", rep)

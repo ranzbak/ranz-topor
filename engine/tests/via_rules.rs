@@ -128,8 +128,8 @@ fn diff_pair_nets_use_the_pairs_via() {
     let mut r = rules();
     r.predefined_vias = vec![[600_000, 300_000]];
     r.diff_pairs = vec![DiffPairRule { p: 3, n: 4, width: 200_000, via_d: 450_000, via_drill: 250_000, ..Default::default() }];
-    for mode in ["net_class", "board_min"] {
-        let o = Options { via_size: mode.into(), ..Options::default() };
+    for mode in [topor_engine::model::ViaSize::NetClass, topor_engine::model::ViaSize::BoardMin] {
+        let o = Options { via_size: mode, ..Options::default() };
         assert_eq!(via_sizes(&r, 3, &o), vec![sz(450_000, 250_000)], "{mode}");
         assert_eq!(via_sizes(&r, 4, &o), vec![sz(450_000, 250_000)], "{mode}");
     }
@@ -153,14 +153,14 @@ fn custom_rule_via_minimums_floor_pair_board_min_and_predefined_vias() {
     r.per_net.insert(4, floor.clone());
     r.per_net.insert(7, floor);
     r.diff_pairs = vec![DiffPairRule { p: 3, n: 4, width: 200_000, via_d: 450_000, via_drill: 250_000, ..Default::default() }];
-    for mode in ["net_class", "board_min"] {
-        let o = Options { via_size: mode.into(), ..Options::default() };
+    for mode in [topor_engine::model::ViaSize::NetClass, topor_engine::model::ViaSize::BoardMin] {
+        let o = Options { via_size: mode, ..Options::default() };
         // the N net's minimum floors the pair via for both nets: drill 0.35, d = max(0.6, 0.35 + 2 x 0.1)
         assert_eq!(via_sizes(&r, 3, &o), vec![sz(600_000, 350_000)], "{mode}");
         assert_eq!(via_sizes(&r, 4, &o), vec![sz(600_000, 350_000)], "{mode}");
     }
     // board_min on a single net with the custom minimum
-    let o = Options { via_size: "board_min".into(), ..Options::default() };
+    let o = Options { via_size: topor_engine::model::ViaSize::BoardMin, ..Options::default() };
     assert_eq!(via_sizes(&r, 7, &o), vec![sz(600_000, 350_000)]);
     // net_class mode: the pre-defined 0.45 / 0.25 is below net 7's minimum, 0.7 / 0.35 is kept
     assert_eq!(via_sizes(&r, 7, &Options::default()), vec![sz(800_000, 400_000), sz(700_000, 350_000)]);

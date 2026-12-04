@@ -1,12 +1,13 @@
 """Routing scope from the KiCad selection and the existing-copper / lock policies (46 row 22, 14, 8b).
 
-Path used: the engine already resolves ``Options.scope`` (pads / nets / area, lone-terminal and
-MST rules in decompose.rs), so the scope is handed to it instead of filtering the model in Python. What the
+Path used: the engine resolves ``Options.scope`` (pads / nets / area, lone-terminal and MST rules in
+decompose.rs; not ``unrouted_only``, which the engine does not read: ``rip_plan`` and the decomposition's clusters, which
+skip connected pads, give its effect), so the scope is handed to it instead of filtering the model in Python. What the
 engine does not know is the footprint-level ``between`` semantics (a lone selected pad would be routed to its
 nearest partner anywhere), so footprints are expanded here to the pads whose net has at least two selected pads
 (``between``) or to the endpoints of every spanning-tree connection that touches a selected pad (``touching``).
 ``do_not_touch`` nets are removed from the pad lists; on the whole board they are removed by listing every other
-net in ``scope.nets`` (the engine has no ``exclude_nets`` yet; build_options also passes it when it exists).
+net in ``scope.nets`` (build_options also passes them as the engine's ``exclude_nets``).
 
 Connection counts are the spanning-tree estimate used by ``run.connection_estimate`` (pads - 1 per net): they do
 not know that existing copper may already join two pads.

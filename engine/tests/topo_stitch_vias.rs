@@ -64,13 +64,13 @@ fn square(layer: u32, x0: i64, y0: i64, x1: i64, y1: i64) -> Vec<Item> {
 }
 
 fn reg() -> Registry {
-    Registry::from_config(standard_factors(), &FactorConfig::default()).0
+    Registry::from_config(standard_factors(), &FactorConfig::default()).expect("factors")
 }
 
 /// Only the region classes, nothing else changed.
 fn opts(dropped: bool, thin_mm: f64, area: bool) -> Options {
     // The fixtures pin straight-lattice positions; the staggered default has its own test.
-    Options { stitch_dropped: dropped, stitch_thin_nm: (thin_mm * 1e6) as i64, stitch_area: area, stitch_lattice: "straight".into(), ..Options::default() }
+    Options { stitch_dropped: dropped, stitch_thin_nm: (thin_mm * 1e6) as i64, stitch_area: area, stitch_lattice: topor_engine::model::StitchLattice::Straight, ..Options::default() }
 }
 
 fn vias(items: &[Item]) -> Vec<(i64, i64)> {
@@ -263,7 +263,7 @@ fn cut_off_repair_spreads_its_vias() {
     let mut m = m;
     m.pours[0].pads.push("U1.1".into());
     let items = [seg(2, 31, (7 * MM, 1_000_000), (7 * MM, 33_000_000))];
-    let straight = Options { stitch_lattice: "straight".into(), ..Options::default() };
+    let straight = Options { stitch_lattice: topor_engine::model::StitchLattice::Straight, ..Options::default() };
     let s = stitch(&m, &straight, &reg(), &items, &[], None);
     let v = vias(&s.items);
     assert!(v.len() >= 2, "{:?}", s.notes);
@@ -371,7 +371,7 @@ fn no_stitching_via_that_leaves_a_thin_neck_in_another_plane() {
 /// {18, 24}.
 #[test]
 fn the_lattice_has_x_and_y_spacing_straight_or_staggered() {
-    assert_eq!(Options::default().stitch_lattice, "staggered", "default lattice (user 2026-11-22)");
+    assert_eq!(Options::default().stitch_lattice, topor_engine::model::StitchLattice::Staggered, "default lattice (user 2026-11-22)");
     let m = model(&[]);
     // y to 27 mm: the y = 25 row is not squeezed at the fill edge (round 4: one graded price).
     let items = square(0, 8, 12, 22, 27);
@@ -407,7 +407,7 @@ fn stitching_vias_stand_on_the_via_grid() {
     let m = model(&[]);
     let items = square(0, 8, 12, 22, 26);
     let g = 254_000;
-    let o = Options { grid_via_nm: [g, g], grid_origin_nm: [MM, 2 * MM], stitch_lattice: "staggered".into(), ..opts(true, 0.0, false) };
+    let o = Options { grid_via_nm: [g, g], grid_origin_nm: [MM, 2 * MM], stitch_lattice: topor_engine::model::StitchLattice::Staggered, ..opts(true, 0.0, false) };
     assert_eq!(lattice_xy(&o), (5_080_000.0, 5_080_000.0));
     assert_eq!(lattice_shift(&o), 2_540_000.0);
     let s = stitch_regions(&m, &o, &reg(), &items, &[], None, &|| false);
@@ -472,7 +472,7 @@ fn a_squeezed_grid_point_beats_the_raster_point_beside_it() {
         stitch_pitch_y_nm: 10 * MM,
         grid_via_nm: [g, g],
         grid_origin_nm: [org.0, org.1],
-        stitch_lattice: "straight".into(),
+        stitch_lattice: topor_engine::model::StitchLattice::Straight,
         ..opts(true, 0.0, false)
     };
     let s = stitch_regions(&m, &o, &reg(), &items, &[], None, &|| false);
@@ -614,7 +614,7 @@ fn room_only_between_grid_points_gets_no_via_and_a_warning() {
         stitch_pitch_y_nm: 10 * MM,
         grid_via_nm: [g, g],
         grid_origin_nm: [0, MM / 2],
-        stitch_lattice: "straight".into(),
+        stitch_lattice: topor_engine::model::StitchLattice::Straight,
         ..opts(true, 0.0, false)
     };
     let s = stitch_regions(&m, &o, &reg(), &items, &[], None, &|| false);
@@ -668,7 +668,7 @@ fn an_extremity_only_piece_says_why_it_got_its_minimum() {
     let m = model(&[]);
     let items = square(0, 4, 14, 31, 17);
     let g = 250_000;
-    let o = Options { grid_via_nm: [g, g], grid_origin_nm: [0, 2_500_000], stitch_lattice: "straight".into(), ..opts(true, 0.0, false) };
+    let o = Options { grid_via_nm: [g, g], grid_origin_nm: [0, 2_500_000], stitch_lattice: topor_engine::model::StitchLattice::Straight, ..opts(true, 0.0, false) };
     let s = stitch_regions(&m, &o, &reg(), &items, &[], None, &|| false);
     assert_eq!(vias(&s.items).len(), 2, "{:?}", s.notes);
     assert!(

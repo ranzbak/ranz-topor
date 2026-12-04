@@ -180,7 +180,7 @@ fn route(m: &BoardModel, extra: &[(&str, serde_json::Value)]) -> RouteResult {
     for (k, v) in extra {
         val[*k] = v.clone();
     }
-    let o: Options = serde_json::from_value(val).unwrap();
+    let o = Options::from_value(val).unwrap();
     let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().expect("pool");
     pool.install(|| {
         let ctl = RunControl::new();

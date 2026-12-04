@@ -833,13 +833,6 @@ impl<'p> State<'p> {
         (0..=n).map(|k| if fwd[k] & bwd[k] != 0 { fwd[k] & bwd[k] } else { fwd[k] | bwd[k] }).collect()
     }
 
-    /// The layers wire `w`'s stretch is on in each traversal as a crossing sees it: its own held
-    /// layers ([`State::stretch_layers`]) narrowed to its present layers in the TopoR loop's
-    /// current assignment ([`State::layers_now`], shopping list 5.2: Polubasov 2010 «Оптимизация
-    /// разводки»: "before the optimisation every stretch is assigned a layer, so that crossing
-    /// stretches lie in different layers"; the reroute then lays a wire into that layering).
-    /// Without `layers_now` for `w` (or for a wire placed since) the held layers alone. O(passes ·
-    /// layers).
     /// TW6 part B search: the graded site amount of a via of `net` (clearance `s`) in triangle
     /// `t` ([`super::pack::Packer::site_amount`] of [`super::pack::Packer::site_room`]); 0 without
     /// [`State::site_rooms`]. O(1) cached.
@@ -904,6 +897,13 @@ impl<'p> State<'p> {
         self.site_k = out;
     }
 
+    /// The layers wire `w`'s stretch is on in each traversal as a crossing sees it: its own held
+    /// layers ([`State::stretch_layers`]) narrowed to its present layers in the TopoR loop's
+    /// current assignment ([`State::layers_now`], shopping list 5.2: Polubasov 2010 «Оптимизация
+    /// разводки»: "before the optimisation every stretch is assigned a layer, so that crossing
+    /// stretches lie in different layers"; the reroute then lays a wire into that layering).
+    /// Without `layers_now` for `w` (or for a wire placed since) the held layers alone. O(passes ·
+    /// layers).
     pub fn held_layers(&self, w: WireId) -> Vec<u64> {
         let held = self.stretch_layers(w);
         match self.layers_now.get(w).filter(|now| now.len() == held.len()) {

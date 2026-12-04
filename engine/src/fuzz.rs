@@ -187,7 +187,7 @@ pub fn fuzz_items(model: &BoardModel, opts: &Options, seed: u64, n: usize) -> Fu
             prim: dequantise(&q),
             w,
         };
-        if !opts.skip_self_check {
+        if !opts.test.skip_self_check {
             if !checker
                 .check_items(std::slice::from_ref(&item))
                 .violations

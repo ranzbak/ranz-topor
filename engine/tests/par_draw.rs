@@ -1,7 +1,7 @@
 //! par-draw phase A (docs/dev/design/par-draw.md): the drawing's order-free units (the extended
 //! rubber band of every stretch, the cut measurement of every layer) run on lanes and are folded
 //! in unit order, so the copper is the same bits for every thread count, every `[drawing]
-//! draw_lanes` and every completion order. The octilinear DP's successors of a node are units too. The reverse hook (`draw_test_reverse`) makes the first
+//! draw_lanes` and every completion order. The octilinear DP's successors of a node are units too. The reverse hook (`test.draw_test_reverse`) makes the first
 //! units of every call finish last; a fold in completion order would change the result.
 //!
 //! Boards: eprom-to-kernal (2 layers) and the esp-rust-board / qmtech-minimig USB corners when
@@ -60,7 +60,7 @@ fn check(name: &str) {
     for threads in [1usize, 2, 4, 8] {
         let l0 = par::UNITS_LANED.load(Ordering::Relaxed);
         let o0 = octi::OCTI_NODES_LANED.load(Ordering::Relaxed);
-        let k = key(&run(&m, &opts(r#", "draw_test_reverse": true"#), threads));
+        let k = key(&run(&m, &opts(r#", "test": {"draw_test_reverse": true}"#), threads));
         assert!(k == reference, "{name}: {threads} threads (draw_lanes auto, reverse hook) differ from one lane, {}", first_diff(&reference, &k));
         if threads > 1 {
             assert!(par::UNITS_LANED.load(Ordering::Relaxed) > l0, "{name}: {threads} threads ran no unit on lanes (the test would prove nothing)");
@@ -68,7 +68,7 @@ fn check(name: &str) {
         }
     }
     // a fixed lane count above the threads (lanes wait for each other)
-    let k = key(&run(&m, &opts(r#", "draw_lanes": 5, "draw_test_reverse": true"#), 2));
+    let k = key(&run(&m, &opts(r#", "draw_lanes": 5, "test": {"draw_test_reverse": true}"#), 2));
     assert!(k == reference, "{name}: draw_lanes 5 on 2 threads differs from one lane, {}", first_diff(&reference, &k));
 }
 

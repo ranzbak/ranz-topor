@@ -101,7 +101,7 @@ def test_highlight_changes_pixel(tmp_path):
 
 
 def test_progress_accepts_long_board():
-    assert progress.board_options("esp-rust-board") == {"wall_clock_s": 60, "partial_routes": False}
+    assert progress.board_options("esp-rust-board") == {"wall_clock_s": 60}
     assert progress.board_options("eprom-to-kernal") is None
 
 

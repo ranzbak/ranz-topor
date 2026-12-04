@@ -29,6 +29,7 @@ from pathlib import Path
 from harness.fit_patterns import (CLEAR, DEFAULT_CLASS, RULES, W_SIG, Fp, Keepout, Pad, Pattern, Track, Via,
                                   _strip, write_board)
 from harness.radii_patterns import EPS
+from harness.patkit import plen as _len, r4 as _r
 
 SQ2 = math.sqrt(2.0)
 R = W_SIG / 2 + CLEAR + EPS  # centre line to foreign copper
@@ -69,14 +70,6 @@ def clearance_report(pat: Pattern) -> list[dict]:
         if a.startswith("track") and not inner.contains(g):
             bad.append({"a": a, "b": "edge", "gap": None})
     return bad
-
-
-def _r(x: float) -> float:
-    return round(x, 4)
-
-
-def _len(pts) -> float:
-    return sum(math.dist(a, b) for a, b in zip(pts, pts[1:]))
 
 
 def _closed_bcu(W, H):

@@ -3,13 +3,14 @@
 //! Fixed board: the projection ([`board`], [`cdt`](crate::cdt) on the fixed copper) and the plane
 //! stubs ([`planes`]). Topology: initial routing in one plane with crossings allowed and net trees
 //! ([`init`], [`state`], [`tree`]), layer assignment after Polubasov 2001 with the capacity
-//! refinement ([`layers`], [`refine`], [`pack`]), crossing rules and negotiated rip-up and reroute
-//! ([`xrules`], [`moves`], [`descent`]), priced by the social factors ([`factors`]). Drawing:
-//! [`draw`] (with [`exact`], [`octi`]), then the steps after the drawing ([`reduce`], fuse,
-//! [`stitch`], [`tidy`]). Iteration: whole-route cycles with a fluctuation schedule ([`schedule`])
-//! and an archive of variants ([`archive`]). Measurement only: [`cutflow`] / [`sheet`] (the
-//! per-layer cut test), [`gate`], [`witness`], [`dwitness`], [`learn`], [`stats`].
-
+//! refinement ([`layers`], [`refine`], [`pack`]) and the plan's via sites ([`viaopt`]), crossing
+//! rules ([`xrules`]), priced by the social factors ([`factors`]). Iteration (the default
+//! `[optimize]` TopoR loop): [`optimise`] with the shared variant table ([`table`]); the topological
+//! moves of [`moves`] / [`descent`] are opt-in. Drawing (once, at the end): [`erbs`] (with
+//! [`radii`], [`octi`], [`exact`]) or the sequential [`draw`], then the steps after the drawing
+//! (fuse, [`stitch`], [`tidy`]). [`cutflow`] / [`sheet`] (the per-layer cut test) feed the plan's
+//! via-room measure ([`pack`], [`refine`], [`viaopt`]) and the drawing ([`erbs`]). Measurement
+//! only: [`compass`], [`witness`], [`dwitness`], [`learn`], [`stats`].
 pub mod board;
 pub mod compass;
 pub mod archive;
