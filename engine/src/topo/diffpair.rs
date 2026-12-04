@@ -281,7 +281,7 @@ pub fn alias(model: &BoardModel, pairs: &Pairs, opts: &Options) -> BoardModel {
         let (rp, rn) = (model.rules.net_rule(p).clone(), model.rules.net_rule(n).clone());
         let mut nr = rp.clone();
         nr.width = cp.envelope().round() as i64;
-        nr.clearance = rp.clearance.max(rn.clearance);
+        nr.clearance = model.rules.clearance_of(p).max(model.rules.clearance_of(n));
         nr.min_width = cp.rule.width;
         nr.pair_disc = true;
         let (d, drill) = via_of(model, &cp.rule, opts);

@@ -1337,7 +1337,7 @@ impl Board {
                         a: self.centre[pa].expect("centre"),
                         b: self.centre[pb].expect("centre"),
                         w: r.width as f64,
-                        s: r.clearance as f64,
+                        s: m.rules.clearance_of(net) as f64,
                     });
                 }
                 for v in 0..k {
