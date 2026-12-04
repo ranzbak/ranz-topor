@@ -265,15 +265,7 @@ pub fn via_point(pr: &Projection, packer: &Packer, t: usize, net: i32, r: f64, s
 /// either), every drill of the board at the hole-to-hole distance ([`hole_free`], r10), the board
 /// edge at its clearance (r11, [`Projection::edge_dist`]). O(obstacles + holes + outline).
 pub fn point_free(pr: &Projection, packer: &Packer, q: Vec2, net: i32, s: f64) -> f64 {
-    let rv = 0.5 * packer.via_d(net);
-    let mut f = pr.edge_dist(q) - pr.edge_clear - packer.eps();
-    for (oi, o) in pr.obstacles.iter().enumerate().filter(|(_, o)| pr.via_foreign(o, net)) {
-        f = f.min(signed_free(q, &o.poly) - pr.via_clear(q, rv, oi, s) - packer.eps());
-    }
-    for k in &pr.no_via {
-        f = f.min(signed_free(q, k) - packer.eps());
-    }
-    f.min(hole_free(pr, q, packer.via_hole_k(net)) - packer.eps())
+    super::pack::via_free_at(pr, packer.eps(), &[q], net, s, packer.via_hole_k(net), 0.5 * packer.via_d(net), true)[0]
 }
 
 /// via-site-truth r10 (user 2026-11-30: "hole to hole clearance is also a factor"): the free
