@@ -4,6 +4,7 @@ tracks. If the track is gone after the cleanup, it was not good.").
 
   python -m harness.kicad_accepts <out_dir>        writes <out_dir>/pad_centre.kicad_pcb (+ .kicad_pro)
   python -m harness.kicad_accepts <out_dir> shorting   writes <out_dir>/shorting.kicad_pcb (see SHORTING)
+  python -m harness.kicad_accepts <out_dir> clearance_floor   writes <out_dir>/clearance_floor.* (see CLEARANCE_FLOOR)
 
 Run the real dialog on it (Xephyr, its own KiCad home, every box on):
   tools/gui_e2e.sh <out_dir>/pad_centre.kicad_pcb <run_dir> --existing --cleanup --display :6
@@ -98,6 +99,57 @@ def make_shorting(out_dir: Path) -> Path:
     return f.save(Path(out_dir) / "shorting.kicad_pcb")
 
 
+#: clearance_floor (CB-6, DU-5): which clearance KiCad's DRC uses when a net class or a custom rule sets one below the
+#: Board Setup minimum clearance (0.2 mm). Net class TIGHT = 0.1 mm (nets T*), custom rule CUSTOM = 0.1 mm for the
+#: nets C* (Default class 0.2 mm); D* = Default. Each case: two parallel 0.2 mm tracks of two nets on F.Cu, `gap` mm
+#: copper to copper; case -> (net a, net b, gap mm).
+CLEARANCE_FLOOR = {
+    "CLS15": ("TA1", "TA2", 0.15),  # both in TIGHT: floored to 0.2 -> violation; class wins -> clean
+    "CLS05": ("TB1", "TB2", 0.05),  # control: below the class value too
+    "CUS15": ("CA1", "CA2", 0.15),  # both under the custom rule: floored -> violation; rule wins -> clean
+    "CUS05": ("CB1", "CB2", 0.05),  # control: below the custom value too
+    "MIX15": ("TC1", "DC1", 0.15),  # TIGHT vs Default: the larger class (0.2) -> violation
+    "DEF15": ("DA1", "DA2", 0.15),  # control: Default vs Default -> violation
+    "DPG25": ("DP_P", "DP_N", 0.25),  # OP-9: a pair at its net class gap 0.25, rule DPGAP min 0.3: gap out of range?
+}
+CLEARANCE_FLOOR_DRU = """(version 1)
+(rule "CUSTOM"
+  (condition "A.NetName == 'CA1' || A.NetName == 'CA2' || A.NetName == 'CB1' || A.NetName == 'CB2'")
+  (constraint clearance (min 0.1mm)))
+(rule "DPGAP"
+  (condition "A.inDiffPair('DP')")
+  (constraint diff_pair_gap (min 0.3mm) (max 0.4mm)))
+"""
+
+
+def make_clearance_floor(out_dir: Path) -> Path:
+    """Write the clearance_floor project (see :data:`CLEARANCE_FLOOR`: .kicad_pcb, .kicad_pro, .kicad_dru) into
+    `out_dir`; returns the .kicad_pcb path. Tracks without pads (KiCad reports them dangling; no clearance item)."""
+    import pcbnew
+
+    from harness.mechfix import Fx, _v
+    nets = tuple(n for a, b, _g in CLEARANCE_FLOOR.values() for n in (a, b))
+    f = Fx(30, 20, nets=nets)
+    for k, (a, b, gap) in enumerate(CLEARANCE_FLOOR.values()):
+        x0, y = 2.0 + 9.0 * (k % 3), 3.0 + 6.0 * (k // 3)
+        for net, yy in ((a, y), (b, y + 0.2 + gap)):
+            t = pcbnew.PCB_TRACK(f.b)
+            t.SetStart(_v(x0, yy))
+            t.SetEnd(_v(x0 + 6.0, yy))
+            t.SetWidth(int(0.2 * MM))
+            t.SetLayer(pcbnew.F_Cu)
+            t.SetNet(f.nets[net])
+            f.b.Add(t)
+    classes = [{"name": "Default", "clearance": 0.2, "track_width": 0.2, "via_diameter": 0.6, "via_drill": 0.3,
+                "priority": 2147483647},
+               {"name": "TIGHT", "clearance": 0.1, "track_width": 0.2, "via_diameter": 0.6, "via_drill": 0.3,
+                "priority": 0, "diff_pair_width": 0.2, "diff_pair_gap": 0.25}]
+    out = f.save(Path(out_dir) / "clearance_floor.kicad_pcb", rules={"min_clearance": 0.2}, classes=classes,
+                 patterns=[{"netclass": "TIGHT", "pattern": "T*"}, {"netclass": "TIGHT", "pattern": "DP_*"}])
+    out.with_suffix(".kicad_dru").write_text(CLEARANCE_FLOOR_DRU)
+    return out
+
+
 def tracks_by_net(pcb: Path) -> dict:
     """net -> sorted list of (start, end, width) in nm of the tracks of `pcb` (pcbnew; run in an isolated env)."""
     import pcbnew
@@ -118,4 +170,5 @@ def gone_by_net(before: Path, after: Path) -> dict:
 
 
 if __name__ == "__main__":
-    print(make_shorting(Path(sys.argv[1])) if sys.argv[2:] == ["shorting"] else make_pad_centre(Path(sys.argv[1])))
+    make = {"shorting": make_shorting, "clearance_floor": make_clearance_floor}.get((sys.argv[2:] or [""])[0], make_pad_centre)
+    print(make(Path(sys.argv[1])))
