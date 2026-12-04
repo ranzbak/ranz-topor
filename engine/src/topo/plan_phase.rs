@@ -3,6 +3,7 @@
 //! private items.
 
 use super::*;
+use super::super::optimise::{foreign_copper, foreign_copper_only, layers_now, layers_now_only, Predicted};
 
 /// The connections of the decomposition sorted for the round: pad-to-pad ones (and pads to a pour
 /// terminal no stub serves) into P2 (`conns`, with their connection `conn_of` and ranking width
@@ -417,6 +418,10 @@ impl Layerer<'_> {
         tree::fix_layers_only(st, &mut evl, &mut lr.mask, &mut lr.partner, bottom, free);
         layers::relabel_cached(st, &evl, lp, lr, scache_ref);
     }
+    /// The taut paths' crossing directions ([`Packer::taut_dirs`]).
+    pub(super) fn dirs_of(&self, st: &State) -> Vec<Vec<Vec2>> {
+        self.packer.taut_dirs(st)
+    }
     /// P3 with the junctions' tee rule: the trunk keeps one layer through a junction and the
     /// branch ends on it. Two layers: inside P3, a tee is one layer domain (D6b); more layers: a
     /// fix-up after P3 (D5).
@@ -444,5 +449,332 @@ impl Layerer<'_> {
             self.fix_tees(st, &lp, &mut lr, Some(held.free));
         }
         lr
+    }
+}
+
+/// The TopoR loop's measure of a plan (5.2: the predicted violations) and the local judge of a move
+/// (loop-local Step B), with the context their closures captured (code-health CH-9, RA-15).
+pub(super) struct Judge<'a, 'b> {
+    pub(super) model: &'a BoardModel,
+    pub(super) opts: &'a Options,
+    pub(super) lay: &'b Layerer<'a>,
+    pub(super) forced: &'b std::cell::RefCell<BTreeSet<usize>>,
+    pub(super) overflow_mm: f64,
+    /// graded-nosite-pick (`[optimize] nosite_depth`): the weight of the vias' shortfall
+    /// ([`CapModel::nosite_depth`]); 0 = every via without a site counts 1 (main before it).
+    pub(super) nosite_k: f64,
+    /// tw4 T1 (`[factors] neck_depth`): the neck-depth part of the measure, as a share of the
+    /// violation weight (graded only: price = viol_mm x graded).
+    pub(super) neck_k: f64,
+    /// tw4-r2 (3) (`[capacity] pour_cuts`): the pour terminals the plan's copper cuts off
+    /// ([`super::pourplan`]), against the board's own cut-off pads before routing.
+    pub(super) pour_base: Option<super::super::pourplan::PourBase>,
+    pub(super) local_depth: usize,
+    pub(super) local_check: bool,
+}
+
+impl Judge<'_, '_> {
+    /// par-refine item 3 (`[optimize] measure_reuse`): the per-edge model's violations come from
+    /// the layer refinement's final model when it was taken for this packer, bottom layer,
+    /// price, state and labels ([`super::super::refine::FinalCap`]); otherwise the model is built.
+    fn reused(&self, st: &State, lr: &layers::LayerReport) -> Option<((usize, f64), f64)> {
+        let Judge { opts, lay, overflow_mm, .. } = *self;
+        let (packer, bottom) = (&lay.packer, lay.bottom);
+        let f = lr.fin_cap.filter(|_| opts.measure_reuse)?;
+        (f.packer == packer as *const Packer as usize && f.bottom == bottom && f.price == overflow_mm.to_bits() && f.key == super::super::refine::cap_key(st, &lr.events)).then_some((f.viol, f.depth))
+    }
+    fn depth_of(&self, cm: &CapModel, evl: &[Vec<(usize, f64, i32)>]) -> f64 {
+        let nosite_k = self.nosite_k;
+        if nosite_k > 0.0 { nosite_k * cm.nosite_depth(evl) } else { 0.0 }
+    }
+    fn pour_of(&self, st: &State, evl: &[Vec<(usize, f64, i32)>]) -> (usize, f64) {
+        let Judge { model, lay, ref pour_base, .. } = *self;
+        let (packer, b, bottom) = (&lay.packer, lay.b, lay.bottom);
+        match pour_base.as_ref() {
+            Some(pb) if pb.any => super::super::pourplan::pour_cuts(model, &super::super::pourplan::plan_items(st, packer, b, evl, bottom), pb),
+            _ => (0, 0.0),
+        }
+    }
+
+    /// tw4-r2 (3): the cut-off pour pieces of the plan with the wires bounding them (the plan's
+    /// places of its predicted violations).
+    fn pour_comps_fn(&self, st: &State, evl: &[Vec<(usize, f64, i32)>]) -> Vec<super::super::pourplan::CutComp> {
+        let Judge { model, lay, ref pour_base, .. } = *self;
+        let (packer, b, bottom) = (&lay.packer, lay.b, lay.bottom);
+        match pour_base.as_ref() {
+            Some(pb) if pb.any => super::super::pourplan::cut_components(model, &super::super::pourplan::plan_items(st, packer, b, evl, bottom), pb),
+            _ => Vec::new(),
+        }
+    }
+
+    /// 5.2 (price = criterion): the predicted violations of a state with its layering, the one
+    /// measure the archive counts (errors) and every loop move pays at the `violation` weight
+    /// ([`Predicted`]): the capacity model's over-full edge-layers
+    /// and vias without a site, graded by how far over; the crossings no layer separates; the
+    /// connections placed without a legal path; the traversals through foreign copper (Q14b,
+    /// [`foreign_copper`]: a short when drawn).
+    pub(super) fn measure(&self, st: &State, lr: &layers::LayerReport) -> Predicted {
+        let Judge { opts, lay, forced, overflow_mm, nosite_k, neck_k, ref pour_base, .. } = *self;
+        let (packer, bottom, lctr) = (&lay.packer, lay.bottom, &lay.lctr);
+        let _pg = super::super::prof::g(super::super::prof::K::Measure);
+        let pour = if pour_base.is_some() {
+            super::super::pourplan::meter::GLOBAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.pour_of(st, &lr.events)
+        } else {
+            (0, 0.0)
+        };
+        let neck = if neck_k > 0.0 { neck_k * st.neck_depth(None) } else { 0.0 };
+        // tw4 fix round 2 (verifier F2, test hook): the neck-depth part of the last whole-board measure.
+        super::super::optimise::neckcheck::LAST.store(neck.to_bits(), std::sync::atomic::Ordering::Relaxed);
+        let pred = |viol: (usize, f64), depth: f64| Predicted::of(viol, lr.unlayerable.len(), forced.borrow().len()).with_foreign(foreign_copper(st, &layers_now(st, &lr.events, bottom))).with_neck(neck).with_pour(pour).with_nosite(depth).ranked_by(opts);
+        if let Some((v, d)) = self.reused(st, lr) {
+            return pred(v, nosite_k * d);
+        }
+        LoopCtr::add(&lctr.measure_global, 1);
+        let dirs = lay.dirs_of(st);
+        let cm = CapModel::new(st, packer, &dirs, &lr.events, bottom, overflow_mm);
+        pred(cm.violations(), self.depth_of(&cm, &lr.events))
+    }
+
+    /// plan-dots: the places of a plan's predicted violations, for its sketch (built only while
+    /// the caller shows sketches, [`Sp::plan_sketch`]): the measure's capacity model built
+    /// afresh (the refinement's final model, which the measure may reuse, is the same model),
+    /// the meters off; nothing of it feeds back into the run.
+    pub(super) fn places(&self, st: &State, lr: &layers::LayerReport) -> super::super::compass::PlanPlaces {
+        let Judge { lay, forced, overflow_mm, .. } = *self;
+        let (packer, bottom) = (&lay.packer, lay.bottom);
+        super::super::refine::meter::suspended(|| {
+            let dirs = lay.dirs_of(st);
+            let cm = CapModel::new(st, packer, &dirs, &lr.events, bottom, overflow_mm);
+            super::super::compass::plan_places(st, lr, &cm, bottom, forced.borrow().len(), &self.pour_comps_fn(st, &lr.events))
+        })
+    }
+
+    /// loop-local Step B (`[optimize] loop_judge = "local"`, docs/dev/design/loop-local.md): a
+    /// move that took the wires `gone` out of the state `saved` (layered as `prev`, measured as
+    /// `pred`) and laid `new` is layered locally and priced by what changes. F (the free wires) =
+    /// `new`, the different-net wires `gone` crossed (their layering's partners and unlayerable
+    /// pairs) and the wires `new` crosses, `[optimize] local_depth` rings deep, closed over the
+    /// junctions (a tee keeps one layer); every other wire keeps its events and labels
+    /// ([`layers::assign_local`]; Dayan 1997 pp. 55-57: "only the optimal candidate assignments
+    /// for the 2-Nets affected by this assignment are recomputed"). The predicted violations
+    /// change by the difference, before and after, of the capacity model over W (every wire with
+    /// a pass on an edge an F wire passes, before or after: on those edges the model is
+    /// complete, on the others W's passes are the same on both sides), of the foreign copper of
+    /// F, and by the exact unlayerable and forced counts; the vias are the new layering's.
+    /// Polubasov 2010 «Оптимизация расслоения»: the whole board is layered again once per
+    /// cycle (stage 2), the escape from the local optima of this local layering.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn local_judge(&self, st: &mut State, saved: &super::super::state::Topology, gone: &[WireId], new: &[WireId], prev: &layers::LayerReport, pred: &Predicted, ties: u64) -> (layers::LayerReport, Predicted) {
+        let Judge { opts, lay, forced, overflow_mm, nosite_k, neck_k, ref pour_base, local_depth, local_check, .. } = *self;
+        let (packer, bottom, lctr) = (&lay.packer, lay.bottom, &lay.lctr);
+        let nw = st.wires.len();
+        // The wires the move changed besides the ones it took out and laid: laying a branch
+        // turns its trunk at the junction (`State::add_turn`), taking one out drops that turn
+        // (`tree::remove_wire`), a wire may die. Each counts as taken out and laid again, so
+        // its own events and those of the wires it crosses are built afresh.
+        let (mut gone_v, mut new_v) = (gone.to_vec(), new.to_vec());
+        let mut changed = 0usize;
+        for (w, a) in saved.wires().iter().enumerate() {
+            if !a.alive || gone.contains(&w) || w >= nw {
+                continue;
+            }
+            let b = &st.wires[w];
+            if !b.alive || a.tris != b.tris || a.turns != b.turns || a.passes.len() != b.passes.len() {
+                if local_check {
+                    let how = if !b.alive { "died" } else if a.tris != b.tris { "path" } else if a.turns != b.turns { "turns" } else { "passes" };
+                    eprintln!("LOOPLOCAL changed wire {w} (net {}): {how}; move gone {gone:?} new {new:?}", a.net);
+                }
+                changed += 1;
+                gone_v.push(w);
+                if b.alive {
+                    new_v.push(w);
+                }
+            }
+        }
+        // A double-crossing swap of the placing (`State::uncross_from_touched`, also when the
+        // relay after it keeps the old lay) changes the pass order of the wires that took part
+        // and so their crossings with held wires, path and passes unchanged: each is laid out
+        // again too, or a held-held crossing would keep its stale events (an unpriced crossing).
+        let mut took: Vec<WireId> = st.took_part.iter().copied().filter(|&w| w < nw && w < saved.wires().len() && saved.wires()[w].alive && st.wires[w].alive).collect();
+        took.sort_unstable();
+        took.dedup();
+        for w in took {
+            if !gone_v.contains(&w) {
+                if local_check {
+                    eprintln!("LOOPLOCAL changed wire {w} (net {}): order; move gone {gone:?} new {new:?}", st.wires[w].net);
+                }
+                changed += 1;
+                gone_v.push(w);
+                new_v.push(w);
+            }
+        }
+        LoopCtr::add(&lctr.local_changed, changed);
+        let (gone, new) = (&gone_v[..], &new_v[..]);
+        let mut free = vec![false; nw];
+        let net_of = |w: WireId| st.wires[w].net;
+        let mut ring: Vec<WireId> = Vec::new();
+        let mark = |free: &mut Vec<bool>, ring: &mut Vec<WireId>, w: WireId| {
+            if w < nw && st.wires[w].alive && !free[w] {
+                free[w] = true;
+                ring.push(w);
+            }
+        };
+        for &n in new {
+            if n < nw {
+                free[n] = true;
+            }
+        }
+        for &o in gone {
+            let no = net_of(o);
+            for &(p, _) in prev.partner.get(o).into_iter().flatten().flatten() {
+                if p < nw && st.wires[p].net != no {
+                    mark(&mut free, &mut ring, p);
+                }
+            }
+        }
+        for &(a, c) in &prev.unlayerable_w {
+            if gone.contains(&a) {
+                mark(&mut free, &mut ring, c);
+            }
+            if gone.contains(&c) {
+                mark(&mut free, &mut ring, a);
+            }
+        }
+        let mut front: Vec<WireId> = new.iter().copied().filter(|&n| n < nw && st.wires[n].alive).collect();
+        for d in 0..local_depth {
+            let mut next = Vec::new();
+            for &w in &front {
+                let nwn = net_of(w);
+                for x in st.crossings(w) {
+                    if st.wires[x.other].net != nwn {
+                        mark(&mut free, &mut next, x.other);
+                    }
+                }
+            }
+            if d == 0 {
+                next.append(&mut ring);
+            }
+            front = next;
+        }
+        let js = tree::junctions(st);
+        loop {
+            let mut changed = false;
+            for &(br, _, t, _, _) in &js {
+                if br < nw && t < nw && free[br] != free[t] {
+                    free[br] = true;
+                    free[t] = true;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        let held = layers::Held { prev, free: &free };
+        let lr = lay.assign_l(st, ties, &held);
+        // The model's wires W, after and before.
+        let mut w_after = layers::neighbourhood(st, &free);
+        // tw4 T2: with the via cuts, every wire their changed terms involve (both states).
+        let or = |a: &mut Vec<bool>, b: Vec<bool>| a.iter_mut().zip(b).for_each(|(x, y)| *x |= y);
+        let mut vfocus: Vec<bool> = Vec::new();
+        if opts.via_cuts {
+            let (m, f) = layers::via_neighbourhood_x(st, &free, &lr.events, opts.pad_exits);
+            or(&mut w_after, m);
+            vfocus = f;
+        }
+        let after = st.take_topology();
+        st.restore(saved.clone());
+        let nb = st.wires.len();
+        let free_b: Vec<bool> = (0..nb).map(|w| free.get(w).copied().unwrap_or(false) || gone.contains(&w)).collect();
+        let mut w_before = layers::neighbourhood(st, &free_b);
+        if opts.via_cuts {
+            let (m, f) = layers::via_neighbourhood_x(st, &free_b, &prev.events, opts.pad_exits);
+            or(&mut w_before, m);
+            // One focus for both states (the union), so a term is priced on both sides or on none.
+            vfocus.resize(vfocus.len().max(f.len()), false);
+            or(&mut vfocus, f);
+        }
+        let wm: Vec<bool> = (0..nw.max(nb)).map(|w| w_after.get(w).copied().unwrap_or(false) || w_before.get(w).copied().unwrap_or(false)).collect();
+        // graded-nosite-pick: with the model's no-site shortfall part (`nosite_k` x depth).
+        // shortcut: a pair partner outside the model wires is not seen (vpts of non-model wires are empty); the whole measure sees it at the next sync.
+        let cap_of = |st: &State, evl: &[Vec<(usize, f64, i32)>], only: &[bool]| -> ((usize, f64), f64) {
+            let only = &only[..st.wires.len().min(only.len())];
+            let dirs = packer.taut_dirs_only(st, only);
+            let cm = if opts.via_cuts {
+                let fo: Vec<bool> = (0..st.wires.len()).map(|w| vfocus.get(w).copied().unwrap_or(false)).collect();
+                CapModel::new_only_focus(st, packer, &dirs, evl, bottom, overflow_mm, only, &fo)
+            } else {
+                CapModel::new_only(st, packer, &dirs, evl, bottom, overflow_mm, only)
+            };
+            (cm.violations(), self.depth_of(&cm, evl))
+        };
+        let (cap_b, ns_b) = cap_of(st, &prev.events, &wm);
+        // tw4 fix round 2 (verifier F1, test hook): the same change judged with every model wire in focus.
+        let focus_check = opts.via_cuts && super::super::refine::viacheck::FOCUS_ON.load(std::sync::atomic::Ordering::Relaxed);
+        let cap_all = |st: &State, evl: &[Vec<(usize, f64, i32)>]| -> (usize, f64) {
+            let only = &wm[..st.wires.len().min(wm.len())];
+            let dirs = packer.taut_dirs_only(st, only);
+            let fo = vec![true; st.wires.len()];
+            CapModel::new_only_focus(st, packer, &dirs, evl, bottom, overflow_mm, only, &fo).violations()
+        };
+        let all_b = if focus_check { cap_all(st, &prev.events) } else { (0, 0.0) };
+        let nd_b = if neck_k > 0.0 { st.neck_depth(Some(&wm)) } else { 0.0 };
+        let fc_b = foreign_copper_only(st, &layers_now_only(st, &prev.events, bottom, Some(&free_b)), Some(&free_b));
+        st.restore(after);
+        let (cap_a, ns_a) = cap_of(st, &lr.events, &wm);
+        if focus_check {
+            // the focus cut is exact for the change (after - before), not for each side's total
+            let all_a = cap_all(st, &lr.events);
+            let (dn, dg) = (cap_a.0 as i64 - cap_b.0 as i64, cap_a.1 - cap_b.1);
+            let (an, ag) = (all_a.0 as i64 - all_b.0 as i64, all_a.1 - all_b.1);
+            use std::sync::atomic::Ordering::Relaxed;
+            super::super::refine::viacheck::FOCUS_CHECKED.fetch_add(1, Relaxed);
+            if dn != an || (dg - ag).abs() > 1e-6 * (1.0 + ag.abs()) {
+                super::super::refine::viacheck::FOCUS_BAD.fetch_add(1, Relaxed);
+            }
+        }
+        let nd_a = if neck_k > 0.0 { st.neck_depth(Some(&wm)) } else { 0.0 };
+        let fc_a = foreign_copper_only(st, &layers_now_only(st, &lr.events, bottom, Some(&free)), Some(&free));
+        let (nf, nm) = (free.iter().filter(|&&f| f).count(), wm.iter().filter(|&&f| f).count());
+        LoopCtr::add(&lctr.local_free, nf);
+        LoopCtr::add(&lctr.local_model, nm);
+        let pp = pred.parts;
+        let du = |base: usize, a: usize, b: usize| (base + a).saturating_sub(b);
+        let parts = super::super::optimise::MeasureParts {
+            cap: (du(pp.cap.0, cap_a.0, cap_b.0), (pp.cap.1 + cap_a.1 - cap_b.1).max(0.0)),
+            unlayerable: lr.unlayerable.len(),
+            forced: forced.borrow().len(),
+            foreign: (du(pp.foreign.0, fc_a.0, fc_b.0), (pp.foreign.1 + fc_a.1 - fc_b.1).max(0.0), du(pp.foreign.2, fc_a.2, fc_b.2)),
+            neck: if neck_k > 0.0 { (pp.neck + neck_k * (nd_a - nd_b)).max(0.0) } else { 0.0 },
+            nosite: if nosite_k > 0.0 { (pp.nosite + ns_a - ns_b).max(0.0) } else { 0.0 },
+            // tw4-r2 (3): the pour term of the state after the move, whole (a ring is no local
+            // thing: the cut-off component is decided by the whole board's copper).
+            pour: if pour_base.is_some() {
+                super::super::pourplan::meter::LOCAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                self.pour_of(st, &lr.events)
+            } else {
+                (0, 0.0)
+            },
+        };
+        let p = Predicted::from_parts(parts, opts);
+        if local_check {
+            let f = layers::partner_faults(st, &lr);
+            LoopCtr::add(&lctr.local_faults, f.len());
+            let (_, hh) = layers::unpriced_crossings(st, &lr, bottom, Some(&free));
+            LoopCtr::add(&lctr.local_unpriced, hh);
+            let stale = layers::stale_held_events(st, prev, &free);
+            LoopCtr::add(&lctr.local_stale, stale);
+            if stale > 0 {
+                eprintln!("LOOPLOCAL stale held events {stale}; gone {gone:?} new {new:?} changed {changed}");
+            }
+            if hh > 0 {
+                eprintln!("LOOPLOCAL unpriced held-held crossings {hh}; gone {gone:?} new {new:?} changed {changed}");
+            }
+            if !f.is_empty() {
+                eprintln!("LOOPLOCAL partner faults {} (first {:?}); gone {gone:?} new {new:?} changed {changed}", f.len(), &f[..f.len().min(5)]);
+            }
+        }
+        (lr, p)
     }
 }
