@@ -42,7 +42,6 @@ pub const SWITCHES: &[Switch] = &[
     s("P2_PROF", Print, "prints the initial routing's (P2) time per step"),
     s("R0_DEBUG", Print, "prints the R0 witness's crossings that are neither near nor touching"),
     s("TOPO_A3DBG", Print, "prints the ERBS realisation's A3 band decisions"),
-    s("TOPO_ABSORBDBG", Print, "prints the draw-absorb decisions (pad ends, joint check, forced runs)"),
     s("TOPO_BANDDBG", Print, "prints a drawn run's crossings of P2 bands"),
     s("TOPO_D0DBG", Print, "prints the D0 drawing witness per wire"),
     s("TOPO_D1DBG", Print, "prints the D1 drawing witness"),

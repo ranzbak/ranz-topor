@@ -4373,9 +4373,6 @@ impl<'a> Drawer<'a> {
                 } else {
                     self.run_items(w, layer, &pts)
                 };
-                // draw-absorb A1: the zones of an adopted band the joint commit necked against a
-                // gap partner (its warnings name them; its octilinear form keeps them).
-                let a1z: Option<super::exact::Neck> = adopted.as_ref().and_then(|x| x.zones.map(|ends| super::exact::Neck { min_w: x.pneck.map_or(0.0, |p| p.0), ends }));
                 let mut pneck_out: Option<(f64, [f64; super::exact::NECK_ZONES])> = if restored {
                     kept.as_ref().and_then(|k| k.4)
                 } else {
@@ -4461,30 +4458,7 @@ impl<'a> Drawer<'a> {
                         let exits = [if ps { self.pad_exit(w, 0, pts[1]) } else { None }, if pe { self.pad_exit(w, 1, pts[pts.len() - 2]) } else { None }];
                         let got = self.octilinear(w, k0, k1, layer, &pts, wneck, exits, None);
                         let dbg = crate::dbg::on("TOPO_OCTIDBG");
-                        // draw-absorb A1: an adopted band necked against a gap partner takes its
-                        // octilinear form at its neck (zones and width), never wider.
-                        let real = |o_pts: &[Vec2]| match &a1z {
-                            Some(z) => {
-                                // r2: zone cuts merged, pad stubs kept (`a1_finish`).
-                                let (its, _) = self.a1_finish(w, self.neck_items(w, lid, o_pts, z, z.min_w).0);
-                                let mut ls = [0.0; super::exact::NECK_ZONES];
-                                if let (Some((_, _, l)), Some(i)) = (super::joint::neck_of(&its, wi.w), z.ends.iter().position(Option::is_some)) {
-                                    ls[i] = l;
-                                }
-                                if self.checker.check_against(&self.idx, &its, &[]).violations.is_empty() && self.track_own_pad_ok(w, &its) {
-                                    return Some((its, Some((z.min_w, ls))));
-                                }
-                                // r2 (a1b_octi_crop): a necked form that breaks a rule falls back
-                                // to main's realise of the same form (legal or None), so the
-                                // band never loses its octilinear form to the neck.
-                                let main = self.realise(w, layer, lid, o_pts, &pneck);
-                                if crate::dbg::on("TOPO_ABSORBDBG") {
-                                    eprintln!("ABSORBDBG a1z octi fail wire {w} net {} run {r}: main realise {}", wi.net, if main.is_some() { "ok" } else { "none" });
-                                }
-                                main
-                            }
-                            None => self.realise(w, layer, lid, o_pts, &pneck),
-                        };
+                        let real = |o_pts: &[Vec2]| self.realise(w, layer, lid, o_pts, &pneck);
                         let tag = match got {
                             Some(o) => match real(&o.pts) {
                                 Some((its, pn)) => {
@@ -4633,7 +4607,7 @@ impl<'a> Drawer<'a> {
                         self.tag_viols(&mut gv, &base);
                         out.viol.extend(gv);
                     }
-                    if let (Some((wn, ls)), Some(pn)) = (pneck_out, a1z.as_ref().or(pneck.as_ref())) {
+                    if let (Some((wn, ls)), Some(pn)) = (pneck_out, pneck.as_ref()) {
                         if wn < wi.w {
                             for (z, l) in pn.ends.iter().zip(ls) {
                                 if let (Some((c, _)), true) = (z, l > 0.0) {
@@ -4908,33 +4882,6 @@ impl<'a> Drawer<'a> {
                                     }
                                 }
                             }
-                        }
-                    }
-                    // draw-absorb A1 (`[drawing] forced_shrink`): shrink before violate.
-                    if self.opts.forced_shrink && !vs.is_empty() {
-                        if let Some((its, neck, fix, v2)) = self.shrink_forced(w, lid, &pts, &items, &vs) {
-                            // defaults-flip-a1 forensics (`TOPO_ABSORBDBG`, copper-neutral): one line
-                            // per forced shrink: the neck and the violations it removed, each with
-                            // the wire it hit (the A1 neck list of the flip report).
-                            if crate::dbg::on("TOPO_ABSORBDBG") {
-                                let nm = |n: i32| self.model.nets.iter().find(|x| x.code == n).map_or("?".to_string(), |x| x.name.clone());
-                                let hit = |v: &Viol| against_item(&v.against).and_then(|id| self.wire_of_item(id)).map_or(v.against.clone(), |(hw, _)| format!("w{hw} {}", nm(self.st.wires[hw].net)));
-                                let q = |p: Vec2| ((p.x / 1e3).round() / 1e3, (-p.y / 1e3).round() / 1e3);
-                                eprintln!(
-                                    "ABSORBDBG forced shrink wire {w} net {} run {r} L{} w {:.3} neck {:?} before {:?} after {}",
-                                    nm(wi.net), lid, wi.w / 1e6,
-                                    neck.map(|(c, wn, l)| (q(c), wn / 1e6, l / 1e6)),
-                                    vs.iter().map(|v| (v.kind, hit(v), (v.depth_nm / 1e3).round() / 1e3, q(v.at))).collect::<Vec<_>>(),
-                                    v2.len()
-                                );
-                            }
-                            items = its;
-                            vs = v2;
-                            // One neck entry per run (monotone_necks makes the profile).
-                            fnecks.extend(neck);
-                            self.joint.a1_forced += 1;
-                            self.joint.a1_wires.insert(w);
-                            self.joint.a1_stubs += fix.stubs;
                         }
                     }
                     let first = committed.len();
@@ -5730,108 +5677,6 @@ impl<'a> Drawer<'a> {
             return Some((wn, items, lens));
         }
         Some((wn, items, lens))
-    }
-
-    /// draw-absorb A1: neck zones over the tracks of `items` (wire `w`) that the violations of
-    /// `rep` passing `keep` name: one per track round its middle, half its length plus one pitch
-    /// (the trim shrinks it to what the checker needs), the deepest first; more tracks than `free`
-    /// zones: one zone over all of them. O(violations).
-    pub(super) fn hit_zones(&self, w: WireId, items: &[Item], rep: &CheckReport, keep: &dyn Fn(&Violation) -> bool, free: usize) -> Vec<(Vec2, f64)> {
-        let wi = &self.st.wires[w];
-        let mut segs: BTreeMap<usize, (i64, Vec2, Vec2)> = BTreeMap::new();
-        for v in rep.violations.iter().filter(|v| keep(v)) {
-            let Some(Item::Track(t)) = items.get(v.item) else { continue };
-            let (a, b) = (t.prim.start(), t.prim.end());
-            let (a, b) = (Vec2 { x: f64::from(a.x), y: -f64::from(a.y) }, Vec2 { x: f64::from(b.x), y: -f64::from(b.y) });
-            let e = segs.entry(v.item).or_insert((0, a, b));
-            e.0 = e.0.max(v.required - v.gap);
-        }
-        let mut z: Vec<(i64, Vec2, Vec2)> = segs.into_values().collect();
-        z.sort_by_key(|p| std::cmp::Reverse(p.0));
-        let pitch = wi.w + wi.s;
-        if z.len() <= free {
-            return z.iter().map(|&(_, a, b)| ((a + b) * 0.5, 0.5 * (b - a).len() + pitch)).collect();
-        }
-        if free == 0 {
-            return Vec::new();
-        }
-        let n = z.len() as f64;
-        let c = z.iter().fold(Vec2::default(), |s, &(_, a, b)| s + (a + b) * 0.5) * (1.0 / n);
-        vec![(c, z.iter().map(|&(_, a, b)| (a - c).len().max((b - c).len())).fold(0.0, f64::max) + pitch)]
-    }
-
-    /// draw-absorb A1 (`[drawing] forced_shrink`, docs/dev/design/draw-absorb.md): the forced run
-    /// `pts` (its `items` all at the wire's width; violations `vs`) necked over the stretches it
-    /// violates ([`Drawer::hit_zones`]), at the widest width in `[floor, nominal]`
-    /// whose severity key is the floor's, each zone trimmed to what the checker needs and never
-    /// ending inside the run's own end pad (`neck_out_of_pads`). TopoR 6.3 manual p. 56 (minimum
-    /// width in bottlenecks), p. 72 (shrinkages). `None` unless the key ([`viol_key`]: shorts,
-    /// then amount) gets strictly better; a run the plan or a pad end already necks is left to
-    /// those necks (never widened). `(items, zones, width, necked length per zone, violations)`.
-    /// O(14 checks of the run + the trim).
-    #[allow(clippy::type_complexity)]
-    fn shrink_forced(&self, w: WireId, lid: u32, pts: &[Vec2], items: &[Item], vs: &[Viol]) -> Option<(Vec<Item>, Option<(Vec2, f64, f64)>, super::joint::A1Fix, Vec<Viol>)> {
-        let wi = &self.st.wires[w];
-        let min_w = self.st.w_min(wi.net, wi.w);
-        if min_w >= wi.w - 0.5 || pts.len() < 2 || items.iter().any(|i| matches!(i, Item::Track(t) if (t.width as f64) < wi.w - 0.5)) {
-            return None;
-        }
-        let rep = self.checker.check_against(&self.idx, items, &[]);
-        // r3 (vfy-draw-absorb r2 finding 1): the hit zones lie in mid-run, so they take the mid
-        // slots ([`super::exact::MID_ZONE`]..): in slots 0/1 `neck_items` (neck-regrow) narrows
-        // only the stretch from the wire's own end, so the deepest hits got no neck unless their
-        // circle held the run's start (then the whole run).
-        let zs = self.hit_zones(w, items, &rep, &|_| true, super::exact::NECK_ZONES - super::exact::MID_ZONE);
-        if zs.is_empty() {
-            return None;
-        }
-        let mut ends = [None; super::exact::NECK_ZONES];
-        for (z, v) in ends.iter_mut().skip(super::exact::MID_ZONE).zip(zs) {
-            *z = Some(v);
-        }
-        let nk0 = super::exact::Neck { min_w, ends };
-        // r2: the copper as drawn: zone cuts merged, pad stubs kept ([`Drawer::a1_finish`]).
-        let eval = |nk: &super::exact::Neck, wn: f64| {
-            let (its, fix) = self.a1_finish(w, self.neck_items(w, lid, pts, nk, wn).0);
-            let rep = self.checker.check_against(&self.idx, &its, &[]);
-            let mut v2 = self.viols_of(&its, &rep);
-            v2.extend(self.graze_viols(w, &its));
-            (its, fix, v2)
-        };
-        let better = |k: (f64, f64)| {
-            let b = viol_key(vs);
-            key_le(k, b) && (k.0 < b.0 - 1e-9 || k.1 < b.1 - 1e-9)
-        };
-        let kf = viol_key(&eval(&nk0, min_w).2);
-        if !better(kf) {
-            return None;
-        }
-        let (mut lo, mut hi) = (min_w, wi.w);
-        for _ in 0..12 {
-            let mid = 0.5 * (lo + hi);
-            if key_le(viol_key(&eval(&nk0, mid).2), kf) {
-                lo = mid;
-            } else {
-                hi = mid;
-            }
-        }
-        let wn = lo.floor().max(min_w);
-        let mut pick: Option<(Vec<Item>, super::joint::A1Fix, Vec<Viol>)> = None;
-        for nk in [self.neck_out_of_pads(w, lid, pts, self.trim_neck(w, lid, pts, &nk0, wn)), self.neck_out_of_pads(w, lid, pts, nk0)] {
-            let (its, fix, v2) = eval(&nk, wn);
-            // The trimmed zones first; the whole zones only where they are strictly better.
-            let k = viol_key(&v2);
-            if better(k) && pick.as_ref().is_none_or(|p| {
-                let b = viol_key(&p.2);
-                key_le(k, b) && (k.0 < b.0 - 1e-9 || k.1 < b.1 - 1e-9)
-            }) {
-                pick = Some((its, fix, v2));
-            }
-        }
-        pick.map(|(its, fix, v2)| {
-            let neck = super::joint::neck_of(&its, wi.w);
-            (its, neck, fix, v2)
-        })
     }
 
     /// draw-via-neck B (`[drawing] neck_trim`, lead 2026-11-24): the neck width of the run `pts`

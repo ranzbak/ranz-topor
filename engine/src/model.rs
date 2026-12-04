@@ -1539,18 +1539,6 @@ pub struct Options {
     /// the band drawn second, counted (`route.erbs.gap_kept`), instead of a forced run. A larger
     /// overlap goes to the selector (`erbs_conflict_keep`). 0 = every conflict to the selector.
     pub erbs_gap_keep_max_mm: f64,
-    /// draw-absorb A1 (`[drawing] forced_shrink`, docs/dev/design/draw-absorb.md): shrink before
-    /// violate. A band kept across a model gap (`erbs_gap_keep_max_mm`) is realised again with the
-    /// plan's own neck against the other band before the gap is kept (the plan necks it there; the
-    /// drawing realises that); a forced run (never drop) is necked over the stretches it violates,
-    /// down to the net's floor (`State::w_min`), where that removes or shallows its violations.
-    /// Each neck is warned (a shrinkage). In-pad stubs are kept off KiCad's in-pad delete, and a
-    /// neck on a supply-width net gets a graded warning. Never wider again after a neck: the
-    /// drawing's one step for every wire (`Drawer::monotone_necks`, with `[search] neck_from_pad`)
-    /// reaches the neck on to the cheaper wire end (defaults-flip-a1, user 2026-11-27).
-    /// true (default since defaults-flip-a1, user-approved 2026-11-27); false = such places stay
-    /// violations at full width (the copper before the flip).
-    pub forced_shrink: bool,
     /// draw-loss-shorts B+C (`[drawing] via_band_side`, docs/dev/design/via-band-side.md §3 B, C):
     /// a planned via keeps the plan's side of every track in the drawing. The ERBS takes a via
     /// disc its band runs through as an obstacle on the plan's side (no side-less "through"
@@ -1940,7 +1928,6 @@ impl Default for Options {
             octi_straighten: true,
             straighten_passes: 4,
             erbs_gap_keep_max_mm: 0.15,
-            forced_shrink: true,
             via_band_side: true,
             via_size_room: true,
             via_search_room: true,

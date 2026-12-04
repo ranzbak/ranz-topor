@@ -429,18 +429,6 @@ pub struct ErbsRunReport {
     pub gap_kept: usize,
     pub gap_kept_max_mm: f64,
     pub gap_kept_list: Vec<ErbsGapKept>,
-    /// draw-absorb A1 (`[drawing] forced_shrink`): model-gap pairs resolved by realising one band
-    /// with its plan's neck against the other (not kept as a violation).
-    pub gap_shrunk: usize,
-    /// draw-absorb A1 r2 (`Drawer::a1_finish`): the narrowed pad-end stubs moved out of KiCad's
-    /// in-pad delete (the trace keeps its pad centre end). defaults-flip-a1: A1's own one-stretch
-    /// count (`a1_one_stretch`, `a1_one_stretch_mm`) is gone; the neck profile is
-    /// `Drawer::monotone_necks`' (the "neck profile" line).
-    pub a1_stub_out: usize,
-    /// draw-absorb A1 (`[drawing] forced_shrink`): forced runs (never drop) necked over their
-    /// violating stretches, each taken only where it makes the violations strictly fewer or
-    /// shallower (the severity key: shorts, then amount).
-    pub forced_shrunk: usize,
     /// draw-absorb A3 (`[drawing] band_passes`): passes run, yielding bands realised again and
     /// kept, model gaps between two bands before the passes and after them (the ERBS check).
     pub band_passes: usize,

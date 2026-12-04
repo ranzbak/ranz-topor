@@ -317,15 +317,14 @@ fn omega_formula() {
 /// TopoR loop reroutes P (its via 3 moves above the crossers' ends of room): 1 drawn clearance
 /// item (B2 against P, 0.05 mm) instead of main's 6 (2 shorts). Without the option and with the
 /// draw-via-neck keys off (main's drawing): main's 6. The control arm pins the
-/// draw-via-neck keys off; the on arm keeps the defaults and stays free of shorts.
+/// draw-via-neck keys off; the on arm keeps the defaults (FF-2: forced at full width, see the end).
 #[test]
 fn thick_dive_grouping_end_sites_only() {
     let m = thick_dive_grouping();
-    // defaults-flip-a1: main's drawing also has draw-absorb A1 off (`forced_shrink`, on by default
-    // since 2026-11-27): with A1 the control arm shrinks P's forced runs (3 items, 3 shorts).
+    // draw-absorb A1 (`forced_shrink`) is gone (FF-2 DR-11): no draw-time shrink in either arm.
     // draw-loss-shorts r2 (rule 14c): and the via-band-side keys off (B+C `via_band_side`,
     // E `via_relocate_cost`, `via_size_room`, default on since r1/r2; D keep_failed_vias is gone, FF-2).
-    let dvn_off = [("neck_trim", serde_json::json!(false)), ("pad_tip_anchor", serde_json::json!(false)), ("forced_shrink", serde_json::json!(false)), ("via_band_side", serde_json::json!(false)), ("via_relocate_cost", serde_json::json!("maximin")), ("via_size_room", serde_json::json!(false))];
+    let dvn_off = [("neck_trim", serde_json::json!(false)), ("pad_tip_anchor", serde_json::json!(false)), ("via_band_side", serde_json::json!(false)), ("via_relocate_cost", serde_json::json!("maximin")), ("via_size_room", serde_json::json!(false))];
     let o = |on: bool, main_draw: bool| {
         let mut v = vec![main_cap(), ("via_priority_weight", serde_json::json!([0.0, 0.0])), ("via_site_planned", serde_json::json!(on)), ("via_site_slack", serde_json::json!(0.0))];
         if main_draw {
@@ -344,9 +343,11 @@ fn thick_dive_grouping_end_sites_only() {
     assert!(on_main.violations.len() < off.violations.len() && shorts(&on_main) == 0, "{:?}", on_main.violations);
     // FF-2 (2026-12-04, re-measured at defaults): the default arm was shorts-free only through the
     // deleted kept-vias repair (draw-loss-shorts D: P's failed via stayed reserved for never drop);
-    // never drop now places P's vias once and draws it once by force: the same 2 shorts as the control
-    // arm (P's forced funnel run over B2 / B3). The plan-side fix is CB-2 (via room in the plan).
-    assert_eq!((on.violations.len(), shorts(&on)), (2, 2), "{:?}", on.violations);
+    // never drop now places P's vias once and draws it once by force. DR-11 (same day): without the
+    // draw-time shrink (A1 `forced_shrink`) that forced funnel run stays at P's 1 mm (floor 0.2 mm)
+    // over B1 / B2 / B3: 12 items, 4 shorts (with A1: 2 / 2). The plan-side fixes are CB-2 (via room
+    // in the plan) and CB-4 (the plan necks P where it must pass).
+    assert_eq!((on.violations.len(), shorts(&on)), (12, 4), "{:?}", on.violations);
 }
 
 /// M3 slack (`[vias] site_slack`, default 1): each crosser of P's 1 mm gaps has 1 mm to its

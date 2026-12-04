@@ -333,7 +333,6 @@ test option `draw_test_reverse`.
 | `P2_PROF` | print / dump | prints the initial routing's (P2) time per step |
 | `R0_DEBUG` | print / dump | prints the R0 witness's crossings that are neither near nor touching |
 | `TOPO_A3DBG` | print / dump | prints the ERBS realisation's A3 band decisions |
-| `TOPO_ABSORBDBG` | print / dump | prints the draw-absorb decisions (pad ends, joint check, forced runs) |
 | `TOPO_BANDDBG` | print / dump | prints a drawn run's crossings of P2 bands |
 | `TOPO_D0DBG` | print / dump | prints the D0 drawing witness per wire |
 | `TOPO_D1DBG` | print / dump | prints the D1 drawing witness |
