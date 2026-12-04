@@ -2487,7 +2487,7 @@ impl<'a> Drawer<'a> {
         let own = r.net_rule(net).clearance as f64;
         // the drill's hole_to_hole reach past the reach radius (the packer's `via_hole_k`)
         let hk = crate::vias::via_hole_need(r, sz, 0.0) - rv;
-        let fixed = [Nb::Edge, Nb::Holes].into_iter().chain((0..pr.no_via.len()).map(Nb::NoVia));
+        let fixed = std::iter::once(Nb::Edge).chain((0..pr.holes.len()).map(Nb::Hole)).chain((0..pr.no_via.len()).map(Nb::NoVia));
         let mut room = fixed.map(|nb| static_free(pr, p, nb, own, hk, rv) - rv).fold(f64::INFINITY, f64::min);
         let n_obs = pr.obstacles.len();
         let mut ids = self.grid.query(bbox_of(&[p]).grow(2.0e6 + 2.0 * rv));
@@ -3023,23 +3023,13 @@ impl<'a> Drawer<'a> {
                     }
                 }
             }
-            // P3's own site test (layers.rs `site`): a triangle centroid of the interval
-            // with a free disc of the default via plus the default clearance.
-            let p3_r = 0.5 * r.default.via_d as f64 + r.default.clearance as f64;
-            let p3_site = (ka..=kb.max(ka)).any(|k| {
-                let t = wi.tris[k];
-                let c = pr.tris[t].iter().fold(Vec2 { x: 0.0, y: 0.0 }, |a, &v| a + pr.pos[v]) * (1.0 / 3.0);
-                !pr.tri_out[t] && pr.free_radius(c, net) >= p3_r
-            });
             eprintln!(
-                "VIADBG wire {w} net {net} ka {ka} kb {kb} tris {} usable {} wide-enough {} best inradius {:.0} need_r {:.0} p3_r {:.0} p3-site {} sizes {} sites {} static-ok {} hole-only {} own-pad-only {} own-pads {} via-in-pad-ok {} at ({:.3},{:.3})",
+                "VIADBG wire {w} net {net} ka {ka} kb {kb} tris {} usable {} wide-enough {} best inradius {:.0} need_r {:.0} sizes {} sites {} static-ok {} hole-only {} own-pad-only {} own-pads {} via-in-pad-ok {} at ({:.3},{:.3})",
                 tr.len(),
                 tr.iter().filter(|x| !x.1).count(),
                 blocked,
                 best,
                 need_r,
-                p3_r,
-                p3_site,
                 sizes.len(),
                 n_sites,
                 static_ok,
@@ -7596,7 +7586,7 @@ mod tests {
     }
 
     /// CB-2 follow-up (not built, lead 2026-12-04 scope: unification only): the one static term
-    /// ([`super::super::pack::static_free`], `Nb::Holes`) keeps `hole_to_hole` drill to drill but
+    /// ([`super::super::pack::static_free`], `Nb::Hole`) keeps `hole_to_hole` drill to drill but
     /// not KiCad's `hole_clearance` from the via's copper to a foreign drill (the checker's
     /// `Kind::Hole`): next to [`one_room_board`]'s NPTH the plan is optimistic.
     #[test]

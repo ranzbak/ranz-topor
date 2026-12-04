@@ -262,19 +262,10 @@ pub fn via_point(pr: &Projection, packer: &Packer, t: usize, net: i32, r: f64, s
 /// as [`via_point`] measures it: every other net's obstacle at the larger of `s` and its own
 /// clearance (r11: a custom clearance region's where one matches the net's via or the obstacle,
 /// [`Projection::via_clear`]), every keepout that forbids vias touching (negative infinity inside
-/// either), every drill of the board at the hole-to-hole distance ([`hole_free`], r10), the board
+/// either), every drill of the board at the hole-to-hole distance (`pack::Nb::Hole`, r10), the board
 /// edge at its clearance (r11, [`Projection::edge_dist`]). O(obstacles + holes + outline).
 pub fn point_free(pr: &Projection, packer: &Packer, q: Vec2, net: i32, s: f64) -> f64 {
     super::pack::via_free_at(pr, packer.eps(), &[q], net, s, packer.via_hole_k(net), 0.5 * packer.via_d(net), true)[0]
-}
-
-/// via-site-truth r10 (user 2026-11-30: "hole to hole clearance is also a factor"): the free
-/// radius at `q` against the board's drills ([`Projection::holes`], any net, the own net's too):
-/// `min |q - c| - r - k` with `k` = the via drill's hole-to-hole reach beyond its copper reach
-/// (`hole_to_hole + drill / 2 - reach`, [`super::pack::Packer::via_hole_k`]), so it compares with
-/// the via reach like the copper room; `k = -inf` (no drill) = no bound. O(holes).
-pub fn hole_free(pr: &Projection, q: Vec2, k: f64) -> f64 {
-    pr.holes.iter().map(|&(c, r)| (q - c).len() - r - k).fold(f64::INFINITY, f64::min)
 }
 
 /// The signed distance of `q` from polygon `poly`: outside its distance, inside minus its depth

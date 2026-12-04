@@ -20,7 +20,7 @@
 use super::demand::Item;
 use super::pack::Packer;
 use super::refine::{refine, RefineParams};
-use super::state::{State, TriId, ViaSlot, WireId};
+use super::state::{State, ViaSlot, WireId};
 use crate::geom::Vec2;
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
@@ -670,8 +670,8 @@ struct WireStretches {
 }
 
 /// The stretches of live wire `w` from its labelled events `ev` (the body of
-/// [`stretches_and_vias`]). Reads the wire's net, triangles, turns, pass count and polyline
-/// `polys[w]`, and the projection's layer count ([`StretchKey`]). CB-2: the copper-only
+/// [`stretches_and_vias`]). Reads the wire's pass count and polyline `polys[w]`, and the
+/// projection's layer count ([`StretchKey`]). CB-2: the copper-only
 /// plausible-site count it also made (`vias_no_site`, read by no price or report) is gone; the
 /// one site measure is [`super::pack::via_free_at`]. O(events + passes).
 fn wire_stretches(st: &State, polys: &[Vec<Vec2>], w: WireId, ev: &[(usize, f64, i32)], p: &LayerParams) -> WireStretches {
@@ -741,28 +741,18 @@ struct CacheInner {
 }
 
 /// Everything [`wire_stretches`] reads for one wire (f64 as bits) besides the static projection
-/// and the parameters: its net (the free radius against other nets), triangles (the site
-/// centroids, the end-site triangle), turns (an end site skips a turning traversal), polyline
-/// (the pieces, the pass-point sites; its length gives the pass count) and events. The end site
-/// ([`super::refine::end_site`]) also reads the crossed wires' chords, but only to rank the
-/// candidate centres: whether a site exists (all the stretch pass asks) does not depend on them.
+/// and the parameters: its polyline (the pieces, the via points; its length gives the pass
+/// count) and events.
 #[derive(Clone, Debug, PartialEq)]
 struct StretchKey {
-    net: i32,
-    tris: Vec<TriId>,
-    turns: Vec<(usize, usize)>,
     poly: Vec<(u64, u64)>,
     ev: Vec<(usize, u64, i32)>,
 }
 
 impl StretchKey {
     /// The key of live wire `w` with events `ev`. O(passes + events).
-    fn of(st: &State, polys: &[Vec<Vec2>], w: WireId, ev: &[(usize, f64, i32)]) -> StretchKey {
-        let wi = &st.wires[w];
+    fn of(polys: &[Vec<Vec2>], w: WireId, ev: &[(usize, f64, i32)]) -> StretchKey {
         StretchKey {
-            net: wi.net,
-            tris: wi.tris.clone(),
-            turns: wi.turns.clone(),
             poly: polys[w].iter().map(|q| (q.x.to_bits(), q.y.to_bits())).collect(),
             ev: ev.iter().map(|&(k, s, l)| (k, s.to_bits(), l)).collect(),
         }
@@ -803,7 +793,7 @@ fn stretches_and_vias(st: &State, polys: &[Vec<Vec2>], evl: &[Vec<(usize, f64, i
         let ws = match guard.as_mut() {
             None => wire_stretches(st, polys, w, ev, p),
             Some(g) => {
-                let key = StretchKey::of(st, polys, w, ev);
+                let key = StretchKey::of(polys, w, ev);
                 let hit = g.wires[w].as_ref().filter(|(k, _)| *k == key).map(|(_, ws)| ws.clone());
                 match hit {
                     Some(ws) => {

@@ -200,8 +200,7 @@ fn stretch_cache_equals_no_cache_over_mutations() {
 }
 
 /// Step A (Rule 9b): each input the cache keys on, changed alone on one wire of a state the cache
-/// has seen (its net, one triangle, a turn, one label, the polyline under unchanged events, the
-/// via size), changes the uncached result for at least one wire, and the cached pass then still
+/// has seen (one label, the parameters, the polyline under unchanged events), changes the uncached result for at least one wire, and the cached pass then still
 /// equals the uncached one (so the key holds that input).
 #[test]
 fn stretch_cache_sees_each_input_alone() {
@@ -232,8 +231,8 @@ fn stretch_cache_sees_each_input_alone() {
     let differs_at = |st2: &State, evl2: &[Vec<(usize, f64, i32)>], p0: &LayerParams, p2: &LayerParams| differs_full(&evl, st2, evl2, p0, p2);
     let differs = |st2: &State, evl2: &[Vec<(usize, f64, i32)>], p2: &LayerParams| differs_at(st2, evl2, &p, p2);
     let mut found: Vec<&str> = Vec::new();
-    // CB-2: the net, the triangles and the turns fed only the deleted copper-only site count; the
-    // key still holds them (exact, a superset), no result depends on them any more.
+    // CB-2: the net, the triangles and the turns fed only the deleted copper-only site count: no
+    // longer keyed.
     // One label.
     if live.iter().any(|&w| (0..evl[w].len()).any(|i| {
         let mut e2 = evl.clone();
@@ -612,8 +611,7 @@ fn drill_relocated_site(holes: Vec<(topor_engine::geom::Vec2, f64)>) -> (BoardMo
     let (rv, c) = (0.5 * rule.via_d as f64, rule.clearance.max(m.rules.min_clearance) as f64);
     let (via_r, clear, via_via, alt_r, via_via_k) = (|_: i32| rv, |_: i32| c, |_: i32, _: i32| 2.0 * rv + c, |_: i32| Vec::new(), |_: i32, _: usize, _: i32| 2.0 * rv + c);
     let vh = 0.5 * rule.via_drill as f64 + m.rules.hole_to_hole as f64;
-    let outline = board::outline_segments(&m);
-    let cx = ViaCtx { st: &st, outline: &outline, edge_clear: b.proj.edge_clear, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: false, grid: None, site_slack: 0.0, window_taut: false, graded: true, alt_r: &alt_r, via_via_k: &via_via_k, pair_net: &|_| false, via_hole: &|_, _| vh };
+    let cx = ViaCtx { st: &st, margin: 0.0, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: false, grid: None, site_slack: 0.0, window_taut: false, graded: true, alt_r: &alt_r, via_via_k: &via_via_k, pair_net: &|_| false, via_hole: &|_, _| vh };
     let mut plans = std::collections::BTreeMap::from([(w, pl)]);
     let (sites, rep) = relocate_vias(&cx, &mut plans, &evl);
     (m, sites[&(w, 0)].1, rep.tight.contains(&(w, 0)))

@@ -983,9 +983,9 @@ impl<'a> Frame<'a> {
 
     /// plan-via-overlap (docs/dev/design/plan-via-overlap.md): the room (nm, as
     /// [`Packer::site_room`]: the largest radius a via disc of `w` at `p` in triangle `t` can
-    /// have) the other nets' planned vias leave it: per such via at `q`, `d_w / 2 - (need -
-    /// |pq|)` with `need` the larger of the two discs' half reaches plus the clearance and the
-    /// drills' hole_to_hole distance ([`Packer::pair_hole_need`]; the disc term of
+    /// have) the other wires' planned vias leave it: per such via at `q`, `d_w / 2 - (need -
+    /// |pq|)` with `need` the larger of the two discs' half reaches plus the clearance (other nets
+    /// only: the own net's discs may touch) and the drills' hole_to_hole distance (own net too) ([`Packer::pair_hole_need`]; the disc term of
     /// [`viacut::disc_over`]), so the deficit [`Packer::site_deficit`] is the real overlap depth,
     /// whichever triangle the other via is in (the plan's via-to-via cut sees only the vertex
     /// star). A diff pair's two vias are no such pair (they stay coupled). `+inf` without a via

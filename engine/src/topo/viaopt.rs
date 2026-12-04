@@ -229,9 +229,9 @@ pub fn pair_len_price(len: f64, scale: f64, mm_per_via: f64) -> f64 {
 /// What the via relocation needs of the board beyond the state.
 pub struct ViaCtx<'a> {
     pub st: &'a State<'a>,
-    /// Board outline segments and the copper-to-edge clearance (nm).
-    pub outline: &'a [(Vec2, Vec2)],
-    pub edge_clear: f64,
+    /// `[search] margin_um` (nm) on the board edge's clearance (the rest of the static terms take it
+    /// through `clear` and `via_hole`).
+    pub margin: f64,
     /// Via reach (nm) of a net's via ([`crate::vias::via_sizes`] first; [`crate::vias::via_reach`]:
     /// its radius, or more where the drill's hole clearance reaches further than the disc's
     /// clearance).
@@ -439,13 +439,11 @@ fn gap_at(cx: &ViaCtx, tracks: &[Track], near: &Near, sites: &[Site], pair: &Pai
     for k in 0..st.proj.no_via.len() {
         add(static_free(st.proj, p, Nb::NoVia(k), c, 0.0, rv) - rv, true);
     }
-    for &(a, b) in cx.outline {
-        add(seg_point(p, a, b).0 - rv - cx.edge_clear, true);
-    }
-    // the drill keeps hole_to_hole from every board drill, its own net's too
+    // V1: the edge and the drills (hole_to_hole, own net's too) by the one static term as well
+    add(static_free(st.proj, p, Nb::Edge, c, 0.0, rv) - rv - cx.margin, true);
+    let hk = (cx.via_hole)(net, 0) - rv;
     for &h in &near.holes {
-        let (hc, hr) = st.proj.holes[h];
-        add((p - hc).len() - hr - (cx.via_hole)(net, 0), true);
+        add(static_free(st.proj, p, Nb::Hole(h), c, hk, rv) - rv, true);
     }
     for &u in &near.wires {
         let wu = &st.wires[u];
@@ -527,15 +525,10 @@ fn deficit_cost_k(cx: &ViaCtx, tracks: &[Track], near: &Near, sites: &[Site], me
         fixed = fixed.max(d);
         cost += price(d);
     }
-    for &(a, b) in cx.outline {
-        let d = rv + cx.edge_clear - seg_point(p, a, b).0;
-        fixed = fixed.max(d);
-        cost += price(d);
-    }
-    // a board drill closer than hole_to_hole (any net) is fixed copper too
-    for &h in &near.holes {
-        let (hc, hr) = st.proj.holes[h];
-        let d = hr + (cx.via_hole)(net, k) - (p - hc).len();
+    // the edge, and a board drill closer than hole_to_hole (any net), are fixed copper too
+    let hk = (cx.via_hole)(net, k) - rv;
+    let edge = rv + cx.margin - static_free(st.proj, p, Nb::Edge, c, 0.0, rv);
+    for d in std::iter::once(edge).chain(near.holes.iter().map(|&h| rv - static_free(st.proj, p, Nb::Hole(h), c, hk, rv))) {
         fixed = fixed.max(d);
         cost += price(d);
     }
@@ -579,9 +572,7 @@ fn deficit_cost_k(cx: &ViaCtx, tracks: &[Track], near: &Near, sites: &[Site], me
             }
             room = room.min(dist_poly(q2, &ob.poly) - 0.5 * wu.w - wu.s.max(ob.clear));
         }
-        for &(a, b) in cx.outline {
-            room = room.min(seg_point(q2, a, b).0 - 0.5 * wu.w - cx.edge_clear);
-        }
+        room = room.min(st.proj.edge_dist(q2) - 0.5 * wu.w - st.proj.edge_clear - cx.margin);
         for &v in &near.wires {
             let wv = &st.wires[v];
             if v == u || wv.net == wu.net || wv.net == net {
@@ -1701,7 +1692,7 @@ mod tests {
         let (rv, c) = (0.2e6, 0.2e6);
         let (via_r, clear, via_via, alt_r, via_via_k) = (|_: i32| rv, |_: i32| c, |_: i32, _: i32| 0.6e6, |_: i32| vec![0.15e6], |_: i32, _: usize, _: i32| 0.6e6);
         let via_hole = |_: i32, k: usize| if k == 0 { 0.15e6 + 0.5e6 } else { 0.1e6 + 0.5e6 };
-        let cx = ViaCtx { st: &st, outline: &[], edge_clear: 0.0, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: false, grid: None, site_slack: 0.0, window_taut: false, graded: true, alt_r: &alt_r, via_via_k: &via_via_k, pair_net: &|_| false, via_hole: &via_hole };
+        let cx = ViaCtx { st: &st, margin: 0.0, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: false, grid: None, site_slack: 0.0, window_taut: false, graded: true, alt_r: &alt_r, via_via_k: &via_via_k, pair_net: &|_| false, via_hole: &via_hole };
         let tracks: Vec<Track> = Vec::new();
         let (with, without) = (Near { obs: Vec::new(), wires: Vec::new(), holes: vec![0], lanes: Vec::new(), lane: Default::default() }, Near { obs: Vec::new(), wires: Vec::new(), holes: Vec::new(), lanes: Vec::new(), lane: Default::default() });
         // 0.05 mm short of the rule for the first size (1.05 mm centre to centre), legal for the
@@ -1710,7 +1701,7 @@ mod tests {
         let pair = PairNeed::default();
         let g = gap_at(&cx, &tracks, &with, &[], &pair, (0, 0), 1, rv, c, 0, at).0;
         assert!((g + 0.05e6).abs() < 1.0, "rule gap {g}");
-        assert_eq!(gap_at(&cx, &tracks, &without, &[], &pair, (0, 0), 1, rv, c, 0, at).0, f64::INFINITY);
+        assert!(gap_at(&cx, &tracks, &without, &[], &pair, (0, 0), 1, rv, c, 0, at).0 > 10e6, "the board edge only");
         let short = short_price(rv, c);
         let got = deficit_cost_k(&cx, &tracks, &with, &[], (0, 0), 1, rv, 0, c, 0, at);
         assert!((got - deficit_price(0.05e6, c) - short_ramp(0.05e6, short)).abs() < 1e-9, "graded + short: {got}");
@@ -1719,7 +1710,7 @@ mod tests {
         // no drill (the closure's -inf): no bound
         let none = |_: i32, _: usize| f64::NEG_INFINITY;
         let cx0 = ViaCtx { via_hole: &none, ..cx };
-        assert_eq!(gap_at(&cx0, &tracks, &with, &[], &pair, (0, 0), 1, rv, c, 0, at).0, f64::INFINITY);
+        assert!(gap_at(&cx0, &tracks, &with, &[], &pair, (0, 0), 1, rv, c, 0, at).0 > 10e6, "the board edge only");
     }
 
     /// via-room-split (via-site-truth r11): a custom clearance region the foreign pad touches (0.5 mm, every
@@ -1749,7 +1740,7 @@ mod tests {
             let st = State::new(&bd.proj);
             let (rv, c) = (0.2e6, 0.2e6);
             let (via_r, clear, via_via, alt_r, via_via_k) = (|_: i32| rv, |_: i32| c, |_: i32, _: i32| 0.6e6, |_: i32| Vec::new(), |_: i32, _: usize, _: i32| 0.6e6);
-            let cx = ViaCtx { st: &st, outline: &[], edge_clear: 0.0, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: false, grid: None, site_slack: 0.0, window_taut: false, graded: true, alt_r: &alt_r, via_via_k: &via_via_k, pair_net: &|_| false, via_hole: &|_, _| f64::NEG_INFINITY };
+            let cx = ViaCtx { st: &st, margin: 0.0, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: false, grid: None, site_slack: 0.0, window_taut: false, graded: true, alt_r: &alt_r, via_via_k: &via_via_k, pair_net: &|_| false, via_hole: &|_, _| f64::NEG_INFINITY };
             let po = st.proj.obstacles.iter().position(|o| o.net == Some(2)).expect("the net-2 pad");
             let near = Near { obs: vec![po], wires: Vec::new(), holes: Vec::new(), lanes: Vec::new(), lane: Default::default() };
             let at = Vec2 { x: 12.2e6 + 0.6e6, y: -12e6 };
@@ -1793,7 +1784,7 @@ mod tests {
         let st = State::new(&bd.proj);
         let (rv, c) = (0.2e6, 0.2e6);
         let (via_r, clear, via_via, alt_r, via_via_k) = (|_: i32| rv, |_: i32| c, |_: i32, _: i32| 0.6e6, |_: i32| Vec::new(), |_: i32, _: usize, _: i32| 0.6e6);
-        let cx = ViaCtx { st: &st, outline: &[], edge_clear: 0.0, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: false, grid: None, site_slack: 0.0, window_taut: false, graded: true, alt_r: &alt_r, via_via_k: &via_via_k, pair_net: &|_| false, via_hole: &|_, _| f64::NEG_INFINITY };
+        let cx = ViaCtx { st: &st, margin: 0.0, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: false, grid: None, site_slack: 0.0, window_taut: false, graded: true, alt_r: &alt_r, via_via_k: &via_via_k, pair_net: &|_| false, via_hole: &|_, _| f64::NEG_INFINITY };
         let po = st.proj.obstacles.iter().position(|o| o.net == Some(2)).expect("the net-2 pad");
         let near = Near { obs: vec![po], wires: Vec::new(), holes: Vec::new(), lanes: Vec::new(), lane: Default::default() };
         (gap_at(&cx, &[], &near, &[], &PairNeed::default(), (0, 0), 1, rv, c, 0, at).0, deficit_cost_k(&cx, &[], &near, &[], (0, 0), 1, rv, 0, c, 0, at))
@@ -1856,7 +1847,7 @@ mod tests {
         let po = st.proj.obstacles.iter().position(|o| o.net == Some(3)).expect("the net-3 pad");
         let (rv, c, need) = (0.3e6, 0.2e6, 1.0e6);
         let (via_r, clear, via_via, alt_r, via_via_k) = (|_: i32| rv, |_: i32| c, |_: i32, _: i32| need, |_: i32| Vec::new(), |_: i32, _: usize, _: i32| need);
-        let cx = ViaCtx { st: &st, outline: &[], edge_clear: 0.0, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: false, grid: None, site_slack: 0.0, window_taut: false, graded: true, alt_r: &alt_r, via_via_k: &via_via_k, pair_net: &|_| false, via_hole: &|_, _| f64::NEG_INFINITY };
+        let cx = ViaCtx { st: &st, margin: 0.0, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: false, grid: None, site_slack: 0.0, window_taut: false, graded: true, alt_r: &alt_r, via_via_k: &via_via_k, pair_net: &|_| false, via_hole: &|_, _| f64::NEG_INFINITY };
         let short = short_price(rv, c);
         let pr = |d: f64| deficit_price(d, c);
         let ob = &st.proj.obstacles[po];
@@ -1953,7 +1944,7 @@ mod tests {
         // the gap to w3's track and to w3's via shrink by the lane; the price grows
         let (rv, need) = (0.3e6, 1.0e6);
         let (via_r, clear, via_via, alt_r, via_via_k) = (|_: i32| rv, |_: i32| c, |_: i32, _: i32| need, |_: i32| Vec::new(), |_: i32, _: usize, _: i32| need);
-        let cx = ViaCtx { st: &st, outline: &[], edge_clear: 0.0, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: false, grid: None, site_slack: 0.0, window_taut: false, graded: true, alt_r: &alt_r, via_via_k: &via_via_k, pair_net: &|_| false, via_hole: &|_, _| f64::NEG_INFINITY };
+        let cx = ViaCtx { st: &st, margin: 0.0, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: false, grid: None, site_slack: 0.0, window_taut: false, graded: true, alt_r: &alt_r, via_via_k: &via_via_k, pair_net: &|_| false, via_hole: &|_, _| f64::NEG_INFINITY };
         let at = Vec2 { x: 12e6, y: -11e6 };
         let mut tracks: Vec<Track> = vec![Track::default(); st.wires.len()];
         tracks[w3] = Track { pts: vec![Vec2 { x: 6e6, y: at.y - 0.9e6 }, Vec2 { x: 18e6, y: at.y - 0.9e6 }], cum: vec![0.0, 12e6], sig: vec![] };

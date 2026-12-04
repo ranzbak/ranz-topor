@@ -336,8 +336,8 @@ pub(super) enum Nb {
     Obs(usize),
     /// The board edge at its copper-to-edge clearance.
     Edge,
-    /// The board's drills, any net's, at the hole-to-hole distance (`hk`).
-    Holes,
+    /// Board drill `h` ([`Projection::holes`], any net's) at the hole-to-hole distance (`hk`).
+    Hole(usize),
     /// Via keepout `k` ([`Projection::no_via`]): the via may not touch it.
     NoVia(usize),
 }
@@ -352,7 +352,7 @@ pub(super) fn static_free(pr: &Projection, q: Vec2, nb: Nb, s: f64, hk: f64, rv:
         // the polygon lies inside the copper by its sagitta (round shapes; the drawing's `grow`)
         Nb::Obs(o) => super::cutflow::signed_free(q, &pr.obstacles[o].poly) - pr.obstacles[o].sag - pr.via_clear(q, rv, o, s),
         Nb::Edge => pr.edge_dist(q) - pr.edge_clear,
-        Nb::Holes => super::cutflow::hole_free(pr, q, hk),
+        Nb::Hole(h) => (q - pr.holes[h].0).len() - pr.holes[h].1 - hk,
         Nb::NoVia(k) => super::cutflow::signed_free(q, &pr.no_via[k]),
     }
 }
@@ -367,7 +367,7 @@ pub(super) fn via_free_at<const N: usize>(pr: &Projection, eps: f64, pts: &[Vec2
     let mut free = [f64::INFINITY; N];
     let area = |oi: usize| pr.rule_area.get(oi).copied().unwrap_or(false);
     let nbs = (0..pr.obstacles.len()).filter(|&oi| pr.via_foreign(&pr.obstacles[oi], net) && (areas || !area(oi))).map(Nb::Obs);
-    for nb in nbs.chain([Nb::Edge, Nb::Holes]).chain((0..pr.no_via.len()).map(Nb::NoVia)) {
+    for nb in nbs.chain([Nb::Edge]).chain((0..pr.holes.len()).map(Nb::Hole)).chain((0..pr.no_via.len()).map(Nb::NoVia)) {
         for (q, f) in pts.iter().zip(free.iter_mut()) {
             *f = f.min(static_free(pr, *q, nb, s, hk, rv) - eps);
         }
@@ -441,7 +441,7 @@ pub struct Packer<'a> {
     via_d0: f64,
     /// via-room-split: per net, how far the first via size's drill reaches past its reach radius
     /// under KiCad's hole-to-hole rule (`hole_to_hole + drill / 2 - reach`, nm;
-    /// [`super::cutflow::hole_free`]); nets not listed use `via_hk0`; `-inf` = no drill (a packer
+    /// `Nb::Hole`); nets not listed use `via_hk0`; `-inf` = no drill (a packer
     /// built without a board model).
     via_hk: FxHashMap<i32, f64>,
     via_hk0: f64,
@@ -640,7 +640,7 @@ impl<'a> Packer<'a> {
     /// ([`tri_site_points`]) against every other net's obstacle (its clearance, at least `s`; a
     /// custom clearance region's where one matches, [`Projection::via_clear`]), the via
     /// keepouts, every drill of the board at the hole-to-hole distance
-    /// ([`super::cutflow::hole_free`]) and the board edge at its clearance
+    /// (`Nb::Hole`) and the board edge at its clearance
     /// ([`Projection::edge_dist`]); `-inf` outside the board or with an obstacle inside. One
     /// measure for the plan ([`Packer::via_site`] = room >= r, the graded site price), the drawing
     /// and the pad exits' via term. Cached per (triangle, net, s). O(obstacles + holes + outline)
