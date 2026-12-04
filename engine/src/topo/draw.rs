@@ -4358,10 +4358,11 @@ impl<'a> Drawer<'a> {
                     let walls = self.via_walls(w, k0, k1, layer);
                     if pts.windows(2).any(|x| walls.iter().any(|&(c, d)| seg_proper(x[0], x[1], c, d))) {
                         last_reason = "drawing: passes a via of another net on the wrong side (topology)".to_string();
-                        // Force mode: the checker judges the copper (the via's own trace is drawn).
-                        if !self.force {
-                            continue;
-                        }
+                        // CB-1 DR-6: never accepted, force mode included. Force mode (never drop)
+                        // meets no wall: since FF-2 every live via's wire is drawn by then (a wire
+                        // that fails takes its vias with it), and `via_walls` skips drawn wires.
+                        debug_assert!(!self.force, "never drop met a via wall of an undrawn wire (wire {w})");
+                        continue;
                     }
                 }
                 let (ps, pe) = (r == 0, r == plan.layers.len() - 1);
