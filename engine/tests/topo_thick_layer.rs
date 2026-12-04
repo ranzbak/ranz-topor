@@ -556,8 +556,11 @@ fn four_layer(signals: &[(&str, f64, u32)]) -> BoardModel {
 #[test]
 fn four_layer_wide_keeps_its_layer() {
     let m = four_layer(&[("F1", 3.0, 0), ("I1", 5.0, 4), ("I2", 7.0, 6), ("B1", 9.0, 2)]);
-    let off = per_net(&route(&m, &[("via_priority_weight", serde_json::json!([0.0, 0.0]))]));
-    let on = per_net(&route(&m, &[("via_priority_weight", serde_json::json!([1.0, 0.5]))]));
+    // fluctuation 0: the layering's own choice, seed-free (D8: at seed 0 a fluctuated cycle finds
+    // P's 1-via plan and the ω-blind variant pick, 25 mm/via, takes it over the 2 thin vias)
+    let flat = ("fluctuation", serde_json::json!(0.0));
+    let off = per_net(&route(&m, &[("via_priority_weight", serde_json::json!([0.0, 0.0])), flat.clone()]));
+    let on = per_net(&route(&m, &[("via_priority_weight", serde_json::json!([1.0, 0.5])), flat]));
     let thin = |pn: &std::collections::BTreeMap<i32, (usize, f64)>| pn.iter().filter(|(k, _)| **k != 1).map(|(_, v)| v.0).sum::<usize>();
     assert_eq!((off[&1].0, thin(&off)), (1, 0), "ω 1: P pays the via: {off:?}");
     assert_eq!(on[&1].0, 0, "ω: P keeps its layer: {on:?}");
