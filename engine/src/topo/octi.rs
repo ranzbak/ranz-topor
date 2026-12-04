@@ -34,7 +34,7 @@
 //! capped), connector window J: O(N x J x 8 x shapes) prices; each leg's clearance test is
 //! O(local objects) and cached. Deterministic (index order, `total_cmp`).
 
-use super::draw::{bbox_of, Core, Drawer};
+use super::draw::{bbox_of, graded, Core, Drawer};
 use super::exact::{Neck, Strip, Wp};
 use super::state::{point_in_poly, WireId, NO_OBS};
 use crate::geom::prim::Aabb;
@@ -166,8 +166,7 @@ pub struct OctiCfg {
 /// for a wire of pitch `pitch` (width + clearance, nm): `x + x^2`, `x = off / pitch` (0 at the
 /// centre, smooth and growing, no cutoff; the `planned_room` shape). O(1).
 pub fn pad_off_amount(off: f64, pitch: f64) -> f64 {
-    let x = off.max(0.0) / pitch.max(1.0);
-    x + x * x
+    graded(off.max(0.0) / pitch.max(1.0))
 }
 
 /// pad-centre-price: the DP's price of a first (last) leg from a run end at its own pad (outline
@@ -2573,7 +2572,7 @@ pub(super) fn corridor_room(cors: &[Corridor], pitch: f64, a: Vec2, b: Vec2) -> 
             let d = c.reach - dist;
             if d > 0.0 {
                 let x = d / c.pitch;
-                tot += ds * (x + x * x);
+                tot += ds * graded(x);
             }
         }
     }
@@ -2621,7 +2620,7 @@ impl RoomPre {
                     let (d, t) = (d0 + (d1 - d0) * f, t0 + (t1 - t0) * f);
                     if d > 0.0 && d < zd && (0.0..=zl).contains(&t) {
                         let x = d.min(zd - d) / pitch;
-                        tot += ds * (x + x * x);
+                        tot += ds * graded(x);
                     }
                 }
             }
@@ -2641,7 +2640,7 @@ impl RoomPre {
             let depth = (glo - t).max(t - ghi).max(0.0);
             if depth > 0.0 {
                 let x = depth / pitch;
-                tot += pitch * (x + x * x);
+                tot += pitch * graded(x);
             }
         }
         tot
@@ -3304,7 +3303,7 @@ mod tests {
                     let (d, t) = (d0 + (d1 - d0) * f, t0 + (t1 - t0) * f);
                     if d > 0.0 && d < zd && (0.0..=zl).contains(&t) {
                         let x = d.min(zd - d) / pitch;
-                        tot += ds * (x + x * x);
+                        tot += ds * graded(x);
                     }
                 }
             }
@@ -3323,7 +3322,7 @@ mod tests {
             let depth = (glo - t).max(t - ghi).max(0.0);
             if depth > 0.0 {
                 let x = depth / pitch;
-                tot += pitch * (x + x * x);
+                tot += pitch * graded(x);
             }
         }
         tot
@@ -3377,7 +3376,7 @@ mod tests {
                     let (d, t) = (d0 + (d1 - d0) * f, t0 + (t1 - t0) * f);
                     if d > 0.0 && d < zd && (0.0..=zl).contains(&t) {
                         let x = d.min(zd - d) / pitch;
-                        tot += ds * (x + x * x);
+                        tot += ds * graded(x);
                     }
                 }
             }
@@ -3398,7 +3397,7 @@ mod tests {
             let depth = (glo - t).max(t - ghi).max(0.0);
             if depth > 0.0 {
                 let x = depth / pitch;
-                tot += pitch * (x + x * x);
+                tot += pitch * graded(x);
             }
         }
         cfg.room * tot + corridor_cross(cors, a, b)

@@ -632,9 +632,8 @@ pub fn short_price(rv: f64, c: f64) -> f64 {
 /// `(d/c)^2 + d/c`, 0 without a deficit, graded and convex (no threshold), 2 for a deficit of one
 /// clearance.
 fn deficit_price(d: f64, c: f64) -> f64 {
-    let s = c.max(1.0);
     if d > 0.0 {
-        (d / s) * (d / s) + d / s
+        super::draw::graded(d / c.max(1.0))
     } else {
         0.0
     }
