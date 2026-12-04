@@ -1358,6 +1358,46 @@ fn key_le(a: (f64, f64), b: (f64, f64)) -> bool {
     a.0 <= b.0 + 1e-9 && a.1 <= b.1 + 1e-9
 }
 
+/// DR-15: the test-only fault hooks of the drawing, read once per drawing from the run's test
+/// points ([`crate::control::RunControl::test_point`], by name); every one is false in real runs.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TestHooks {
+    /// "no sequential run": every sequential attempt (0..5) of a run with an ERBS is illegal, so
+    /// a parked ERBS reaches its last step (`ERBS_KEPT`).
+    pub no_sequential: bool,
+    /// "erbs class keep off": the round-i class test of the length factor's competitor
+    /// ([`competitor_keeps_class`]) is skipped.
+    pub no_class_keep: bool,
+    /// "straight sequential run": a run with an ERBS gets the straight segment between its ends
+    /// as its first sequential attempt (a competitor of another class, as the exact window
+    /// search gave qmtech ADV_CLK).
+    pub straight_seq: bool,
+    /// "fail via wire": the drawing of a wire with more than one run fails before its first
+    /// run, so its reserved bands are still in the index (TW2: [`Drawer::draw_wire`] releases them).
+    pub fail_via_wire: bool,
+    /// "fail via wire in main pass": as `fail_via_wire`, but only outside force mode, so never
+    /// drop draws the wire once by force.
+    pub fail_via_wire_main: bool,
+    /// "joint conflict": the joint check sees a conflict between every two bands next in the
+    /// draw order ([`Drawer::reserve_bands`]), so bands it rejects reach the octilinear rescue
+    /// against the kept ones.
+    pub joint_conflict: bool,
+}
+
+impl TestHooks {
+    /// The hooks the run's test hook answers yes to, asked in this order. O(1) without a hook.
+    pub fn from_ctl(ctl: &crate::control::RunControl) -> Self {
+        TestHooks {
+            no_sequential: ctl.test_point("no sequential run"),
+            no_class_keep: ctl.test_point("erbs class keep off"),
+            straight_seq: ctl.test_point("straight sequential run"),
+            fail_via_wire: ctl.test_point("fail via wire"),
+            fail_via_wire_main: ctl.test_point("fail via wire in main pass"),
+            joint_conflict: ctl.test_point("joint conflict"),
+        }
+    }
+}
+
 pub struct Drawer<'a> {
     /// D7: per pair lead net, the distance from the wire's own end pads inside which a via pair
     /// is placed only when no site farther away is valid (the fan-out zone needs that room).
@@ -1472,27 +1512,8 @@ pub struct Drawer<'a> {
     /// M3 `[drawing] realise = "erbs"`: the ERBS of every wire's runs (`topo::erbs::realise`),
     /// tried before the attempt ladder.
     pub erbs: BTreeMap<WireId, Vec<super::erbs::RunBand>>,
-    /// Test-only (hook "no sequential run"): every sequential attempt (0..5) of a run with an ERBS
-    /// is illegal, so a parked ERBS reaches its last step (`ERBS_KEPT`). Always false in real runs.
-    pub test_no_sequential: bool,
-    /// Test-only (hook "erbs class keep off"): the round-i class test of the length factor's
-    /// competitor ([`competitor_keeps_class`]) is skipped. Always false in real runs.
-    pub test_no_class_keep: bool,
-    /// Test-only (hook "straight sequential run"): a run with an ERBS gets the straight segment
-    /// between its ends as its first sequential attempt (a competitor of another class, as the
-    /// exact window search gave qmtech ADV_CLK). Always false in real runs.
-    pub test_straight_seq: bool,
-    /// Test-only (hook "fail via wire"): the drawing of a wire with more than one run fails
-    /// before its first run, so its reserved bands are still in the index (TW2:
-    /// [`Drawer::draw_wire`] releases them). Always false in real runs.
-    pub test_fail_via_wire: bool,
-    /// Test-only (hook "fail via wire in main pass"): as `test_fail_via_wire`, but only outside
-    /// force mode, so never drop draws the wire once by force.
-    pub test_fail_via_wire_main: bool,
-    /// Test-only (hook "joint conflict"): the joint check sees a conflict between every two bands
-    /// next in the draw order ([`Drawer::reserve_bands`]), so bands it rejects reach the octilinear
-    /// rescue against the kept ones. Always false in real runs.
-    pub test_joint_conflict: bool,
+    /// Test-only fault hooks ([`TestHooks`]); all off in real runs.
+    pub test: TestHooks,
     /// Round i: the class test's reference paths, built at the first competitor.
     class_ref: Option<ClassRef>,
     /// M3 length factor: every legal ERBS a sequential run was drawn against (wire, layer, ERBS
@@ -1593,12 +1614,7 @@ impl<'a> Drawer<'a> {
             lead_via: BTreeMap::new(),
             split_at: BTreeMap::new(),
             erbs: BTreeMap::new(),
-            test_no_sequential: false,
-            test_no_class_keep: false,
-            test_straight_seq: false,
-            test_fail_via_wire: false,
-            test_fail_via_wire_main: false,
-            test_joint_conflict: false,
+            test: TestHooks::default(),
             class_ref: None,
             erbs_long: Vec::new(),
             force: false,
@@ -4259,7 +4275,7 @@ impl<'a> Drawer<'a> {
     }
 
     fn draw_wire_runs(&mut self, w: WireId, plan: &Plan, vias: &[(usize, Vec2, ViaSize)], ids: &mut Vec<usize>) -> WireOut {
-        if (self.test_fail_via_wire || (self.test_fail_via_wire_main && !self.force)) && plan.layers.len() > 1 {
+        if (self.test.fail_via_wire || (self.test.fail_via_wire_main && !self.force)) && plan.layers.len() > 1 {
             return WireOut { reason: "drawing: injected by the test hook (fail via wire)".to_string(), ..WireOut::default() };
         }
         // 5.4 `[search] branch_relocate`: a junction point the plan moved splits the run it lies
@@ -4449,7 +4465,7 @@ impl<'a> Drawer<'a> {
                     self.uncommit(h);
                 }
             }
-            if self.test_no_sequential && band.is_some() && (0..ERBS_KEPT).contains(&attempt) {
+            if self.test.no_sequential && band.is_some() && (0..ERBS_KEPT).contains(&attempt) {
                 continue;
             }
             if restored && rt.kept.is_none() {
@@ -4524,7 +4540,7 @@ impl<'a> Drawer<'a> {
                 }
                 _ => return None,
             },
-            0 if self.test_straight_seq && band.is_some() => vec![s, e],
+            0 if self.test.straight_seq && band.is_some() => vec![s, e],
             1 if pneck.is_none() => return None,
             0 | 1 => {
                 let base = self.base_polyline(w, k0, k1, s, e, 0);
@@ -4829,7 +4845,7 @@ impl<'a> Drawer<'a> {
             replaced = erbs_vs_sequential(k.0, band_len, self.opts.erbs_margin, Some(ls)) == Some(true);
             // Round i: a competitor that crosses an undrawn wire's path with another
             // parity than the ERBS left the plan's class (`competitor_keeps_class`).
-            if replaced && !self.test_no_class_keep {
+            if replaced && !self.test.no_class_keep {
                 if self.class_ref.is_none() {
                     self.class_ref = Some(self.build_class_ref());
                 }
