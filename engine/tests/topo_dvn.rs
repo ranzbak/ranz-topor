@@ -32,7 +32,7 @@ struct Routed {
 
 fn route(p: &str, extra: &[(&str, serde_json::Value)]) -> Routed {
     let (m, r) = route_items(p, extra);
-    let name = |n: i32| m.nets.iter().find(|x| x.code == n).map(|x| x.name.clone()).unwrap_or_default();
+    let name = |n: i32| m.net_name(n).map(String::from).unwrap_or_default();
     let mut segs = Vec::new();
     let mut vias = Vec::new();
     for it in &r.items {

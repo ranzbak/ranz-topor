@@ -182,7 +182,7 @@ pub(super) struct ViolFacts<'a> {
 /// copper breaks (place, type, cause), at the `violation` factor's report level, in their order.
 pub(super) fn never_drop_lines(f: &ViolFacts) -> Vec<String> {
     let ViolFacts { model, dec, reg, out, viol_list, reports, forced_stats, forced_list, octi_on, n_forced, n_via_forced, unlayerable_errors } = *f;
-    let name_of = |net: i32| model.nets.iter().find(|n| n.code == net).map_or(String::new(), |n| n.name.clone());
+    let name_of = |net: i32| model.net_name(net).map_or(String::new(), String::from);
     let mut lines = Vec::new();
     let mut by: BTreeMap<&str, usize> = BTreeMap::new();
     for v in viol_list {

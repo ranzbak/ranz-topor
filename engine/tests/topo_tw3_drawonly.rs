@@ -66,3 +66,19 @@ fn a_draw_only_row_keeps_the_loops_counter_warnings() {
     let judge = &lines(&only, p)[0];
     assert!(!judge.contains("per cycle 0.0 whole-board layerings, 0.0 whole-board measures"), "real counts, not zeros: {judge}");
 }
+
+/// CO-1 (code-health CH-8): a run's stop flags come from its loop's end in one place
+/// (`Run::apply_loop_end`); a draw-only round adds only what its own drawing hit (the limit, a
+/// Cancel). Documents today's behaviour at the shortest stable window (`loop_stable_window` 1,
+/// the case the code-health review feared a leak for): the rows drawn in a draw-only round end
+/// the call as the same rows drawn in the loop's own round do, "stable".
+#[test]
+fn stable_window_1_with_draw_only_rounds_keeps_the_loops_stop() {
+    let m = eprom();
+    let o = topor(r#", "runs": 1, "draw_candidates": 1, "loop_stable_window": 1"#);
+    let own = run(&m, &o, 2);
+    let only = run(&m, &Options { draw_test_drawonly: true, ..o.clone() }, 2);
+    assert_eq!(own.stop_reason, "stable", "{:?}", own.warnings);
+    assert_eq!(only.stop_reason, own.stop_reason, "{:?}", only.warnings);
+    assert_eq!((only.timed_out, only.converged), (own.timed_out, own.converged));
+}

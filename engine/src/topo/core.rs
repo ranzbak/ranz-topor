@@ -45,6 +45,7 @@ use super::tree;
 use crate::check::Checker;
 use crate::control::{CutStep, RunControl};
 use crate::decompose::{decompose_with, TermKind, TermRef};
+use crate::geom::dist::seg_foot;
 use crate::geom::Vec2;
 use crate::model::{BoardModel, Item, Options};
 use crate::route::{kicad, term_out, unrouted, ConnReport, NetRouteReport, RouteResult};
@@ -230,7 +231,7 @@ fn shrunk_vias_line(model: &BoardModel, opts: &Options, dr: &draw::Drawer, drawn
             }
             n += 1;
             let why = dr.shrink_why.get(&(w, i)).copied().unwrap_or(draw::SHRINK_OTHER);
-            let name = model.nets.iter().find(|x| x.code == net).map_or(net.to_string(), |x| x.name.clone());
+            let name = model.net_name(net).map_or(net.to_string(), String::from);
             *per.entry((name, class.d, sz.d, why)).or_insert(0) += 1;
         }
     }
@@ -1026,6 +1027,12 @@ fn p4_kind_more(kx: &[f64; 5], s: &Score) -> f64 {
     kx[0] * s.4 as f64 + kx[2] * s.5 as f64
 }
 
+/// The decomposition connection of wire `w` (`wire_conn` -> connection index -> `conn_of`); None for
+/// a wire of no connection.
+fn conn_of_wire(wire_conn: &[usize], conn_of: &[usize], w: WireId) -> Option<usize> {
+    wire_conn.get(w).filter(|&&c| c != usize::MAX).map(|&c| conn_of[c])
+}
+
 /// The victims of one negotiated P4 rip-up round (the pre-loop rounds), read from the capacity
 /// model `cm` of the present layering: the wires with a via without a site, a bad via cut's wire and its crosser routed last,
 /// `pre` (the caller's own, e.g. the first pre-loop round's via-rose wires), then per over-full
@@ -1193,6 +1200,89 @@ fn unsupported_ends(ta: &TermKind, tb: &TermKind) -> String {
     }
 }
 
+/// The stop tests of one round (RA-6): Cancel / OK, the time limit (soft or hard, F3 overrun),
+/// the plan's grace (limit-p3p4) and the dialog's discard, with the round's phase flags they read.
+pub(super) struct RoundStop<'a> {
+    ctl: &'a RunControl,
+    /// pause-button: the floor is on the run's clock (`TimeLimit::now`: paused time left out), as
+    /// the limit instants it is compared with; a round gets at least 1 s, also past the limit.
+    pub(super) floor: Instant,
+    /// `[optimize] loop = "topor"`: after the loop the one drawing runs through an OK / Cancel (only
+    /// the time limit cuts it), so the loop's picked variant always reaches the copper.
+    pub(super) draw_through: std::cell::Cell<bool>,
+    /// The limit acted as hard before the drawing began ([`RoundStop::begin_drawing`]).
+    pub(super) draw_exempt: std::cell::Cell<bool>,
+    /// verify-m2c 4: the step the stop tests belong to (a planning step until the drawing begins),
+    /// so the report names what the limit cut.
+    pub(super) cut_step: std::cell::Cell<CutStep>,
+    /// limit-p3p4 (F10): the layer assignment, rip-up and moves of the initial plan (P3/P4, from
+    /// the first layering until the TopoR loop) are bounded like the TopoR loop step: with the soft
+    /// limit, past the limit plus `[run] limit_grace_s` their stop checks end them and the plan so
+    /// far is kept (P2, the topological search that places every connection, is the first plan and
+    /// runs to its end). Read only after the limit passed: without it nothing changes.
+    pub(super) plan_span: std::cell::Cell<bool>,
+    /// M2.TL: Cancel / OK cut the initial routing (P2) before every connection had its place: the
+    /// plan is not complete, so it is no variant (nothing kept to draw).
+    pub(super) plan_cut: std::cell::Cell<bool>,
+}
+
+impl<'a> RoundStop<'a> {
+    pub(super) fn new(ctl: &'a RunControl) -> Self {
+        let no = || std::cell::Cell::new(false);
+        RoundStop { ctl, floor: ctl.limit.now() + std::time::Duration::from_secs(1), draw_through: no(), draw_exempt: no(), cut_step: std::cell::Cell::new(CutStep::Plan), plan_span: no(), plan_cut: no() }
+    }
+    /// M2.TL (`[run] timeout_mode`): soft (default) = the time limit cuts no step: the step that
+    /// runs finishes, no new one begins (the loop's cycles, the next whole-route cycle) and the best
+    /// kept variant is drawn to its end; Cancel / OK stops at once. hard = every step stops at the
+    /// limit (before M2).
+    /// F3: past `[run] timeout_overrun_s` the soft limit acts as the hard one, read live: it cuts
+    /// the step that runs. "Draw what exists" (user 2026-11-13, for the cap and for `hard` alike, one
+    /// path): a limit that acted as hard before the drawing began cuts the planning step that ran
+    /// and does not cut the drawing of the kept plan (TopoR judges the variants before any copper
+    /// and draws the chosen one, 6.3 manual pp. 72-73, p. 237); a limit that passes while the
+    /// drawing runs cuts it (the drawing is then the step that ran).
+    pub(super) fn soft(&self) -> bool {
+        !self.ctl.limit.is_hard()
+    }
+    pub(super) fn stop_now(&self) -> bool {
+        self.ctl.is_cancelled()
+    }
+    pub(super) fn limit_cut(&self) -> bool {
+        !self.draw_exempt.get() && !self.soft() && self.ctl.deadline().is_some_and(|d| self.ctl.limit.now() >= d.max(self.floor)) && self.ctl.limit.note_cut_in(self.cut_step.get())
+    }
+    /// The plan's grace is over ([`RoundStop::plan_span`]).
+    pub(super) fn plan_over(&self) -> bool {
+        self.plan_span.get() && self.soft() && self.ctl.limit.grace_over()
+    }
+    /// The dialog's Cancel (request_discard) ends every step, the drawing too: nothing is taken.
+    pub(super) fn expired(&self) -> bool {
+        (!self.draw_through.get() && self.stop_now()) || self.limit_cut() || self.plan_over() || self.ctl.is_discarded()
+    }
+    /// The reason of a connection the drawing did not reach: a Cancel / OK's or the limit's (a
+    /// Cancel wins when both hold; verify-m2c 4: a Cancel wrote the limit's reason before).
+    fn draw_cut_reason(&self) -> (FailKind, &'static str) {
+        if !self.draw_through.get() && self.stop_now() {
+            (FailKind::Other, DRAW_CANCEL)
+        } else {
+            (FailKind::DrawCut, DRAW_CUT)
+        }
+    }
+    /// [`RoundStop::expired`] in the initial routing (P2): a Cancel / OK there marks the plan cut.
+    pub(super) fn cut_here(&self) -> bool {
+        let e = self.expired();
+        if e && self.stop_now() {
+            self.plan_cut.set(true);
+        }
+        e
+    }
+    /// One path for `hard` and the overrun cap (user 2026-11-13): the limit acted as hard before
+    /// the drawing began, so it cut a planning step; the kept plan is drawn in full.
+    pub(super) fn begin_drawing(&self) {
+        self.draw_exempt.set(self.ctl.limit.is_hard() && self.ctl.over_limit());
+        self.cut_step.set(CutStep::Drawing);
+    }
+}
+
 /// One whole route. `hist0` is the per-edge over-full history of earlier rounds (empty = none);
 /// the third result is the history at the end of this one.
 /// `fluct0`: the call's configured fluctuation (the TopoR loop's coefficient schedule starts there;
@@ -1233,51 +1323,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         }
     };
     let t0 = Instant::now();
-    // pause-button: the floor is on the run's clock (`TimeLimit::now`: paused time left out), as the
-    // limit instants it is compared with
-    let floor = ctl.limit.now() + std::time::Duration::from_secs(1); // a round gets at least 1 s, also past the limit
-    // `[optimize] loop = "topor"`: after the loop the one drawing runs through an OK / Cancel (only
-    // the time limit cuts it), so the loop's picked variant always reaches the copper.
-    let draw_through = std::cell::Cell::new(false);
-    // M2.TL (`[run] timeout_mode`): soft (default) = the time limit cuts no step: the step that runs
-    // finishes, no new one begins (the loop's cycles, the next whole-route cycle) and the best kept
-    // variant is drawn to its end; Cancel / OK stops at once. hard = every step stops at the limit
-    // (before M2).
-    // F3: past `[run] timeout_overrun_s` the soft limit acts as the hard one, read live: it cuts the
-    // step that runs. "Draw what exists" (user 2026-11-13, for the cap and for `hard` alike, one
-    // path): a limit that acted as hard before the drawing began cuts the planning step that ran
-    // and does not cut the drawing of the kept plan (TopoR judges the
-    // variants before any copper and draws the chosen one, 6.3 manual pp. 72-73, p. 237); a limit
-    // that passes while the drawing runs cuts it (the drawing is then the step that ran).
-    let soft = || !ctl.limit.is_hard();
-    let draw_exempt = std::cell::Cell::new(false);
-    // verify-m2c 4: the step the stop tests below belong to (a planning step until the drawing
-    // begins), so the report names what the limit cut.
-    let cut_step = std::cell::Cell::new(CutStep::Plan);
-    let stop_now = || ctl.is_cancelled();
-    let limit_cut = || !draw_exempt.get() && !soft() && ctl.deadline().is_some_and(|d| ctl.limit.now() >= d.max(floor)) && ctl.limit.note_cut_in(cut_step.get());
-    // limit-p3p4 (F10): the layer assignment, rip-up and moves of the initial plan (P3/P4, from the
-    // first layering until the TopoR loop) are bounded like the TopoR loop step: with the soft
-    // limit, past the limit plus `[run] limit_grace_s` their stop checks end them and the plan so
-    // far is kept (P2, the topological search that places every connection, is the first plan and
-    // runs to its end). Read only after the limit passed: without it nothing changes.
-    let plan_span = std::cell::Cell::new(false);
-    let plan_over = || plan_span.get() && soft() && ctl.limit.grace_over();
-    // The dialog's Cancel (request_discard) ends every step, the drawing too: nothing is taken.
-    let expired = || (!draw_through.get() && stop_now()) || limit_cut() || plan_over() || ctl.is_discarded();
-    // The reason of a connection the drawing did not reach: a Cancel / OK's or the limit's (a
-    // Cancel wins when both hold; verify-m2c 4: a Cancel wrote the limit's reason before).
-    let draw_cut_reason = || if !draw_through.get() && stop_now() { (FailKind::Other, DRAW_CANCEL) } else { (FailKind::DrawCut, DRAW_CUT) };
-    // M2.TL: Cancel / OK cut the initial routing (P2) before every connection had its place: the
-    // plan is not complete, so it is no variant (nothing kept to draw).
-    let plan_cut = std::cell::Cell::new(false);
-    let cut_here = || {
-        let e = expired();
-        if e && stop_now() {
-            plan_cut.set(true);
-        }
-        e
-    };
+    let rstop = RoundStop::new(ctl);
     let signal: Vec<u32> = model.layers.iter().filter(|l| l.routable).map(|l| l.id).collect();
     if signal.len() < 2 {
         let why = format!("the topological core routes boards with two or more signal layers; this board has {}", signal.len());
@@ -1730,14 +1776,14 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
     };
     let cap = opts.max_expansions.max(1);
     // Fluctuating coefficients of this cycle (M-B0 schedule) also in the initial search.
-    let reg_p2 = if opts.fluctuation > 0.0 { reg.fluctuated(seed_of(opts.seed, round, 0), opts.fluctuation) } else { reg.clone() };
+    let reg_p2 = reg.fluctuated(seed_of(opts.seed, round, 0), opts.fluctuation);
     // test-only (RA-2): P2 searches with a cap of 1, so every connection is laid by the fallback.
     let cap_p2 = if ctl.test_point("P2 search cap 1") { 1 } else { cap };
     if draw_row.is_none() {
         for &ci in &order {
-            if cut_here() {
+            if rstop.cut_here() {
                 timed_out = true;
-                fail(&mut out, conn_of[ci], if stop_now() { "Accept came before this connection was routed" } else { "time limit reached before this connection was routed" });
+                fail(&mut out, conn_of[ci], if rstop.stop_now() { "Accept came before this connection was routed" } else { "time limit reached before this connection was routed" });
                 continue;
             }
             if !place(&mut st, ci, cap_p2, &mut wire_conn, &reg_p2) {
@@ -1749,7 +1795,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
     // One retry of the failed connections with a larger search cap.
     let mut still: Vec<usize> = Vec::new();
     for &ci in &p2_failed {
-        if cut_here() || !route_one(&mut st, ci, cap * 4, &mut wire_conn, &reg_p2) {
+        if rstop.cut_here() || !route_one(&mut st, ci, cap * 4, &mut wire_conn, &reg_p2) {
             still.push(ci);
         }
     }
@@ -1763,16 +1809,18 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
     ctl.update("route", 1, 0, nconn, 0, t0.elapsed().as_secs_f64());
     // limit-p3p4: every connection has its place now (the first plan): a stop from here on keeps
     // the plan so far and draws it, so the dialog says that Accept is useful.
-    ctl.stage(rnd, rnds, if plan_cut.get() { "layer assignment, rip-up and reroute" } else { PLAN_READY_STAGE });
-    plan_span.set(true);
+    ctl.stage(rnd, rnds, if rstop.plan_cut.get() { "layer assignment, rip-up and reroute" } else { PLAN_READY_STAGE });
+    rstop.plan_span.set(true);
     let plan_scope = crate::control::step_scope();
     ctl.test_point("plan ready");
     let p2_s = t_p2.elapsed().as_secs_f64();
     tlog("P2 initial routing", t_p2);
     // ---- P3 ----
+    let via_need = crate::vias::plan_via_need(&model.rules, opts);
+    let w_def = model.rules.default.width as f64;
     let lp = LayerParams {
         via_mm: reg.price(&Event::Via { wire: 0, count: 1, at: None }, &WireCtx::default()),
-        via_site_r: crate::vias::plan_via_need(&model.rules, opts),
+        via_site_r: via_need,
         site_price: opts.via_site_price == "graded",
         n_signal: b.n_signal,
         plane_mm: reg.price(&Event::PlaneLength { wire: 0, layer: b.n_signal, mm: 1.0 }, &WireCtx::default()),
@@ -1784,7 +1832,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         omega: layers::Omega {
             a_w: opts.via_priority_weight.first().copied().unwrap_or(0.0).max(0.0),
             a_t: opts.via_priority_weight.get(1).copied().unwrap_or(0.0).max(0.0),
-            w_def: model.rules.default.width as f64,
+            w_def,
         },
         ..LayerParams::default()
     };
@@ -1805,18 +1853,23 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
     // loop-local: the deterministic work counters of the TopoR loop (whole-board layerings and
     // measures, local layerings and their sizes), read per cycle.
     let lctr = LoopCtr::default();
+    let n_sig = layers::n_sig(b.n_signal, proj.n_layers);
+    let bottom = n_sig as i32 - 1;
+    // The junction fix-up after a layering (on the trees of the `free` wires; None = every tree).
+    let fix_tees = |st: &State, lp: &LayerParams, lr: &mut layers::LayerReport, free: Option<&[bool]>| {
+        let mut evl = lr.events.clone();
+        evl.resize(st.wires.len(), Vec::new());
+        lr.mask.resize(st.wires.len(), Vec::new());
+        lr.partner.resize(st.wires.len(), Vec::new());
+        tree::fix_layers_only(st, &mut evl, &mut lr.mask, &mut lr.partner, bottom, free);
+        layers::relabel_cached(st, &evl, lp, lr, scache_ref);
+    };
     let assign_t = |st: &State, ties: u64| {
         lctr.layer_global.set(lctr.layer_global.get() + 1);
         let lp = LayerParams { ties, ..lp };
         let mut lr = layers::assign_cached(st, &|ob| b.smd_layer(ob), &lp, Some(&packer), scache_ref);
         if tree_free && proj.n_layers != 2 && st.wires.iter().any(|w| w.alive && !w.turns.is_empty()) {
-            let mut evl = lr.events.clone();
-            let bottom_l = (if b.n_signal == 0 { proj.n_layers } else { b.n_signal }) as i32 - 1;
-            evl.resize(st.wires.len(), Vec::new());
-            lr.mask.resize(st.wires.len(), Vec::new());
-            lr.partner.resize(st.wires.len(), Vec::new());
-            tree::fix_layers(st, &mut evl, &mut lr.mask, &mut lr.partner, bottom_l);
-            layers::relabel_cached(st, &evl, &lp, &mut lr, scache_ref);
+            fix_tees(st, &lp, &mut lr, None);
         }
         lr
     };
@@ -1827,13 +1880,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         let lp = LayerParams { ties, ..lp };
         let mut lr = layers::assign_local(st, &|ob| b.smd_layer(ob), &lp, Some(&packer), scache_ref, held);
         if tree_free && proj.n_layers != 2 && st.wires.iter().enumerate().any(|(w, wi)| wi.alive && !wi.turns.is_empty() && held.is_free(w)) {
-            let mut evl = lr.events.clone();
-            let bottom_l = (if b.n_signal == 0 { proj.n_layers } else { b.n_signal }) as i32 - 1;
-            evl.resize(st.wires.len(), Vec::new());
-            lr.mask.resize(st.wires.len(), Vec::new());
-            lr.partner.resize(st.wires.len(), Vec::new());
-            tree::fix_layers_only(st, &mut evl, &mut lr.mask, &mut lr.partner, bottom_l, Some(held.free));
-            layers::relabel_cached(st, &evl, &lp, &mut lr, scache_ref);
+            fix_tees(st, &lp, &mut lr, Some(held.free));
         }
         lr
     };
@@ -1843,14 +1890,12 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
     let mut lr = assign(&st);
     if let Some(r) = crep.as_mut() {
         r.static_sheets(proj, p2_s);
-        let bottom_l = (if b.n_signal == 0 { proj.n_layers } else { b.n_signal }) as i32 - 1;
-        r.stage("after P3", &st, &lr.events, &packer, bottom_l, &|w| wire_conn.get(w).filter(|&&c| c != usize::MAX).map(|&c| conn_of[c]));
+        r.stage("after P3", &st, &lr.events, &packer, bottom, &|w| conn_of_wire(&wire_conn, &conn_of, w));
     }
     tlog("P2 + P3", t0);
     let t_p4 = Instant::now();
     // ---- P4: negotiated rip-up and reroute ----
     let mut history: Vec<f64> = vec![0.0; proj.edges.len()];
-    let bottom = (if b.n_signal == 0 { proj.n_layers } else { b.n_signal }) as i32 - 1;
     let rank: Vec<usize> = {
         let mut r = vec![0usize; conns.len()];
         for (pos, &ci) in order.iter().enumerate() {
@@ -1864,10 +1909,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
     // archive judges the variants).
     let obj = Objective::from_options(&opts.objective, opts.mm_per_via, &opts.pick).with_best_penalty(opts.best_penalty);
     let overflow_mm = reg.price(&Event::Overflow { wire: 0, edge: 0 }, &WireCtx::default()).max(1e-6);
-    let via_area_mm = {
-        let r = crate::vias::plan_via_need(&model.rules, opts);
-        std::f64::consts::PI * r * r * b.signal_layers.len().max(1) as f64 / ws0 / MM
-    };
+    let via_area_mm = std::f64::consts::PI * via_need * via_need * b.signal_layers.len().max(1) as f64 / ws0 / MM;
     // M0: the over-full edge-layers are priced, never a hard gate.
     let score = |st: &State, lr: &layers::LayerReport| -> Score {
         let dirs = dirs_of(st);
@@ -1910,6 +1952,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
     // enclose an obstacle and crossings that cannot be layered are re-planned locally: the pair
     // is taken out and routed again in the rule's order (`Topo::try_joint`, kept when the pair's
     // social-factor price drops); the whole pass is kept when the plan's score gets better.
+    let tiers: Vec<u8> = (0..conns.len()).map(|ci| tier_of(conn_of[ci])).collect();
     let tree_wires: BTreeSet<WireId> = if tree_free { tree::junctions(&st).iter().flat_map(|j| [j.0, j.2]).collect() } else { BTreeSet::new() };
     let xstats = std::cell::Cell::new([0usize; 4]); // found, tried, resolved, passes kept
     let xadd = |i: usize, n: usize| {
@@ -1920,14 +1963,14 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
     // RA-2: the connections of the wires a legal search laid from wire id `from` on are not forced.
     let unforce = |st: &State, wire_conn: &[usize], from: WireId| {
         for w in (from..st.wires.len()).filter(|&w| st.wires[w].alive) {
-            if let Some(&ci) = wire_conn.get(w).filter(|&&ci| ci != usize::MAX) {
-                forced.borrow_mut().remove(&conn_of[ci]);
+            if let Some(c) = conn_of_wire(wire_conn, &conn_of, w) {
+                forced.borrow_mut().remove(&c);
             }
         }
     };
     let crossing_pass = |st: &mut State, wire_conn: &mut Vec<usize>, reroutes: &mut Vec<u32>, lr: &mut layers::LayerReport, ripped_total: &mut usize, stage: usize| {
         let _pg = super::prof::g(super::prof::K::CrossingPass);
-        if !opts.crossing_rules || expired() {
+        if !opts.crossing_rules || rstop.expired() {
             return;
         }
         let tree_now: BTreeSet<WireId> = if tree_free { tree::junctions(st).iter().flat_map(|j| [j.0, j.2]).chain(tree_wires.iter().copied()).collect() } else { BTreeSet::new() };
@@ -1952,7 +1995,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         drop(pd);
         // The pass is judged as a group (its pairs re-planned together, then one layering and one
         // score), kept or undone as a whole.
-        if pairs.is_empty() || expired() {
+        if pairs.is_empty() || rstop.expired() {
             return;
         }
         let pj = super::prof::g(super::prof::K::XrJudge);
@@ -1962,25 +2005,15 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         drop(pj);
         let pr = super::prof::g(super::prof::K::XrReplan);
         let mut topo = Topo {
-            reg: if opts.fluctuation > 0.0 { reg.fluctuated(seed_of(opts.seed, round, 2000 + stage), opts.fluctuation) } else { reg.clone() },
-            conns: conns.clone(),
-            tiers: (0..conns.len()).map(|ci| tier_of(conn_of[ci])).collect(),
-            wire_conn: wire_conn.clone(),
-            reroutes: reroutes.clone(),
-            ws0,
-            cap,
-            evals: 0,
             max_evals: opts.max_moves.max(1),
             ripped: *ripped_total,
             max_ripped: opts.max_ripped,
-            tight: Vec::new(),
-            over_mm: overflow_mm,
-            tally: Tally::default(),
+            ..Topo::new(reg.fluctuated(seed_of(opts.seed, round, 2000 + stage), opts.fluctuation), conns.clone(), tiers.clone(), wire_conn.clone(), reroutes.clone(), ws0, cap, overflow_mm)
         };
         let mut resolved = 0usize;
         let mut moved: BTreeSet<WireId> = BTreeSet::new();
         for p in &pairs {
-            if expired() {
+            if rstop.expired() {
                 break;
             }
             if moved.contains(&p.first) || moved.contains(&p.second) || !st.wires[p.first].alive || !st.wires[p.second].alive {
@@ -2029,7 +2062,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
     // TW3: a draw-only round takes its row's plan (no rounds).
     let p4_rounds_max = if draw_row.is_some() { 0 } else { opts.reroute_rounds };
     for _round in 0..p4_rounds_max {
-        if expired() {
+        if rstop.expired() {
             timed_out = true;
             break;
         }
@@ -2066,9 +2099,9 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         let reg_r = reg.fluctuated(seed_of(opts.seed, round, 1 + p4_rounds), opts.fluctuation);
         let mut lost = false;
         for &ci in &vic_conns {
-            let ok = !expired() && place(&mut st, ci, cap, &mut wire_conn, &reg_r);
+            let ok = !rstop.expired() && place(&mut st, ci, cap, &mut wire_conn, &reg_r);
             if !ok {
-                timed_out |= expired();
+                timed_out |= rstop.expired();
                 lost = true;
                 break;
             }
@@ -2081,7 +2114,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         lr = assign(&st);
         p4_rounds += 1;
         if let Some(r) = crep.as_mut() {
-            r.stage(&format!("after P4 round {p4_rounds}"), &st, &lr.events, &packer, bottom, &|w| wire_conn.get(w).filter(|&&c| c != usize::MAX).map(|&c| conn_of[c]));
+            r.stage(&format!("after P4 round {p4_rounds}"), &st, &lr.events, &packer, bottom, &|w| conn_of_wire(&wire_conn, &conn_of, w));
         }
         let sc = score(&st, &lr);
         if p4_better(&sc, &best_p4.3) {
@@ -2122,18 +2155,10 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
     if opts.moves && has_junctions {
         warnings.push("P4 moves skipped: the net trees have branch points on traces, which the moves do not handle yet ([search] net_tree = \"fixed\" to use them)".into());
     }
-    if opts.moves && opts.max_moves > 0 && !expired() && !has_junctions && draw_row.is_none() {
+    if opts.moves && opts.max_moves > 0 && !rstop.expired() && !has_junctions && draw_row.is_none() {
         let t_mv = Instant::now();
         let s0 = score(&st, &lr);
         let mut topo = Topo {
-            reg: reg.clone(),
-            conns: conns.clone(),
-            tiers: (0..conns.len()).map(|ci| tier_of(conn_of[ci])).collect(),
-            wire_conn: wire_conn.clone(),
-            reroutes: reroutes.clone(),
-            ws0,
-            cap,
-            evals: 0,
             max_evals: opts.max_moves,
             ripped: ripped_total,
             max_ripped: opts.max_ripped,
@@ -2146,8 +2171,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                 }
                 t
             },
-            over_mm: overflow_mm,
-            tally: Tally::default(),
+            ..Topo::new(reg.clone(), conns.clone(), tiers.clone(), wire_conn.clone(), reroutes.clone(), ws0, cap, overflow_mm)
         };
         let mut st2 = st.clone();
         let tt = descend_topo(&mut st2, &mut topo, &reg, seed_of(opts.seed, round, 1000), opts.fluctuation);
@@ -2189,7 +2213,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         }
         // Label moves against the drawing's packer: flips, via shifts, segment lifting.
         let dirs = dirs_of(&st);
-        let n_sig = if b.n_signal == 0 { proj.n_layers } else { b.n_signal };
         let cm = CapModel::new(&st, &packer, &dirs, &lr.events, bottom, overflow_mm);
         let (v0, o0) = (lr.vias, cm.overfull());
         let (mask, partner) = (lr.mask.clone(), lr.partner.clone());
@@ -2242,13 +2265,13 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
     // crossing pass and the rip-up rounds restore their best). The TopoR loop below ends at once
     // and draws it. Cancel / OK during P2 keeps nothing (there is no first plan yet).
     drop(plan_scope);
-    let plan_bounded = plan_over();
-    plan_span.set(false);
-    if plan_cut.get() {
+    let plan_bounded = rstop.plan_over();
+    rstop.plan_span.set(false);
+    if rstop.plan_cut.get() {
         let why = "Accept came during the initial routing, before every connection had its place in the plan";
         return RoundOut::not_drawn(model, opts, None, Some(why.to_string()), None);
     }
-    if stop_now() {
+    if rstop.stop_now() {
         warnings.push(PLAN_KEPT_STOP.to_string());
     } else if plan_bounded {
         timed_out = true;
@@ -2266,8 +2289,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         // final drawing after it is not counted, `[run] timeout_scope = "optimizing"`).
         let share = opts.loop_time_share.clamp(0.05, 1.0);
         let loop_deadline = || if share >= 1.0 { None } else { ctl.deadline().map(|d| t_loop_c + d.saturating_duration_since(t_loop_c).mul_f64(share)) };
-        let n_sig = if b.n_signal == 0 { proj.n_layers } else { b.n_signal };
-        let tiers: Vec<u8> = (0..conns.len()).map(|ci| tier_of(conn_of[ci])).collect();
         // 5.2 (price = criterion): the predicted violations of a state with its layering, the one
         // measure the archive counts (errors) and every loop move pays at the `violation` weight
         // ([`Predicted`]): the capacity model's over-full edge-layers
@@ -2703,7 +2724,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         // cycles finished (the fair order's clock) and the slot wait since the last cycle line
         let (done_cycles, turn_s) = (std::cell::Cell::new(0usize), std::cell::Cell::new(0.0f64));
         let mut stop = || {
-            if !stop_now() {
+            if !rstop.stop_now() {
                 let stable = stable_seen.get();
                 if stable {
                     ctl.test_point("stable yield check");
@@ -2719,12 +2740,12 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                     }
                 }
             }
-            stop_now() || ctl.limit_reached() || loop_over()
+            rstop.stop_now() || ctl.limit_reached() || loop_over()
         };
         // `[run] limit_grace_s`: past the limit and its grace the step stops at its next check (the
         // cycle it cut is not offered; the archive's best variant is kept). Read only after the limit
         // passed, so a run without a limit takes the same moves in the same order.
-        let mut inner = || ctl.test_point("loop move") || stop_now() || ctl.limit.cuts() || ctl.limit.grace_over() || (!soft() && loop_over());
+        let mut inner = || ctl.test_point("loop move") || rstop.stop_now() || ctl.limit.cuts() || ctl.limit.grace_over() || (!rstop.soft() && loop_over());
         let clock = || t_loop.elapsed().as_secs_f64();
         // M0: the progress dialog names the loop (tests/cancel_latency.rs waits for it).
         ctl.stage(rnd, rnds, "TopoR loop on the topology");
@@ -2786,11 +2807,11 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         // necks belong to the drawing of the picked variant.
         ctl.stage(rnd, rnds, "picking the variant to draw");
         ctl.test_point("loop ended");
-        if ctl.limit.passed() && rep.dropped && !stop_now() {
+        if ctl.limit.passed() && rep.dropped && !rstop.stop_now() {
             ctl.limit.note_cycle_dropped(); // a cycle the limit cut: the report names it whatever the wait
         }
         if rep.stop == "time limit" {
-            rep.stop = if stop_now() { "Accept" } else if ctl.over_limit() { "time limit" } else { "loop_time_share" }.into();
+            rep.stop = if rstop.stop_now() { "Accept" } else if ctl.over_limit() { "time limit" } else { "loop_time_share" }.into();
         }
         let pick = arch.pick(&obj).expect("the initial plan is always archived");
         // M2 (6.1 draw once): the runs' picks are judged by their predicted criteria; only the
@@ -2803,7 +2824,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             drew_row = Some(d.clone());
             None
         } else {
-            let mut rows = gate.1.assign(gate.0, compat, stop_now());
+            let mut rows = gate.1.assign(gate.0, compat, rstop.stop_now());
             if !rows.is_empty() && opts.draw_test_drawonly {
                 // test hook (tests/topo_tw3_drawonly.rs): every row in a draw-only round, so the
                 // draw-only path is compared with the in-round drawing of the same row
@@ -2812,7 +2833,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                 Some("draw_test_drawonly: its rows are drawn in draw-only rounds".to_string())
             } else if rows.is_empty() {
                 sp.restore(&arch.items[pick].payload.var);
-                Some(gate.1.why_not(stop_now()))
+                Some(gate.1.why_not(rstop.stop_now()))
             } else {
                 let first = rows.remove(0);
                 sp.restore(&first.row.var);
@@ -2866,7 +2887,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         warnings.extend(lines);
         loop_json = Some(loop_report_json(&lf));
         if let Some(r) = crep.as_mut() {
-            r.stage("after the TopoR loop", &st, &lr.events, &packer, bottom, &|w| wire_conn.get(w).filter(|&&c| c != usize::MAX).map(|&c| conn_of[c]));
+            r.stage("after the TopoR loop", &st, &lr.events, &packer, bottom, &|w| conn_of_wire(&wire_conn, &conn_of, w));
         }
         tlog("TopoR loop", t_loop);
         // TW7 A (`TOPO_PATDBG`, debug): per wire of the loop's pick with a projected detour over
@@ -2884,7 +2905,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             ro.loop_counts = loop_counts;
             return ro;
         }
-        draw_through.set(true);
+        rstop.draw_through.set(true);
     }
     let lr = lr;
     let t_draw = Instant::now();
@@ -2899,16 +2920,13 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
     // par-draw phase A: the drawing's order-free units run on `[drawing] draw_lanes` lanes (results
     // folded in unit order: the copper does not depend on the lanes), until this round returns.
     let _par = super::par::set_mode(Some(super::refine_par::lanes::mode_of(opts.draw_lanes)), opts.draw_test_reverse);
-    // One path for `hard` and the overrun cap (user 2026-11-13): the limit acted as hard before
-    // the drawing began, so it cut a planning step; the kept plan is drawn in full.
-    draw_exempt.set(ctl.limit.is_hard() && ctl.over_limit());
-    cut_step.set(CutStep::Drawing);
+    rstop.begin_drawing();
     let f = forced.borrow();
     if !f.is_empty() {
         warnings.push(format!(
             "initial routing (once): {} connection(s) had no legal topological path and were placed anyway through other copper, priced as violations so the optimiser works them away: {}",
             f.len(),
-            f.iter().map(|&ci| { let net = dec.connections[ci].net; model.nets.iter().find(|n| n.code == net).map_or(net.to_string(), |n| n.name.clone()) }).collect::<Vec<_>>().join(", ")
+            f.iter().map(|&ci| { let net = dec.connections[ci].net; model.net_name(net).map_or(net.to_string(), String::from) }).collect::<Vec<_>>().join(", ")
         ));
     }
     drop(f);
@@ -2928,7 +2946,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         let victim = if key(wa, ca) >= key(wb, cb) { wa } else { wb };
         let other = if victim == wa { wb } else { wa };
         let cv = conn_of[wire_conn[victim]];
-        let name = |w: WireId| model.nets.iter().find(|n| n.code == st.wires[w].net).map_or(String::new(), |n| n.name.clone());
+        let name = |w: WireId| model.net_name(st.wires[w].net).map_or(String::new(), String::from);
         // The pair's own crossing (D4: every pair used to name the first one's place).
         let at = lr.unlayerable_at.get(pi).map_or(String::new(), |p| format!(" near ({:.3}, {:.3}) mm", p.x / MM, -p.y / MM));
         let msg = format!(
@@ -3040,7 +3058,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
     let dirs_plan = dirs_of(&st);
     let cm_plan = CapModel::new(&st, &packer, &dirs_plan, &lr.events, bottom, 1.0);
     if let Some(r) = crep.as_mut() {
-        r.final_plan(&st, &lr.events, &cm_plan.via_k, &packer, bottom, &|w| wire_conn.get(w).filter(|&&c| c != usize::MAX).map(|&c| conn_of[c]), &cm_plan.overfull_list());
+        r.final_plan(&st, &lr.events, &cm_plan.via_k, &packer, bottom, &|w| conn_of_wire(&wire_conn, &conn_of, w), &cm_plan.overfull_list());
         if let Some(e) = r.write() {
             eprintln!("{e}");
         }
@@ -3057,7 +3075,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         // M1 compass, after the plan metrics (its read-only cut test must not enter their meters).
         {
             let lname = |l: usize| b.signal_layers.get(l).and_then(|&id| model.layers.iter().find(|x| x.id == id)).map_or(format!("layer {l}"), |x| x.name.clone());
-            let wc = |w: WireId| wire_conn.get(w).filter(|&&c| c != usize::MAX).map(|&c| conn_of[c]);
+            let wc = |w: WireId| conn_of_wire(&wire_conn, &conn_of, w);
             let fset = forced.borrow().clone();
             // `[capacity] compass_cut_check` (model = "edges"): the read-only cut test runs after the
             // drawing (end of this round), outside the time limit.
@@ -3078,7 +3096,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             // result's `limit.limit_s` differ between two equal runs.
             if opts.plan_report {
                 let names: Vec<String> = (0..b.n_signal).map(lname).collect();
-                let net_name = |code: i32| model.nets.iter().find(|n| n.code == code).map_or(String::new(), |n| n.name.clone());
+                let net_name = |code: i32| model.net_name(code).map_or(String::new(), String::from);
                 let row = super::plandump::Row {
                     label: drew_row.as_ref().map(|a| a.label.as_str()),
                     roles: drew_row.as_ref().map_or_else(Vec::new, |a| a.roles.iter().map(|r| r.name()).collect()),
@@ -3244,9 +3262,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                 continue;
             }
             for x in pts.windows(2) {
-                let ab = x[1] - x[0];
-                let u = ((pv - x[0]).dot(ab) / ab.len2().max(1.0)).clamp(0.0, 1.0);
-                let q = x[0] + ab * u;
+                let q = seg_foot(pv, x[0], x[1]);
                 let d = (q - pv).len();
                 if best.is_none_or(|b| d < b.0) {
                     best = Some((d, q));
@@ -3254,6 +3270,12 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             }
         }
         best.map(|b| ((bw, end), b.1))
+    };
+    // The branch `bw` ends at its joint (`dr.end_at`) when it is drawn.
+    let pin_joint = |dr: &mut Drawer, bw: WireId, drawn: &BTreeMap<WireId, WireOut>, plans: &BTreeMap<WireId, Plan>| {
+        if let Some((key, q)) = joint_of(bw, drawn, plans) {
+            dr.end_at.insert(key, q);
+        }
     };
     // Pass layers as far as the plans fix them (a via interval leaves its passes open): the via
     // side test of `place_vias` reads them; a wire's become exact once its vias are placed.
@@ -3300,9 +3322,9 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
     let mut live: Vec<WireId> = Vec::new();
     let mut via_forced: Vec<(WireId, String)> = Vec::new();
     for &w in &draw_order {
-        if expired() {
+        if rstop.expired() {
             timed_out = true;
-            let (k, why) = draw_cut_reason();
+            let (k, why) = rstop.draw_cut_reason();
             fail_as(&mut out, conn_of[wire_conn[w]], k, why);
             continue;
         }
@@ -3394,14 +3416,14 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         // limit the CPU clock reaches during ERBS moves it), and says which stopped it first (`Realised::stopped`).
         let pts: BTreeMap<WireId, Vec<(usize, Vec2)>> = placed.iter().map(|(&w, v)| (w, v.iter().map(|x| (x.0, x.1)).collect())).collect();
         let layers: Vec<usize> = (0..b.n_signal).collect();
-        let conn = |w: WireId| wire_conn.get(w).filter(|&&c| c != usize::MAX).map(|&c| conn_of[c]);
+        let conn = |w: WireId| conn_of_wire(&wire_conn, &conn_of, w);
         let mo = super::cutflow::MeasureOpts::from_options(opts);
         let stops = super::erbs::ErbsOpts {
-            deadline: if erbs_soft { None } else { ctl.deadline().map(|d| d.max(floor)) },
-            stop: (!draw_through.get()).then(|| ctl.cancel.clone()),
+            deadline: if erbs_soft { None } else { ctl.deadline().map(|d| d.max(rstop.floor)) },
+            stop: (!rstop.draw_through.get()).then(|| ctl.cancel.clone()),
             limit: Some(ctl.limit.clone()),
             draw_start: erbs_soft.then_some(t_draw_c),
-            floor: Some(floor),
+            floor: Some(rstop.floor),
             fail_first: ctl.test_point("fail erbs sleeve"),
             octi_order: super::erbs::OctiOrder::parse(&opts.octi_order).unwrap_or_else(|| {
                 warnings.push(format!("[drawing] octi_order = {:?} is not \"sweep\" or \"bends\": \"sweep\" (the default) used", opts.octi_order));
@@ -3456,7 +3478,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                 // Test probe (fd45 r10): the ERBS draw order by net name, for a test whose
                 // precondition is an order (topo_m3_class_keep); nothing is formatted without a hook.
                 if ctl.has_test_hook() {
-                    let names: Vec<String> = live.iter().map(|&w| model.nets.iter().find(|n| n.code == st.wires[w].net).map_or_else(|| st.wires[w].net.to_string(), |n| n.name.clone())).collect();
+                    let names: Vec<String> = live.iter().map(|&w| model.net_name(st.wires[w].net).map_or_else(|| st.wires[w].net.to_string(), String::from)).collect();
                     ctl.test_point(&format!("erbs draw order {}", names.join(",")));
                 }
                 dr.erbs = r.runs;
@@ -3557,14 +3579,14 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         if i > 0 && i % 25 == 0 {
             dline(format!("{i} of {} wires drawn ({} copper objects)", live.len(), dr.ents.len()));
         }
-        if expired() {
+        if rstop.expired() {
             timed_out = true;
             dr.release_bands(w);
             // draw-loss-shorts r5: its placed vias go with it (no copper without a drawn wire)
             for id in via_ids.remove(&w).unwrap_or_default() {
                 dr.uncommit(id);
             }
-            let (k, why) = draw_cut_reason();
+            let (k, why) = rstop.draw_cut_reason();
             fail_as(&mut out, conn_of[wire_conn[w]], k, why);
             continue;
         }
@@ -3580,9 +3602,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             continue;
         }
         let vh = ids[..placed[&w].len().min(ids.len())].to_vec();
-        if let Some((key, q)) = joint_of(w, &drawn, &plans) {
-            dr.end_at.insert(key, q);
-        }
+        pin_joint(&mut dr, w, &drawn, &plans);
         let mut wo = dr.draw_wire(w, &plans[&w], &placed[&w], &mut ids);
         if !wo.ok && dr.split_at.remove(&w).is_some() {
             // 5.4: the moved junction did not draw; the wire as before.
@@ -3591,7 +3611,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         if wo.ok {
             via_h.insert(w, vh);
             drawn_ok += 1;
-            settle(octi_on, &mut out, &mut necking, ci, w, &wo, b, &st, model.rules.default.width as f64);
+            settle(octi_on, &mut out, &mut necking, ci, w, &wo, b, &st, w_def);
             drawn.insert(w, wo);
         } else {
             // its copper and placed vias go (no copper without a drawn wire)
@@ -3629,11 +3649,11 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                 continue;
             }
             let ci = conn_of[wire_conn[w]];
-            if expired() {
+            if rstop.expired() {
                 // the cut skips it: the reason says so (Cancel's or the limit's) and keeps why its own
                 // drawing failed (user 2026-11-14: report both)
                 if out[ci].kind == FailKind::Drawing {
-                    let (k, why) = draw_cut_reason();
+                    let (k, why) = rstop.draw_cut_reason();
                     out[ci].reason = format!("{why} (its own drawing had failed: {})", out[ci].reason);
                     out[ci].kind = k;
                 }
@@ -3652,9 +3672,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                 continue;
             };
             let vh = ids[..vs.len().min(ids.len())].to_vec();
-            if let Some((key, q)) = joint_of(w, &drawn, &plans) {
-                dr.end_at.insert(key, q);
-            }
+            pin_joint(&mut dr, w, &drawn, &plans);
             let wo = dr.draw_wire(w, &plans[&w], &vs, &mut ids);
             if !wo.ok {
                 for id in ids {
@@ -3669,7 +3687,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             }
             placed.insert(w, vs);
             via_h.insert(w, vh);
-            settle(octi_on, &mut out, &mut necking, ci, w, &wo, b, &st, model.rules.default.width as f64);
+            settle(octi_on, &mut out, &mut necking, ci, w, &wo, b, &st, w_def);
             forced_list.push((ci, out[ci].viol.len()));
             drawn.insert(w, wo);
         }
@@ -3704,7 +3722,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         rep.no_band_list.retain(|x| drawn.contains_key(&x.wire));
         for x in &mut rep.no_band_list {
             let c = &dec.connections[conn_of[wire_conn[x.wire]]];
-            x.net = model.nets.iter().find(|n| n.code == c.net).map_or(c.net.to_string(), |n| n.name.clone());
+            x.net = model.net_name(c.net).map_or(c.net.to_string(), String::from);
             (x.from, x.to) = (c.from.label.clone(), c.to.label.clone());
         }
     }
@@ -3729,11 +3747,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                     "drawing: its branch point lies on a connection that was not drawn"
                 } else {
                     let pv = dr.end_at.get(&(bw, end)).copied().unwrap_or(proj.pos[v]);
-                    let on = |pts: &[Vec2]| pts.windows(2).any(|x| {
-                        let ab = x[1] - x[0];
-                        let u = ((pv - x[0]).dot(ab) / ab.len2().max(1.0)).clamp(0.0, 1.0);
-                        (x[0] + ab * u - pv).len() < 2.0
-                    });
+                    let on = |pts: &[Vec2]| pts.windows(2).any(|x| (seg_foot(pv, x[0], x[1]) - pv).len() < 2.0);
                     let tl = drawn[&tw].runs.iter().find(|(_, pts)| on(pts)).map(|x| x.0);
                     let bl = if end == 0 { drawn[&bw].runs.first() } else { drawn[&bw].runs.last() }.map(|x| x.0);
                     // Any trunk run there on the branch's layer (a via at the junction ends one
@@ -3772,9 +3786,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                                         .filter(|(l, _)| only.is_none_or(|o| o == *l))
                                         .flat_map(|(l, pts)| pts.windows(2).map(move |x| (*l, x[0], x[1])))
                                         .map(|(l, a, c)| {
-                                            let ab = c - a;
-                                            let u = ((pv - a).dot(ab) / ab.len2().max(1.0)).clamp(0.0, 1.0);
-                                            let q = a + ab * u;
+                                            let q = seg_foot(pv, a, c);
                                             ((q - pv).len(), l, q)
                                         })
                                         .min_by(|x, y| x.0.total_cmp(&y.0))
@@ -3824,7 +3836,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                                 if out[ci].cause.is_empty() {
                                     out[ci].cause = "the branch reaches its junction on another layer than its trunk (joined by force)".into();
                                 }
-                                settle(octi_on, &mut out, &mut necking, ci, bw, &wo, b, &st, model.rules.default.width as f64);
+                                settle(octi_on, &mut out, &mut necking, ci, bw, &wo, b, &st, w_def);
                                 drawn.insert(bw, wo);
                                 junction_joins += 1;
                                 continue;
@@ -3894,7 +3906,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         }
         junction_note.push_str(&format!("; {at_junction} connections end at a branch point, {other_pad} at another pad of their net's tree than planned"));
         warnings.push(junction_note);
-        let name_of = |net: i32| model.nets.iter().find(|n| n.code == net).map_or(String::new(), |n| n.name.clone());
+        let name_of = |net: i32| model.net_name(net).map_or(String::new(), String::from);
         let rows: Vec<String> = per_net.iter().filter(|(_, c)| c[0] + c[1] > 0).map(|(&n, c)| format!("{} {}/{}/{}", name_of(n), c[0], c[1], c[2])).collect();
         if !rows.is_empty() {
             warnings.push(format!("net trees per net (branch point / another pad of the tree / separate trace to the planned pad): {}", rows.join(", ")));
@@ -3953,6 +3965,18 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             net_terms.entry(n).or_default().push(o);
         }
     }
+    // The pads (and other fixed copper) of net `net`.
+    let terms_of = |net: i32| -> Vec<super::netconn::Term> {
+        net_terms
+            .get(&net)
+            .map_or(&[][..], |v| v.as_slice())
+            .iter()
+            .map(|&o| {
+                let ob = &proj.obstacles[o];
+                super::netconn::Term { poly: &ob.poly, layers: ob.layers, center: ob.center }
+            })
+            .collect()
+    };
     // The pieces of net `net` with the drawn wires `drawn` (`extra`: one wire taken out of it).
     let pieces_of = |net: i32, drawn: &BTreeMap<WireId, WireOut>, extra: Option<(WireId, &WireOut)>| -> super::netconn::Conn {
         let ws = net_wires.get(&net).map_or(&[][..], |v| v.as_slice());
@@ -3963,19 +3987,10 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                     Some((x, o)) if x == w => o,
                     _ => drawn.get(&w)?,
                 };
-                Some(super::netconn::Piece { runs: &wo.runs, vias: wo.vias.iter().map(|&(p, sz)| (p, sz.d as f64 / 2.0)).collect(), half_w: st.wires[w].w / 2.0 })
+                Some(wo.piece(st.wires[w].w / 2.0))
             })
             .collect();
-        let ts: Vec<super::netconn::Term> = net_terms
-            .get(&net)
-            .map_or(&[][..], |v| v.as_slice())
-            .iter()
-            .map(|&o| {
-                let ob = &proj.obstacles[o];
-                super::netconn::Term { poly: &ob.poly, layers: ob.layers, center: ob.center }
-            })
-            .collect();
-        super::netconn::conn(&pcs, &ts)
+        super::netconn::conn(&pcs, &terms_of(net))
     };
     // first-draw-45 P4 step 2: the straightening pass (Staepelaere 1992, StraightenLayer, ch. 5
     // p. 15), part of the drawing (so the variant as drawn has it): the wires in the draw (sweep)
@@ -4017,11 +4032,8 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                     true
                 };
                 let keep: Vec<Vec2> = {
-                    fn piece(o: &WireOut, half_w: f64) -> super::netconn::Piece<'_> {
-                        super::netconn::Piece { runs: &o.runs, vias: o.vias.iter().map(|&(p, sz)| (p, sz.d as f64 / 2.0)).collect(), half_w }
-                    }
-                    let others: Vec<super::netconn::Piece> = net_wires.get(&net).map_or(&[][..], |v| v.as_slice()).iter().filter(|&&x| x != w).filter_map(|&x| drawn.get(&x).map(|o| piece(o, st.wires[x].w / 2.0))).collect();
-                    super::netconn::feet_on(&piece(&wo, st.wires[w].w / 2.0), &others)
+                    let others: Vec<super::netconn::Piece> = net_wires.get(&net).map_or(&[][..], |v| v.as_slice()).iter().filter(|&&x| x != w).filter_map(|&x| drawn.get(&x).map(|o| o.piece(st.wires[x].w / 2.0))).collect();
+                    super::netconn::feet_on(&wo.piece(st.wires[w].w / 2.0), &others)
                 };
                 let k = dr.octi_straighten(&mut wo, &keep, &mut joined, &off_clock_stop);
                 if k > 0 {
@@ -4029,7 +4041,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                     n_str += k;
                     str_nm += wo.length_nm - len0;
                     let ci = conn_of[wire_conn[w]];
-                    settle(octi_on, &mut out, &mut necking, ci, w, &wo, b, &st, model.rules.default.width as f64);
+                    settle(octi_on, &mut out, &mut necking, ci, w, &wo, b, &st, w_def);
                 }
                 drawn.insert(w, wo);
             }
@@ -4093,11 +4105,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         for &(bw, end, tw, _, v) in &js {
             anchors.entry(tw).or_default().push(dr.end_at.get(&(bw, end)).copied().unwrap_or(proj.pos[v]));
         }
-        let near_poly = |p: Vec2, pts: &[Vec2]| pts.windows(2).any(|x| {
-            let ab = x[1] - x[0];
-            let u = ((p - x[0]).dot(ab) / ab.len2().max(1.0)).clamp(0.0, 1.0);
-            (x[0] + ab * u - p).len() < 1_000.0
-        });
+        let near_poly = |p: Vec2, pts: &[Vec2]| pts.windows(2).any(|x| (seg_foot(p, x[0], x[1]) - p).len() < 1_000.0);
         let ids: Vec<WireId> = drawn.keys().copied().collect();
         let pad_nm = opts.junction_pad_mm * MM;
         // octi-bundle r2: the links and prices of the octilinear first draw (A1c).
@@ -4153,18 +4161,10 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                     .map_or(&[][..], |v| v.as_slice())
                     .iter()
                     .filter(|&&x| x != w)
-                    .filter_map(|&x| drawn.get(&x).map(|o| super::netconn::Piece { runs: &o.runs, vias: o.vias.iter().map(|&(p, sz)| (p, sz.d as f64 / 2.0)).collect(), half_w: st.wires[x].w / 2.0 }))
+                    .filter_map(|&x| drawn.get(&x).map(|o| o.piece(st.wires[x].w / 2.0)))
                     .collect();
-                let tterms: Vec<super::netconn::Term> = net_terms
-                    .get(&wi.net)
-                    .map_or(&[][..], |v| v.as_slice())
-                    .iter()
-                    .map(|&o| {
-                        let ob = &proj.obstacles[o];
-                        super::netconn::Term { poly: &ob.poly, layers: ob.layers, center: ob.center }
-                    })
-                    .collect();
-                let trunk_piece = super::netconn::Piece { runs: &uo.runs, vias: uo.vias.iter().map(|&(p, sz)| (p, sz.d as f64 / 2.0)).collect(), half_w: st.wires[u].w / 2.0 };
+                let tterms = terms_of(wi.net);
+                let trunk_piece = uo.piece(st.wires[u].w / 2.0);
                 let mut skip = |gain: f64, i: usize, pts: &[Vec2]| -> bool {
                     let q = pts[0];
                     if !no_anchor_skip {
@@ -4311,7 +4311,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                 continue;
             }
             let ci = conn_of[wire_conn[w]];
-            settle(octi_on, &mut out, &mut necking, ci, w, &drawn[&w], b, &st, model.rules.default.width as f64);
+            settle(octi_on, &mut out, &mut necking, ci, w, &drawn[&w], b, &st, w_def);
             if let Some(sv) = saved {
                 // Where the copper changed: the stretch taken away and the new link.
                 let mut path = cut.clone();
@@ -4379,12 +4379,9 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             let keep: Vec<Vec2> = if drop_feet {
                 Vec::new()
             } else {
-                fn piece(o: &WireOut, half_w: f64) -> super::netconn::Piece<'_> {
-                    super::netconn::Piece { runs: &o.runs, vias: o.vias.iter().map(|&(p, sz)| (p, sz.d as f64 / 2.0)).collect(), half_w }
-                }
-                let others: Vec<super::netconn::Piece> = net_wires.get(&net).map_or(&[][..], |v| v.as_slice()).iter().filter(|&&x| x != w).filter_map(|&x| drawn.get(&x).map(|o| piece(o, st.wires[x].w / 2.0))).collect();
+                let others: Vec<super::netconn::Piece> = net_wires.get(&net).map_or(&[][..], |v| v.as_slice()).iter().filter(|&&x| x != w).filter_map(|&x| drawn.get(&x).map(|o| o.piece(st.wires[x].w / 2.0))).collect();
                 let mut k: Vec<Vec2> = if drop_anchors { Vec::new() } else { anchors.get(&w).cloned().unwrap_or_default() };
-                k.extend(super::netconn::feet_on(&piece(&wo, st.wires[w].w / 2.0), &others));
+                k.extend(super::netconn::feet_on(&wo.piece(st.wires[w].w / 2.0), &others));
                 k
             };
             let k = dr.octi_polish(&mut wo, &keep, &mut joined);
@@ -4396,7 +4393,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                 }
                 n_pol += k;
                 pol_nm += wo.length_nm - len0;
-                settle(octi_on, &mut out, &mut necking, ci, w, &wo, b, &st, model.rules.default.width as f64);
+                settle(octi_on, &mut out, &mut necking, ci, w, &wo, b, &st, w_def);
             }
             drawn.insert(w, wo);
         }
@@ -4423,7 +4420,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
     }
     free_snap("polish", &drawn, &st);
     if !moves.is_empty() {
-        let pc = PourCtx { model, opts, dec, term_over: &term_over, signal: &signal, reg: &reg, ctl, cut_step: &cut_step, limit_cut: &limit_cut, conn_of: &conn_of, wire_conn: &wire_conn, st: &st, moves: &moves, polish_of: &polish_of };
+        let pc = PourCtx { model, opts, dec, term_over: &term_over, signal: &signal, reg: &reg, ctl, rstop: &rstop, conn_of: &conn_of, wire_conn: &wire_conn, st: &st, moves: &moves, polish_of: &polish_of };
         warnings.extend(fuse_pour_check(&pc, &mut out, &mut drawn, &mut necking, &mut dr, &mut fused, &mut polish));
     }
     if let Some((n, len)) = polish {
@@ -4437,7 +4434,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
     let split_nets: Vec<String> = pieces0
         .iter()
         .filter(|&(&net, p0)| super::netconn::worse(p0, &pieces_of(net, &drawn, None)))
-        .map(|(&net, _)| model.nets.iter().find(|n| n.code == net).map_or_else(|| net.to_string(), |n| n.name.clone()))
+        .map(|(&net, _)| model.net_name(net).map_or_else(|| net.to_string(), String::from))
         .collect();
     warnings.extend(split_line(split_refused.0, split_refused.1, &split_nets));
     // Vias in a narrow pass (the `via_squeeze` factor's report): a drawn wire via whose
@@ -4456,7 +4453,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                     let ev = Event::ViaSqueeze { wire: w, at: p, slack_nm: slack, via_nm: sz.d as f64 };
                     for f in reg.findings(std::slice::from_ref(&ev), &ctx) {
                         if f.level >= Report::Warning {
-                            warnings.push(format!("{} ({}): {}", model.nets.iter().find(|n| n.code == ctx.net).map_or("", |n| n.name.as_str()), dec.connections[ci].from.label, f.text));
+                            warnings.push(format!("{} ({}): {}", model.net_name(ctx.net).unwrap_or(""), dec.connections[ci].from.label, f.text));
                         }
                     }
                 }
@@ -4481,7 +4478,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
     if opts.realise != "erbs" && crate::dbg::on("TOPO_ERBS_DUMP") {
         let pts: BTreeMap<WireId, Vec<(usize, Vec2)>> = placed.iter().map(|(&w, v)| (w, v.iter().map(|x| (x.0, x.1)).collect())).collect();
         let layers: Vec<usize> = (0..b.n_signal).collect();
-        let conn = |w: WireId| wire_conn.get(w).filter(|&&c| c != usize::MAX).map(|&c| conn_of[c]);
+        let conn = |w: WireId| conn_of_wire(&wire_conn, &conn_of, w);
         let mo = super::cutflow::MeasureOpts::from_options(opts);
         let _ = super::erbs::realise(&st, &lr.events, &packer, bottom, &conn, &pts, &dr.pad_end, &super::board::outline_segments(model), &mo, &layers, &live, super::erbs::ErbsOpts::default());
     }
@@ -4538,7 +4535,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
     warnings.extend(isl);
     // ---- Assemble the result ----
     let first_layer = signal[0];
-    let name_of = |net: i32| model.nets.iter().find(|n| n.code == net).map_or(String::new(), |n| n.name.clone());
+    let name_of = |net: i32| model.net_name(net).map_or(String::new(), String::from);
     let asm = assemble(model, dec, &out, &term_over, first_layer, &reg);
     // Warning-level factor findings (necking) of a set of necked stretches.
     let warn_n = |nk: &[(usize, Event)]| -> usize {
@@ -4689,7 +4686,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         pk.via_squeeze = packer.via_squeeze;
         pk.cuts = Some(super::cutmodel::CutCtx::new(super::cutmodel::CutOpts::from_options(opts), board::outline_segments(model)));
         let lname = |l: usize| b.signal_layers.get(l).and_then(|&id| model.layers.iter().find(|x| x.id == id)).map_or(format!("layer {l}"), |x| x.name.clone());
-        let wc = |w: WireId| wire_conn.get(w).filter(|&&c| c != usize::MAX).map(|&c| conn_of[c]);
+        let wc = |w: WireId| conn_of_wire(&wire_conn, &conn_of, w);
         let fset = forced.borrow().clone();
         super::refine::meter::suspended(|| {
             let cm_chk = CapModel::new(&st, &pk, &dirs_plan, &lr.events, bottom, 1.0);
@@ -4741,7 +4738,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
 
         plan: plan_dump,
     };
-    RoundOut { result, crit: crit_main, lp: loop_end, skipped: None, nothing: None, draw_exempt: draw_exempt.get(), drew: drew_row, extra: extra_rows, loop_counts }
+    RoundOut { result, crit: crit_main, lp: loop_end, skipped: None, nothing: None, draw_exempt: rstop.draw_exempt.get(), drew: drew_row, extra: extra_rows, loop_counts }
 }
 
 /// D7: realise every coupled pair connection of `out`: the lead's drawn centre line becomes the P
@@ -4938,7 +4935,7 @@ fn patdbg(model: &BoardModel, st: &State, unlayerable: &[(WireId, WireId)], seed
     pairs.extend(xr::mutual_evasions(st, &uc));
     pairs.extend(uc);
     let loops = xr::same_net_loops(st);
-    let name = |w: WireId| model.nets.iter().find(|n| n.code == st.wires[w].net).map_or_else(|| st.wires[w].net.to_string(), |n| n.name.clone());
+    let name = |w: WireId| model.net_name(st.wires[w].net).map_or_else(|| st.wires[w].net.to_string(), String::from);
     let mm = |v: crate::geom::Vec2| format!("({:.2},{:.2})", v.x / 1e6, -v.y / 1e6);
     for (w, r, with) in xr::attribute(st, &pairs, &loops, 1.5) {
         let wi = &st.wires[w];

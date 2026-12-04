@@ -130,6 +130,12 @@ pub struct Topo {
 pub type Path = (Vec<(EdgeId, usize)>, Vec<TriId>);
 
 impl Topo {
+    /// No move or rip cap, no tight edges, nothing counted yet; a caller sets its caps by struct
+    /// update (`Topo { max_evals, ..Topo::new(..) }`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(reg: Registry, conns: Vec<Conn>, tiers: Vec<u8>, wire_conn: Vec<usize>, reroutes: Vec<u32>, ws0: f64, cap: usize, over_mm: f64) -> Topo {
+        Topo { reg, conns, tiers, wire_conn, reroutes, ws0, cap, evals: 0, max_evals: usize::MAX, ripped: 0, max_ripped: usize::MAX, tight: Vec::new(), over_mm, tally: Tally::default() }
+    }
     fn ctx(&self, ci: usize) -> WireCtx {
         WireCtx { net: self.conns[ci].net, tier: self.tiers[ci] }
     }
@@ -662,22 +668,7 @@ mod tests {
     use super::*;
 
     fn topo(over_mm: f64) -> Topo {
-        Topo {
-            reg: Registry::standard(),
-            conns: Vec::new(),
-            tiers: Vec::new(),
-            wire_conn: Vec::new(),
-            reroutes: Vec::new(),
-            ws0: 1.0,
-            cap: 1,
-            evals: 0,
-            max_evals: 0,
-            ripped: 0,
-            max_ripped: 0,
-            tight: Vec::new(),
-            over_mm,
-            tally: Tally::default(),
-        }
+        Topo { max_evals: 0, max_ripped: 0, ..Topo::new(Registry::standard(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), 1.0, 1, over_mm) }
     }
 
     #[test]

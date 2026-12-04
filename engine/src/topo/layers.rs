@@ -527,6 +527,16 @@ impl Omega {
     }
 }
 
+/// The number of signal layers of an [`LayerParams::n_signal`] value on a projection of
+/// `n_layers` layers (0 = all are signal layers); the bottom label is one less.
+pub fn n_sig(n_signal: usize, n_layers: usize) -> usize {
+    if n_signal == 0 {
+        n_layers
+    } else {
+        n_signal
+    }
+}
+
 /// Parameters of P3.
 #[derive(Clone, Copy, Debug)]
 pub struct LayerParams {
@@ -688,7 +698,7 @@ fn wire_stretches(st: &State, polys: &[Vec<Vec2>], w: WireId, ev: &[(usize, f64,
     let mut out = WireStretches { pieces: Vec::new(), vias: Vec::new(), no_site: 0 };
     let Some(&(fk, fs, fl)) = ev.first() else {
         // Crosses nothing: the bottom layer (TopoR's default).
-        let bottom = if p.n_signal == 0 { pr.n_layers } else { p.n_signal };
+        let bottom = n_sig(p.n_signal, pr.n_layers);
         out.pieces.push((bottom as i32 - 1, pts.clone()));
         return out;
     };
@@ -1239,7 +1249,7 @@ fn assign_two(st: &State, smd_layer: &dyn Fn(usize) -> Option<usize>, p: &LayerP
     if held.is_some() {
         tees.retain(|t| !is_held(t.0) && !is_held(t.2));
     }
-    let bottom = (if p.n_signal == 0 { pr.n_layers } else { p.n_signal }) as i32 - 1;
+    let bottom = n_sig(p.n_signal, pr.n_layers) as i32 - 1;
     // loop-local: (free event, held event) per crossing of a free wire with a held one.
     let mut links: Vec<((WireId, usize), (WireId, usize))> = Vec::new();
     let nt = tees.len();
@@ -1577,7 +1587,7 @@ pub fn assign_n(st: &State, smd_layer: &dyn Fn(usize) -> Option<usize>, p: &Laye
     // loop-local: held wires, the bottom label, (free event id, held event) per crossing with a
     // held wire, and each free event's mask in the report (before a held partner narrowed it).
     let is_held = |w: WireId| held.is_some_and(|h| st.wires[w].alive && !h.is_free(w));
-    let bottom_l = (if p.n_signal == 0 { nl } else { p.n_signal }) as i32 - 1;
+    let bottom_l = n_sig(p.n_signal, nl) as i32 - 1;
     let mut links_id: Vec<(usize, (WireId, usize))> = Vec::new();
     let mut allowed: Vec<u64> = Vec::new();
     for (w, wi) in st.wires.iter().enumerate() {
@@ -1700,7 +1710,7 @@ pub fn assign_n(st: &State, smd_layer: &dyn Fn(usize) -> Option<usize>, p: &Laye
     if tt {
         eprintln!("[layers n] events {} of {} wires, {} layers: {:.2} s", ev.len(), st.wires.iter().filter(|w| w.alive).count(), nl, t_an.elapsed().as_secs_f64());
     }
-    let costs = Costs { site, via: p.via_mm, plane_from: if p.n_signal == 0 { nl } else { p.n_signal }, plane_mm: p.plane_mm, cut: p.plane_cut, share, om };
+    let costs = Costs { site, via: p.via_mm, plane_from: n_sig(p.n_signal, nl), plane_mm: p.plane_mm, cut: p.plane_cut, share, om };
     // 1. Greedy colouring in wire order.
     const NONE: u8 = u8::MAX;
     let mut lab = vec![NONE; ev.len()];

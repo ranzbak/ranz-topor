@@ -214,7 +214,7 @@ fn kicad_mm(p: Vec2) -> String {
 }
 
 fn net_name(m: &BoardModel, net: i32) -> String {
-    m.nets.iter().find(|n| n.code == net).map_or_else(|| if net > 0 { format!("net {net}") } else { "no net".into() }, |n| n.name.clone())
+    m.net_name(net).map_or_else(|| if net > 0 { format!("net {net}") } else { "no net".into() }, String::from)
 }
 
 fn layer_name(m: &BoardModel, id: u32) -> String {

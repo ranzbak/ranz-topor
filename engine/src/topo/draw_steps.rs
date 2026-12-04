@@ -79,9 +79,8 @@ pub(super) struct PourCtx<'a, 'p> {
     pub(super) signal: &'a [u32],
     pub(super) reg: &'a Registry,
     pub(super) ctl: &'a RunControl,
-    /// The drawing's cut step (the stitching marks it) and the limit's cut test.
-    pub(super) cut_step: &'a std::cell::Cell<CutStep>,
-    pub(super) limit_cut: &'a dyn Fn() -> bool,
+    /// The round's stop tests: the drawing's cut step (the stitching marks it) and the limit's cut test.
+    pub(super) rstop: &'a RoundStop<'a>,
     pub(super) conn_of: &'a [usize],
     pub(super) wire_conn: &'a [usize],
     pub(super) st: &'a State<'p>,
@@ -96,21 +95,21 @@ pub(super) struct PourCtx<'a, 'p> {
 /// (moves undone in rounds, then re-checked); `fused` and `polish` lose the undone moves. Returns
 /// the report lines. Called only with moves.
 pub(super) fn fuse_pour_check(c: &PourCtx, out: &mut Vec<Outcome>, drawn: &mut BTreeMap<WireId, WireOut>, necking: &mut Vec<(usize, Event)>, dr: &mut Drawer, fused: &mut Vec<(f64, f64)>, polish: &mut Option<(usize, f64)>) -> Vec<String> {
-    let PourCtx { model, opts, dec, term_over, signal, reg, ctl, cut_step, limit_cut, conn_of, wire_conn, st, moves, polish_of } = *c;
+    let PourCtx { model, opts, dec, term_over, signal, reg, ctl, rstop, conn_of, wire_conn, st, moves, polish_of } = *c;
     let mut lines = Vec::new();
     use super::super::fusepour;
     let t_pc = Instant::now();
     let (sreg, _) = Registry::from_config(standard_factors(), &opts.factors);
     // Part of the drawing's last steps: a limit acting as hard cuts its stitching as it cuts
     // the variant table's (verify V6); a cut stitching decides nothing (the moves stay).
-    cut_step.set(CutStep::Stitching);
+    rstop.cut_step.set(CutStep::Stitching);
     let pc_cut = std::cell::Cell::new(false);
     // Test hook "fuse pour cut": the stitching is cut at once.
     let test_cut = ctl.test_point("fuse pour cut");
     // Test point (acts, e.g. reaches the limit; the answer is not used): the stitching begins.
     let _ = ctl.test_point("fuse pour check begin");
     let pc_stop = || {
-        let c = test_cut || ctl.is_cancelled() || limit_cut();
+        let c = test_cut || ctl.is_cancelled() || rstop.limit_cut();
         if c {
             pc_cut.set(true);
         }
@@ -134,7 +133,7 @@ pub(super) fn fuse_pour_check(c: &PourCtx, out: &mut Vec<Outcome>, drawn: &mut B
     let mut live = vec![true; mv.len()];
     let mut rounds = 0usize;
     let mut undone_nets: BTreeSet<String> = BTreeSet::new();
-    let net_name = |w: WireId| model.nets.iter().find(|n| n.code == st.wires[w].net).map_or_else(|| st.wires[w].net.to_string(), |n| n.name.clone());
+    let net_name = |w: WireId| model.net_name(st.wires[w].net).map_or_else(|| st.wires[w].net.to_string(), String::from);
     // Undo the moves of `set` that are still kept, latest first: each wire ends at the state
     // its earliest undone move replaced (drawn wire with the drawing's index, outcome, necked
     // stretches). Returns how many it undid.
