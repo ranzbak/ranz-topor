@@ -85,6 +85,11 @@ def test_every_engine_option_is_a_setting_or_internal(engine):
     assert not gone, f"settings mapped to engine fields the engine lacks: {sorted(gone)}"
 
 
+def test_seed_default_matches_engine(engine):
+    """D8 (user 2026-12-04): a direct engine call ({} / Options::default()) runs the plugin's default seed."""
+    assert json.loads(engine.default_options())["seed"] == schema.SETTINGS_BY_KEY[("optimize", "seed")].default
+
+
 def test_engine_internal_has_reasons():
     assert set(schema.ENGINE_INTERNAL) >= {"drc_spots", "skip_self_check", "scope", "net_priority"}
     assert all(r.strip() for r in schema.ENGINE_INTERNAL.values())

@@ -941,6 +941,8 @@ pub struct Options {
     /// Social factors (`topor.toml [factors]`): weight, scope and report level per factor name,
     /// used by the topological core (`topo::factors`).
     pub factors: crate::topo::factors::FactorConfig,
+    /// `[optimize] seed`: seeds the fluctuating coefficients; run k of the best-of-N runs uses a
+    /// seed derived from it. Default 0 = the schema default the plugin sends (user D8 2026-12-04).
     pub seed: u64,
     pub scope: Scope,
     pub skip_self_check: bool,
@@ -1814,7 +1816,7 @@ impl Default for Options {
             drawing_grace_s: 300.0,
             detour_factor: 2.0,
             factors: Default::default(),
-            seed: 1,
+            seed: 0,
             scope: Scope::default(),
             skip_self_check: false,
             drc_spots: Vec::new(),
