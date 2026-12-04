@@ -82,7 +82,7 @@ fn opts(grace: f64, limit_s: f64) -> Options {
 /// (`[run] stop_after = "plan"`: the round ends before the drawing); the tests that claim copper
 /// draw a smaller board ([`DRAWN`] two-pad nets).
 fn plan_only(mut o: Options) -> Options {
-    o.stop_after = "plan".into();
+    o.stop_after = topor_engine::model::StopAfter::Plan;
     o
 }
 

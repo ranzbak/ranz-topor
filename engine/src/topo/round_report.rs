@@ -77,7 +77,7 @@ pub(super) fn draw_report_lines(f: &DrawFacts) -> Vec<String> {
     }
     // M3 length factor (`draw::erbs_length_price`): every ERBS priced past its band, the longest
     // over its band first (plugin finding ERBS_LONG).
-    if opts.realise == "erbs" && !dr.erbs_long.is_empty() {
+    if opts.realise == Realise::Erbs && !dr.erbs_long.is_empty() {
         let mut ls = dr.erbs_long.clone();
         ls.sort_by(|a, b| (b.2 / b.3.max(1.0)).total_cmp(&(a.2 / a.3.max(1.0))));
         let ex: Vec<String> = ls
@@ -131,7 +131,7 @@ pub(super) fn draw_report_lines(f: &DrawFacts) -> Vec<String> {
             dr.stats.octi_asis, dr.stats.octi_asis_below
         ));
     }
-    if opts.via_relocate && opts.search_length == "taut" {
+    if opts.via_relocate && opts.search_length == SearchLength::Taut {
         lines.push(format!(
             "via relocation in the drawing ([vias] relocate): {} vias at their planned site, {} planned sites not free (drawn at the usual search's site)",
             dr.stats.planned_sites, dr.stats.planned_sites_missed

@@ -16,26 +16,7 @@
 use crate::geom::Vec2;
 
 /// `[drawing] grid_snap`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Mode {
-    /// No grid price and no grid nodes: the copper is exactly the copper without the feature.
-    Off,
-    /// Grid nodes only in a second octilinear pass, when the first one leaves an any-angle stretch
-    /// or a forced violation (the "last spacing fallback", user 2026-11-17).
-    Fallback,
-    /// Grid nodes and the grid price in every octilinear pass.
-    Prefer,
-}
-
-impl Mode {
-    pub fn parse(s: &str) -> Mode {
-        match s {
-            "prefer" => Mode::Prefer,
-            "fallback" => Mode::Fallback,
-            _ => Mode::Off,
-        }
-    }
-}
+pub use crate::model::GridSnap as Mode;
 
 /// A rectangular grid in the math frame: lattice points `o + (i gx, j gy)`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -54,7 +35,7 @@ impl Lattice {
     /// The track and via lattices of the options, when `grid_snap` is not off and a step is set
     /// (the via grid falls back to the track grid).
     pub fn from_opts(o: &crate::model::Options) -> (Option<Lattice>, Option<Lattice>) {
-        if Mode::parse(&o.grid_snap) == Mode::Off {
+        if o.grid_snap == Mode::Off {
             return (None, None);
         }
         let t = Lattice::new(o.grid_track_nm, o.grid_origin_nm);
@@ -122,14 +103,14 @@ impl Lattice {
 /// The `off_grid` price (nm per vertex fully off the grid): the factor's unfluctuated weight (the
 /// drawing's prices stay put across cycles, as [`super::octi::OctiCfg::from_opts`]).
 pub fn price_nm(o: &crate::model::Options) -> f64 {
-    let reg = super::factors::Registry::from_config(super::factors::standard_factors(), &o.factors).0;
+    let reg = super::factors::Registry::of(&o.factors);
     reg.weight("off_grid").unwrap_or(OFF_GRID_MM).max(0.0) * 1e6
 }
 
 /// The via lattice and price the via relocation uses: only with `grid_snap = "prefer"` (the
 /// fallback mode is a second octilinear pass only).
 pub fn via_grid(o: &crate::model::Options) -> Option<(Lattice, f64)> {
-    (Mode::parse(&o.grid_snap) == Mode::Prefer).then(|| Lattice::from_opts(o).1).flatten().map(|l| (l, price_nm(o)))
+    (o.grid_snap == Mode::Prefer).then(|| Lattice::from_opts(o).1).flatten().map(|l| (l, price_nm(o)))
 }
 
 /// On-grid tolerance (nm): the drawn coordinates are rounded to integer nm on output, so a point
@@ -179,7 +160,7 @@ mod tests {
     fn lattices_from_the_options() {
         let mut o = crate::model::Options { grid_track_nm: [254_000, 254_000], ..Default::default() };
         assert_eq!(Lattice::from_opts(&o), (None, None));
-        o.grid_snap = "prefer".into();
+        o.grid_snap = Mode::Prefer;
         let (t, w) = Lattice::from_opts(&o);
         assert_eq!(t, w);
         assert!(t.is_some());
@@ -187,7 +168,5 @@ mod tests {
         assert_eq!(Lattice::from_opts(&o).1.unwrap().g, [500_000.0, 500_000.0]);
         o.grid_track_nm = [0, 0];
         assert_eq!(Lattice::from_opts(&o).0, None);
-        assert_eq!(Mode::parse("fallback"), Mode::Fallback);
-        assert_eq!(Mode::parse("x"), Mode::Off);
     }
 }

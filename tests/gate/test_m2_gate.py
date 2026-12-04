@@ -62,7 +62,7 @@ def test_m2_router_other_boards_complete(board, tmp_path):
     src = BENCH_BOARDS[board]
     hashes = sha256_tree(src.parent)
     r = run_bench(board, tmp_path, router=route_router, rip="all",
-                  options={"wall_clock_s": 60, "partial_routes": False})
+                  options={"wall_clock_s": 60})
     rt = r["route"]
     print(f"GATE-INFO {board}: routed {rt['routed']}/{rt['connections']} failed {rt['failed']} "
           f"drc_new={r['routed_drc']['routing_new']} router_s={r['router_s']}")

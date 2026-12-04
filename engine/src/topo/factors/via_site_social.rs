@@ -54,7 +54,7 @@ mod tests {
         assert_eq!(Registry::standard().price(&ev(1.5), &WireCtx::default()), 0.0);
         let mut cfg = FactorConfig::default();
         cfg.weight.insert("via_site_social".into(), 10.0);
-        let r = Registry::from_config(super::super::standard_factors(), &cfg).0;
+        let r = Registry::from_config(super::super::standard_factors(), &cfg).expect("factors");
         assert_eq!(r.price(&ev(0.0), &WireCtx::default()), 0.0);
         assert!((r.price(&ev(1.0), &WireCtx::default()) - 10.0).abs() < 1e-9);
         assert!((r.price(&ev(1.5), &WireCtx::default()) - 15.0).abs() < 1e-9);

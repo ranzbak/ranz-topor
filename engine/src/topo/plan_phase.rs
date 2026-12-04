@@ -1222,7 +1222,7 @@ pub(super) fn plan_phase<'a, 'r>(ri: &RoundIn<'a, 'r>, warnings: &mut Vec<String
     let mut crep = super::super::cutflow::Recorder::new(model, opts, &b.signal_layers, b.n_signal, round);
     let proj = &b.proj;
     let mut st = State::new(proj);
-    st.cross_vias = opts.crossing_vias == "via";
+    st.cross_vias = opts.crossing_vias == CrossingVias::Via;
     st.free_crossing = opts.free_crossing;
     // exist-term: the hand copper's connectivity and the continued ends' directions.
     for g in exist_groups.values() {
@@ -1236,7 +1236,7 @@ pub(super) fn plan_phase<'a, 'r>(ri: &RoundIn<'a, 'r>, warnings: &mut Vec<String
         eprintln!("T3DBG round {round}: kept ends {}, with a lead {leads}, with start points {ch}; dangling roots {}, with start points {}", b.kept_ends.len(), exist_dang.len(), lead_alt.len());
     }
     // 4.3: the length the search prices (`[search] length`).
-    st.taut_len = opts.search_length == "taut";
+    st.taut_len = opts.search_length == SearchLength::Taut;
     // M-C: the plan necks a wire where its nominal width does not fit (width in P2).
     if opts.neck_to_pad {
         for c in &conns {
@@ -1264,7 +1264,7 @@ pub(super) fn plan_phase<'a, 'r>(ri: &RoundIn<'a, 'r>, warnings: &mut Vec<String
     let mut timed_out = false;
     // Net trees that follow the routing (D5, `tree`): the pad centre vertices per net and the free
     // radius of every free / node vertex (a junction candidate).
-    let tree_free = opts.net_tree != "fixed";
+    let tree_free = opts.net_tree != NetTree::Fixed;
     let mut pad_verts: BTreeMap<i32, Vec<(VertId, ObsId)>> = BTreeMap::new();
     for c in &conns {
         pad_verts.entry(c.net).or_default().extend([(c.a, c.pa), (c.b, c.pb)]);
@@ -1378,14 +1378,14 @@ pub(super) fn plan_phase<'a, 'r>(ri: &RoundIn<'a, 'r>, warnings: &mut Vec<String
     let lp = LayerParams {
         via_mm: reg.price(&Event::Via { wire: 0, count: 1, at: None }, &WireCtx::default()),
         via_site_r: via_need,
-        site_price: opts.via_site_price == "graded",
+        site_price: opts.via_site_price == ViaSitePrice::Graded,
         n_signal: b.n_signal,
         plane_mm: reg.price(&Event::PlaneLength { wire: 0, layer: b.n_signal, mm: 1.0 }, &WireCtx::default()),
         plane_cut: reg.price(&Event::PlaneCut { wire: 0, layer: b.n_signal }, &WireCtx::default()),
         cap_mm: reg.price(&Event::Overflow { wire: 0, edge: 0 }, &WireCtx::default()),
         cap_vias: false,
         via_between: opts.via_between,
-        cap_reference: opts.refine_reference,
+        cap_reference: opts.test.refine_reference,
         omega: layers::Omega {
             a_w: opts.via_priority_weight.first().copied().unwrap_or(0.0).max(0.0),
             a_t: opts.via_priority_weight.get(1).copied().unwrap_or(0.0).max(0.0),
@@ -1435,7 +1435,7 @@ pub(super) fn plan_phase<'a, 'r>(ri: &RoundIn<'a, 'r>, warnings: &mut Vec<String
         tiers,
         tree_wires,
         xstats: std::cell::Cell::new([0usize; 4]),
-        obj: Objective::from_options(&opts.objective, opts.mm_per_via, &opts.pick).with_best_penalty(opts.best_penalty),
+        obj: Objective::from_options(opts.objective, opts.mm_per_via, opts.pick).with_best_penalty(opts.best_penalty),
         overflow_mm: reg.price(&Event::Overflow { wire: 0, edge: 0 }, &WireCtx::default()).max(1e-6),
         via_area_mm: std::f64::consts::PI * via_need * via_need * b.signal_layers.len().max(1) as f64 / ws0 / MM,
         kx: super::super::archive::kind_extra(opts),

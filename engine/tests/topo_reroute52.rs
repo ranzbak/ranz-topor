@@ -66,7 +66,7 @@ fn pcw() -> BoardModel {
 }
 
 fn loop_opts() -> Options {
-    Options { search_length: "taut".into(), via_between: true, via_relocate: true, ..Options::default() }
+    Options { search_length: topor_engine::model::SearchLength::Taut, via_between: true, via_relocate: true, ..Options::default() }
 }
 
 /// 5.2: the via of VCC between the closed B.Cu area and its crossing with SDA has no traversal

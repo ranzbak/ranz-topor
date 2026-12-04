@@ -24,7 +24,7 @@ fn route(dir: &str, p: &str, style: &str, realise: &str) -> Routed {
     val["topo_rounds"] = serde_json::json!(1);
     val["realise"] = serde_json::json!(realise);
     val["draw_style"] = serde_json::json!(style);
-    let o: Options = serde_json::from_value(val).unwrap();
+    let o = Options::from_value(val).unwrap();
     let r = topor_engine::route::route_with(&m, &o, &RunControl::new());
     let c = r.connections.iter().map(|c| (c.name.clone(), c.length_nm as f64 / 1e6, c.violations)).collect();
     (c, r.warnings.clone(), r.routed, r.connections_total)
@@ -79,7 +79,7 @@ fn short_of_margin(dir: &str, p: &str, style: &str, margin: i64) -> Vec<topor_en
     val["topo_rounds"] = serde_json::json!(1);
     val["realise"] = serde_json::json!("erbs");
     val["draw_style"] = serde_json::json!(style);
-    let o: Options = serde_json::from_value(val).unwrap();
+    let o = Options::from_value(val).unwrap();
     let r = topor_engine::route::route_with(&m, &o, &RunControl::new());
     let mut strict = o.clone();
     strict.margin_nm = margin;

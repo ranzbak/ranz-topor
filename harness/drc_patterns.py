@@ -23,6 +23,7 @@ import harness  # noqa: F401  (KiCad isolated before pcbnew)
 import pcbnew
 
 from harness.fixtures import write_project_file
+from harness.patkit import plen, r4 as _r
 
 STATUS = "PROPOSED (awaiting approval)"
 MM = 1_000_000
@@ -112,14 +113,6 @@ class Pat:
     classes: list[dict] = field(default_factory=list)  # extra net classes ({"name", "track_width", ...}) besides Default
     class_patterns: list[dict] = field(default_factory=list)  # netclass_patterns ({"netclass", "pattern"})
     planes: list[tuple[str, str]] = field(default_factory=list)  # (net, layer): a 4-layer board, full-board pours on these (power layers)
-
-
-def _r(x: float) -> float:
-    return round(x, 4)
-
-
-def plen(pts) -> float:
-    return sum(math.dist(a, b) for a, b in zip(pts, pts[1:]))
 
 
 # ------------------------------------------------------------------------------------------------ geometry (shapely)

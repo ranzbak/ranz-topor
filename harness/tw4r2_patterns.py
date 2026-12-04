@@ -32,6 +32,7 @@ import pcbnew
 from harness.fit_patterns import (CLEAR, DEFAULT_CLASS, MM, RULES, W_SIG, Fp, Keepout, Pad, Track, Via,
                                   build_board)
 from harness.fixtures import write_project_file
+from harness.patkit import plen as _len
 
 VIA_D, VIA_DRILL = 0.6, 0.3
 VIA_MM = 25.0
@@ -55,10 +56,6 @@ class TPattern:
     classes: list[dict] = field(default_factory=lambda: [dict(DEFAULT_CLASS)])
     rules: dict = field(default_factory=lambda: dict(RULES))
     text: dict = field(default_factory=dict)
-
-
-def _len(pts) -> float:
-    return sum(math.dist(a, b) for a, b in zip(pts, pts[1:]))
 
 
 # ------------------------------------------------------------------------------------------- 1. via_gap_best_point

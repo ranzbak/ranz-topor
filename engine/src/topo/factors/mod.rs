@@ -297,52 +297,43 @@ pub fn standard_factors() -> Vec<Box<dyn Factor>> {
 impl Registry {
     /// The standard set with its default weights, scopes (all) and report levels.
     pub fn standard() -> Registry {
-        Registry::from_config(standard_factors(), &FactorConfig::default()).0
+        Registry::of(&FactorConfig::default())
     }
 
-    /// `factors` with the weight / scope / report of `cfg`. The second value lists the problems
-    /// (unknown factor name, bad value): the setting is ignored and the default used.
-    pub fn from_config(factors: Vec<Box<dyn Factor>>, cfg: &FactorConfig) -> (Registry, Vec<String>) {
-        let mut problems = Vec::new();
-        let known = |n: &str| factors.iter().any(|f| f.name() == n);
+    /// The standard set with `cfg` (the options' `[factors]`, checked when the options load).
+    pub fn of(cfg: &FactorConfig) -> Registry {
+        Registry::from_config(standard_factors(), cfg).expect("[factors] is checked when the options load (Options::from_json / from_value)")
+    }
+
+    /// `factors` with the weight / scope / report of `cfg`; an unknown factor name or a bad value is
+    /// an error (fail fast, CH-15b: [`crate::model::Options::from_json`] calls it at load).
+    pub fn from_config(factors: Vec<Box<dyn Factor>>, cfg: &FactorConfig) -> Result<Registry, String> {
         for (kind, keys) in [("weight", cfg.weight.keys().collect::<Vec<_>>()), ("scope", cfg.scope.keys().collect()), ("report", cfg.report.keys().collect())] {
-            for k in keys {
-                if !known(k) {
-                    problems.push(format!("[factors] {kind}: unknown factor {k:?}"));
-                }
+            if let Some(k) = keys.into_iter().find(|k| !factors.iter().any(|f| f.name() == k.as_str())) {
+                let near = factors.iter().map(|f| f.name()).min_by_key(|n| crate::model::edit_distance(k, n)).unwrap_or("");
+                return Err(format!("[factors] {kind}: unknown factor {k:?}; did you mean {near:?}?"));
             }
         }
-        let mut res: Vec<Resolved> = factors
+        let mut res = factors
             .iter()
             .map(|f| {
                 let name = f.name();
                 let weight = match cfg.weight.get(name) {
                     Some(&w) if w.is_finite() && w >= 0.0 => w,
-                    Some(w) => {
-                        problems.push(format!("[factors] weight {name}: {w} must be a number >= 0"));
-                        f.default_weight()
-                    }
+                    Some(w) => return Err(format!("[factors] weight {name}: {w} must be a number >= 0")),
                     None => f.default_weight(),
                 };
-                let scope = match cfg.scope.get(name).map(|s| (s, Scope::parse(s))) {
-                    Some((_, Some(s))) => s,
-                    Some((s, None)) => {
-                        problems.push(format!("[factors] scope {name}: {s:?} must be \"all\" or \"tier:N\""));
-                        Scope::All
-                    }
+                let scope = match cfg.scope.get(name) {
+                    Some(s) => Scope::parse(s).ok_or_else(|| format!("[factors] scope {name}: {s:?} must be \"all\" or \"tier:N\""))?,
                     None => Scope::All,
                 };
-                let report = match cfg.report.get(name).map(|s| (s, Report::parse(s))) {
-                    Some((_, Some(r))) => r,
-                    Some((s, None)) => {
-                        problems.push(format!("[factors] report {name}: {s:?} must be off, info or warning"));
-                        f.default_report()
-                    }
+                let report = match cfg.report.get(name) {
+                    Some(s) => Report::parse(s).ok_or_else(|| format!("[factors] report {name}: {s:?} must be off, info or warning"))?,
                     None => f.default_report(),
                 };
-                Resolved { weight, scope, report }
+                Ok(Resolved { weight, scope, report })
             })
-            .collect();
+            .collect::<Result<Vec<Resolved>, String>>()?;
         // Weights that follow another factor's resolved weight when not set themselves.
         for (i, f) in factors.iter().enumerate() {
             if let (Some(of), None) = (f.default_follows(), cfg.weight.get(f.name())) {
@@ -351,7 +342,7 @@ impl Registry {
                 }
             }
         }
-        (Registry { factors: factors.into_iter().map(std::sync::Arc::from).collect(), res }, problems)
+        Ok(Registry { factors: factors.into_iter().map(std::sync::Arc::from).collect(), res })
     }
 
     /// Fluctuating coefficients (plan P4): every weight times `1 + amp x u`, `u` uniform in
@@ -559,12 +550,29 @@ mod tests {
     #[test]
     fn config_sets_weight_scope_and_report() {
         let cfg = FactorConfig {
-            weight: BTreeMap::from([("crossing".into(), 40.0), ("nope".into(), 1.0)]),
-            scope: BTreeMap::from([("via".into(), "tier:1".into()), ("length".into(), "bad".into())]),
+            weight: BTreeMap::from([("crossing".into(), 40.0)]),
+            scope: BTreeMap::from([("via".into(), "tier:1".into())]),
             report: BTreeMap::from([("crossing".into(), "info".into())]),
         };
-        let (r, problems) = Registry::from_config(standard_factors(), &cfg);
-        assert_eq!(problems.len(), 2, "{problems:?}");
+        let r = Registry::of(&cfg);
+        // a bad name or value is an error, never a default (CH-15b fail fast)
+        let bad = |f: &dyn Fn(&mut FactorConfig)| {
+            let mut c = cfg.clone();
+            f(&mut c);
+            Registry::from_config(standard_factors(), &c).err().unwrap_or_default()
+        };
+        assert_eq!(bad(&|c| {
+            c.weight.insert("crosing".into(), 1.0);
+        }), "[factors] weight: unknown factor \"crosing\"; did you mean \"crossing\"?");
+        assert_eq!(bad(&|c| {
+            c.weight.insert("via".into(), -1.0);
+        }), "[factors] weight via: -1 must be a number >= 0");
+        assert_eq!(bad(&|c| {
+            c.scope.insert("length".into(), "bad".into());
+        }), "[factors] scope length: \"bad\" must be \"all\" or \"tier:N\"");
+        assert_eq!(bad(&|c| {
+            c.report.insert("via".into(), "loud".into());
+        }), "[factors] report via: \"loud\" must be off, info or warning");
         assert_eq!(r.price(&ev_cross(), &WireCtx::default()), 40.0);
         let via = Event::Via { wire: 0, count: 1, at: None };
         assert_eq!(r.price(&via, &WireCtx { net: 1, tier: 3 }), 0.0, "out of scope");
@@ -578,7 +586,7 @@ mod tests {
     fn shrinkage_follows_the_necking_weight_unless_set() {
         let w = |pairs: &[(&str, f64)]| {
             let cfg = FactorConfig { weight: pairs.iter().map(|(k, v)| (k.to_string(), *v)).collect(), ..FactorConfig::default() };
-            Registry::from_config(standard_factors(), &cfg).0.weight("shrinkage")
+            Registry::of(&cfg).weight("shrinkage")
         };
         assert_eq!(w(&[]), Some(30.0), "default = the necking default");
         assert_eq!(w(&[("necking", 12.0)]), Some(12.0), "follows the necking setting");

@@ -204,7 +204,7 @@ fn dangling_end_fixed_has_no_lead() {
     let kept = [("t1", 1, 0, 3.0, 6.0, 8.0, 6.0, 0.25)];
     let dang = [("t1", 1, 0, 0.25, 8.0, 6.0, 1.0, 0.0)];
     let m = board(24.0, 12.0, &pads, &kept, &[], &dang);
-    let o = Options { dangling_ends: "fixed".into(), ..Options::default() };
+    let o = Options { dangling_ends: topor_engine::model::DanglingEnds::Fixed, ..Options::default() };
     let r = route_with(&m, &o, &RunControl::new());
     assert_eq!(r.routed, 1, "{}", summary(&r));
     assert!(r.violations.is_empty(), "{}", summary(&r));

@@ -41,6 +41,7 @@ from pathlib import Path
 
 from harness.fit_patterns import (CLEAR, DEFAULT_CLASS, RULES, W_SIG, Fp, Keepout, Pad, Pattern, Track, _strip,
                                   write_board)
+from harness.patkit import plen as _len, r4 as _r
 
 SQ2 = math.sqrt(2.0)
 T22 = math.tan(math.radians(22.5))
@@ -59,10 +60,6 @@ def width_of(pat: Pattern, net: str) -> float:
     return W_SIG
 
 
-def _len(pts) -> float:
-    return sum(math.dist(a, b) for a, b in zip(pts, pts[1:]))
-
-
 def _oct_dist(a, b) -> float:
     dx, dy = abs(b[0] - a[0]), abs(b[1] - a[1])
     return max(dx, dy) + (SQ2 - 1.0) * min(dx, dy)
@@ -70,10 +67,6 @@ def _oct_dist(a, b) -> float:
 
 def _closed_bcu(W, H):
     return [Keepout(["B.Cu"], _strip(W, 0.0, H))]
-
-
-def _r(x: float) -> float:
-    return round(x, 4)
 
 
 # ----------------------------------------------------------------------------------------------- 1. three diagonals

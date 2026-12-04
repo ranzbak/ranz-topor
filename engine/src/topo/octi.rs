@@ -30,8 +30,8 @@
 //!
 //! The caller checks the result with the full checker and keeps the taut run when it is rejected.
 //!
-//! Complexity: nodes N (taut vertices plus octagon vertices within two pitches of the path,
-//! capped), connector window J: O(N x J x 8 x shapes) prices; each leg's clearance test is
+//! Complexity: nodes N (taut vertices plus octagon vertices near the path: two pitches for drawn
+//! wires, half a pitch plus 0.15 of the clearance need for static objects; capped), connector window J: O(N x J x 8 x shapes) prices; each leg's clearance test is
 //! O(local objects) and cached. Deterministic (index order, `total_cmp`).
 
 use super::draw::{bbox_of, graded, Core, Drawer};
@@ -47,8 +47,6 @@ const MM: f64 = 1e6;
 const MAX_NODES: usize = 260;
 /// draw-loss-shorts C: the longest via side wall ([`Drawer::via_side_walls`], nm).
 const VIA_WALL_MAX: f64 = 5.0 * MM;
-/// Connector window: a node connects to the next `WINDOW` nodes in path order, and to every node
-/// up to `REACH_MM` further along the taut path (at most `WINDOW_MAX` nodes).
 /// par-draw (docs/dev/design/par-draw.md section 13): a node of the octilinear DP whose
 /// (arrival state, successor) pairs reach this count runs its successors on the drawing's lanes
 /// ([`super::par::map`]); a smaller one stays on the calling thread. A work-size rule: the copper
@@ -96,6 +94,8 @@ fn memo_get<V: Copy>(shared: Option<&FxHashMap<[u64; 4], V>>, own: &mut FxHashMa
     *own.entry(key).or_insert_with(f)
 }
 
+/// Connector window: a node connects to the next `WINDOW` nodes in path order, and to every node
+/// up to `REACH_MM` further along the taut path (at most `WINDOW_MAX` nodes).
 const WINDOW: usize = 36;
 const WINDOW_MAX: usize = 160;
 const REACH_MM: f64 = 12.0;
@@ -314,24 +314,24 @@ impl OctiCfg {
     /// From the engine options: `[drawing]` and the `any_angle` / `acute_bend` weights of
     /// `[factors]` (unfluctuated: the drawing's prices stay put across cycles).
     pub fn from_opts(o: &crate::model::Options) -> OctiCfg {
-        let reg = super::factors::Registry::from_config(super::factors::standard_factors(), &o.factors).0;
+        let reg = super::factors::Registry::of(&o.factors);
         OctiCfg {
-            on: o.draw_style == "octilinear",
+            on: o.draw_style == crate::model::DrawStyle::Octilinear,
             bend_nm: o.bend_mm.max(0.0) * MM,
             spacing_nm: o.bend_spacing_mm.max(0.0) * MM,
             short_leg_nm: o.short_leg_mm.max(0.0) * MM,
             via_turn: o.via_turn_share.max(0.0),
             any_nm: reg.weight("any_angle").unwrap_or(15.0) * MM,
-            any_forbidden: o.any_angle == "forbidden",
+            any_forbidden: o.any_angle == crate::model::Permit::Forbidden,
             acute_nm: reg.weight("acute_bend").unwrap_or(50.0) * MM,
-            acute_forbidden: o.acute == "forbidden",
+            acute_forbidden: o.acute == crate::model::Permit::Forbidden,
             pull: o.bundle_pull.clamp(0.0, 0.9),
             pull_range: if o.bundle_pull_range_mm > 0.0 { o.bundle_pull_range_mm * MM } else { f64::INFINITY },
             room: reg.weight("planned_room").unwrap_or(5.0).max(0.0),
             viol_nm: reg.weight("violation").unwrap_or(1000.0).max(0.0) * MM,
             short_nm: reg.weight("violation").unwrap_or(1000.0).max(0.0) * MM * SHORT_FIRST,
             grid: super::gridsnap::Lattice::from_opts(o).0,
-            grid_mode: super::gridsnap::Mode::parse(&o.grid_snap),
+            grid_mode: o.grid_snap,
             grid_nm: super::gridsnap::price_nm(o),
             pad_off_nm: reg.weight("pad_off_centre").unwrap_or(0.0).max(0.0) * MM,
         }
@@ -672,7 +672,6 @@ impl<'d> Drawer<'d> {
 
     /// The run `pts` (passes `k0..k1` of `w` on `layer`, legal as drawn) redrawn octilinear in its
     /// sleeve (see the module doc). `None` when nothing changes or the run is too short.
-    #[allow(clippy::too_many_arguments)]
     /// `forced` (a run drawn by force, never drop; docs/dev/design/forced-draw.md): the clearance
     /// is a price, not a test. Every leg, the taut pieces included, pays the `violation` weight
     /// times the violation amount it has at the full rule ([`Drawer::seg_deficit_parts_near`]),
@@ -680,6 +679,7 @@ impl<'d> Drawer<'d> {
     /// (`Some(short_nm)`), on the DP's one scale (length, bends, `any_angle`, `planned_room`); the
     /// topology tests (region, strip, walls) stay. `None`: a leg must keep every clearance (the
     /// first draw).
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn octilinear(&self, w: WireId, k0: usize, k1: usize, layer: usize, pts: &[Vec2], neck: Option<Neck>, exits: [Option<Exit>; 2], forced: Option<f64>) -> Option<OctiOut> {
         use super::gridsnap::Mode;
         let t = std::time::Instant::now();
@@ -809,13 +809,13 @@ impl<'d> Drawer<'d> {
         pts.windows(2).map(|x| self.seg_deficit_parts_near(&nr, x[0], x[1])).collect()
     }
 
-    #[allow(clippy::too_many_arguments)]
     /// `price`: set to the DP's price of its best form (INFINITY when the DP does not run or finds
     /// no form; the taut path kept then).
     ///
     /// GE-1: the phases are [`Drawer::octi_ctx`] (strip and walls, the planned room of undrawn
     /// neighbours, the near set, the own-pad ends, the nodes), [`OctiCtx::dp`] (the node loop), then
     /// here the back-track, the chosen form's prices and the form.
+    #[allow(clippy::too_many_arguments)]
     fn octilinear_dp(&self, w: WireId, k0: usize, k1: usize, layer: usize, pts: &[Vec2], neck: Option<Neck>, exits: [Option<Exit>; 2], forced: Option<f64>, grid: bool, price: &mut [f64; 3]) -> Option<OctiOut> {
         let ctx = self.octi_ctx(w, k0, k1, layer, pts, neck, exits, forced, grid)?;
         ctx.debug_probe();
@@ -867,12 +867,12 @@ impl<'d> Drawer<'d> {
         Some(OctiOut { pts: out, asis, asis_below })
     }
 
-    #[allow(clippy::too_many_arguments)]
     /// GE-1, the set-up phases of [`Drawer::octilinear_dp`]: the taut run (`None` when an
     /// all-octilinear run stays as it is), its strip with the walls, the planned room of the
     /// undrawn neighbours (lane zones and gates, [`Drawer::lane_zones`]; corridors and P2 bands),
     /// the near set, the own-pad ends and the leg price inputs, then the nodes
     /// ([`OctiCtx::set_nodes`]).
+    #[allow(clippy::too_many_arguments)]
     fn octi_ctx<'a>(&'a self, w: WireId, k0: usize, k1: usize, layer: usize, pts: &[Vec2], neck: Option<Neck>, exits: [Option<Exit>; 2], forced: Option<f64>, grid: bool) -> Option<OctiCtx<'a, 'd>> {
         let cfg = self.octi;
         // grid-snap: the track grid of this pass (None: the plain pass, no grid node, no price).
@@ -1331,7 +1331,7 @@ impl<'d> Drawer<'d> {
                         // its packed nominal one only without. The nominal one let the octilinear
                         // rescue of Y4's band (joint check) cross Y1's band 4 mm past it: the
                         // selector then cut Y1 back (one form crossing the other's reserved copper).
-                        let tq = (self.opts.realise == "erbs")
+                        let tq = (self.opts.realise == crate::model::Realise::Erbs)
                             .then(|| self.erbs.get(&st.passes[q].wire))
                             .flatten()
                             .and_then(|v| v.iter().filter(|b| b.layer == layer).filter_map(|b| super::draw::crossing(&b.path, pp, pq, nom)).min_by(|a, b| (a - nom).abs().total_cmp(&(b - nom).abs())))
@@ -1413,7 +1413,7 @@ impl<'d> Drawer<'d> {
         // far cheaper, so a crossing wins only in a forced run, where it costs far less than a
         // short. O(opened wires x band points x taut points).
         let mut bands: Vec<Corridor> = Vec::new();
-        if self.opts.realise == "erbs" {
+        if self.opts.realise == crate::model::Realise::Erbs {
             let wi = &st.wires[w];
             for &ow in &opened_for {
                 let oi = &st.wires[ow];
@@ -1441,7 +1441,7 @@ impl<'d> Drawer<'d> {
     /// clearance check), as the P2 walls do. Without ERBS or the joint check: none.
     /// O(rejected bands x band points x taut points).
     pub(super) fn loser_corridors(&self, w: WireId, layer: usize, taut: &[Vec2], region: &Aabb) -> Vec<Corridor> {
-        if self.opts.realise != "erbs" || !self.joint.on {
+        if self.opts.realise != crate::model::Realise::Erbs || !self.joint.on {
             return Vec::new();
         }
         let wi = &self.st.wires[w];
@@ -3240,6 +3240,17 @@ pub fn bundle_bends(runs: &[(usize, i32, usize, &[Vec2])], pitch: &dyn Fn(usize)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The `[drawing] grid_snap` mode reaches the octilinear pass (vfy CH-15b m5: no cargo test
+    /// routes with grid_snap on).
+    #[test]
+    fn grid_snap_mode_reaches_the_octi_config() {
+        use crate::model::GridSnap;
+        for m in [GridSnap::Off, GridSnap::Fallback, GridSnap::Prefer] {
+            let o = crate::model::Options { grid_snap: m, grid_track_nm: [254_000, 254_000], ..Default::default() };
+            assert_eq!(OctiCfg::from_opts(&o).grid_mode, m);
+        }
+    }
 
     /// fuse-octi r2: the jog penalty and its leg (`jog_leg` = min(L_pref, 2 pitch)) in `style_price`.
     #[test]

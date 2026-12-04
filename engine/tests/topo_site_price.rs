@@ -12,9 +12,9 @@ const MM: f64 = 1e6;
 
 #[test]
 fn site_price_is_opt_in_and_parses() {
-    assert_eq!(Options::default().via_site_price, "off");
+    assert_eq!(Options::default().via_site_price, topor_engine::model::ViaSitePrice::Off);
     let o = Options::from_json(r#"{"via_site_price": "graded"}"#).expect("options parse");
-    assert_eq!(o.via_site_price, "graded");
+    assert_eq!(o.via_site_price, topor_engine::model::ViaSitePrice::Graded);
 }
 
 /// The deficit is 0 where the via fits, grows with the shortfall (no step above 0), and is capped
