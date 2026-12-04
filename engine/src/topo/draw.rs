@@ -2063,22 +2063,28 @@ impl<'a> Drawer<'a> {
 
     /// GE-4: the planned crossing (nm along its edge from the edge's first end) of pass `q` on
     /// layer `l`, the one rule for an undrawn wire's place on an edge: where its ERBS on `l`
-    /// crosses the edge (nearest its taut crossing), else its taut crossing ([`Packer::taut`]).
-    /// `None` on an edge shorter than 1 nm or without a taut point. O(ERBS points) plus the cached taut.
+    /// crosses the edge nearest the anchor, else the anchor. The anchor is the pass's packed
+    /// nominal point (`iv.nom`: the lane's widths and spacings), its taut crossing
+    /// ([`Packer::taut`]) only when it is not packed: the zero-width taut crossings of wires that
+    /// wrap one vertex all lie on that vertex, which leaves their order on the edge undefined
+    /// (design note late-decisions.md). `None` on an edge shorter than 1 nm or without an anchor.
+    /// O(ERBS points) plus the cached taut.
     pub(super) fn planned_x(&self, q: PassId, l: usize) -> Option<f64> {
         let wq = self.st.passes[q].wire;
-        let at = *self.packer.taut(self.st, wq).at.get(self.pass_k[q])?;
         let [p, r] = self.b.proj.edges[self.st.passes[q].edge];
         let (pp, pr) = (self.b.proj.pos[p], self.b.proj.pos[r]);
         let len = (pr - pp).len();
         if len < 1.0 {
             return None;
         }
-        let taut_x = (at - pp).dot((pr - pp) * (1.0 / len));
+        let anchor = match self.iv.nom.get(q).copied().filter(|x| x.is_finite()) {
+            Some(f) => f * len,
+            None => (*self.packer.taut(self.st, wq).at.get(self.pass_k[q])? - pp).dot((pr - pp) * (1.0 / len)),
+        };
         let erbs_x = (self.opts.realise == "erbs").then(|| self.erbs.get(&wq)).flatten().and_then(|v| {
-            v.iter().filter(|b| b.layer == l).filter_map(|b| crossing(&b.path, pp, pr, taut_x)).min_by(|a, b| (a - taut_x).abs().total_cmp(&(b - taut_x).abs()))
+            v.iter().filter(|b| b.layer == l).filter_map(|b| crossing(&b.path, pp, pr, anchor)).min_by(|a, b| (a - anchor).abs().total_cmp(&(b - anchor).abs()))
         });
-        Some(erbs_x.unwrap_or(taut_x))
+        Some(erbs_x.unwrap_or(anchor))
     }
 
     /// The planned point of pass index `k` of wire `wq` on its edge, on layer `l`

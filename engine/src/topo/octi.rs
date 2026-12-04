@@ -1236,7 +1236,7 @@ impl<'d> Drawer<'d> {
     /// first-draw-45 P2: an edge the run's own taut path `taut` crosses is a portal of this run
     /// too (the drawn run itself goes through it; the sleeve's pass list misses it where the run
     /// keeps its distance round a corner of a thin triangle). The undrawn wires on it keep their
-    /// planned crossing: the edge beyond it stays a wall (the topology), and between the taut
+    /// planned crossing ([`Drawer::planned_x`], as the lane walls): the edge beyond it stays a wall (the topology), and between the taut
     /// crossing and it the room is a graded price, a lane-slot gate (P6 b) whose span ends at the
     /// planned crossing less the spacing of the two wires: a leg pays for the room it takes from
     /// that wire, `room x pitch x (x + x^2)`, `x = depth / pitch` (Bast, Brosi & Storandt 2020
@@ -1322,20 +1322,15 @@ impl<'d> Drawer<'d> {
                     let mut mixed = false;
                     for &q in st.edge_order[e].iter().filter(|&&q| blocker(q)) {
                         let oi = &st.wires[st.passes[q].wire];
-                        let Some(nom) = self.iv.nom.get(q).copied().filter(|x| x.is_finite()).map(|x| x * len) else {
+                        // GE-4: a packed pass's planned crossing by the one rule of the lane walls
+                        // ([`Drawer::planned_x`]: its ERBS on this layer, else its packed point).
+                        // fd45 r10 (tw2_metric swap_vias): the packed point alone let the
+                        // octilinear rescue of Y4's band (joint check) cross Y1's band 4 mm past it:
+                        // the selector then cut Y1 back (one form crossing the other's reserved copper).
+                        let Some(tq) = self.iv.nom.get(q).filter(|x| x.is_finite()).and_then(|_| self.planned_x(q, layer)) else {
                             mixed = true;
                             break;
                         };
-                        // fd45 r10 (tw2_metric swap_vias): the undrawn wire's planned crossing is
-                        // its ERBS's where it has one on this layer (as [`Drawer::neighbour_x`]),
-                        // its packed nominal one only without. The nominal one let the octilinear
-                        // rescue of Y4's band (joint check) cross Y1's band 4 mm past it: the
-                        // selector then cut Y1 back (one form crossing the other's reserved copper).
-                        let tq = (self.opts.realise == "erbs")
-                            .then(|| self.erbs.get(&st.passes[q].wire))
-                            .flatten()
-                            .and_then(|v| v.iter().filter(|b| b.layer == layer).filter_map(|b| super::draw::crossing(&b.path, pp, pq, nom)).min_by(|a, b| (a - nom).abs().total_cmp(&(b - nom).abs())))
-                            .unwrap_or(nom);
                         let sp = 0.5 * wi.w + wi.s.max(oi.s) + 0.5 * oi.w;
                         if tq < xlo {
                             if below.is_none_or(|b| tq > b.0) {
