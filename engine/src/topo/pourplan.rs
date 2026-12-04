@@ -392,4 +392,23 @@ mod tests {
         assert!(!base.any);
         assert_eq!(pour_cuts(&m, &[seg(2, (7 * MM, 0), (7 * MM, 40 * MM))], &base), (0, 0.0));
     }
+
+    /// CB-6 fix round (DoD 1): GND's clearance 0.1 mm under a 0.3 mm Board Setup minimum is the reach of the
+    /// bounding-wire probe (`cut_components`): at the check's own raster the probe 0.125 + 0.1 mm from the
+    /// track's axis lies in the zone's 0.2 mm knockout (0.125 + 0.2), so the track is not named; with the
+    /// minimum put back (0.3) the probe lies outside it and names the track.
+    #[test]
+    fn the_bounding_probe_reaches_the_net_clearance_not_the_board_minimum() {
+        let mut m = model();
+        m.rules.min_clearance = 300_000;
+        m.rules.per_net.insert(1, crate::model::NetRule { clearance: 100_000, ..m.rules.default.clone() });
+        let base = PourBase::new(&m, crate::pourcheck::CELL_BUDGET);
+        let mut cut = seg(2, (7 * MM, 2_300_000), (7 * MM, 31_700_000));
+        if let Item::Track(t) = &mut cut {
+            t.wire = Some(4);
+        }
+        let comps = cut_components(&m, &[cut], &base);
+        assert_eq!(comps.len(), 1);
+        assert!(comps[0].bounding.is_empty(), "{:?}", comps[0].bounding);
+    }
 }

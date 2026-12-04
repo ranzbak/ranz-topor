@@ -609,3 +609,19 @@ impl ObstacleSet {
         w.r_core + self.clearance(net, w.kind, w.net, w.own_clr) + 0.5 * width + self.margin
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// CB-6 fix round (DoD 1): net 1's clearance 0.1 mm under a 0.2 mm Board Setup minimum is what a copper
+    /// obstacle asks of a wire of that net; the minimum is the checker's term, not this set's.
+    #[test]
+    fn a_net_clearance_below_the_board_minimum_is_kept() {
+        let s = r#"{"units":"nm","board":"t","layers":[{"id":0,"name":"F.Cu","kind":"signal"}],"nets":[{"code":1,"name":"A"}],"pads":[],"outline":[],
+            "rules":{"min_clearance":200000,"default":{"clearance":200000,"width":250000},"min_connection":127000,"max_error":5000,"per_net":{"1":{"clearance":100000,"width":250000}}}}"#;
+        let m = BoardModel::from_json(s).expect("model");
+        let set = ObstacleSet::build(&m, &Options::default(), &HashSet::new(), &[]);
+        assert_eq!(set.clearance(1, ObsKind::Pad, 0, 0.0), 100_000.0);
+    }
+}

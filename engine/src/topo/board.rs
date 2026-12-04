@@ -1885,4 +1885,49 @@ mod tests {
         let ts: Vec<f64> = short.kept_ends[0].choices.iter().map(|c| c.1).collect();
         assert_eq!(ts.len(), 2, "the hand end and the end: {ts:?}");
     }
+    /// CB-6 fix round (DoD 1): net clearance 0.1 mm under a 0.2 mm Board Setup minimum. Each obstacle the build
+    /// makes from a kept track, an existing via, a copper shape or a kept end keeps the net clearance (the
+    /// minimum is the checker's term, `Rules::clearance_of`); a floor put back on any of them reads 200000.
+    fn floor_model(extra: &str) -> BoardModel {
+        let s = format!(
+            r#"{{"units":"nm","board":"t","layers":[{{"id":0,"name":"F.Cu","kind":"signal"}},{{"id":2,"name":"B.Cu","kind":"signal"}}],
+            "nets":[{{"code":1,"name":"A"}}],"pads":[],"outline":[],{extra}
+            "rules":{{"min_clearance":200000,"default":{{"clearance":100000,"width":250000}},"min_connection":127000,"max_error":5000,"per_net":{{}}}}}}"#
+        );
+        BoardModel::from_json(&s).expect("model")
+    }
+    const FLOOR_TRACK: &str = r#""kept":[{"uuid":"t","net":1,"layer":0,"width":250000,"prim":{"kind":"seg","a":[2000000,5000000],"b":[5000000,5000000]}}],"#;
+
+    #[test]
+    fn a_kept_track_keeps_the_net_clearance() {
+        let b = build_full(&floor_model(FLOOR_TRACK), &BuildOpts { kept_tracks: true, ..BuildOpts::default() }, &[], &[]).expect("build");
+        assert!(!b.kept_bodies.is_empty());
+        for i in b.kept_bodies.clone() {
+            assert_eq!(b.proj.obstacles[i].clear, 100_000.0);
+        }
+    }
+
+    #[test]
+    fn an_existing_via_keeps_the_net_clearance() {
+        let mut m = floor_model(r#""vias":[{"kind":"via","net":1,"at":[5000000,5000000],"d":600000,"drill":300000,"layers":[0,2]}],"#);
+        m.rules.hole_clearance = 50_000; // below the net's, or the hole term wins
+        let b = build_full(&m, &BuildOpts { existing_vias: true, ..BuildOpts::default() }, &[], &[]).expect("build");
+        assert_eq!(b.proj.obstacles[b.via_obs[&0]].clear, 100_000.0);
+    }
+
+    #[test]
+    fn a_copper_shape_keeps_the_net_clearance() {
+        let m = floor_model(r#""copper_shapes":[{"uuid":"s","net":1,"layer":0,"poly":[[2000000,2000000],[4000000,2000000],[4000000,4000000],[2000000,4000000]]}],"#);
+        let b = build_full(&m, &BuildOpts { copper_shapes: true, ..BuildOpts::default() }, &[], &[]).expect("build");
+        let shapes: Vec<_> = b.proj.obstacles.iter().filter(|o| o.net == Some(1)).collect();
+        assert_eq!(shapes.len(), 1);
+        assert_eq!(shapes[0].clear, 100_000.0);
+    }
+
+    #[test]
+    fn a_kept_end_keeps_the_net_clearance() {
+        let x = [Extra::KeptEnd { net: 1, layer: 0, at: v(5e6, -5e6), w: 250_000.0, s: 100_000.0, lead: None, via: Vec::new() }];
+        let b = build_full(&floor_model(FLOOR_TRACK), &BuildOpts { kept_tracks: true, ..BuildOpts::default() }, &[], &x).expect("build");
+        assert_eq!(b.proj.obstacles[b.kept_ends[0].obs].clear, 100_000.0);
+    }
 }
