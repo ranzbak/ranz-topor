@@ -577,6 +577,22 @@ fn four_layer_wide_keeps_its_layer_through_the_variant_pick() {
     assert_eq!(on[&1].0, 0, "ω: P keeps its layer: {on:?}");
 }
 
+/// PL-7 (CB-3 S2f): one via price. `[factors] weight.via` prices a via in the search, the layering,
+/// every keep and the final pick (the variant table states the pick's price); `[optimize]
+/// mm_per_via` is gone: an options JSON that still sets it loads with a warning. On the commit
+/// before, the pick priced a via at `mm_per_via` (25) whatever `weight.via` said.
+#[test]
+fn one_via_price_everywhere() {
+    let m = four_layer(&[("F1", 3.0, 0), ("I1", 5.0, 4), ("I2", 7.0, 6), ("B1", 9.0, 2)]);
+    let r = route(&m, &[("factors", serde_json::json!({"weight": {"via": 40.0}}))]);
+    let t = r.warnings.iter().find(|w| w.contains("TopoR variant table")).expect("the variant table");
+    assert!(t.contains("length + 40 mm/via"), "{t}");
+    let mut v = serde_json::to_value(Options::default()).unwrap();
+    v["mm_per_via"] = serde_json::json!(25.0);
+    let o = Options::from_value(v).expect("a removed key loads");
+    assert!(o.load_warnings.iter().any(|w| w.contains("`mm_per_via` was removed")), "{:?}", o.load_warnings);
+}
+
 /// r5 L3: `site_lanes` is documented "with site_planned": on its own it changes nothing (the plan
 /// of P is the same with and without it).
 #[test]
