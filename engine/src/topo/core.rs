@@ -3736,7 +3736,11 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
     // 2010: after every wire). False only when the two pads lie in parts of the board no edge
     // joins.
     let forced: std::cell::RefCell<BTreeSet<usize>> = std::cell::RefCell::new(BTreeSet::new());
+    // RA-2: `place` owns the set: the connection it lays again is out of it until the fallback
+    // lays it; a wire a legal search lays again (relay, crossing rules, P4 moves: `unforce`)
+    // takes its connection out too.
     let place = |st: &mut State, ci: usize, cap: usize, wire_conn: &mut Vec<usize>, rg: &Registry| -> bool {
+        forced.borrow_mut().remove(&conn_of[ci]);
         let n0 = st.wires.len();
         let ok = route_one(st, ci, cap, wire_conn, rg) || route_one(st, ci, cap * 4, wire_conn, rg) || {
             let r = route_one_raw(st, ci, cap * 4, wire_conn, rg, viol_mm) || {
@@ -3765,16 +3769,17 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             // (Polubasov 2010, «Начальная трассировка»).
             if st.relay_after_uncross && !touched.is_empty() {
                 let wc = wire_conn.clone();
-                let conn_of = |w: usize| {
+                let relay_of = |w: usize| {
                     let ci = wc.get(w).copied().filter(|&ci| ci != usize::MAX)?;
                     let c = conns[ci];
                     Some((c, weights(rg, &c, tier_of(conn_of[ci]), cap), (c.w + c.s) / ws0))
                 };
-                for (old, new) in st.relay(&touched, 1000, &conn_of) {
+                for (old, new) in st.relay(&touched, 1000, &relay_of) {
                     if wire_conn.len() <= new {
                         wire_conn.resize(new + 1, usize::MAX);
                     }
                     wire_conn[new] = wire_conn[old];
+                    forced.borrow_mut().remove(&conn_of[wire_conn[new]]);
                 }
             }
         }
@@ -3783,6 +3788,8 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
     let cap = opts.max_expansions.max(1);
     // Fluctuating coefficients of this cycle (M-B0 schedule) also in the initial search.
     let reg_p2 = if opts.fluctuation > 0.0 { reg.fluctuated(seed_of(opts.seed, round, 0), opts.fluctuation) } else { reg.clone() };
+    // test-only (RA-2): P2 searches with a cap of 1, so every connection is laid by the fallback.
+    let cap_p2 = if ctl.test_point("P2 search cap 1") { 1 } else { cap };
     if draw_row.is_none() {
         for &ci in &order {
             if cut_here() {
@@ -3790,7 +3797,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                 fail(&mut out, conn_of[ci], if stop_now() { "Cancel / OK came before this connection was routed" } else { "time limit reached before this connection was routed" });
                 continue;
             }
-            if !place(&mut st, ci, cap, &mut wire_conn, &reg_p2) {
+            if !place(&mut st, ci, cap_p2, &mut wire_conn, &reg_p2) {
                 p2_failed.push(ci);
             }
         }
@@ -3967,6 +3974,14 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         x[i] += n;
         xstats.set(x);
     };
+    // RA-2: the connections of the wires a legal search laid from wire id `from` on are not forced.
+    let unforce = |st: &State, wire_conn: &[usize], from: WireId| {
+        for w in (from..st.wires.len()).filter(|&w| st.wires[w].alive) {
+            if let Some(&ci) = wire_conn.get(w).filter(|&&ci| ci != usize::MAX) {
+                forced.borrow_mut().remove(&conn_of[ci]);
+            }
+        }
+    };
     let crossing_pass = |st: &mut State, wire_conn: &mut Vec<usize>, reroutes: &mut Vec<u32>, lr: &mut layers::LayerReport, ripped_total: &mut usize, stage: usize| {
         let _pg = super::prof::g(super::prof::K::CrossingPass);
         if !opts.crossing_rules || expired() {
@@ -4000,6 +4015,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         let pj = super::prof::g(super::prof::K::XrJudge);
         let before = score(st, lr);
         let saved = (st.clone(), wire_conn.clone(), reroutes.clone(), lr.clone(), *ripped_total);
+        let n0 = st.wires.len();
         drop(pj);
         let pr = super::prof::g(super::prof::K::XrReplan);
         let mut topo = Topo {
@@ -4053,6 +4069,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         }
         if keep {
             *wire_conn = topo.wire_conn;
+            unforce(st, wire_conn, n0);
             *reroutes = topo.reroutes;
             *ripped_total = topo.ripped;
             *lr = lr2;
@@ -4064,7 +4081,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
     };
     crossing_pass(&mut st, &mut wire_conn, &mut reroutes, &mut lr, &mut ripped_total, 0);
     let first_score = score(&st, &lr);
-    let mut best_p4 = (st.clone(), wire_conn.clone(), lr.clone(), first_score);
+    let mut best_p4 = (st.clone(), wire_conn.clone(), lr.clone(), first_score, forced.borrow().clone());
     let (mut p4_rounds, mut p4_stall, mut p4_ripped) = (0usize, 0usize, 0usize);
     // TW3: a draw-only round takes its row's plan (no rounds).
     let p4_rounds_max = if draw_row.is_some() { 0 } else { opts.reroute_rounds };
@@ -4125,7 +4142,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         }
         let sc = score(&st, &lr);
         if p4_better(&sc, &best_p4.3) {
-            best_p4 = (st.clone(), wire_conn.clone(), lr.clone(), sc);
+            best_p4 = (st.clone(), wire_conn.clone(), lr.clone(), sc, forced.borrow().clone());
             p4_stall = 0;
         } else {
             p4_stall += 1;
@@ -4134,10 +4151,11 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             }
         }
     }
-    let (st_b, wc_b, lr_b, last_score) = best_p4;
+    let (st_b, wc_b, lr_b, last_score, forced_b) = best_p4;
     st = st_b;
     wire_conn = wc_b;
     lr = lr_b;
+    *forced.borrow_mut() = forced_b;
     if p4_rounds > 0 {
         warnings.push(format!(
             "P4 negotiated rip-up and reroute: {p4_rounds} rounds, {p4_ripped} wires ripped; objective {:.0} -> {:.0}, over-full (edge-layers + vias without a site) {} -> {}, vias {} -> {}",
@@ -4206,9 +4224,11 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             s1.2
         ));
         if kept {
+            let n0 = st.wires.len();
             st = st2;
             lr = lr2;
             wire_conn = topo.wire_conn.clone();
+            unforce(&st, &wire_conn, n0);
             tally.add(&tt);
             // Connections now attached to another pad pair of their tree: report the new pads.
             let tref = |x: ObsId| -> Option<TermRef> {
@@ -4618,7 +4638,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             rank: &'a [usize],
             cap: usize,
             forced: &'a std::cell::RefCell<BTreeSet<usize>>,
-            conn_of: &'a [usize],
             saved: Option<BTreeSet<usize>>,
             viol_mm: f64,
             /// The predicted violations' price of the state before the try.
@@ -4656,9 +4675,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                 self.saved = Some(self.forced.borrow().clone());
                 // loop-local: the wires this placing's double-crossing swaps take part in.
                 st.took_part.clear();
-                for &ci in &cis {
-                    self.forced.borrow_mut().remove(&self.conn_of[ci]);
-                }
                 let n0 = st.wires.len();
                 for ci in cis {
                     if !(self.place)(st, ci, self.cap, self.wire_conn, self.reg) {
@@ -4945,7 +4961,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                     rank: self.rank,
                     cap: self.cap,
                     forced: self.forced,
-                    conn_of: self.conn_of,
                     saved: None,
                     viol_mm,
                     viol_old: self.pred.price(viol_mm),
@@ -5141,9 +5156,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                 cis.dedup();
                 for &x in &set {
                     tree::remove_wire(self.st, x);
-                }
-                for &ci in &cis {
-                    self.forced.borrow_mut().remove(&self.conn_of[ci]);
                 }
                 let regs: Vec<Registry> = cis.iter().map(|&ci| self.conn_reg(ci, seed, amp, via_w).0).collect();
                 let n0 = self.st.wires.len();
