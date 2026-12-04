@@ -1730,7 +1730,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
     };
     let cap = opts.max_expansions.max(1);
     // Fluctuating coefficients of this cycle (M-B0 schedule) also in the initial search.
-    let reg_p2 = if opts.fluctuation > 0.0 { reg.fluctuated(seed_of(opts.seed, round, 0), opts.fluctuation) } else { reg.clone() };
+    let reg_p2 = reg.fluctuated(seed_of(opts.seed, round, 0), opts.fluctuation);
     // test-only (RA-2): P2 searches with a cap of 1, so every connection is laid by the fallback.
     let cap_p2 = if ctl.test_point("P2 search cap 1") { 1 } else { cap };
     if draw_row.is_none() {
@@ -1770,9 +1770,10 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
     let p2_s = t_p2.elapsed().as_secs_f64();
     tlog("P2 initial routing", t_p2);
     // ---- P3 ----
+    let via_need = crate::vias::plan_via_need(&model.rules, opts);
     let lp = LayerParams {
         via_mm: reg.price(&Event::Via { wire: 0, count: 1, at: None }, &WireCtx::default()),
-        via_site_r: crate::vias::plan_via_need(&model.rules, opts),
+        via_site_r: via_need,
         site_price: opts.via_site_price == "graded",
         n_signal: b.n_signal,
         plane_mm: reg.price(&Event::PlaneLength { wire: 0, layer: b.n_signal, mm: 1.0 }, &WireCtx::default()),
@@ -1805,18 +1806,23 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
     // loop-local: the deterministic work counters of the TopoR loop (whole-board layerings and
     // measures, local layerings and their sizes), read per cycle.
     let lctr = LoopCtr::default();
+    let n_sig = layers::n_sig(b.n_signal, proj.n_layers);
+    let bottom = n_sig as i32 - 1;
+    // The junction fix-up after a layering (on the trees of the `free` wires; None = every tree).
+    let fix_tees = |st: &State, lp: &LayerParams, lr: &mut layers::LayerReport, free: Option<&[bool]>| {
+        let mut evl = lr.events.clone();
+        evl.resize(st.wires.len(), Vec::new());
+        lr.mask.resize(st.wires.len(), Vec::new());
+        lr.partner.resize(st.wires.len(), Vec::new());
+        tree::fix_layers_only(st, &mut evl, &mut lr.mask, &mut lr.partner, bottom, free);
+        layers::relabel_cached(st, &evl, lp, lr, scache_ref);
+    };
     let assign_t = |st: &State, ties: u64| {
         lctr.layer_global.set(lctr.layer_global.get() + 1);
         let lp = LayerParams { ties, ..lp };
         let mut lr = layers::assign_cached(st, &|ob| b.smd_layer(ob), &lp, Some(&packer), scache_ref);
         if tree_free && proj.n_layers != 2 && st.wires.iter().any(|w| w.alive && !w.turns.is_empty()) {
-            let mut evl = lr.events.clone();
-            let bottom_l = (if b.n_signal == 0 { proj.n_layers } else { b.n_signal }) as i32 - 1;
-            evl.resize(st.wires.len(), Vec::new());
-            lr.mask.resize(st.wires.len(), Vec::new());
-            lr.partner.resize(st.wires.len(), Vec::new());
-            tree::fix_layers(st, &mut evl, &mut lr.mask, &mut lr.partner, bottom_l);
-            layers::relabel_cached(st, &evl, &lp, &mut lr, scache_ref);
+            fix_tees(st, &lp, &mut lr, None);
         }
         lr
     };
@@ -1827,13 +1833,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         let lp = LayerParams { ties, ..lp };
         let mut lr = layers::assign_local(st, &|ob| b.smd_layer(ob), &lp, Some(&packer), scache_ref, held);
         if tree_free && proj.n_layers != 2 && st.wires.iter().enumerate().any(|(w, wi)| wi.alive && !wi.turns.is_empty() && held.is_free(w)) {
-            let mut evl = lr.events.clone();
-            let bottom_l = (if b.n_signal == 0 { proj.n_layers } else { b.n_signal }) as i32 - 1;
-            evl.resize(st.wires.len(), Vec::new());
-            lr.mask.resize(st.wires.len(), Vec::new());
-            lr.partner.resize(st.wires.len(), Vec::new());
-            tree::fix_layers_only(st, &mut evl, &mut lr.mask, &mut lr.partner, bottom_l, Some(held.free));
-            layers::relabel_cached(st, &evl, &lp, &mut lr, scache_ref);
+            fix_tees(st, &lp, &mut lr, Some(held.free));
         }
         lr
     };
@@ -1843,14 +1843,12 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
     let mut lr = assign(&st);
     if let Some(r) = crep.as_mut() {
         r.static_sheets(proj, p2_s);
-        let bottom_l = (if b.n_signal == 0 { proj.n_layers } else { b.n_signal }) as i32 - 1;
-        r.stage("after P3", &st, &lr.events, &packer, bottom_l, &|w| wire_conn.get(w).filter(|&&c| c != usize::MAX).map(|&c| conn_of[c]));
+        r.stage("after P3", &st, &lr.events, &packer, bottom, &|w| wire_conn.get(w).filter(|&&c| c != usize::MAX).map(|&c| conn_of[c]));
     }
     tlog("P2 + P3", t0);
     let t_p4 = Instant::now();
     // ---- P4: negotiated rip-up and reroute ----
     let mut history: Vec<f64> = vec![0.0; proj.edges.len()];
-    let bottom = (if b.n_signal == 0 { proj.n_layers } else { b.n_signal }) as i32 - 1;
     let rank: Vec<usize> = {
         let mut r = vec![0usize; conns.len()];
         for (pos, &ci) in order.iter().enumerate() {
@@ -1864,10 +1862,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
     // archive judges the variants).
     let obj = Objective::from_options(&opts.objective, opts.mm_per_via, &opts.pick).with_best_penalty(opts.best_penalty);
     let overflow_mm = reg.price(&Event::Overflow { wire: 0, edge: 0 }, &WireCtx::default()).max(1e-6);
-    let via_area_mm = {
-        let r = crate::vias::plan_via_need(&model.rules, opts);
-        std::f64::consts::PI * r * r * b.signal_layers.len().max(1) as f64 / ws0 / MM
-    };
+    let via_area_mm = std::f64::consts::PI * via_need * via_need * b.signal_layers.len().max(1) as f64 / ws0 / MM;
     // M0: the over-full edge-layers are priced, never a hard gate.
     let score = |st: &State, lr: &layers::LayerReport| -> Score {
         let dirs = dirs_of(st);
@@ -1910,6 +1905,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
     // enclose an obstacle and crossings that cannot be layered are re-planned locally: the pair
     // is taken out and routed again in the rule's order (`Topo::try_joint`, kept when the pair's
     // social-factor price drops); the whole pass is kept when the plan's score gets better.
+    let tiers: Vec<u8> = (0..conns.len()).map(|ci| tier_of(conn_of[ci])).collect();
     let tree_wires: BTreeSet<WireId> = if tree_free { tree::junctions(&st).iter().flat_map(|j| [j.0, j.2]).collect() } else { BTreeSet::new() };
     let xstats = std::cell::Cell::new([0usize; 4]); // found, tried, resolved, passes kept
     let xadd = |i: usize, n: usize| {
@@ -1962,20 +1958,10 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         drop(pj);
         let pr = super::prof::g(super::prof::K::XrReplan);
         let mut topo = Topo {
-            reg: if opts.fluctuation > 0.0 { reg.fluctuated(seed_of(opts.seed, round, 2000 + stage), opts.fluctuation) } else { reg.clone() },
-            conns: conns.clone(),
-            tiers: (0..conns.len()).map(|ci| tier_of(conn_of[ci])).collect(),
-            wire_conn: wire_conn.clone(),
-            reroutes: reroutes.clone(),
-            ws0,
-            cap,
-            evals: 0,
             max_evals: opts.max_moves.max(1),
             ripped: *ripped_total,
             max_ripped: opts.max_ripped,
-            tight: Vec::new(),
-            over_mm: overflow_mm,
-            tally: Tally::default(),
+            ..Topo::new(reg.fluctuated(seed_of(opts.seed, round, 2000 + stage), opts.fluctuation), conns.clone(), tiers.clone(), wire_conn.clone(), reroutes.clone(), ws0, cap, overflow_mm)
         };
         let mut resolved = 0usize;
         let mut moved: BTreeSet<WireId> = BTreeSet::new();
@@ -2126,14 +2112,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         let t_mv = Instant::now();
         let s0 = score(&st, &lr);
         let mut topo = Topo {
-            reg: reg.clone(),
-            conns: conns.clone(),
-            tiers: (0..conns.len()).map(|ci| tier_of(conn_of[ci])).collect(),
-            wire_conn: wire_conn.clone(),
-            reroutes: reroutes.clone(),
-            ws0,
-            cap,
-            evals: 0,
             max_evals: opts.max_moves,
             ripped: ripped_total,
             max_ripped: opts.max_ripped,
@@ -2146,8 +2124,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                 }
                 t
             },
-            over_mm: overflow_mm,
-            tally: Tally::default(),
+            ..Topo::new(reg.clone(), conns.clone(), tiers.clone(), wire_conn.clone(), reroutes.clone(), ws0, cap, overflow_mm)
         };
         let mut st2 = st.clone();
         let tt = descend_topo(&mut st2, &mut topo, &reg, seed_of(opts.seed, round, 1000), opts.fluctuation);
@@ -2189,7 +2166,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         }
         // Label moves against the drawing's packer: flips, via shifts, segment lifting.
         let dirs = dirs_of(&st);
-        let n_sig = if b.n_signal == 0 { proj.n_layers } else { b.n_signal };
         let cm = CapModel::new(&st, &packer, &dirs, &lr.events, bottom, overflow_mm);
         let (v0, o0) = (lr.vias, cm.overfull());
         let (mask, partner) = (lr.mask.clone(), lr.partner.clone());
@@ -2266,8 +2242,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         // final drawing after it is not counted, `[run] timeout_scope = "optimizing"`).
         let share = opts.loop_time_share.clamp(0.05, 1.0);
         let loop_deadline = || if share >= 1.0 { None } else { ctl.deadline().map(|d| t_loop_c + d.saturating_duration_since(t_loop_c).mul_f64(share)) };
-        let n_sig = if b.n_signal == 0 { proj.n_layers } else { b.n_signal };
-        let tiers: Vec<u8> = (0..conns.len()).map(|ci| tier_of(conn_of[ci])).collect();
         // 5.2 (price = criterion): the predicted violations of a state with its layering, the one
         // measure the archive counts (errors) and every loop move pays at the `violation` weight
         // ([`Predicted`]): the capacity model's over-full edge-layers

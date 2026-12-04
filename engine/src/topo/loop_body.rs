@@ -697,24 +697,9 @@ impl<'p> Sp<'_, 'p> {
             let t = self.dbg_crit();
             eprintln!("LOOPDBG[{}] cycle {} start (amp {:.3}): {t}", self.dbg_tag, c.cycle, c.amp);
         }
-        let mut topo = Topo {
-            reg: self.reg.clone(),
-            conns: self.conns.to_vec(),
-            tiers: self.tiers.to_vec(),
-            wire_conn: self.wire_conn.clone(),
-            reroutes: self.reroutes.clone(),
-            ws0: self.ws0,
-            cap: self.cap,
-            evals: 0,
-            max_evals: usize::MAX,
-            ripped: 0,
-            max_ripped: usize::MAX,
-            // Only the price is read here (the sweep order); the predicted violations are
-            // the board measure's.
-            tight: Vec::new(),
-            over_mm: self.overflow_mm,
-            tally: Tally::default(),
-        };
+        // Only the price is read here (the sweep order); the predicted violations are the board
+        // measure's.
+        let mut topo = Topo::new(self.reg.clone(), self.conns.to_vec(), self.tiers.to_vec(), self.wire_conn.clone(), self.reroutes.clone(), self.ws0, self.cap, self.overflow_mm);
         // The sweep: every wire once, the most to gain first (its price minus the price of its
         // straight length); the via weight rises from the cycle's start to its end (5.3).
         let ids: Vec<WireId> = (0..self.st.wires.len()).filter(|&w| self.st.wires[w].alive && self.wire_conn.get(w).is_some_and(|&ci| ci != usize::MAX)).collect();
