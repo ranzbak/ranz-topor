@@ -15,7 +15,6 @@ pub mod pourcheck;
 #[cfg(feature = "python")]
 mod py;
 pub mod route;
-pub mod stubs;
 pub mod topo;
 pub mod vias;
 
