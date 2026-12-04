@@ -711,39 +711,8 @@ fn append_ignored(r: &mut RouteResult, model: &BoardModel, removed: &[usize]) {
             .find(|n| n.code == p.net)
             .map(|n| n.name.clone())
             .unwrap_or_default();
-        r.connections.push(ConnReport {
-            id: r.connections.len(),
-            net: p.net,
-            name,
-            layer: 0,
-            width: model.rules.net_rule(p.net).width,
-            status: "ignored".into(),
-            reason: "pad outside board".into(),
-            vias: 0,
-            layers: Vec::new(),
-            via_sites: Vec::new(),
-            from: term_out(&t),
-            to: term_out(&t),
-            length_nm: 0,
-            length_outside_pads_nm: 0,
-            pattern: String::new(),
-            anchors: 0,
-            crossings: 0,
-            blocking: None,
-            g1_angle_deg: None,
-            iteration: 0,
-            zero_slack: false,
-            probe_steps: None,
-            ghost_len_nm: None,
-            ref_len_nm: None,
-            ref_kind: "none".into(),
-            stub_nm: 0,
-            neck_nm: 0,
-            neck_width_nm: None,
-            junction: false,
-            junction_angle_deg: None,
-            violations: 0,
-        });
+        let width = model.rules.net_rule(p.net).width;
+        r.connections.push(ConnReport::blank(r.connections.len(), p.net, name, 0, width, "ignored", "pad outside board", term_out(&t), term_out(&t)));
     }
 }
 
@@ -956,43 +925,9 @@ pub(crate) fn unrouted(model: &BoardModel, opts: &Options, reason: &str) -> Rout
     let reports: Vec<ConnReport> = dec
         .connections
         .iter()
-        .map(|c| ConnReport {
-            id: c.id,
-            net: c.net,
-            name: dec
-                .nets
-                .iter()
-                .find(|n| n.net == c.net)
-                .map(|n| n.name.clone())
-                .unwrap_or_default(),
-            layer: first_layer,
-            width: c.width,
-            status: "failed".into(),
-            reason: reason.into(),
-            vias: 0,
-            layers: Vec::new(),
-            via_sites: Vec::new(),
-            from: term_out(&c.from),
-            to: term_out(&c.to),
-            length_nm: 0,
-            length_outside_pads_nm: 0,
-            pattern: String::new(),
-            anchors: 0,
-            crossings: 0,
-            blocking: None,
-            g1_angle_deg: None,
-            iteration: 0,
-            zero_slack: false,
-            probe_steps: None,
-            ghost_len_nm: None,
-            ref_len_nm: None,
-            ref_kind: "none".into(),
-            stub_nm: 0,
-            neck_nm: 0,
-            neck_width_nm: None,
-            junction: false,
-            junction_angle_deg: None,
-            violations: 0,
+        .map(|c| {
+            let name = dec.nets.iter().find(|n| n.net == c.net).map(|n| n.name.clone()).unwrap_or_default();
+            ConnReport::blank(c.id, c.net, name, first_layer, c.width, "failed", reason, term_out(&c.from), term_out(&c.to))
         })
         .collect();
     let nets: Vec<NetRouteReport> = dec
