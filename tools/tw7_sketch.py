@@ -4,7 +4,7 @@
 Each pattern is a small 2-layer board (SMD pads on F.Cu, KiCad frame, mm, y down) with rules Default 0.25 mm / 0.20 mm
 clearance, PWR 0.50 mm, via 0.6 / 0.3. Every state is a list of wires (net, width, layer, polyline) and vias; the
 script computes each wire's length, the detour ratio (length / straight pad-to-pad), the price under the archive's
-overall-best rule (length + 25 mm per via, `[optimize] mm_per_via`), and the smallest copper gap of every wire to the
+overall-best rule (length + 25 mm per via, `[factors] weight.via`), and the smallest copper gap of every wire to the
 other nets' copper and pads (must be >= 0.20 mm: the sketch checks its own legality).
 
   python3 tools/tw7_sketch.py --check            numbers only (no rendering), JSON on stdout

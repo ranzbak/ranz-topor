@@ -169,7 +169,7 @@ Two loops use the `overflow` and `congestion` factors (code: `topo/core.rs`, `to
    first, until the rest fits. Every round prices its searches with fluctuating coefficients
    (`optimize.fluctuation`, seeded). Stops when nothing is over-full, after two rounds without gain, at
    `search.reroute_rounds` or when `optimize.max_ripped` wires were taken out. The kept round is the one
-   with the lowest board objective: the `overflow` price of the labelling plus `length + mm_per_via x vias`
+   with the lowest board objective: the `overflow` price of the labelling plus `length + weight.via x Σ ω(via)` (the one via price below)
    (`length_vias`) or the occupied area (`area`).
    A via without a site in its interval puts the history on the edges that bound that interval only (M-B2;
    before: on all edges of its wire). In the first round the wires whose planned via count rose against
@@ -215,12 +215,39 @@ over-full and may not add vias. The topological descent as a whole is kept only 
 (above) after P3 is lower than before it; otherwise the state before the moves stays. The run report
 lists tried / applied moves per type.
 
+## The one price set (CB-3, 2026-12-04)
+
+Polubasov 2010 («Оптимизация разводки»): a wire is taken out and laid "along a cheaper path", and the path's
+cost is one integral criterion `S = Σ kᵢ·xᵢ`. So the search and every keep price the same `xᵢ` with the same
+`kᵢ`, all in mm. Factors are **local** (length, crossing, same-net crossing, blocks_pad, congestion,
+ignored_rule, squeeze, necking, junction_angle, dangling_turn, branch, smd_through, via_site_social, reroute)
+or **board** (`Factor::board`: overflow, violation, via): a board term is an estimate in the search and is
+measured on the whole board in every keep (`Registry::local` = the board factors at 0).
+
+| price | where | definition |
+|---|---|---|
+| P1 insert price | `State::path_cost` (`topo/init.rs`, the search run along the given path only, one node slot per pass, so a path that crosses one gap twice is walked); read through `moves::insert_price` by `Topo::path_price` (P4 moves, crossing pass; plain pad ends) and `Placer::path_price` (the loop's `Rr::price`; tree ends via `Placer::wire_ends`), and by the relay after uncross (4.3c) | the search's own cost of the path with its two ends: taut length, crossings, LayerForced (a via), overflow against the room of the pinned layers, necking, squeeze, congestion, ignored rule, blocks_pad, via site, end rewards, junction angle, dangling turn; a crossing no layer separates = `Event::Unlayerable` at the violation weight. A keep and the search can no longer disagree on a term. A path the search cannot walk at all (its ends not in its first / last triangle, a broken triangle chain: a bug, counted in `PRICE_MISS`, reported once) is priced as its connection left open (`Event::Open`, the violation factor's never-drop price); no second price list. |
+| P2 one board evaluation | `evaluation(obj, plan_criteria(..))` (`topo/optimise.rs`, `topo/core.rs`) | `Objective::value(c) + violation x errors`, `Objective::base = length + weight.via x (vias + Σ(ω - 1)) + necking`. Read by the P4 round pick, P4 moves, the crossing pass, the loop's whole-board moves (`try_layers`, floating up) and, on drawn copper (`assemble::criteria`), by the archive and the final pick. The via squeeze `sq` is in it in mm (`MeasureParts::sq`). |
+| relay keep | `Sp::relay` -> `reroute_set` (`topo/loop_body.rs`, `topo/optimise.rs`), for a single reroute and the 5.8 pair move alike (RA-5) | Σ P1 of the wires taken out, with the try's registry (`Registry::local`; a wire of a connection outside the move, laid again by the placing's double-crossing swaps, with the board's registry at the board factors 0, `Rr::other`), plus their `reroute` counters (+ the pair move's graded stretch price), plus the board's predicted violations x violation weight and `via x vias_w` of the layering after the move; kept when below the same before. |
+| P3 one via price | the via factor's weight (`[factors] weight.via`, default 25 mm) x ω(wire) (`layers::Omega`, `[vias] priority_weight`) | the search (`run_search` scales LayerForced by ω of the connection), the layering (`LayerCost::trans`), P2, the relay keep (`vias_w`), the pair move's stretch price unit (`pair_len_price`). `[optimize] mm_per_via` is removed (a set key warns `CFG_REMOVED_KEY`). |
+| P4 `LayerCost` | `topo/layers.rs` | `trans(w, a, b) = via x ω(w) + ½ x cut x plane sides`, `unary = plane_mm x share`; one value for the domain graph, the N-layer labelling, the capacity refinement and the label moves. |
+
+On top of P1 for the search only (the keep prices at the true weights; documented, not unified):
+the loop try's coefficients (`Sp::conn_reg`: oscillation, `crossing` at `crossing_share x via_w`, `overflow`
+at `violation / overflow`, `length` raised by the detour coefficient; the relay keep reads the same registry
+with the board factors at 0), the detour retries (`Placer::route_one_raw`: crossings and LayerForced at x1,
+x0.25, x0 when the path is a detour), the never-fail wall fallback (walls open at the violation weight), the
+present-cost floor (`overflow >= congestion x max history`, BoxRouter 2.0).
+Separate on purpose: the capacity refinement's objective (P3 minimises over-full at the `overflow` weight, a
+present cost, while every keep counts it at `violation`), `p4_victims` (a ranking, no price), the via
+relocation's deficit (`viaopt.rs`, CB-2).
+
 ## Result variants (`topo/archive.rs`)
 
 Every whole route offers one variant (its drawn copper). The archive keeps every
 variant no other one beats on all four TopoR criteria (errors = connections not routed, vias, length,
 shrinkages = necked stretches), plus the fewest-warnings variant; at most `optimize.variants`, the
-champions are never pruned. The pick (`optimize.pick`): fewest ranked errors (`errors + Σ (w[kind] - 1) x count[kind]`, each connection under its worst kind short > hole > clearance > edge > width, w = `optimize.error_weights`, the short's alias `optimize.short_weight`, default 1 each = the plain count of TopoR 6.3 p. 72; PS1, error-kinds), then fewest connections with a short as a tie-break (`optimize.pick_shorts`, default on since 2026-11-12; in a plan the predicted shorts: crossings no layer separates and traversals through copper of another net, not through a no-tracks rule area; also part of the Pareto test, so a variant with more shorts never covers one with fewer; and of the stable meter, so it moves the reheat schedule and the stop and changes the rounds a run makes, not only ties; the cap pruning never removes the pick, with the option on or off), then fewest open, then fewest vias, then the shortest length, then fewest shrinkages (`errors_vias_length`, default since 2026-11-10); `errors_weighted` = fewest errors, then `length + mm_per_via x vias` (the earlier rule), `objective = area` = fewest errors, then the least area. Only the pick differs, not the archive's membership. The variant table (with
+champions are never pruned. The pick (`optimize.pick`): fewest ranked errors (`errors + Σ (w[kind] - 1) x count[kind]`, each connection under its worst kind short > hole > clearance > edge > width, w = `optimize.error_weights`, the short's alias `optimize.short_weight`, default 1 each = the plain count of TopoR 6.3 p. 72; PS1, error-kinds), then fewest connections with a short as a tie-break (`optimize.pick_shorts`, default on since 2026-11-12; in a plan the predicted shorts: crossings no layer separates and traversals through copper of another net, not through a no-tracks rule area; also part of the Pareto test, so a variant with more shorts never covers one with fewer; and of the stable meter, so it moves the reheat schedule and the stop and changes the rounds a run makes, not only ties; the cap pruning never removes the pick, with the option on or off), then fewest open, then fewest vias, then the shortest length, then fewest shrinkages (`errors_vias_length`, default since 2026-11-10); `errors_weighted` = fewest errors, then `length + weight.via x Σ ω(via)` (the earlier rule), `objective = area` = fewest errors, then the least area. Only the pick differs, not the archive's membership. The variant table (with
 the mm/via column against the previous row) is in the run report.
 
 ## Reproducibility

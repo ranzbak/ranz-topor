@@ -146,7 +146,7 @@ pub struct CycleStats {
     /// The cycle's time (s; report only).
     pub busy_s: f64,
     /// 5.8 `[vias] pair_move`: via pairs whose crossing wires were laid again round the stretch
-    /// between the vias (Luzin-Popov 2013 step 8.1) / kept (the board's evaluation dropped), and
+    /// between the vias (Luzin-Popov 2013 step 8.1) / kept (by the single reroute's price, RA-5), and
     /// the wires those tries laid again.
     pub pair_moved: usize,
     pub pair_moved_kept: usize,
@@ -706,6 +706,10 @@ pub struct MeasureParts {
     /// nosite_depth` x [`super::refine::CapModel::nosite_depth`]; in `graded` and in the plan's
     /// ranked errors ([`Criteria::nosite`]), no count (each such via is already 1 in `cap`).
     pub nosite: f64,
+    /// CB-3 (lead decision 3): the labelling's via squeeze and oblique price
+    /// ([`super::refine::CapModel::squeeze`], mm) over the `violation` weight: graded only, no
+    /// count, so the evaluation prices it at its own mm.
+    pub sq: f64,
 }
 
 /// Equal predictions: the same numbers; how they were made ([`Predicted::parts`]) is not
@@ -721,13 +725,13 @@ impl Predicted {
     /// connections. O(1).
     pub fn of(cap: (usize, f64), unlayerable: usize, forced: usize) -> Predicted {
         let n = unlayerable + forced;
-        let parts = MeasureParts { cap, unlayerable, forced, foreign: (0, 0.0, 0), neck: 0.0, pour: (0, 0.0), nosite: 0.0 };
+        let parts = MeasureParts { cap, unlayerable, forced, foreign: (0, 0.0, 0), neck: 0.0, pour: (0, 0.0), nosite: 0.0, sq: 0.0 };
         Predicted { count: cap.0 + n, graded: cap.1 + n as f64, shorts: unlayerable, kind_extra: [0.0; 5], parts }
     }
     /// loop-local: the prediction of `parts` (the per-edge model; no shrinkages), ranked as
     /// [`Predicted::ranked_by`]. Equal to the measure's own prediction of the same parts. O(1).
     pub fn from_parts(parts: MeasureParts, opts: &crate::model::Options) -> Predicted {
-        Predicted::of(parts.cap, parts.unlayerable, parts.forced).with_foreign(parts.foreign).with_neck(parts.neck).with_pour(parts.pour).with_nosite(parts.nosite).ranked_by(opts)
+        Predicted::of(parts.cap, parts.unlayerable, parts.forced).with_foreign(parts.foreign).with_neck(parts.neck).with_pour(parts.pour).with_nosite(parts.nosite).with_sq(parts.sq).ranked_by(opts)
     }
     /// error-kinds: the predicted places per kind ([`super::archive::KINDS`]): short = the
     /// unlayerable crossings and the traversals of another net's copper; clearance = the capacity
@@ -759,6 +763,15 @@ impl Predicted {
             return self;
         }
         let parts = MeasureParts { nosite: self.parts.nosite + x, ..self.parts };
+        Predicted { graded: self.graded + x, parts, ..self }
+    }
+    /// CB-3: plus the via squeeze part `x` ([`MeasureParts::sq`]; graded only, no count; 0 leaves
+    /// it as it was). O(1).
+    pub fn with_sq(self, x: f64) -> Predicted {
+        if x == 0.0 {
+            return self;
+        }
+        let parts = MeasureParts { sq: self.parts.sq + x, ..self.parts };
         Predicted { graded: self.graded + x, parts, ..self }
     }
     /// tw4-r2 (3): plus the pour terminals the plan cuts off `(count, graded)` (both 0 leaves it
@@ -862,7 +875,7 @@ pub fn foreign_copper_only(st: &State, layers: &[Vec<u64>], only: Option<&[bool]
 /// predicted count, shorts = the predicted shorts among them, penalty = its graded part
 /// ([`Predicted::penalty`]). O(1).
 pub fn criteria_of(p: Predicted, viol_mm: f64, vias: usize, length_mm: f64, shrinkages: usize, area_mm2: f64) -> Criteria {
-    Criteria { errors: p.count, shorts: p.shorts, kinds: p.kinds(), kind_extra: p.kind_extra, open: 0, violations: p.count, penalty: p.penalty(viol_mm), vias, length_mm, shrinkages, neck_mm2: 0.0, neck_vias: 0, necking: 0.0, warnings: 0, area_mm2, nosite: p.parts.nosite }
+    Criteria { errors: p.count, shorts: p.shorts, kinds: p.kinds(), kind_extra: p.kind_extra, open: 0, violations: p.count, penalty: p.penalty(viol_mm), vias, length_mm, shrinkages, neck_mm2: 0.0, neck_vias: 0, necking: 0.0, warnings: 0, area_mm2, nosite: p.parts.nosite, omega_extra: 0.0 }
 }
 
 /// The evaluation of a whole topology that every whole-board loop move (layer re-optimisation,

@@ -48,10 +48,9 @@ pub struct InitWeights {
     /// wire's neck floor starts a necked stretch; the amount grows with the depth of the neck).
     pub neck_mm: f64,
     /// Per crossing of two stretches that no layer assignment separates (a crossing on one
-    /// layer: a short when drawn). Today the `overflow` price; with `[optimize] initial = "once"`
-    /// (4.3) the `violation` price: very high, so the optimiser works it away, but the wire is
-    /// still made (user 2026-11-10: "costly traces made can be optimized for, traces that just
-    /// failed cannot be optimized for").
+    /// layer: a short when drawn): the `violation` price ([`Event::Unlayerable`]): very high, so
+    /// the optimiser works it away, but the wire is still made (user 2026-11-10: "costly traces
+    /// made can be optimized for, traces that just failed cannot be optimized for").
     pub same_layer_mm: f64,
     /// Per triangle entered that is a wall for this net (inside another net's drilled obstacle,
     /// or no layer left); 0 = walls closed (the normal search). The never-fail fallback of 4.3
@@ -84,7 +83,7 @@ impl InitWeights {
             forced_layer_mm: forced,
             junction_angle_mm: reg.price(&Event::JunctionAngle { at: Vec2 { x: 0.0, y: 0.0 }, deg: 60.0, ws_mm: 1.0 / super::factors::junction_psi(60.0) }, w),
             neck_mm: reg.price(&Event::Necking { wire: 0, from_nm: 1.0, to_nm: 1.0, mm: 0.0, whole_supply: false }, w),
-            same_layer_mm: reg.price(&Event::Overflow { wire: 0, edge: 0 }, w),
+            same_layer_mm: reg.price(&Event::Unlayerable { wire: 0, edge: 0 }, w),
             wall_mm: 0.0,
             dangling_turn_mm: reg.price(&Event::DanglingTurn { at: Vec2 { x: 0.0, y: 0.0 }, deg: 90.0, ws_mm: 1.0 }, w),
             site_mm: reg.price(&Event::ViaSite { a: 0, b: 1, tri: 0, amount: 1.0 }, w),
@@ -280,6 +279,13 @@ pub struct TreeEnd {
     pub arms: [Option<Vec2>; 4],
 }
 
+impl TreeEnd {
+    /// A terminal end as the pad-to-pad search takes it: no junction, no reward, no arms.
+    pub fn plain(v: VertId, obs: ObsId) -> TreeEnd {
+        TreeEnd { v, obs, on: None, adj: 0.0, arms: [None; 4] }
+    }
+}
+
 /// A chord `(a, b, net, wire, held, allowed)` of a traversal of a triangle: `held` = the layers
 /// that wire's stretch is held to there ([`State::stretch_layers`]), `allowed` = the layers the
 /// triangle allows it.
@@ -385,7 +391,13 @@ struct Search<'s, 'p> {
     /// crossing leaves this connection a free layer and both its terminal pads are drilled (it
     /// takes the layer the crossed wire does not use: no via); 1 otherwise.
     free_mul: f64,
+    /// CB-3: price one given path instead of searching ([`State::path_cost`]): its passes `(edge,
+    /// gap)` and triangles; only that path is walked (walls open at `wall_mm`).
+    corridor: Option<Corridor<'s>>,
 }
+
+/// A given path for [`State::path_cost`]: its passes `(edge, gap)` and triangles.
+type Corridor<'a> = (&'a [(EdgeId, usize)], &'a [TriId]);
 
 /// Extra price (mm, >= 0) of a pass of wire net `net` through edge `e` ([`State::search_hooked`]).
 pub type PassHook<'h> = dyn Fn(i32, EdgeId) -> f64 + 'h;
@@ -442,6 +454,16 @@ impl Search<'_, '_> {
         let u = dv * (1.0 / l);
         let deg = d.arms.iter().flatten().map(|a| a.dot(u).clamp(-1.0, 1.0).acos().to_degrees()).fold(180.0, f64::min);
         self.wt.junction_angle_mm * (self.c.w + self.c.s) / MM * super::factors::junction_psi(deg)
+    }
+
+    /// CB-3 corridor: the index of the pass after node `parent` (0 from a seed). O(path).
+    fn next_k(&self, parent: usize) -> usize {
+        let (mut k, mut i) = (0, parent);
+        while i != usize::MAX {
+            k += 1;
+            i = self.nodes[i].parent;
+        }
+        k
     }
 
     fn seed_angle(&self, seed: usize, toward: Vec2) -> f64 {
@@ -513,8 +535,17 @@ impl Search<'_, '_> {
         self.off[e] + 2 * g + usize::from(self.st.proj.edge_tris[e][0] != Some(into))
     }
 
+    /// The best-node slot of `n`: its gap and side; CB-3 corridor: its pass of the given path (a path
+    /// may cross one gap twice, round a pad: bh26 net 106), after the gap slots.
+    fn node_slot(&self, n: &Node) -> usize {
+        match self.corridor {
+            Some((p, _)) => self.best.len() - p.len() + self.next_k(n.parent),
+            None => self.slot(n.e, n.g, n.into),
+        }
+    }
+
     fn push(&mut self, n: Node) {
-        let slot = self.slot(n.e, n.g, n.into);
+        let slot = self.node_slot(&n);
         if self.best[slot] != u32::MAX {
             // The node there wins unless the new one is cheaper, or keeps more layers open
             // (a superset of the pin) for less than the via that saves.
@@ -551,7 +582,10 @@ impl Search<'_, '_> {
         self.fill_chords(t);
         let mine = pr.allowed(t, c.net).map_or(0, |m| m.0);
         let xb = st.end_bpos(t, x);
-        if let Some(js) = self.goal_at.get(&t).cloned() {
+        // CB-3 corridor: only the given path's next pass, and its end in its last triangle.
+        let ck = self.corridor.map(|(p, tr)| (p, tr, self.next_k(parent)));
+        let at_end = ck.is_none_or(|(p, tr, k)| k == p.len() && tr.last() == Some(&t));
+        if let Some(js) = self.goal_at.get(&t).cloned().filter(|_| at_end) {
             for j in js {
                 let d = self.dst[j];
                 if matches!(x, End::Corner(v) if v == d.v) {
@@ -599,10 +633,13 @@ impl Search<'_, '_> {
                 continue;
             }
             let Some(nt) = pr.across(e, t) else { continue };
+            if ck.is_some_and(|(p, tr, k)| p.get(k).is_none_or(|x| x.0 != e) || tr.get(k) != Some(&t) || tr.get(k + 1) != Some(&nt)) {
+                continue;
+            }
             // A wall: closed, or (never-fail fallback, 4.3) entered at the `violation` price.
             let (mask_nt, wall) = match pr.allowed(nt, c.net) {
                 Some(m) => (m, 0.0),
-                None if self.wt.wall_mm > 0.0 && !pr.tri_out[nt] => (super::state::LayerMask::all(pr.n_layers), self.wt.wall_mm),
+                None if (self.wt.wall_mm > 0.0 || ck.is_some()) && !pr.tri_out[nt] => (super::state::LayerMask::all(pr.n_layers), self.wt.wall_mm),
                 None => continue,
             };
             let alone = pr.edge_demand(e, &[me]);
@@ -649,6 +686,9 @@ impl Search<'_, '_> {
             }
             let elen = (pb - pa).len().max(1.0);
             for g in 0..=n {
+                if ck.is_some_and(|(p, _, k)| p[k].1 != g) {
+                    continue;
+                }
                 let pt = pa + (pb - pa) * ((g + 1) as f64 / (n + 2) as f64);
                 // Taut length (4.3): the funnel step onto this gap's span.
                 let (len_add, root, iv) = if taut {
@@ -936,9 +976,28 @@ impl<'p> State<'p> {
 
     /// [`State::search`] with an extra price per pass (`hook`, see [`PassHook`]); `None` = `search`.
     pub fn search_hooked(&self, c: &Conn, wt: &InitWeights, scale: f64, hook: Option<&PassHook>) -> Option<Path> {
-        let src = [TreeEnd { v: c.a, obs: c.pa, on: None, adj: 0.0, arms: [None; 4] }];
-        let dst = [TreeEnd { v: c.b, obs: c.pb, on: None, adj: 0.0, arms: [None; 4] }];
+        let (src, dst) = ([TreeEnd::plain(c.a, c.pa)], [TreeEnd::plain(c.b, c.pb)]);
         self.search_tree(c, &src, &dst, wt, scale, hook).map(|x| x.0)
+    }
+
+    /// CB-3: [`State::search`] with the cost of the path it found (mm): the price a keep compares
+    /// with [`State::path_cost`] of the path before.
+    pub fn search_priced(&self, c: &Conn, wt: &InitWeights, scale: f64) -> Option<(Path, f64)> {
+        let (src, dst) = ([TreeEnd::plain(c.a, c.pa)], [TreeEnd::plain(c.b, c.pb)]);
+        self.run_search(c, &src, &dst, wt, scale, None, None).map(|(p, cost)| (p.0, cost))
+    }
+
+    /// CB-3, the one price of a wire insertion (mm, Polubasov 2010 «Оптимизация разводки»: a path's
+    /// cost is one integral criterion `S = Σ kᵢ xᵢ`, the same for the search and the keep): what the
+    /// search costs `path` (passes `(edge, gap)` of the state without the wire, triangles `tris`)
+    /// from end `a` to end `b` at the weights `wt`, by walking only that path. Every keep compares
+    /// this with the cost the search found, so a move the search prefers is never refused for a term
+    /// the keep does not see. Walls are open at `wt.wall_mm` (a never-fail path; its violation is
+    /// the board measure's). `None` when the path does not join `a` and `b` (a stale path). O(path x
+    /// traversals per triangle).
+    #[allow(clippy::too_many_arguments)]
+    pub fn path_cost(&self, c: &Conn, a: &TreeEnd, b: &TreeEnd, path: &[(EdgeId, usize)], tris: &[TriId], wt: &InitWeights, scale: f64) -> Option<f64> {
+        self.run_search(c, std::slice::from_ref(a), std::slice::from_ref(b), wt, scale, None, Some((path, tris))).map(|x| x.1)
     }
 
     /// Cheapest path from any end of `src` to any end of `dst` (multi-source, multi-target A*,
@@ -948,8 +1007,25 @@ impl<'p> State<'p> {
     /// used). A junction end (`on: Some((w, k))`) is reached only in its triangle, and the chords
     /// of `w` there are not crossed (the trunk turns at the corner).
     pub fn search_tree(&self, c: &Conn, src: &[TreeEnd], dst: &[TreeEnd], wt: &InitWeights, scale: f64, hook: Option<&PassHook>) -> Option<TreePath> {
+        self.run_search(c, src, dst, wt, scale, hook, None).map(|x| x.0)
+    }
+
+    /// CB-3: [`State::search_tree`] with the found path's cost (mm), the price [`State::path_cost`]
+    /// gives that path again.
+    pub fn search_tree_priced(&self, c: &Conn, src: &[TreeEnd], dst: &[TreeEnd], wt: &InitWeights, scale: f64) -> Option<(TreePath, f64)> {
+        self.run_search(c, src, dst, wt, scale, None, None)
+    }
+
+    /// [`State::search_tree`] with the found path's cost; with `corridor` the cost of that path alone
+    /// ([`State::path_cost`]).
+    #[allow(clippy::too_many_arguments)]
+    fn run_search(&self, c: &Conn, src: &[TreeEnd], dst: &[TreeEnd], wt: &InitWeights, scale: f64, hook: Option<&PassHook>, corridor: Option<Corridor>) -> Option<(TreePath, f64)> {
         let _pg = super::prof::g(super::prof::K::SearchTree);
         let pr = self.proj;
+        // PL-7 (CB-3): the one via price: a via of this connection (LayerForced, a crossing held
+        // to its layer, a start pad off the triangle's layers) costs `via x ω` of its width.
+        let om = self.omega.of_width(c.w);
+        let wt = &InitWeights { smd_over_mm: wt.smd_over_mm * om, forced_layer_mm: wt.forced_layer_mm * om, ..*wt };
         let mut off = Vec::with_capacity(pr.edges.len() + 1);
         let mut acc = 0;
         for e in 0..pr.edges.len() {
@@ -960,7 +1036,7 @@ impl<'p> State<'p> {
         let tris_of = |d: &TreeEnd| -> Vec<TriId> {
             match d.on {
                 Some((w, k)) => vec![self.wires[w].tris[k]],
-                None => pr.vert_tris[d.v].iter().copied().filter(|&t| pr.allowed(t, c.net).is_some()).collect(),
+                None => pr.vert_tris[d.v].iter().copied().filter(|&t| pr.allowed(t, c.net).is_some() || corridor.is_some()).collect(),
             }
         };
         let mut goal_at: std::collections::BTreeMap<TriId, Vec<usize>> = std::collections::BTreeMap::new();
@@ -981,7 +1057,7 @@ impl<'p> State<'p> {
             wt: *wt,
             scale,
             nodes: Vec::new(),
-            best: vec![u32::MAX; off.last().copied().unwrap_or(0)],
+            best: vec![u32::MAX; off.last().copied().unwrap_or(0) + corridor.map_or(0, |(p, _)| p.len())],
             off: off[..off.len() - 1].to_vec(),
             tc: vec![None; pr.tris.len()],
             own_site: if wt.site_mm > 0.0 { vec![0.0; pr.tris.len()] } else { Vec::new() },
@@ -997,9 +1073,10 @@ impl<'p> State<'p> {
             goal_at,
             gpts,
             hook,
+            corridor,
         };
         for (i, d) in src.iter().enumerate() {
-            for t in tris_of(d) {
+            for t in tris_of(d).into_iter().filter(|&t| corridor.is_none_or(|(_, tr)| tr.first() == Some(&t))) {
                 // A start pad on layers the triangle does not allow: a via at once.
                 let (m, pm) = (pr.allowed(t, c.net).map_or(0, |m| m.0), self.end_mask(d));
                 let (pin, adj) = if m & pm != 0 { (m & pm, d.adj) } else { (m, d.adj + wt.forced_layer_mm) };
@@ -1013,7 +1090,7 @@ impl<'p> State<'p> {
                 break;
             }
             let n = &s.nodes[i];
-            if s.best[s.slot(n.e, n.g, n.into)] != i as u32 {
+            if s.best[s.node_slot(n)] != i as u32 {
                 continue;
             }
             expansions += 1;
@@ -1030,7 +1107,7 @@ impl<'p> State<'p> {
         if crate::dbg::on("TOPO_TREEDBG") {
             eprintln!("TREEGOAL net {} srcs {} dsts {} cost {:?} expansions {expansions}", c.net, src.len(), dst.len(), s.goal.map(|g| (g.0, g.3, g.4)));
         }
-        let (_, mut i, last, seed, j) = s.goal?;
+        let (cost, mut i, last, seed, j) = s.goal?;
         let mut path = Vec::new();
         let mut tris = vec![last];
         while i != usize::MAX {
@@ -1041,7 +1118,7 @@ impl<'p> State<'p> {
         }
         path.reverse();
         tris.reverse();
-        Some(((path, tris), seed, j))
+        Some((((path, tris), seed, j), cost))
     }
 
     /// Route `c` and insert it: the wire and the number of passes over room; `None` when no
@@ -1179,27 +1256,12 @@ impl State<'_> {
         (swaps, took_part)
     }
 
-    /// Price of the wire `w` as placed (4.3c, to compare two lays of one connection): its length
-    /// (taut when `taut_len`) at the `length` price, and per crossing the `crossing` price (the
-    /// same-net one for a crossing of its own net).
-    pub fn lay_price(&self, w: WireId, wt: &InitWeights, scale: f64) -> f64 {
-        let net = self.wires[w].net;
-        let (mut same, mut diff) = (0usize, 0usize);
-        for x in self.crossings(w) {
-            if self.wires[x.other].net == net {
-                same += 1;
-            } else {
-                diff += 1;
-            }
-        }
-        scale * wt.length_mm * self.wire_len(w) / MM + wt.cross_mm * diff as f64 + wt.same_net_cross_mm * same as f64
-    }
-
     /// Lay the wires `ws` anew (Polubasov 2010, «Начальная трассировка»: "все проводники,
     /// участвовавшие в преобразованиях, перекладываются заново, поскольку существует большая
     /// вероятность найти для них более короткие пути"): each in turn is taken out and searched
     /// again with `conn_of(w)` (its connection, prices and length scale), and the new lay is kept
-    /// only when its [`State::lay_price`] is lower, else the old one goes back (same wire id).
+    /// only when the search's cost of it is lower than its [`State::path_cost`] of the old path
+    /// (CB-3: one price), else the old one goes back (same wire id).
     /// A wire with a junction end or turns is left alone. Returns `(old id, new id)` of the wires
     /// that were replaced (a kept lay is a new wire; the old one is dead). At most `max` wires.
     pub fn relay(&mut self, ws: &[WireId], max: usize, conn_of: &dyn Fn(WireId) -> Option<(Conn, InitWeights, f64)>) -> Vec<(WireId, WireId)> {
@@ -1211,19 +1273,16 @@ impl State<'_> {
                 continue;
             }
             let Some((c, wt, scale)) = conn_of(w) else { continue };
-            let old_price = self.lay_price(w, &wt, scale);
             let old_path = self.detach(w);
-            let Some((path, tris)) = self.search(&c, &wt, scale) else {
-                self.reattach(w, &old_path);
-                continue;
-            };
-            let wire = Wire { net: c.net, w: c.w, s: c.s, a: c.a, b: c.b, pa: c.pa, pb: c.pb, turns: Vec::new(), passes: Vec::new(), tris: Vec::new(), alive: true };
-            let n = self.insert(wire, &path, tris);
-            if self.lay_price(n, &wt, scale) < old_price - 1e-9 {
-                replaced.push((w, n));
-            } else {
-                self.remove(n);
-                self.reattach(w, &old_path);
+            let ends = (TreeEnd::plain(c.a, c.pa), TreeEnd::plain(c.b, c.pb));
+            // A path the search cannot walk again (none seen) is replaced by any path found.
+            let old_price = self.path_cost(&c, &ends.0, &ends.1, &old_path, &self.wires[w].tris, &wt, scale).unwrap_or(f64::INFINITY);
+            match self.search_priced(&c, &wt, scale) {
+                Some(((path, tris), cost)) if cost < old_price - 1e-9 => {
+                    let wire = Wire { net: c.net, w: c.w, s: c.s, a: c.a, b: c.b, pa: c.pa, pb: c.pb, turns: Vec::new(), passes: Vec::new(), tris: Vec::new(), alive: true };
+                    replaced.push((w, self.insert(wire, &path, tris)));
+                }
+                _ => self.reattach(w, &old_path),
             }
         }
         replaced
@@ -1303,7 +1362,7 @@ pub fn route_all_once(st: &mut State, conns: &[Conn], reg: &Registry, max_expans
 /// [`route_all_once`] with the priority tier of every connection (see [`route_all_reg_tiered`]).
 pub fn route_all_once_tiered(st: &mut State, conns: &[Conn], tiers: &[u8], reg: &Registry, max_expansions: usize, ws0: f64) -> InitReport {
     let viol = reg.price(&Event::Violation { kind: String::new(), at: Vec2::default(), layer: String::new(), depth_nm: 0.0, len_nm: 0.0, against: String::new(), cause: String::new() }, &WireCtx::default());
-    let wt = |i: usize, c: &Conn| InitWeights { max_expansions, same_layer_mm: viol, ..InitWeights::from_registry(reg, &WireCtx { net: c.net, tier: tiers.get(i).copied().unwrap_or(3) }) };
+    let wt = |i: usize, c: &Conn| InitWeights { max_expansions, ..InitWeights::from_registry(reg, &WireCtx { net: c.net, tier: tiers.get(i).copied().unwrap_or(3) }) };
     let order = route_order(st, conns, tiers);
     let mut rep = InitReport::default();
     let mut wire_conn: Vec<usize> = Vec::new(); // wire id -> index into conns

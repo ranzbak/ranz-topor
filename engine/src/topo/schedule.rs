@@ -40,7 +40,7 @@ pub struct Score {
     /// The ranked error count ([`super::archive::Criteria::ranked`]: a short counted
     /// `[optimize] short_weight` times; = `incomplete` at k = 1), compared first.
     pub ranked: f64,
-    /// The board objective's value (`length + mm_per_via x vias`, or the area) plus the
+    /// The board objective's value (`length + weight.via x vias`, or the area) plus the
     /// violation price.
     pub value: f64,
     /// The denominator of a relative gain: the objective's own value (0: `value`).
