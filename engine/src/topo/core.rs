@@ -7205,7 +7205,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                     n_str += k;
                     str_nm += wo.length_nm - len0;
                     let ci = conn_of[wire_conn[w]];
-                    necking.retain(|(c, _)| *c != ci);
                     settle(octi_on, &mut out, &mut necking, ci, w, &wo, b, &st, model.rules.default.width as f64);
                 }
                 drawn.insert(w, wo);
@@ -7489,7 +7488,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                 continue;
             }
             let ci = conn_of[wire_conn[w]];
-            necking.retain(|(c, _)| *c != ci);
             settle(octi_on, &mut out, &mut necking, ci, w, &drawn[&w], b, &st, model.rules.default.width as f64);
             if let Some(sv) = saved {
                 // Where the copper changed: the stretch taken away and the new link.
@@ -7575,7 +7573,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                 }
                 n_pol += k;
                 pol_nm += wo.length_nm - len0;
-                necking.retain(|(c, _)| *c != ci);
                 settle(octi_on, &mut out, &mut necking, ci, w, &wo, b, &st, model.rules.default.width as f64);
             }
             drawn.insert(w, wo);
