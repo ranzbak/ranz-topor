@@ -5320,7 +5320,12 @@ impl<'a> Drawer<'a> {
     /// Whether every handle of `wo` names a live item of the drawing's index, one per track
     /// (the self-check after the fuse pour check's undo). O(handles).
     pub fn handles_hold(&self, wo: &WireOut) -> bool {
-        wo.handles.iter().all(|&h| self.handles.get(h).is_some_and(|&(_, e)| self.ents.get(e).is_some_and(|en| en.live)))
+        wo.handles.iter().all(|&h| self.is_live(h))
+    }
+
+    /// Whether the copper behind `handle` is in the drawing's index.
+    pub fn is_live(&self, handle: usize) -> bool {
+        self.handles.get(handle).is_some_and(|&(_, e)| self.ents.get(e).is_some_and(|en| en.live))
     }
 
     /// Undo of [`Drawer::refit_run`]s (the fuse pour check, [`super::fusepour`]): the tracks of
