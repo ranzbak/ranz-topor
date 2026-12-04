@@ -2426,8 +2426,8 @@ mod tests {
     /// at the run's own crossing and up to the undrawn wire's planned crossing less the spacing,
     /// a wall from there on (r3: the wire's room and its packed slack stay its own; esp RCA). On
     /// the pad field: wire 0's run gets a detour vertex just past such an edge, crossing it 1.3
-    /// spacings short of the undrawn wire's planned crossing. Before P2 the whole edge was a
-    /// wall. Checked: no wall at the run's crossing nor in the free room next to the spacing
+    /// spacings short of the undrawn wire's planned crossing ([`Drawer::planned_x`], GE-4: the
+    /// lane walls' rule). Before P2 the whole edge was a wall. Checked: no wall at the run's crossing nor in the free room next to the spacing
     /// limit, a wall just past the limit and at the far end; the DP finds a form in most runs.
     #[test]
     fn own_taut_crossings_are_portals_in_free_room() {
@@ -2464,7 +2464,9 @@ mod tests {
                     why[0] += 1;
                     continue;
                 };
-                let Some(tq) = dr.iv.nom.get(q).copied().filter(|x| x.is_finite()).map(|x| x * len) else {
+                // GE-4: the undrawn wire's planned crossing is the one rule of the lane walls
+                // ([`Drawer::planned_x`]), for a packed pass.
+                let Some(tq) = dr.iv.nom.get(q).filter(|x| x.is_finite()).and_then(|_| dr.planned_x(q, 0)) else {
                     why[1] += 1;
                     continue;
                 };
