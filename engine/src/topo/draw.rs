@@ -1734,7 +1734,7 @@ impl<'a> Drawer<'a> {
         for sh in &model.copper_shapes {
             let m = lmask(&[sh.layer]);
             if m != 0 && sh.poly.len() >= 3 {
-                let clear = model.rules.net_rule(sh.net).clearance as f64;
+                let clear = model.rules.clearance_of(sh.net) as f64;
                 self.add_ent(Ent { core: Core::Poly(sh.poly.iter().map(|p| p.to_vec2()).collect()), grow: 0.0, mask: m, net: (sh.net > 0).then_some(sh.net), clear, fixed: false, live: true, shape: true, drill: 0.0 });
             }
         }
@@ -1755,7 +1755,7 @@ impl<'a> Drawer<'a> {
             if m == 0 {
                 continue;
             }
-            let clear = model.rules.net_rule(k.net).clearance as f64;
+            let clear = model.rules.clearance_of(k.net) as f64;
             let segs: Vec<(Vec2, Vec2)> = match k.prim {
                 TrackPrim::Seg { a, b } => vec![(a.to_f64(), b.to_f64())],
                 TrackPrim::Arc { start, mid, end } => match crate::geom::Arc::from_three_points(start.to_f64(), mid.to_f64(), end.to_f64()) {
@@ -1794,7 +1794,7 @@ impl<'a> Drawer<'a> {
             Item::Track(t) => {
                 let TrackPrim::Seg { a, b: e } = t.prim else { return usize::MAX };
                 let li = b.signal_layers.iter().position(|&l| l == t.layer).unwrap_or(0);
-                let clear = self.model.rules.net_rule(t.net).clearance as f64;
+                let clear = self.model.rules.clearance_of(t.net) as f64;
                 self.add_ent(Ent {
                     core: Core::Seg(Vec2 { x: f64::from(a.x), y: -f64::from(a.y) }, Vec2 { x: f64::from(e.x), y: -f64::from(e.y) }),
                     grow: 0.5 * t.width as f64,
@@ -2487,7 +2487,7 @@ impl<'a> Drawer<'a> {
         use super::pack::{static_free, Nb};
         let (r, pr) = (&self.model.rules, &self.b.proj);
         let rv = crate::vias::via_reach(r, net, sz);
-        let own = r.net_rule(net).clearance as f64;
+        let own = r.clearance_of(net) as f64;
         // the drill's hole_to_hole reach past the reach radius (the packer's `via_hole_k`)
         let hk = crate::vias::via_hole_need(r, sz, 0.0) - rv;
         let fixed = std::iter::once(Nb::Edge).chain((0..pr.holes.len()).map(Nb::Hole)).chain((0..pr.no_via.len()).map(Nb::NoVia));
@@ -2865,7 +2865,7 @@ impl<'a> Drawer<'a> {
         }
         sites.extend(self.via_candidates(w, ka, kb.max(ka), need_r, at));
         if self.opts.via_offset_sites {
-            sites.extend(self.via_extra(w, ka, kb.max(ka), sz.d as f64, self.model.rules.net_rule(net).clearance as f64));
+            sites.extend(self.via_extra(w, ka, kb.max(ka), sz.d as f64, self.model.rules.clearance_of(net) as f64));
         }
         // P6 (d): a planned site that was not free: the next-best site is the nearest one
         // to it on the plan's taut path (the force balance put it there; the plan's
@@ -2985,7 +2985,7 @@ impl<'a> Drawer<'a> {
         if crate::dbg::on("TOPO_VIADBG") {
             let wi = &self.st.wires[w];
             let pr = &self.b.proj;
-            let need_r = 0.5 * sizes[0].d as f64 + self.model.rules.net_rule(net).clearance as f64;
+            let need_r = 0.5 * sizes[0].d as f64 + self.model.rules.clearance_of(net) as f64;
             let tr: Vec<(f64, bool, usize)> = (ka..=kb.max(ka)).map(|k| { let t = wi.tris[k]; (pr.inradius(t), pr.tri_out[t] || !pr.tri_obs[t].is_empty(), self.st.tri_trav[t].len()) }).collect();
             let best = tr.iter().filter(|x| !x.1).map(|x| x.0).fold(0.0, f64::max);
             // Report only (D1 via-stage diagnosis): would a via inside one of the wire's
@@ -3005,12 +3005,12 @@ impl<'a> Drawer<'a> {
             let (mut n_sites, mut static_ok, mut hole_only, mut own_only) = (0usize, 0usize, 0usize, 0usize);
             let r = &self.model.rules;
             let hole_req = r.via_hole_clear() + self.opts.margin_nm;
-            let copper_req = r.net_rule(net).clearance.max(r.min_clearance) + self.opts.margin_nm;
+            let copper_req = r.clearance_of(net).max(r.min_clearance) + self.opts.margin_nm;
             for &sz in sizes {
-                let need = 0.5 * sz.d as f64 + r.net_rule(net).clearance as f64;
+                let need = 0.5 * sz.d as f64 + r.clearance_of(net) as f64;
                 let mut sites = self.via_candidates(w, ka, kb.max(ka), need, None);
                 if self.opts.via_offset_sites {
-                    sites.extend(self.via_extra(w, ka, kb.max(ka), sz.d as f64, r.net_rule(net).clearance as f64));
+                    sites.extend(self.via_extra(w, ka, kb.max(ka), sz.d as f64, r.clearance_of(net) as f64));
                 }
                 for (_, p) in sites {
                     n_sites += 1;
@@ -3178,7 +3178,7 @@ impl<'a> Drawer<'a> {
             vs.push(Viol { kind: "hole_clearance", at: p, layer: u32::MAX, depth_nm: self.model.rules.via_hole_clear().max(1) as f64, len_nm: sz.d as f64, against: "copper shape".into(), via: true, src: ViolSrc::default() });
         }
         if !self.pair_via_ok(w, p, sz, net) {
-            vs.push(Viol { kind: "clearance", at: p, layer: u32::MAX, depth_nm: self.model.rules.net_rule(net).clearance.max(1) as f64, len_nm: sz.d as f64, against: "diff pair partner copper".into(), via: true, src: ViolSrc::default() });
+            vs.push(Viol { kind: "clearance", at: p, layer: u32::MAX, depth_nm: self.model.rules.clearance_of(net).max(1) as f64, len_nm: sz.d as f64, against: "diff pair partner copper".into(), via: true, src: ViolSrc::default() });
         }
         if !self.via_own_pad_ok(p, sz, net) {
             vs.push(Viol { kind: "connection_width", at: p, layer: u32::MAX, depth_nm: self.model.rules.min_connection.max(1) as f64, len_nm: sz.d as f64, against: "own-net pad".into(), via: true, src: ViolSrc::default() });
@@ -3274,7 +3274,7 @@ impl<'a> Drawer<'a> {
     pub fn via_site_short(&self, net: i32, price: f64, room: f64, reach_short: f64, dv: f64) -> (f64, f64) {
         let (room_on, reach_on) = (self.opts.via_search_room, self.opts.via_reach_short);
         let room_s = search_short_room(room, reach_short, room_on, reach_on);
-        let price = search_site_price(room_on || reach_on, price, room_s, dv, self.model.rules.net_rule(net).clearance as f64, self.octi.room);
+        let price = search_site_price(room_on || reach_on, price, room_s, dv, self.model.rules.clearance_of(net) as f64, self.octi.room);
         let carry = if reach_on && room_on { room_s } else { room };
         (price, carry)
     }
@@ -4101,7 +4101,7 @@ impl<'a> Drawer<'a> {
     /// connections of the pair, own net in the plan, are partner copper in the drawing too).
     /// User 2026-11-13. O(objects nearby).
     pub fn pair_disc_clear(&self, p: Vec2, size: ViaSize, net: i32, wire: Option<WireId>) -> bool {
-        let own = self.model.rules.net_rule(net).clearance as f64;
+        let own = self.model.rules.clearance_of(net) as f64;
         let r = 0.5 * size.d as f64;
         let mut ids = self.grid.query(bbox_of(&[p]).grow(r + own + 2.0e6));
         ids.sort_unstable();
@@ -5030,7 +5030,7 @@ impl<'a> Drawer<'a> {
         let wi = &st.wires[w];
         let Run { k0, k1, s, e, layer, lid, pneck, .. } = *run;
         let mut cands: Vec<ForcedCand> = Vec::new();
-        let full = self.model.rules.net_rule(wi.net).clearance as f64 + 0.5 * wi.w + self.eps;
+        let full = self.model.rules.clearance_of(wi.net) as f64 + 0.5 * wi.w + self.eps;
         let base0 = self.base_polyline(w, k0, k1, s, e, 0);
         // bundle-turn (2): the clearance is relaxed only to the bottleneck's objects
         // ([`Drawer::exact_fix_local`]; TopoR 6.3 manual p. 237: the minimal clearance only in
@@ -7642,7 +7642,7 @@ mod tests {
         let st = State::new(&b.proj);
         let dr = Drawer::new(&m, &o, &b, &st, &ck);
         let r = &m.rules;
-        let s = r.net_rule(1).clearance as f64;
+        let s = r.clearance_of(1) as f64;
         let centres = [(10.0, 8.0), (30.0, 8.0), (10.0, 22.0), (20.0, 22.0), (30.0, 22.0), (20.0, 8.0)];
         let mut sites: Vec<Vec2> = Vec::new();
         for &(x, y) in &centres {

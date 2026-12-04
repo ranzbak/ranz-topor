@@ -659,7 +659,7 @@ pub fn decompose_with(model: &BoardModel, opts: &Options, layers: &[u32], signal
                     id,
                     net,
                     width: rule.width,
-                    clearance: rule.clearance,
+                    clearance: model.rules.clearance_of(net),
                     tier,
                     from,
                     to,
@@ -681,7 +681,7 @@ pub fn decompose_with(model: &BoardModel, opts: &Options, layers: &[u32], signal
                     id,
                     net,
                     width: rule.width,
-                    clearance: rule.clearance,
+                    clearance: model.rules.clearance_of(net),
                     tier,
                     from: term_ref(model, opts, &clusters[a].ports[pi], net, layers),
                     to: TermRef {

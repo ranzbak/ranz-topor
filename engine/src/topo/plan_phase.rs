@@ -73,7 +73,7 @@ pub(super) fn sort_conns(model: &BoardModel, opts: &Options, dec: &crate::decomp
                 // clearance of the two halves (the alias model's rule).
                 let (w, s, pw) = match pairs.of_lead(i) {
                     Some(cp) => {
-                        let s = model.rules.net_rule(c.net).clearance as f64;
+                        let s = model.rules.clearance_of(c.net) as f64;
                         (cp.envelope(), s, cp.priority_width(s))
                     }
                     None => (c.width as f64, c.clearance as f64, c.width as f64),

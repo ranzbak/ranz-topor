@@ -829,7 +829,7 @@ pub fn far_candidates(dr: &Drawer, rq: &Req, cost: &SiteCost) -> Vec<FarTerm> {
         }
         let pour = &model.pours[zi];
         let f = &pour.fills[fi];
-        let margin = 0.5 * rq.w + pour.min_thickness.max(0) as f64 + model.rules.net_rule(rq.net).clearance as f64;
+        let margin = 0.5 * rq.w + pour.min_thickness.max(0) as f64 + model.rules.clearance_of(rq.net) as f64;
         let extra = lb - cost.mm * (q - c).len() / 1e6;
         // The inward point nearest the sample over the directions (the first direction on a tie):
         // at a corner that is the bisector's, not the pad direction's further along the edge.
@@ -858,7 +858,7 @@ pub fn far_candidates(dr: &Drawer, rq: &Req, cost: &SiteCost) -> Vec<FarTerm> {
             .enumerate()
             .filter(|(_, z)| z.net == rq.net)
             .flat_map(|(zj, z)| {
-                let m = 0.5 * rq.w + z.min_thickness.max(0) as f64 + model.rules.net_rule(rq.net).clearance as f64;
+                let m = 0.5 * rq.w + z.min_thickness.max(0) as f64 + model.rules.clearance_of(rq.net) as f64;
                 z.fills.iter().enumerate().filter(move |(gi, g)| b.signal_layers.contains(&g.layer) && cost.fills.in_piece(zj, *gi, at, m) && cost.connected(zj, g.layer, at)).map(|(_, g)| g.layer)
             })
             .collect::<std::collections::BTreeSet<u32>>()

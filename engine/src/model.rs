@@ -556,6 +556,11 @@ impl Rules {
     pub fn net_rule(&self, net: i32) -> &NetRule {
         self.per_net.get(&net).unwrap_or(&self.default)
     }
+
+    /// Copper clearance of `net` (nm): the one lookup every clearance of a net's copper uses. O(1).
+    pub fn clearance_of(&self, net: i32) -> i64 {
+        self.net_rule(net).clearance
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -663,9 +668,8 @@ impl BoardModel {
     /// an NPTH pad also charges `hole_clearance` ([`BoardModel::pad_own_clearance`]).
     pub fn required_clearance(&self, net: i32, pad: &Pad) -> f64 {
         let r = &self.rules;
-        r.net_rule(net)
-            .clearance
-            .max(r.net_rule(pad.net).clearance)
+        r.clearance_of(net)
+            .max(r.clearance_of(pad.net))
             .max(pad.local_clearance.unwrap_or(0))
             .max(r.min_clearance)
             .max(self.npth_hole_clearance(pad)) as f64

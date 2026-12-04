@@ -305,8 +305,8 @@ impl Checker {
             margin,
             clearances: r
                 .per_net
-                .iter()
-                .map(|(k, v)| (*k, v.clearance as f64))
+                .keys()
+                .map(|&k| (k, r.clearance_of(k) as f64))
                 .collect(),
             default_clearance: r.default.clearance as f64,
             cell,

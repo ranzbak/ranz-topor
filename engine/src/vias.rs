@@ -83,7 +83,7 @@ pub fn plan_via_need(rules: &Rules, opts: &Options) -> f64 {
 /// The clearance (nm) of `net` the via rules start from: the net's rule, floored by the board
 /// minimum. O(1).
 pub fn net_clear(rules: &Rules, net: i32) -> f64 {
-    rules.net_rule(net).clearance.max(rules.min_clearance) as f64
+    rules.clearance_of(net).max(rules.min_clearance) as f64
 }
 
 /// Centre distance (nm) a via `sz` of `net` needs to the edge of foreign copper whose own
