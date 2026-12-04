@@ -8,6 +8,7 @@
 use topor_engine::check::Checker;
 use topor_engine::control::RunControl;
 use topor_engine::model::{BoardModel, Item, Options};
+use topor_engine::topo::factors::FactorConfig;
 use topor_engine::route::route_with;
 use topor_engine::geom::quant::TrackPrim;
 
@@ -132,6 +133,27 @@ fn pair_move_frees_the_short_wire() {
     }
 }
 
+/// The pair move's kept count from its run-report line ("k of n via pairs moved").
+fn pair_moves_kept(warnings: &[String]) -> usize {
+    let w = warnings.iter().find(|w| w.contains("[vias] pair_move;")).expect("the pair move's line");
+    w.split("): ").nth(1).and_then(|t| t.split(' ').next()).and_then(|k| k.parse().ok()).expect("a count")
+}
+
+/// RA-5 (CB-3): the pair move is kept by the single reroute's own price (the moved wires' prices
+/// with their try coefficients, their reroute counters, the board's predicted violations and
+/// vias; `reroute_set`), not by the archive's objective. With `objective = "area"` the rails'
+/// way round A's lower pad adds area, but it removes A's two vias, which the reroute price values
+/// at the via weight: the move is kept, as a single reroute would keep it. On the commit before,
+/// the pair move was judged by the archive's evaluation (area) and never kept. (The final pick
+/// orders by area, so the result is not asserted here.)
+#[test]
+fn pair_move_and_reroute_keep_by_one_price() {
+    let m = pair_move_board();
+    let r = route_with(&m, &Options { objective: "area".into(), ..opts58(false, true, 0) }, &RunControl::new());
+    assert_eq!(r.failed, 0, "{:?}", r.warnings);
+    assert!(pair_moves_kept(&r.warnings) > 0, "{:?}", r.warnings.iter().find(|w| w.contains("[vias] pair_move;")));
+}
+
 /// The same board with steiner on: the correct result is the same (no via, A straight, clean
 /// copper). PARKED, not 5.8 (Steiner-vertex edge room): an edge from A2's pad corner to a free
 /// Steiner vertex 0.85 mm away is unlimited room for the search but over-full for the per-edge
@@ -169,3 +191,4 @@ fn pair_stretch_price_is_graded() {
     assert!((pair_len_price(20.0 * MM, scale, via) - 4.0 * via).abs() < 1e-9);
     assert!(pair_len_price(5.0 * MM, 0.0, via).is_finite());
 }
+

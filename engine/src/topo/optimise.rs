@@ -146,7 +146,7 @@ pub struct CycleStats {
     /// The cycle's time (s; report only).
     pub busy_s: f64,
     /// 5.8 `[vias] pair_move`: via pairs whose crossing wires were laid again round the stretch
-    /// between the vias (Luzin-Popov 2013 step 8.1) / kept (the board's evaluation dropped), and
+    /// between the vias (Luzin-Popov 2013 step 8.1) / kept (by the single reroute's price, RA-5), and
     /// the wires those tries laid again.
     pub pair_moved: usize,
     pub pair_moved_kept: usize,

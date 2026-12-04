@@ -109,12 +109,12 @@ pub(super) fn loop_report_lines(f: &LoopFacts) -> (Vec<String>, String) {
     }
     if opts.via_pair_move {
         lines.push(format!(
-            "TopoR loop, local via-pair minimisation, obstructing wires ([vias] pair_move; Luzin, Popov & Popov 2013 step 8.1): {} of {} via pairs moved (the wires that cross their stretch on the layer round it laid again together, {} wires in all tries; kept when the board's evaluation dropped by more than the stretch's graded price, one via at a stretch of pair_max_mm, growing with the square of the length)",
+            "TopoR loop, local via-pair minimisation, obstructing wires ([vias] pair_move; Luzin, Popov & Popov 2013 step 8.1): {} of {} via pairs moved (the wires that cross their stretch on the layer round it laid again together, {} wires in all tries; kept by the single reroute's price: the wires' own prices and reroute counters plus the board's predicted violations and vias, with the stretch's graded price on top, one via at a stretch of pair_max_mm, growing with the square of the length)",
             rep.stats.pair_moved_kept, rep.stats.pair_moved, rep.stats.pair_moved_wires
         ));
         if rep.stats.pair_moved_long > 0 {
             lines.push(format!(
-                "TopoR loop, local via-pair minimisation: {} kept via-pair move(s) over a stretch longer than [vias] pair_max_mm = {} mm (priced, not refused: the crossing wires were laid again round a long stretch because the board gained more than its price; raise pair_max_mm to make long stretches cheaper, lower it to make them dearer)",
+                "TopoR loop, local via-pair minimisation: {} kept via-pair move(s) over a stretch longer than [vias] pair_max_mm = {} mm (priced, not refused: the crossing wires were laid again round a long stretch because the move gained more than its price; raise pair_max_mm to make long stretches cheaper, lower it to make them dearer)",
                 rep.stats.pair_moved_long, opts.via_pair_max_mm
             ));
         }
