@@ -115,7 +115,7 @@ def test_cpu_clock_hard_limit_takes_the_engines_hard_path(app, eprom, tmp_path, 
 
 def test_cancel_before_any_plan_is_a_loud_error(app, eprom, tmp_path, reports, cpu_counter):
     # M2.TL fail fast: the engine kept no plan (Cancel during the initial routing): an error, never a quiet cancel
-    why = "nothing to draw yet: Cancel / OK came before the initial routing of any run had ended"
+    why = "nothing to draw yet: Accept came before the initial routing of any run had ended"
     eng = RecordingEngine(hold=2, patch=_as("cancel", items=[], routed=0, warnings=[f"ERROR: {why}", why]))
     _, _, out = do_run(eprom, tmp_path, ui=ScriptedUi(accept=False), cfg=CFG, engine=eng, strict=False)
     assert out.status == "error" and out.error is not None and out.error.code == "NOTHING_TO_DRAW", out.status
@@ -293,7 +293,7 @@ def test_stop_reason_for_every_engine_label_clock_and_mode(app, eprom, tmp_path,
 
 
 # ------------------------------------------------------------------ OK at Routes stable, then the limit cut the drawing
-OK_CUT_WHY = ("OK came at Routes stable, but the time limit then cut the drawing of the stable plan: the board is "
+OK_CUT_WHY = ("Accept came at Routes stable, but the time limit then cut the drawing of the stable plan: the board is "
               "drawn only in part (see the time limit line)")
 
 
@@ -301,7 +301,7 @@ OK_CUT_WHY = ("OK came at Routes stable, but the time limit then cut the drawing
 def test_ok_at_stable_then_an_engine_timeout_is_a_timeout_that_names_the_ok(app, eprom, tmp_path, reports, cpu_counter,
                                                                          clock):
     """verify-sl4 N1 (rule 13, the Python side): the OK reached the engine (``job.cancel(ok=True)``), then the hard
-    limit cut the drawing of the stable plan, so the engine says "timeout" with its TIME_HIT reason "OK came at Routes
+    limit cut the drawing of the stable plan, so the engine says "timeout" with its TIME_HIT reason "Accept came at Routes
     stable, but ...". The plugin reports a timeout on the run's clock (never "stable", never a cancel) and keeps that
     reason: on the wall clock the engine's line itself, on the CPU clock inside the plugin's own CPU line (which
     replaces the engine's clock-less one)."""
@@ -330,7 +330,7 @@ def test_ok_at_stable_then_an_engine_timeout_is_a_timeout_that_names_the_ok(app,
     assert f"({OK_CUT_WHY})." in f.message, f.message  # whole, its own inner parenthesis closed, then the line's
     assert ("CPU-time limit of 3 s" in f.message) is (clock == "cpu"), f.message
     log = (out.report_dir / "log.txt").read_text()
-    assert "OK at Routes stable" in log
+    assert "Accept at Routes stable" in log
 
 
 def test_the_cpu_line_carries_no_other_engine_reason(app, eprom, tmp_path, reports, cpu_counter):

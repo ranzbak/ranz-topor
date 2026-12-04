@@ -1195,7 +1195,7 @@ def run(a) -> int:
             # the board is the best result the dialog showed at Accept (run.py logs it), and an Accept at stable is not a cancel
             import re as _re
             log_txt = (report_dir / "log.txt").read_text() if (report_dir / "log.txt").is_file() else ""
-            mo = _re.search(r"OK at Routes stable: best so far (\d+)/(\d+) routed", log_txt)
+            mo = _re.search(r"Accept at Routes stable: best so far (\d+)/(\d+) routed", log_txt)
             res = json.loads(rds[-1].read_text())
             # "Routes stable" waits for a pick (user 2026-11-17): Best so far is never empty at the OK; with the TopoR
             # loop it is the loops' predicted pick (every planned connection is drawn: never drop), so routed matches

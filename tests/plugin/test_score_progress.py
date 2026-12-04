@@ -15,7 +15,7 @@ L1 = ("run 1, round 1: errors 3, open 0, vias 166, length 7.384 m, shrinkages 1;
       "426: new best (the first result)")
 L2 = ("run 2, round 1: errors 5, open 0, vias 168, length 7.412 m, shrinkages 1; rule violations 5, routed 426 of "
       "426: worse than the best (run 1, round 1): errors +2")
-L3 = "run 1, round 2: not judged (cut short by the time limit or Cancel / OK)"
+L3 = "run 1, round 2: not judged (cut short by the time limit or Accept)"
 
 
 def test_round_log_lines_writes_each_round_once_and_says_a_gap():

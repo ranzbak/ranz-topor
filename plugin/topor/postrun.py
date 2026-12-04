@@ -57,6 +57,11 @@ POSTRUN_CODES = ("DIFF_PAIRS", "DIFF_PAIRS_SKIPPED", "POUR_UNJOINED", "UNROUTED"
 DIFF_PAIR_REASON = "diff pair: not in the rough version"  # engine/src/topo/core.rs DIFF_PAIR
 DRAW_BOUND_LINE = "drawing bound:"  # engine/src/topo/core.rs DRAW_BOUND_LINE
 DRAWING_CUT_LINE = "WARNING: the drawing was cut by the hard time limit"  # engine/src/topo/core.rs DRAWING_CUT_LINE
+TIME_HIT = "time budget hit"  # the start of engine/src/topo/core.rs TIME_HIT (run.py's CPU-limit line starts the same)
+TIME_LIMIT_WAIT = "time limit wait:"  # engine/src/topo/core.rs TIME_LIMIT_WAIT
+OVERRUN_CAP_LINE = "WARNING: time limit overrun cap reached"  # engine/src/topo/core.rs OVERRUN_CAP_LINE
+NOTHING_TO_DRAW = "nothing to draw yet"  # engine/src/topo/core.rs NOTHING_TO_DRAW (its error line: "ERROR: " + it)
+# tests/plugin/test_engine_texts.py checks every copy above against core.rs
 _ITEMS = 40  # items kept per finding (the report lists them; result.json keeps all engine lines)
 
 
@@ -241,13 +246,14 @@ def route_findings(result: dict | None) -> list:
     et = lines("erbs_timeout: ")
     if et:
         out.append(_mk("ERBS_TIMEOUT", "ERBS drawing: " + et[0].removeprefix("erbs_timeout: ") + ".", et))
-    tb = lines("time budget hit")
+    tb = lines(TIME_HIT)
     if tb:
         out.append(_mk("TIME_BUDGET_HIT", tb[0] + ".", tb))
-    lw = lines("time limit wait: ")
+    lw = lines(TIME_LIMIT_WAIT)
     if lw:
-        out.append(_mk("TIME_LIMIT_WAIT", lw[0].removeprefix("time limit wait: ")[0].upper() + lw[0].removeprefix("time limit wait: ")[1:] + ".", lw))
-    oc = lines("WARNING: time limit overrun cap reached")
+        why = lw[0].removeprefix(TIME_LIMIT_WAIT).lstrip()
+        out.append(_mk("TIME_LIMIT_WAIT", why[:1].upper() + why[1:] + ".", lw))
+    oc = lines(OVERRUN_CAP_LINE)
     if oc:
         out.append(_mk("TIME_OVERRUN_CAP", oc[0].removeprefix("WARNING: ") + ".", oc))
     dc = lines(DRAWING_CUT_LINE)

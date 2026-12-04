@@ -1316,14 +1316,14 @@ def test_run_ok_at_routes_stable_is_not_a_cancel(app, eprom, tmp_path, reports):
     assert stable and stable[0].runs == 5 and stable[0].runs_stable == 5, stable[:1]
     assert stable[0].best_total == 27 and stable[0].best_routed == 27 and stable[0].best_round >= 1, stable[0]
     log = (out.report_dir / "log.txt").read_text()
-    assert f"OK at Routes stable: best so far {stable[0].best_routed}/27 routed" in log
+    assert f"Accept at Routes stable: best so far {stable[0].best_routed}/27 routed" in log
     assert "no pick drawn yet" not in log
     # "Report stable live" (user 2026-11-17): the OK reached the running engine, so the drawn run's TopoR loop (the
     # result carries its loop line only) ended by the OK, before the cycle cap, and the engine itself says "stable"
     rr = json.loads((out.report_dir / "result.json").read_text())
     assert rr["stop_reason"] == "stable"
     loops = [w for w in _engine_warnings(out) if w.startswith("TopoR loop (")]
-    assert len(loops) == 1 and "ended by Cancel / OK" in loops[0], loops
+    assert len(loops) == 1 and "ended by Accept" in loops[0], loops
     # ... the drawn run was stable, and the other 4 runs (every one stable when the OK came, runs_stable above) each
     # had a pick of their own, not drawn because only one pick is drawn after Cancel / OK
     best_of = next(w for w in _engine_warnings(out) if w.startswith("best of 5 seeded runs"))
@@ -1354,7 +1354,7 @@ def test_ok_after_the_engine_ended_at_the_cap_stays_round_cap(app, eprom, tmp_pa
     assert out.stop_reason == "round cap" and out.cancelled is False, out.stop_reason
     assert out.status == "accepted" and out.routed == 27
     log = (out.report_dir / "log.txt").read_text()
-    assert re.search(r"OK at Routes stable: best so far \d+/27 routed, [\d.]+ m, \d+ vias \(run \d of 5\)", log), log
+    assert re.search(r"Accept at Routes stable: best so far \d+/27 routed, [\d.]+ m, \d+ vias \(run \d of 5\)", log), log
 
 
 class _RealCancelEngine:
@@ -1565,7 +1565,7 @@ def test_a_pinned_finish_when_stable_no_longer_ends_a_dialog_run(app, eprom, tmp
     assert ui.polls_after_stable > 8, "the run went on after Routes stable until the OK"
     assert out.stop_reason == "stable" and out.cancelled is False and out.routed == 27
     loops = [w for w in _engine_warnings(out) if w.startswith("TopoR loop (")]
-    assert len(loops) == 1 and "ended by Cancel / OK" in loops[0], loops
+    assert len(loops) == 1 and "ended by Accept" in loops[0], loops
     assert "finish_when_stable = true" in (board.project_dir() / "topor.toml").read_text()  # untouched without the tick
 
 
@@ -1652,7 +1652,7 @@ def test_a_cancel_pressed_just_before_routes_stable_stays_a_cancel(app, eprom, t
     assert eng.jobs[0].cancelled and eng.jobs[0].ok is False
     assert out.cancelled is True
     log = (out.report_dir / "log.txt").read_text()
-    assert "OK at Routes stable" not in log
+    assert "Accept at Routes stable" not in log
 
 
 def test_run_preview_draws_a_yellow_dot_per_engine_violation(app, eprom, tmp_path, reports, monkeypatch):

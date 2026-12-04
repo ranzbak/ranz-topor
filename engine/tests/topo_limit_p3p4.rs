@@ -234,7 +234,7 @@ fn accept_inside_a_capacity_refinement_draws_the_plan_so_far() {
     let (r, calls) = run_at(&m, &opts(30.0, 0.0), "refine move", 20, Act::Stop);
     kept_all_placed(&r, "Accept in a refinement");
     assert!(calls < 20 + 50, "the refinements stopped after the Accept: {calls} move checks in all");
-    assert!(r.warnings.iter().any(|w| w.starts_with("initial plan: Cancel / OK came during the layer assignment")), "{:?}", r.warnings);
+    assert!(r.warnings.iter().any(|w| w.starts_with("initial plan: Accept came during the layer assignment")), "{:?}", r.warnings);
     assert_eq!(r.stop_reason, "cancel", "{:?}", r.warnings);
     eprintln!("Accept in P3: run {:.2} s", t.elapsed().as_secs_f64());
 }
