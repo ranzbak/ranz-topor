@@ -81,8 +81,8 @@ fn clearance_of_is_the_resolved_kicad_value() {
 /// Plan and drawing use the same clearance as the checker: SIG (custom 0.1 mm, below the 0.2 mm
 /// Board Setup minimum) runs straight through a 0.45 mm slot between two foreign pads (custom
 /// 0.1 mm, on both layers): 0.2 mm track + 2 x 0.1 mm fits, + 2 x 0.2 mm would not. The way round
-/// the lower pad (open below it) is ~3 mm longer: a floored plan takes it. `kept`: the lower wall
-/// is existing copper of W2 (a 0.5 mm track on both layers) instead of a pad.
+/// the lower pad (open below it) is ~3 mm longer: a floored plan takes it. `kept`: both walls are
+/// existing copper of W1 / W2 (0.5 mm tracks on both layers) instead of pads.
 fn slot(kept: bool) -> BoardModel {
     let pad = |i: usize, net: i32, x: f64, y: f64, w: f64, h: f64| {
         let p = |v: f64| (v * 1e6).round() as i64;
@@ -92,15 +92,18 @@ fn slot(kept: bool) -> BoardModel {
             p(x), p(y), w = p(w), h = p(h)
         )
     };
-    let mut pads = vec![pad(0, 1, 1.0, 3.0, 0.6, 0.6), pad(1, 1, 11.0, 3.0, 0.6, 0.6), pad(2, 2, 6.0, 1.6375, 0.5, 2.275)];
+    let mut pads = vec![pad(0, 1, 1.0, 3.0, 0.6, 0.6), pad(1, 1, 11.0, 3.0, 0.6, 0.6)];
     let mut kept_items = Vec::new();
     if kept {
-        for l in [0, 2] {
-            kept_items.push(format!(
-                r#"{{"uuid":"k{l}","net":3,"layer":{l},"width":500000,"prim":{{"kind":"seg","a":[6000000,3475000],"b":[6000000,6750000]}}}}"#
-            ));
+        for (net, y0, y1) in [(2, 750_000, 2_525_000), (3, 3_475_000, 6_750_000)] {
+            for l in [0, 2] {
+                kept_items.push(format!(
+                    r#"{{"uuid":"k{net}{l}","net":{net},"layer":{l},"width":500000,"prim":{{"kind":"seg","a":[6000000,{y0}],"b":[6000000,{y1}]}}}}"#
+                ));
+            }
         }
     } else {
+        pads.push(pad(2, 2, 6.0, 1.6375, 0.5, 2.275));
         pads.push(pad(3, 3, 6.0, 5.1125, 0.5, 3.775));
     }
     let c = [(0, 0), (12_000_000, 0), (12_000_000, 10_000_000), (0, 10_000_000)];
@@ -151,4 +154,5 @@ fn a_custom_clearance_below_the_minimum_routes_through_its_slot() {
 fn required_clearance_of_a_pad_is_the_pair_of_net_values() {
     let m = slot(false);
     assert_eq!(m.required_clearance(1, &m.pads[2]), 100_000.0);
+    assert_eq!(m.pads[2].net, 2);
 }
