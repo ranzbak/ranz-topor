@@ -363,6 +363,10 @@ pub struct ErbsRunReport {
     /// Of `kept`: bands kept in their octilinear form because the any-angle band missed a clearance
     /// (to a static item or a kept band) that the octilinear form keeps (octilinear style only).
     pub octi_rescued: usize,
+    /// ho-widths (HANDOVER H1): bands formed again at their plan neck because another band hit
+    /// them in full width, and the conflict pairs where both necked though one neck alone cleared.
+    pub necked: usize,
+    pub necked_both: usize,
     /// Conflicts across a model gap of the ERBS kept with both bands (`[drawing]
     /// erbs_gap_keep_max_mm`): the gap stays as a clearance violation of the band drawn second.
     /// Count, deepest overlap (mm), every pair (the TW2b list).
