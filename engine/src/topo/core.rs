@@ -3,7 +3,7 @@
 //! decomposition (diff pairs planned as one wire) -> projection (`board`) -> P2 initial routing
 //! (`init`, net trees, widest first) -> P3 layer assignment (`layers`, Polubasov, capacity
 //! refinement) -> crossing rules and P4 negotiated rip-up and reroute (optional moves) -> drawing
-//! (`draw`: vias, then wires; feedback redraw; never drop) -> fuse, octilinear polish
+//! (`draw`: vias, then wires; never drop) -> fuse, octilinear polish
 //! -> diff pair realisation -> `RouteResult`. The decomposition and the projection depend only on
 //! the fixed items: built once per call ([`Fixed`], shopping list 4.2) and read by every cycle.
 //! Each cycle's result is pour-stitched and offered to the run's archive; the drawing feeds back

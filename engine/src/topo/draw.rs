@@ -2032,13 +2032,14 @@ impl<'a> Drawer<'a> {
 
     /// The bound (nm along the edge from its first end) the plan keeps for the neighbour of
     /// `pid` in its packed lane, before it (`after` false) or after it: the neighbour's planned
-    /// crossing (its taut path, [`Packer::taut`]) less the spacing the lane needs between the two.
+    /// crossing ([`Drawer::planned_x`]) less the spacing the lane needs between the two.
     /// `None` without a fitting lane or without that neighbour. O(lane) plus the cached taut.
     ///
     /// With `[drawing] realise = "erbs"` the neighbour's planned crossing is where its ERBS on
-    /// this layer crosses the edge (the taut point picks among several): the ERBS is the plan's
-    /// realisation, spaced by the radii and spoke tips (Dayan 1997 PDF pp. 15-16, 32). The taut
-    /// path has zero width, so round a vertex several wires wrap it lies on the vertex itself,
+    /// this layer crosses the edge (the packed point picks among several): the ERBS is the plan's
+    /// realisation, spaced by the radii and spoke tips (Dayan 1997 PDF pp. 15-16, 32); without one,
+    /// its packed point (GE-4). The taut path (the anchor before GE-4) has zero width, so round a
+    /// vertex several wires wrap it lies on the vertex itself,
     /// and the bound, its crossing less the lane spacing, fell behind the vertex: the whole
     /// span of the inner wire was its neighbour's room (nested_wraps B, drawn after C and before
     /// A: 22 mm of `planned_room` price on its own ERBS, the octilinear form jogged out round
@@ -2053,7 +2054,7 @@ impl<'a> Drawer<'a> {
     }
 
     /// The planned crossing (nm along the edge) of the lane neighbour of [`Drawer::neighbour_bound`]
-    /// itself, without the spacing: where that wire's ERBS (else its taut path) crosses the edge.
+    /// itself, without the spacing ([`Drawer::planned_x`]: its ERBS crossing, else its packed point).
     pub(super) fn neighbour_x(&self, pid: PassId, after: bool) -> Option<f64> {
         let (e, l, i, _, _) = self.slot[pid]?;
         let ln = self.lanes.get(&(e, l))?;

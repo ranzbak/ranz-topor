@@ -193,7 +193,7 @@ pub enum CutStep {
     Plan,
     /// The plane stubs, placed before the topology (a planning step: the plan needs them).
     PlaneStubs,
-    /// The drawing of the traces (vias, wires, the feedback redraw, never-drop).
+    /// The drawing of the traces (vias, wires, never-drop).
     Drawing,
     /// The pour stitching (D4) of a drawn variant.
     Stitching,
