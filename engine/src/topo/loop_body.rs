@@ -3,7 +3,7 @@
 //! `core`, so it sees core's private items.
 
 use super::*;
-use super::super::optimise::{criteria_of, evaluation, k_osc, reroute_set, wire_amp, CycleCtx, CycleStats, Predicted, Rerouter, Space, VIA_FACTORS};
+use super::super::optimise::{evaluation, k_osc, reroute_set, wire_amp, CycleCtx, CycleStats, Predicted, Rerouter, Space, VIA_FACTORS};
 
 pub(super) type PlaceFn<'f, 'p> = &'f dyn Fn(&mut State<'p>, usize, usize, &mut Vec<usize>, &Registry) -> bool;
 pub(super) type CrossFn<'f, 'p> = &'f dyn Fn(&mut State<'p>, &mut Vec<usize>, &mut Vec<u32>, &mut layers::LayerReport, &mut usize, usize);
@@ -591,11 +591,9 @@ impl<'p> Space for Sp<'_, 'p> {
     type Var = LoopVar;
     fn criteria(&mut self) -> Criteria {
         let _pg = super::super::prof::g(super::super::prof::K::Criteria);
-        let (len_mm, area_mm, shr) = plan_sums(self.st, self.ws0, true);
-        let area = if matches!(self.obj, Objective::Area) { area_mm + self.via_area_mm * self.lr.vias_w } else { 0.0 };
         // The predicted violations (5.2a): the same measure the moves paid for; the cut
         // model's necks are shrinkages too (2.4).
-        criteria_of(self.pred, self.viol_mm, self.lr.vias, len_mm, shr, area)
+        plan_criteria(self.st, self.lr, self.pred, &self.obj, self.viol_mm, self.ws0, self.via_area_mm)
     }
     fn snapshot(&mut self) -> LoopVar {
         let _pg = super::super::prof::g(super::super::prof::K::Snapshot);

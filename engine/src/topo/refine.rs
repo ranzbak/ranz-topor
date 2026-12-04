@@ -209,6 +209,8 @@ pub struct FinalCap {
     pub viol: (usize, f64),
     /// graded-nosite-pick: [`CapModel::nosite_depth`] of the same model.
     pub depth: f64,
+    /// CB-3: [`CapModel::squeeze`] of the same model (mm).
+    pub sq: f64,
 }
 
 /// A hash of what a capacity model is built from besides the packer: the live wires (net,
@@ -2857,7 +2859,7 @@ pub fn refine_only(
     }
     stats.memo = memo_hash(&cm.a.end_sites);
     if only.is_none() {
-        stats.fin = Some(FinalCap { packer: packer as *const Packer as usize, bottom, price: cm.fx.price.to_bits(), key: cap_key(st, evl), viol: cm.violations(), depth: cm.nosite_depth(evl) });
+        stats.fin = Some(FinalCap { packer: packer as *const Packer as usize, bottom, price: cm.fx.price.to_bits(), key: cap_key(st, evl), viol: cm.violations(), depth: cm.nosite_depth(evl), sq: cm.squeeze() });
     }
     stats
 }
