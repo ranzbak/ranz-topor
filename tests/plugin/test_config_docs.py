@@ -157,3 +157,8 @@ def test_timeout_doc_says_what_is_charged():
     """F MINOR 4: drcloop charges only router time (route_fn); pre-flight DRC, DRC rounds, exports are not."""
     doc = schema.SETTINGS_BY_KEY[("run", "timeout_s")].doc
     assert "router time" in doc and "not counted" in doc and "whole run" not in doc, doc
+
+
+def test_timeout_default_matches_engine(engine):
+    """D8 part 2 (user 2026-12-04): a direct engine call runs the plugin's default time limit."""
+    assert json.loads(engine.default_options())["wall_clock_s"] == schema.SETTINGS_BY_KEY[("run", "timeout_s")].default

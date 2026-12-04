@@ -60,7 +60,7 @@ fn model_with_slotted_hole_parses() {
 fn options_defaults() {
     let o = Options::from_json("{}").unwrap();
     assert_eq!(o.margin_nm, 0);
-    assert_eq!(o.wall_clock_s, 60.0);
+    assert_eq!(o.wall_clock_s, 600.0);
     assert!(o.scope.is_whole_board());
     // Options of the classic router removed in the CL cleanup are ignored, never an error.
     let old = Options::from_json(
