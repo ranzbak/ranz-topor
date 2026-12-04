@@ -23,8 +23,10 @@ pub(super) struct DrawBook<'a, 'p> {
     placed: BTreeMap<WireId, Vias>,
     /// Handles of placed vias whose wire is not drawn yet (phase 1 until the main pass takes them).
     via_ids: BTreeMap<WireId, Vec<usize>>,
-    /// Handles of a drawn wire's vias.
+    /// Handles of a drawn wire's placed vias, one per via of `placed` (RB-2: kept parallel).
     via_h: BTreeMap<WireId, Vec<usize>>,
+    /// Handles of the vias the junction join added to a drawn branch (none of them in `placed`).
+    join_h: BTreeMap<WireId, Vec<usize>>,
     /// The drawn wires.
     drawn: BTreeMap<WireId, WireOut>,
     /// Per connection: routed or why not, and the drawn copper's facts.
@@ -40,7 +42,7 @@ pub(super) struct DrawBook<'a, 'p> {
 impl<'a, 'p> DrawBook<'a, 'p> {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new(st: &'a State<'p>, b: &'a board::Board, octi: bool, w_def: f64, out: Vec<Outcome>, plans: BTreeMap<WireId, Plan>, jpos: BTreeMap<usize, Vec2>, jmoved: BTreeSet<WireId>) -> Self {
-        DrawBook { st, b, octi, w_def, plans, placed: BTreeMap::new(), via_ids: BTreeMap::new(), via_h: BTreeMap::new(), drawn: BTreeMap::new(), out, necking: Vec::new(), jpos, jmoved }
+        DrawBook { st, b, octi, w_def, plans, placed: BTreeMap::new(), via_ids: BTreeMap::new(), via_h: BTreeMap::new(), join_h: BTreeMap::new(), drawn: BTreeMap::new(), out, necking: Vec::new(), jpos, jmoved }
     }
 
     pub(super) fn plans(&self) -> &BTreeMap<WireId, Plan> {
@@ -90,9 +92,16 @@ impl<'a, 'p> DrawBook<'a, 'p> {
     }
     /// `w` is not drawn (a cut): its placed vias leave the copper.
     pub(super) fn drop_vias(&mut self, dr: &mut Drawer, w: WireId) {
-        for id in self.take_vias(w) {
+        let ids = self.take_vias(w);
+        self.unplace(dr, w, ids);
+    }
+    /// `w`'s drawing failed: the copper behind `ids` (its vias, taken with
+    /// [`DrawBook::take_vias`], and what the drawing left) goes, and its vias are no longer placed.
+    pub(super) fn unplace(&mut self, dr: &mut Drawer, w: WireId, ids: Vec<usize>) {
+        for id in ids {
             dr.uncommit(id);
         }
+        self.placed.remove(&w);
     }
 
     /// `wo` is wire `w`'s drawing (connection `ci`), `vh` the handles of its vias; with `vias`
@@ -119,7 +128,7 @@ impl<'a, 'p> DrawBook<'a, 'p> {
     }
     /// A via the junction join added to drawn wire `w`.
     pub(super) fn join_via(&mut self, w: WireId, h: usize) {
-        self.via_h.entry(w).or_default().push(h);
+        self.join_h.entry(w).or_default().push(h);
     }
     /// Drawn wire `w` (connection `ci`) is lost after all (a tree branch off its trunk): its copper
     /// and vias go, the connection fails with `why`.
@@ -127,7 +136,7 @@ impl<'a, 'p> DrawBook<'a, 'p> {
         for &h in &self.drawn[&w].handles {
             dr.uncommit(h);
         }
-        for h in self.via_h.remove(&w).unwrap_or_default() {
+        for h in self.via_h.remove(&w).into_iter().chain(self.join_h.remove(&w)).flatten() {
             dr.uncommit(h);
         }
         self.drawn.remove(&w);
@@ -155,8 +164,122 @@ impl<'a, 'p> DrawBook<'a, 'p> {
         self.drawn.insert(w, back);
     }
 
+    /// RB-2 invariant (debug builds, after every drawing phase; [`DrawBook::broken`]); `phase`
+    /// names the phase for the message.
+    pub(super) fn check(&self, dr: &Drawer, phase: &str) {
+        if cfg!(debug_assertions) {
+            if let Some(e) = self.broken(dr) {
+                panic!("RB-2 after {phase}: {e}");
+            }
+        }
+    }
+    /// The first broken RB-2 invariant: `placed` holds exactly the wires with vias in the copper,
+    /// the undrawn ones (`via_ids`) and the drawn ones (`via_h`), one handle per placed via; every
+    /// drawn wire has its via handles; every handle the book holds is live copper; a connection
+    /// with necking events is routed. O(wires + handles + events).
+    pub(super) fn broken(&self, dr: &Drawer) -> Option<String> {
+        if let Some((w, ids)) = self.via_ids.iter().chain(&self.via_h).find(|(w, ids)| self.placed.get(w).map(|v| v.len()) != Some(ids.len())) {
+            return Some(format!("wire {w} has {} via handles for its placed vias", ids.len()));
+        }
+        if let Some(w) = self.via_ids.keys().find(|w| self.via_h.contains_key(w)) {
+            return Some(format!("wire {w} is both drawn and waiting"));
+        }
+        if let Some(w) = self.placed.keys().find(|w| !self.via_ids.contains_key(w) && !self.via_h.contains_key(w)) {
+            return Some(format!("placed vias of wire {w}, which has no copper"));
+        }
+        if !self.via_h.keys().eq(self.drawn.keys()) {
+            return Some("drawn wires and their via handles differ".into());
+        }
+        if let Some(w) = self.join_h.keys().find(|w| !self.drawn.contains_key(w)) {
+            return Some(format!("join vias of undrawn wire {w}"));
+        }
+        let held = self.via_ids.values().chain(self.via_h.values()).chain(self.join_h.values()).flatten().chain(self.drawn.values().flat_map(|wo| &wo.handles));
+        if let Some(h) = held.copied().find(|&h| !dr.is_live(h)) {
+            return Some(format!("handle {h} the book holds is not in the copper"));
+        }
+        if let Some((ci, _)) = self.necking.iter().find(|(ci, _)| !self.out[*ci].routed) {
+            return Some(format!("necking events of connection {ci}, which is not routed"));
+        }
+        None
+    }
+
     /// The drawing is over: the outcomes, events and drawn wires for the pairs and the result.
     pub(super) fn finish(self) -> (Vec<Outcome>, Vec<(usize, Event)>, BTreeMap<WireId, WireOut>) {
         (self.out, self.necking, self.drawn)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// CH-10 RB-2: every change of the book keeps it whole ([`DrawBook::broken`] finds nothing):
+    /// placed vias taken by a drawn wire, a via the junction join adds to it (kept apart from
+    /// the placed ones: before, it went with them and the placed vias and their handles no
+    /// longer matched), the wire lost after all (its placed and its join vias leave the copper),
+    /// a failed drawing (`unplace`) and a cut (`drop_vias`) whose placed vias go with their copper.
+    #[test]
+    fn every_book_change_keeps_vias_handles_and_copper_in_step() {
+        let pad = |i: usize, x: i64| format!(r#"{{"uuid":"p{i}","ref":"R{i}","number":"1","net":1,"attr":"smd","center":[{x},6000000],"rotation_deg":0.0,"layers":[0],"shapes":{{"0":{{"kind":"rect","w":1000000,"h":1000000}}}}}}"#);
+        let s = format!(
+            r#"{{"units":"nm","board":"t","layers":[{{"id":0,"name":"F.Cu","kind":"signal","routable":true}},{{"id":2,"name":"B.Cu","kind":"signal","routable":true}}],
+            "nets":[{{"code":1,"name":"N"}}],"pads":[{},{}],"kept":[],"vias":[],
+            "outline":[{{"kind":"seg","a":[0,0],"b":[20000000,0]}},{{"kind":"seg","a":[20000000,0],"b":[20000000,12000000]}},{{"kind":"seg","a":[20000000,12000000],"b":[0,12000000]}},{{"kind":"seg","a":[0,12000000],"b":[0,0]}}],
+            "rules":{{"default":{{"clearance":200000,"width":250000}},"min_connection":127000,"max_error":5000,"per_net":{{}}}}}}"#,
+            pad(0, 3_000_000),
+            pad(1, 17_000_000)
+        );
+        let m = BoardModel::from_json(&s).expect("model");
+        let opts = Options::default();
+        let b = board::build(&m, &BuildOpts { steiner_mm: 0.0, ..BuildOpts::default() }).expect("board");
+        let mut st = State::new(&b.proj);
+        let c = b.connections(&m)[0];
+        st.route_conn(&c, &InitWeights::default(), 1.0).expect("routes");
+        let checker = Checker::new(&m, &opts);
+        let mut dr = Drawer::new(&m, &opts, &b, &st, &checker);
+        let plans: BTreeMap<WireId, Plan> = [(0, plan(&[], b.n_signal))].into_iter().collect();
+        let mut book = DrawBook::new(&st, &b, false, 250_000.0, vec![Outcome::default()], plans, BTreeMap::new(), BTreeSet::new());
+        let sz = via_sizes(&m.rules, 1, &opts)[0];
+        let via = |dr: &mut Drawer, x: f64| {
+            let p = Vec2 { x, y: -6e6 };
+            ((0, p, sz), dr.commit(&draw::via_item(1, p, sz, Some(0))))
+        };
+        // placed, then drawn
+        let (v1, h1) = via(&mut dr, 8e6);
+        book.place(0, vec![v1], vec![h1]);
+        assert_eq!(book.broken(&dr), None, "placed");
+        let ids = book.take_vias(0);
+        book.accept(0, 0, WireOut { wire: 0, ok: true, ..WireOut::default() }, None, ids);
+        assert_eq!(book.broken(&dr), None, "drawn");
+        // the junction join adds a via: not one of the placed ones
+        let (_, h2) = via(&mut dr, 12e6);
+        book.join_via(0, h2);
+        assert_eq!(book.broken(&dr), None, "joined");
+        // lost after all: placed and join vias leave the copper
+        book.lose(&mut dr, 0, 0, "drawing: lost branch");
+        assert!(!dr.is_live(h1) && !dr.is_live(h2), "a lost wire's vias go");
+        assert!(!book.out()[0].routed && book.placed().is_empty() && book.drawn().is_empty());
+        assert_eq!(book.broken(&dr), None, "lost");
+        // a failed drawing: its placed vias go with the copper
+        let (v3, h3) = via(&mut dr, 9e6);
+        book.place(0, vec![v3], vec![h3]);
+        let ids = book.take_vias(0);
+        book.unplace(&mut dr, 0, ids);
+        assert!(!dr.is_live(h3));
+        assert_eq!(book.broken(&dr), None, "failed drawing");
+        // a cut: the same
+        let (v4, h4) = via(&mut dr, 10e6);
+        book.place(0, vec![v4], vec![h4]);
+        book.drop_vias(&mut dr, 0);
+        assert!(!dr.is_live(h4));
+        assert_eq!(book.broken(&dr), None, "cut");
+        // and the check sees a break: a handle the book holds whose copper went behind its back,
+        let (v5, h5) = via(&mut dr, 11e6);
+        book.place(0, vec![v5], vec![h5]);
+        dr.uncommit(h5);
+        assert!(book.broken(&dr).is_some_and(|e| e.contains("not in the copper")), "{:?}", book.broken(&dr));
+        // a placed via no handle holds
+        book.place(0, vec![v4], Vec::new());
+        assert!(book.broken(&dr).is_some_and(|e| e.contains("0 via handles")), "{:?}", book.broken(&dr));
     }
 }

@@ -466,6 +466,7 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
         let pos: BTreeMap<WireId, usize> = draw_order.iter().enumerate().map(|(i, &w)| (w, i)).collect();
         live.sort_by_key(|w| pos.get(w).copied().unwrap_or(usize::MAX));
     }
+    book.check(&dr, "via placement");
     // Pass layers, via discs and intervals from the placed vias.
     dr.pass_layer = vec![-1; st.passes.len()];
     dr.pass_disc = vec![[0.0; 3]; st.passes.len()];
@@ -673,9 +674,7 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
         if ctl.test_point("fail wire drawing") {
             // test-only fault: this wire's drawing fails (no feedback diagnosis), so never drop meets it
             dr.release_bands(w);
-            for id in ids {
-                dr.uncommit(id);
-            }
+            book.unplace(&mut dr, w, ids);
             book.fail_as(ci, FailKind::Drawing, "drawing: injected by the test hook");
             continue;
         }
@@ -691,9 +690,7 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
             book.accept(ci, w, wo, None, vh);
         } else {
             // its copper and placed vias go (no copper without a drawn wire)
-            for id in ids {
-                dr.uncommit(id);
-            }
+            book.unplace(&mut dr, w, ids);
             book.fail_as(ci, FailKind::Drawing, wo.reason);
         }
         if drawn_ok.is_multiple_of(50) {
@@ -707,6 +704,7 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
     for w in left {
         dr.release_bands(w);
     }
+    book.check(&dr, "the main drawing");
     // ---- Never drop (M-B1): every wire still without copper (its drawing found no legal
     // geometry) is drawn once more, in force mode, against all copper drawn so far: its vias
     // placed once (legal sites first, else the least violating one) and the wire drawn once on its
@@ -766,6 +764,7 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
         }
         dr.force = false;
     }
+    book.check(&dr, "never drop");
     // r8 RCA (`TOPO_VIAFINAL`, copper-neutral): every placed via's violations against the final
     // copper, as the drawing's checker sees them (det qm: a via KiCad finds on C22.1).
     if crate::dbg::on("TOPO_VIAFINAL") {
@@ -975,6 +974,7 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
             warnings.push(format!("net trees per net (branch point / another pad of the tree / separate trace to the planned pad): {}", rows.join(", ")));
         }
     }
+    book.check(&dr, "the junctions");
     // ---- The vias by cause (report line) ----
     let end_pads = |w: WireId| [st.wires[w].pa, st.wires[w].pb];
     let causes = |plans: &BTreeMap<WireId, Plan>, drawn: &BTreeMap<WireId, WireOut>| -> String {
@@ -1114,6 +1114,7 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
         }
     }
     free_snap("straighten", book.drawn(), &st);
+    book.check(&dr, "straightening");
     ctl.stage(rnd, rnds, "fuse and polish");
     let t_red = Instant::now();
     ctl.test_point("post passes begin");
@@ -1391,6 +1392,7 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
         }
     }
     free_snap("fuse", book.drawn(), &st);
+    book.check(&dr, "the fuse");
     // M-45: what the steps after the drawing left not at 0/45/90 degrees (a fused branch end)
     // becomes an elbow or Z where the checker accepts it.
     if octi_on {
@@ -1480,9 +1482,11 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
         }
     }
     free_snap("polish", book.drawn(), &st);
+    book.check(&dr, "the polish");
     if !moves.is_empty() {
         let pc = PourCtx { model, opts, dec, term_over: &term_over, signal, reg, ctl, rstop, conn_of, wire_conn: &wire_conn, st: &st, moves: &moves, polish_of: &polish_of };
         warnings.extend(fuse_pour_check(&pc, &mut book, &mut dr, &mut fused, &mut polish));
+        book.check(&dr, "the fuse pour check");
     }
     if let Some((n, len)) = polish {
         warnings.push(polish_line(n, len / MM));
