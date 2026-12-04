@@ -2041,3 +2041,28 @@ fn interleave_seg(a: Vec2, b: Vec2, c: Vec2, d: Vec2) -> bool {
     (d1 > 0.0) != (d2 > 0.0) && (d3 > 0.0) != (d4 > 0.0) && d1 != 0.0 && d2 != 0.0 && d3 != 0.0 && d4 != 0.0
 }
 
+
+#[cfg(test)]
+mod neck_rule_tests {
+    use super::*;
+
+    /// CB-4: bottleneck passes at most NECK_JOIN full-width passes apart are one cluster.
+    #[test]
+    fn neck_clusters_join_passes_at_most_neck_join_apart() {
+        assert_eq!(neck_clusters(&[]), vec![]);
+        assert_eq!(neck_clusters(&[2, 5, 9]), vec![(0, 1), (2, 2)]);
+        assert_eq!(neck_clusters(&[0, 3, 6]), vec![(0, 2)]);
+    }
+
+    /// CB-4: a cluster necks back to the pad end of the shorter stretch (ties `a`); a wire
+    /// without a pad end keeps a mid neck (PL-5 today).
+    #[test]
+    fn neck_end_takes_the_nearer_pad_end() {
+        assert_eq!(neck_end(2, 3, 10, true, true), Some((0, 4)));
+        assert_eq!(neck_end(6, 7, 10, true, true), Some((1, 4)));
+        assert_eq!(neck_end(3, 6, 10, true, true), Some((0, 7)), "tie 7 = 7 goes to a");
+        assert_eq!(neck_end(6, 7, 10, true, false), Some((0, 8)));
+        assert_eq!(neck_end(2, 3, 10, false, true), Some((1, 8)));
+        assert_eq!(neck_end(2, 3, 10, false, false), None);
+    }
+}
