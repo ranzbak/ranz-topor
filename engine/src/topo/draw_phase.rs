@@ -27,7 +27,7 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
     let (bottom, tree_free) = (layerer.bottom, layerer.tree_free);
     let tier_of = |i: usize| placer.tier_of(i);
     let (conns, conn_of, forced, pad_verts) = (&placer.conns, &placer.conn_of, &placer.forced, &placer.pad_verts);
-    let packer = &layerer.packer;
+    let packer = &*layerer.packer;
     let dirs_of = |st: &State| -> Vec<Vec<Vec2>> { layerer.dirs_of(st) };
     let t_draw = Instant::now();
     draw_log.set(true);

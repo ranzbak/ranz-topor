@@ -315,7 +315,7 @@ pub(super) fn plan_metrics(st: &State, cm_plan: &CapModel, lr: &layers::LayerRep
 pub(super) fn plan_compass_report(ri: &RoundIn, cx: &PlanCtx, st: &State, lr: &layers::LayerReport, wire_conn: &[usize], cm_plan: &CapModel, m: &serde_json::Value, drew_row: Option<&Assigned>, fc_plan_n: usize) -> (super::super::compass::Compass, Option<String>) {
     let RoundIn { model, opts, round, b, .. } = *ri;
     let PlanCtx { ref placer, ref layerer, .. } = *cx;
-    let (conn_of, forced, packer, bottom) = (&placer.conn_of, &placer.forced, &layerer.packer, layerer.bottom);
+    let (conn_of, forced, packer, bottom) = (&placer.conn_of, &placer.forced, &*layerer.packer, layerer.bottom);
     let mut plan_dump: Option<String> = None;
         let lname = |l: usize| b.signal_layers.get(l).and_then(|&id| model.layers.iter().find(|x| x.id == id)).map_or(format!("layer {l}"), |x| x.name.clone());
         let wc = |w: WireId| conn_of_wire(wire_conn, conn_of, w);
