@@ -72,13 +72,12 @@ def m3_caption(task: str, result: dict, threads: int) -> str:
     rt = result.get("route") or {}
     r = result["routed_all"]
     drc = result["routed_drc"]
-    zs = result.get("zero_slack") or {}
     by = rt.get("length_by_layer_mm") or {}
     line1 = (f"{task}: {rt.get('routed', 0)}/{rt.get('connections', 0)} connections, "
              f"{rt.get('nets_routed', 0)}/{rt.get('nets', 0)} nets, "
              f"partial {rt.get('partial', 0)}, failed {rt.get('failed', 0)}, "
              f"vias {rt.get('vias', 0)}, arcs {r['arcs']}, "
-             f"zero slack {len(zs.get('wires') or [])}, iters {rt.get('iterations')}"
+             f"iters {rt.get('iterations')}"
              f"{_sha_suffix(result)}")
     line2 = (f"DRC routing {drc['routing_new']} preexisting {drc.get('routing_preexisting', 0)}, "
              f"unconnected {drc['incomplete']['unconnected_items']}"

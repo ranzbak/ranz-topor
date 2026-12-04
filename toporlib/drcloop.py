@@ -20,7 +20,7 @@ from typing import Callable
 from toporlib.drc import DrcReport, classify, new_routing
 
 ENGINE_WALL_CLOCK_S = 60.0  # engine/src/model.rs Options::default().wall_clock_s
-MIN_RERUN_BUDGET_S = 1.0  # a DRC-loop / zero-slack re-route needs at least this much budget left
+MIN_RERUN_BUDGET_S = 1.0  # a DRC-loop re-route needs at least this much budget left
 
 _NET_RE = re.compile(r"\[([^\]]*)\]")
 
@@ -36,7 +36,7 @@ class DrcJudgement:
 @dataclass
 class LoopResult:
     """Outcome of the loop: the LAST round's router report / items / created / DRC, plus the loop
-    state (rounds run, wires pinned, DRC spots, zero-slack verdict, budget flag, summed router time)."""
+    state (rounds run, wires pinned, DRC spots, budget flag, summed router time)."""
     router_report: dict | None
     items: list
     created: dict
@@ -44,16 +44,11 @@ class LoopResult:
     rounds: int
     pinned: dict
     spots: list
-    zero_slack: dict
     budget_exhausted: bool
     router_s: float
     # hand copper the last round's items replace (the router's "remove_uuids": a kept track merged into the new
     # segment that continues it, exist-term r2); the caller removes it with the same commit
     remove_uuids: list = field(default_factory=list)
-
-
-def _zero_slack_names(report: dict | None) -> list[str]:
-    return [str(w.get("name")) for w in ((report or {}).get("zero_slack_wires") or [])]
 
 
 def _dist_to_prim(p: tuple[float, float], prim: dict) -> float:
@@ -169,8 +164,8 @@ def route_with_drc_loop(
 
     `route_fn(model, options)` returns a dict {"items", "remove_uuids", "report"} or a bare item
     list (report None: no feedback loop). `options` is passed through (callers put `threads` in);
-    from round 2 on `wall_clock_s` is the remaining `budget_s`, and `pinned` / `drc_spots` /
-    `zero_slack_retry` carry the feedback.
+    from round 2 on `wall_clock_s` is the remaining `budget_s`, and `pinned` / `drc_spots`
+    carry the feedback.
 
     `drc_fn(items)` applies the routed items to a board copy and returns a `DrcJudgement`. When
     the router also names hand copper to replace, it is called `drc_fn(items, remove_uuids=[...])`
@@ -182,8 +177,6 @@ def route_with_drc_loop(
     """
     pinned: dict = dict(options.get("pinned") or {})
     spots: list = list(options.get("drc_spots") or [])
-    zero_slack: dict = {"status": "not attempted", "wires": []}
-    zs_off = options.get("zero_slack_retry") is False
     rounds, router_s = 0, 0.0
     budget_exhausted = False
 
@@ -196,8 +189,7 @@ def route_with_drc_loop(
         opts = {**options,
                 **({"wall_clock_s": max(0.0, budget_s - router_s)} if rounds > 1 else {}),
                 **({"pinned": pinned} if pinned else {}),
-                **({"drc_spots": spots} if spots else {}),
-                **({"zero_slack_retry": False} if zs_off else {})}
+                **({"drc_spots": spots} if spots else {})}
         routed = route_fn(model, opts)
         router_s += time.monotonic() - t_route
         if isinstance(routed, dict):
@@ -211,24 +203,6 @@ def route_with_drc_loop(
         if router_report is None or rounds > loop_cap:
             break
         if "connections" in router_report:  # topor: DRC spots for the offending nets
-            zs_names = _zero_slack_names(router_report)
-            if zs_names and not zs_off:
-                wires = [{"id": w.get("conn"), "net": w.get("name")}
-                         for w in router_report.get("zero_slack_wires") or []]
-                bad = (classify(routed_drc, base_drc, created)["routing_new"] > 0
-                       or len(routed_drc.unconnected) > 0)
-                if bad:
-                    zero_slack = {"status": "rejected by DRC", "wires": wires}
-                    if out_of_budget():  # no time for the re-run: keep this board, flagged
-                        zero_slack["budget_exhausted"] = True
-                        budget_exhausted = True
-                        break
-                    zs_off = True
-                    continue
-                zero_slack = {"status": "kept", "wires": wires}
-            elif zero_slack["status"] == "not attempted" and not zs_off:
-                zero_slack = {"status": str(router_report.get("zero_slack") or "not run"),
-                              "wires": []}
             have = {(sp["layer"], tuple(sp["at"])) for sp in spots}
             fresh = []
             for sp in drc_spots(new_routing(routed_drc, base_drc, created), created, model,
@@ -255,5 +229,5 @@ def route_with_drc_loop(
         pinned.update(more)
     return LoopResult(router_report=router_report, items=items, created=created,
                       routed_drc=routed_drc, rounds=rounds, pinned=pinned, spots=spots,
-                      zero_slack=zero_slack, budget_exhausted=budget_exhausted, router_s=router_s,
+                      budget_exhausted=budget_exhausted, router_s=router_s,
                       remove_uuids=remove_uuids)

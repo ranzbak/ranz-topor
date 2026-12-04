@@ -29,7 +29,7 @@ from harness.rules import resolve_rules
 
 from toporlib import drcloop  # noqa: E402
 from toporlib.drcloop import (  # noqa: E402
-    ENGINE_WALL_CLOCK_S, MIN_RERUN_BUDGET_S, DrcJudgement, _zero_slack_names,
+    ENGINE_WALL_CLOCK_S, MIN_RERUN_BUDGET_S, DrcJudgement,
 )
 
 SUMMARY_MAX = 20
@@ -114,9 +114,6 @@ def _route_summary(report: dict | None, layers: list[dict] | None = None) -> dic
         "threads_used": report.get("threads_used"),
         "iterations": report.get("iterations"),
         "timed_out": report.get("timed_out"),
-        "zero_slack_wires": [{"id": w.get("conn"), "net": w.get("name")}
-                             for w in (report.get("zero_slack_wires") or [])],
-        "zero_slack": report.get("zero_slack"),
     }
 
 
@@ -176,8 +173,6 @@ def _summary(board: str, result: dict, routed_drc, base_drc, out_dir: Path,
                     f"failed {rt['failed']}, outside pads {rt['outside_mm']}, iters {rt['iterations']}, "
                     f"vias {rt['vias']}, "
                     + " / ".join(f"{n} {v}" for n, v in rt['length_by_layer_mm'].items()) + " mm")
-        zs = result.get("zero_slack") or {}
-        names = [w["net"] for w in zs.get("wires") or []]
         dl_ = detour_line(result.get("detour"))
         if dl_:
             head.append(f"  {dl_} vs DRC-feasible reference")
@@ -185,8 +180,6 @@ def _summary(board: str, result: dict, routed_drc, base_drc, out_dir: Path,
         if dg_:
             head.append(f"  {dg_.replace('detour', 'detour_ghost', 1)}")
         head.append(f"  {_columns_line(result['columns'])}")
-        head.append(f"  zero slack: {zs.get('status')}, {len(names)} wire(s)"
-                    + (f" ({', '.join(names)})" if names else ""))
     partial = (result.get("router_report") or {}).get("partial") or 0
     if partial > 0:
         head.append(f"  partial={partial}")
@@ -307,7 +300,7 @@ def run_bench(
     teardrops_removed = state["teardrops_removed"]
     routed_drc, created, router_report = loop.routed_drc, loop.created, loop.router_report
     rounds, pinned, spots = loop.rounds, loop.pinned, loop.spots
-    zero_slack, budget_exhausted, router_s = loop.zero_slack, loop.budget_exhausted, loop.router_s
+    budget_exhausted, router_s = loop.budget_exhausted, loop.router_s
     pre_route.unlink()
     topor_raw = render_png(cp.pcb, cp.pcb.parent / f"{board}-topor-raw.png")
 
@@ -345,7 +338,6 @@ def run_bench(
         "replaced": replaced,
         "drc_loop": {"rounds": rounds, "pinned": pinned, "spots": spots,
                      "budget_exhausted": budget_exhausted},
-        "zero_slack": zero_slack,
         "teardrops_removed": teardrops_removed,
         "router_report": router_report,
         "route": route,

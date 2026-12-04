@@ -70,7 +70,7 @@ def test_m3_caption_has_required_fields():
     result = {"route": {"routed": 9, "connections": 10, "nets_routed": 3, "nets": 4,
                         "partial": 0, "failed": 1, "vias": 2, "iterations": 5,
                         "length_by_layer_mm": {}, "threads_used": 4},
-              "routed_all": {"arcs": 0}, "orig_all": {}, "zero_slack": {},
+              "routed_all": {"arcs": 0}, "orig_all": {},
               "routed_drc": {"routing_new": 3, "incomplete": {"unconnected_items": 1}},
               "router_s": 1.234}
     text = progress.m3_caption("T", result, 4)
