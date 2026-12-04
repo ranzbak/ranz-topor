@@ -1385,7 +1385,7 @@ pub(super) fn plan_phase<'a, 'r>(ri: &RoundIn<'a, 'r>, warnings: &mut Vec<String
         cap_mm: reg.price(&Event::Overflow { wire: 0, edge: 0 }, &WireCtx::default()),
         cap_vias: false,
         via_between: opts.via_between,
-        cap_reference: opts.refine_reference,
+        cap_reference: opts.test.refine_reference,
         omega: layers::Omega {
             a_w: opts.via_priority_weight.first().copied().unwrap_or(0.0).max(0.0),
             a_t: opts.via_priority_weight.get(1).copied().unwrap_or(0.0).max(0.0),

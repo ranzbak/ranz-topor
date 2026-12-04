@@ -1027,6 +1027,29 @@ choice!(
         Plan,
     });
 
+/// PL-11 / OP-17: the switches for tests and debugging only, in one place ([`Options::test`];
+/// engine only, no `topor.toml` key; JSON `"test": {...}`). All off by default.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TestOpts {
+    /// `fuzz_items` (`crate::fuzz`) emits its items without the engine's self check (the fuzz
+    /// gate's control test); `route()` does not read it.
+    pub skip_self_check: bool,
+    /// Every refinement runs the serial in-place reference loop the lane executor is tested
+    /// against (`LayerParams::cap_reference`).
+    pub refine_reference: bool,
+    /// Every refinement epoch evaluates at least this many candidates, also past a kept one
+    /// ([`crate::topo::refine_par::lanes::with_window`]); 0 = off.
+    pub refine_test_window: usize,
+    /// The drawing's first units start late ([`crate::topo::par`] reverse hook), so with
+    /// several lanes they finish last; the copper must not change.
+    pub draw_test_reverse: bool,
+    /// Every row of the variant table a run gets is drawn in a draw-only round (TW3), so that
+    /// path is compared with the in-round drawing of the same row (was the env hook
+    /// `TOPO_TW3_DRAWONLY`).
+    pub draw_test_drawonly: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Options {
@@ -1092,7 +1115,8 @@ pub struct Options {
     /// What to route ([`Scope`]: pads, nets, area), built per run by the plugin from the KiCad
     /// selection (`plugin/topor/scope.py`); the default (empty) = the whole board.
     pub scope: Scope,
-    pub skip_self_check: bool,
+    /// Test and debug switches ([`TestOpts`]); JSON `"test": {...}`.
+    pub test: TestOpts,
     /// Router: per-net circular obstacles from the harness DRC loop.
     pub drc_spots: Vec<DrcSpot>,
     /// Router (A14, `topor.toml [search] dangling_ends`): what a connection that starts at the free
@@ -1336,9 +1360,6 @@ pub struct Options {
     /// order (the plans and copper do not depend on it); only the time does.
     #[serde(with = "lanes_opt")]
     pub refine_lanes: usize,
-    /// Debug / tests (engine only, no `topor.toml` key): every refinement runs the serial in-place
-    /// reference loop the lane executor is tested against (`LayerParams::cap_reference`).
-    pub refine_reference: bool,
     /// `[optimize] measure_reuse` (par-refine item 3): the plan's measure takes the violations of
     /// the capacity model the layer refinement ended with ([`crate::topo::refine::FinalCap`])
     /// instead of building the model again from the same layers. Default true; false = the measure before par-refine.
@@ -1353,9 +1374,6 @@ pub struct Options {
     /// `[optimize] local_depth` (loop-local): the rings of crossing partners round the moved wires
     /// laid again with them (1 = the wires they cross; 2 = also the wires those cross).
     pub local_depth: usize,
-    /// Tests (engine only): every refinement epoch evaluates at least this many candidates, also
-    /// past a kept one ([`crate::topo::refine_par::lanes::with_window`]); 0 = off.
-    pub refine_test_window: usize,
     /// `[drawing] draw_lanes` (par-draw, docs/dev/design/par-draw.md): how many lanes compute the
     /// drawing's order-free units at once (the extended rubber band of every stretch, the cut
     /// measurement of every layer; [`crate::topo::par`]). JSON `"auto"` (default; 0 in Rust) = one
@@ -1364,13 +1382,6 @@ pub struct Options {
     /// it; only the time does.
     #[serde(with = "lanes_opt")]
     pub draw_lanes: usize,
-    /// Tests (engine only): the drawing's first units start late ([`crate::topo::par`] reverse
-    /// hook), so with several lanes they finish last; the copper must not change.
-    pub draw_test_reverse: bool,
-    /// Tests (engine only, was the env hook `TOPO_TW3_DRAWONLY`): every row of the variant table a
-    /// run gets is drawn in a draw-only round (TW3), so that path is compared with the in-round
-    /// drawing of the same row.
-    pub draw_test_drawonly: bool,
     /// `[optimize] loop_crossing` (5.2): the share of the `crossing` factor's
     /// weight the loop's layer-aware reroute keeps for a crossing itself. The loop prices the via
     /// a crossing implies against the crossed stretch's present layer as a via (Polubasov 2010
@@ -1966,7 +1977,7 @@ impl Default for Options {
             factors: Default::default(),
             seed: 0,
             scope: Scope::default(),
-            skip_self_check: false,
+            test: TestOpts::default(),
             drc_spots: Vec::new(),
             dangling_ends: DanglingEnds::default(),
             plane_signals: Permit::default(),
@@ -2017,14 +2028,10 @@ impl Default for Options {
             loop_time_share: 1.0,
             threads: 0,
             refine_lanes: 0,
-            refine_reference: false,
             measure_reuse: true,
             loop_judge: LoopJudge::default(),
             local_depth: 1,
-            refine_test_window: 0,
             draw_lanes: 0,
-            draw_test_reverse: false,
-            draw_test_drawonly: false,
             loop_crossing: 0.25,
             crossing_vias: CrossingVias::default(),
             junction_pad_mm: 0.0,

@@ -871,7 +871,7 @@ pub(super) fn run_all(model: &BoardModel, opts: &Options, ctl: &RunControl, coor
         // fixed `[optimize] refine_lanes`.
         let pool: Option<std::sync::Arc<dyn super::super::refine_par::lanes::Pool>> = Some(coord.gate.slots.clone() as std::sync::Arc<dyn super::super::refine_par::lanes::Pool>);
         let mode = super::super::refine_par::lanes::mode_of(opts.refine_lanes);
-        crate::control::with_control_mode(&c, opts.timeout_mode == TimeoutMode::Hard, || super::super::refine_par::lanes::with(mode, pool, || super::super::refine_par::lanes::with_window(opts.refine_test_window, || r.step(model, opts, &c, coord, stubs, fx))));
+        crate::control::with_control_mode(&c, opts.timeout_mode == TimeoutMode::Hard, || super::super::refine_par::lanes::with(mode, pool, || super::super::refine_par::lanes::with_window(opts.test.refine_test_window, || r.step(model, opts, &c, coord, stubs, fx))));
         c.idle(); // between its cycles or done: the soft limit's notice no longer names its step (F6)
         let st = (r.cycles, r.done);
         drop(r);

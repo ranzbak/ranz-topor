@@ -35,7 +35,7 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
     let t_draw_c = ctl.limit.now();
     // par-draw phase A: the drawing's order-free units run on `[drawing] draw_lanes` lanes (results
     // folded in unit order: the copper does not depend on the lanes), until this round returns.
-    let _par = super::super::par::set_mode(Some(super::super::refine_par::lanes::mode_of(opts.draw_lanes)), opts.draw_test_reverse);
+    let _par = super::super::par::set_mode(Some(super::super::refine_par::lanes::mode_of(opts.draw_lanes)), opts.test.draw_test_reverse);
     rstop.begin_drawing();
     let f = forced.borrow();
     if !f.is_empty() {

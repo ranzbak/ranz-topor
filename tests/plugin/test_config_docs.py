@@ -128,7 +128,7 @@ def test_every_schema_choice_parses_in_the_engine(engine):
 
 
 def test_engine_internal_has_reasons():
-    assert set(schema.ENGINE_INTERNAL) >= {"drc_spots", "skip_self_check", "scope", "net_priority"}
+    assert set(schema.ENGINE_INTERNAL) >= {"drc_spots", "test", "scope", "net_priority"}
     assert all(r.strip() for r in schema.ENGINE_INTERNAL.values())
 
 

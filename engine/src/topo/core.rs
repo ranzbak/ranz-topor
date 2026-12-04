@@ -1623,7 +1623,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             None
         } else {
             let mut rows = gate.1.assign(gate.0, compat, rstop.stop_now());
-            if !rows.is_empty() && opts.draw_test_drawonly {
+            if !rows.is_empty() && opts.test.draw_test_drawonly {
                 // test hook (tests/topo_tw3_drawonly.rs): every row in a draw-only round, so the
                 // draw-only path is compared with the in-round drawing of the same row
                 sp.restore(&arch.items[pick].payload.var);

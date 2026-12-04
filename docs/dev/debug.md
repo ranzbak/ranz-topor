@@ -322,8 +322,8 @@ any of them set. The print switches write to stderr (or the named file) only; th
 marked "costs time" add checks or measurements). A run started from KiCad inherits the switches of KiCad's
 environment. The finished A/B arms (`TOPO_FD45_OFF` / `TOPO_FD45_ON`, `TOPOR_FUSE_NO_FEET`, `TOPO_NOREDUCE`,
 `TOPO_PX_TERMS`, `TOPO_CUT_FULL`, `TOPO_CAPVIA`, `TOPO_NOCAP`, `TOPO_NOSCACHE`) were removed on 2026-12-03 and do
-nothing; `TOPO_TW3_DRAWONLY` became the test option `draw_test_drawonly`, and `TOPO_PAR_REVERSE` (2026-12-04) the
-test option `draw_test_reverse`.
+nothing; `TOPO_TW3_DRAWONLY` became the test option `test.draw_test_drawonly`, and `TOPO_PAR_REVERSE` (2026-12-04) the
+test option `test.draw_test_reverse`.
 
 | variable | kind | what it does |
 |---|---|---|

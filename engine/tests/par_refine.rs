@@ -2,7 +2,7 @@
 //! serial refinement's moves in the same order, so the plan and the copper are the same bits for
 //! every lane count, with the lanes borrowed from free run slots (`refine_lanes = "auto"`) and
 //! under load (other routes on the same threads at the same time). The reference is the serial
-//! in-place loop (`Options::refine_reference`, the loop before par-refine).
+//! in-place loop (`TestOpts::refine_reference`, the loop before par-refine).
 //!
 //! Boards: eprom-to-kernal (2 layers, small), the qmtech-minimig USB corner (4 layers, over-full
 //! edges, many kept and rejected moves) and the esp-rust-board USB corner (2 layers) when its
@@ -75,7 +75,7 @@ fn every_lane_count_keeps_the_serial_plan_and_copper() {
     let e0 = stats::EPOCHS.load(Ordering::Relaxed);
     let w0 = stats::WASTED.load(Ordering::Relaxed);
     for (name, m) in boards() {
-        let reference = key(&run(&m, &opts(r#", "runs": 1, "refine_reference": true"#)));
+        let reference = key(&run(&m, &opts(r#", "runs": 1, "test": {"refine_reference": true}"#)));
         for lanes in [1usize, 2, 3, 8] {
             let k = key(&run(&m, &opts(&format!(r#", "runs": 1, "refine_lanes": {lanes}"#))));
             assert!(k == reference, "{name}: refine_lanes = {lanes} differs from the serial refinement, {}", first_diff(&reference, &k));
@@ -83,14 +83,14 @@ fn every_lane_count_keeps_the_serial_plan_and_copper() {
         // speculation without the timing: every epoch evaluates 1, 7 or 64 candidates past a
         // kept one, on one lane (all on the run thread) and on three
         for (lanes, window) in [(1usize, 7usize), (1, 64), (3, 64)] {
-            let k = key(&run(&m, &opts(&format!(r#", "runs": 1, "refine_lanes": {lanes}, "refine_test_window": {window}"#))));
+            let k = key(&run(&m, &opts(&format!(r#", "runs": 1, "refine_lanes": {lanes}, "test": {{"refine_test_window": {window}}}"#))));
             assert!(k == reference, "{name}: refine_lanes = {lanes}, window {window} differs from the serial refinement, {}", first_diff(&reference, &k));
         }
         // auto with one run: every other thread of the pool is a spare lane
         let k = key(&run(&m, &opts(r#", "runs": 1"#)));
         assert!(k == reference, "{name}: refine_lanes = auto differs from the serial refinement, {}", first_diff(&reference, &k));
         // three runs: lanes from the slots of the runs that wait at the draw gate, contended
-        let reference3 = key(&run(&m, &opts(r#", "runs": 3, "refine_reference": true"#)));
+        let reference3 = key(&run(&m, &opts(r#", "runs": 3, "test": {"refine_reference": true}"#)));
         for extra in [r#", "runs": 3"#, r#", "runs": 3, "refine_lanes": 4"#] {
             let k = key(&run(&m, &opts(extra)));
             assert!(k == reference3, "{name}: {extra} differs from the serial refinement, {}", first_diff(&reference3, &k));

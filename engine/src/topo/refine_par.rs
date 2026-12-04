@@ -747,7 +747,7 @@ pub mod lanes {
         static WINDOW: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
 
-    /// Tests (`Options::refine_test_window`): runs `f` with every epoch of this thread evaluating
+    /// Tests (`TestOpts::refine_test_window`): runs `f` with every epoch of this thread evaluating
     /// at least `k` candidates, also past a kept one, so the scan meets later kept candidates and
     /// more end-site fills (the speculation a slow first lane makes, without the timing). The kept
     /// moves do not change (only the first kept one is committed). O(1) + `f`.

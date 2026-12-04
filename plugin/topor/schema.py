@@ -596,7 +596,6 @@ ENGINE_INTERNAL = {
     "finish_when_stable": "deprecated in topor.toml 2026-11-17 ([optimize] finish_when_stable, CFG_DEPRECATED_KEY): the plugin always sends false, so with the progress dialog nothing ends the run at Routes stable; kept in the engine for direct callers",
     "finish_patience": "deprecated in topor.toml 2026-11-17 ([optimize] finish_patience, CFG_DEPRECATED_KEY): the plugin always sends 0; kept in the engine for direct callers",
     "drc_spots": "set by the DRC loop from KiCad's own violations, not a user choice",
-    "skip_self_check": "test-only switch that disables the engine's self check",
     "scope": "built per run from the KiCad selection and scope_mode, not stored",
     "grid_track_nm": "grid-snap: set per run by the plugin (topor/grid.py) from [drawing] grid_mm or KiCad's pcbnew.json track grid",
     "grid_via_nm": "grid-snap: set per run by the plugin (topor/grid.py) from [drawing] grid_mm or KiCad's pcbnew.json via grid override",
@@ -605,10 +604,7 @@ ENGINE_INTERNAL = {
     "exclude_nets": "built per run from [nets] do_not_touch (patterns expanded against the board's net names)",
     "ignore_pads": "passed through from [nets] ignore_pads (REF.PAD strings) by run.build_options",
     "pour_served": "passed through from [nets] pour_served (boolean entries only) by run.build_options",
-    "refine_reference": "test/debug switch: run the serial reference refine instead of the lane executor (same result by construction)",
-    "refine_test_window": "test-only switch that caps the lane look-ahead window to force speculation conflicts",
-    "draw_test_reverse": "test-only switch: the drawing's first lane units start late, so they finish last (par-draw determinism tests)",
-    "draw_test_drawonly": "test-only switch: every row a run gets is drawn in a TW3 draw-only round (topo_tw3_drawonly tests)",
+    "test": "test and debug switches only (TestOpts: skip_self_check for fuzz_items, refine_reference, refine_test_window, draw_test_reverse, draw_test_drawonly); never sent by the plugin",
 }
 
 # KiCad-owned behaviours, written as comment-only entries: (name, place)

@@ -40,7 +40,7 @@ fn check_items(
 }
 
 /// `{"items": [...], "from_arc": [...], "truncated": bool, "attempts": int}` (Items in the
-/// KiCad frame); seeded, deterministic, self-checked unless `skip_self_check` is set.
+/// KiCad frame); seeded, deterministic, self-checked unless `test.skip_self_check` is set.
 #[pyfunction]
 fn fuzz_items(
     py: Python<'_>,
