@@ -1082,7 +1082,7 @@ fn check_pour_reach_nets(
     let mut out = PourReach::default();
     let all = model.all_layer_ids();
     let rules = &model.rules;
-    let clr = |net: i32| rules.clearance_of(net).max(rules.min_clearance) as f64;
+    let clr = |net: i32| rules.clearance_of(net) as f64;
 
     // Router items in the math frame.
     let tracks: Vec<(usize, u32, i32, Track)> = items

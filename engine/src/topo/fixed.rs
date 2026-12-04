@@ -74,7 +74,7 @@ pub(super) fn exist_requests(m: &BoardModel, opts: &Options, dec: &crate::decomp
             if !layers.contains(&k.layer) {
                 continue;
             }
-            let (w, s) = (k.width as f64, (c.clearance.max(m.rules.min_clearance)) as f64);
+            let (w, s) = (k.width as f64, c.clearance as f64);
             if dangling {
                 let len = if opts.dangling_lead_mm > 0.0 { opts.dangling_lead_mm * MM } else { c.width as f64 + s };
                 // r5 (`dangling_lead_via`): where on the lead a via fits, net class via first (the
@@ -190,7 +190,7 @@ pub(super) fn exit_requests(m: &BoardModel, dec: &crate::decompose::Decompositio
         for (t, o) in [(&c.from, &c.to), (&c.to, &c.from)] {
             if let crate::decompose::TermKind::Pad(pi) = t.kind {
                 if pi < m.pads.len() {
-                    out.push(board::Extra::Exit { pad: pi, toward: o.at, w: c.width as f64, s: (c.clearance.max(m.rules.min_clearance)) as f64 });
+                    out.push(board::Extra::Exit { pad: pi, toward: o.at, w: c.width as f64, s: c.clearance as f64 });
                 }
             }
         }

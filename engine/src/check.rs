@@ -241,7 +241,6 @@ fn hole_track(h: &crate::model::Hole) -> Track {
 }
 
 pub struct Checker {
-    rules_min_clearance: f64,
     hole_clearance: f64,
     /// Clearance of a placed via's drill to foreign copper (`Rules::via_hole_clear`).
     via_hole_clearance: f64,
@@ -273,7 +272,6 @@ impl Checker {
         let mut max_clr = r
             .default
             .clearance
-            .max(r.min_clearance)
             .max(r.hole_clearance)
             .max(r.edge_clear());
         max_clr = r
@@ -298,7 +296,6 @@ impl Checker {
         let cell = ((max_w + max_clr) as f64 + margin).max(100_000.0);
 
         let mut c = Checker {
-            rules_min_clearance: r.min_clearance as f64,
             hole_clearance: r.hole_clearance as f64,
             via_hole_clearance: r.via_hole_clear() as f64,
             edge_clearance: r.edge_clear() as f64,
@@ -588,7 +585,7 @@ impl Checker {
                 Some(&g) => g,
                 None => match self.regime(item_regs, o, layer) {
                     Some(c) => c,
-                    None => self.clr(item_net).max(own_clr).max(self.rules_min_clearance),
+                    None => self.clr(item_net).max(own_clr),
                 },
             },
         };
@@ -828,7 +825,6 @@ impl Checker {
                             !((r.net != 0 && r.net == net) || r.tie_nets.contains(&net)),
                             self.clr(net)
                                 .max(self.clr(r.net))
-                                .max(self.rules_min_clearance)
                                 + self.margin,
                         ),
                         RegionKind::Keepout { tracks, vias } => {

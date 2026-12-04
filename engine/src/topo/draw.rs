@@ -1768,7 +1768,7 @@ impl<'a> Drawer<'a> {
             }
         }
         let r = &model.rules;
-        let maxclr = r.per_net.values().map(|n| n.clearance).fold(r.default.clearance.max(r.min_clearance).max(r.hole_clearance).max(r.edge_clear()), i64::max);
+        let maxclr = r.per_net.values().map(|n| n.clearance).fold(r.default.clearance.max(r.hole_clearance).max(r.edge_clear()), i64::max);
         let maxw = r.per_net.values().map(|n| n.width).fold(r.default.width, i64::max);
         self.qgrow = (maxclr + maxw) as f64 + 4.0 * self.eps;
         self.n_static = self.ents.len();
@@ -3005,7 +3005,7 @@ impl<'a> Drawer<'a> {
             let (mut n_sites, mut static_ok, mut hole_only, mut own_only) = (0usize, 0usize, 0usize, 0usize);
             let r = &self.model.rules;
             let hole_req = r.via_hole_clear() + self.opts.margin_nm;
-            let copper_req = r.clearance_of(net).max(r.min_clearance) + self.opts.margin_nm;
+            let copper_req = r.clearance_of(net) + self.opts.margin_nm;
             for &sz in sizes {
                 let need = 0.5 * sz.d as f64 + r.clearance_of(net) as f64;
                 let mut sites = self.via_candidates(w, ka, kb.max(ka), need, None);

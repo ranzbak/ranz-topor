@@ -158,7 +158,7 @@ pub fn cut_components(model: &BoardModel, items: &[Item], base: &PourBase) -> Ve
         if pads.is_empty() {
             continue;
         }
-        let clr = model.rules.clearance_of(c.net).max(model.rules.min_clearance) as f64;
+        let clr = model.rules.clearance_of(c.net) as f64;
         let mut bounding: BTreeSet<WireId> = BTreeSet::new();
         for &(zi, layer, l) in &c.islands {
             let Some(ras) = r.raster(zi, layer) else { continue };

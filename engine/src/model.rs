@@ -366,6 +366,8 @@ impl Default for NetRule {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Rules {
+    /// Board Setup minimum clearance (nm). Report and diff-pair gap floor only: the plugin already
+    /// floored every net class clearance by it, so a net's clearance is [`Rules::clearance_of`].
     pub min_clearance: i64,
     pub min_track_width: i64,
     pub min_via_diameter: i64,
@@ -557,7 +559,11 @@ impl Rules {
         self.per_net.get(&net).unwrap_or(&self.default)
     }
 
-    /// Copper clearance of `net` (nm): the one lookup every clearance of a net's copper uses. O(1).
+    /// Copper clearance of `net` (nm): the one lookup every clearance of a net's copper uses. The
+    /// value KiCad's DRC uses, as the plugin resolved it (`toporlib/rules.py`): a matching custom
+    /// rule as is, also below the Board Setup minimum, else the net class clearance floored by the
+    /// minimum (KiCad 10.0.8 kicad-cli DRC on tests/fixtures/kicad_accepts/clearance_floor; CB-6).
+    /// No engine floor on top. O(1).
     pub fn clearance_of(&self, net: i32) -> i64 {
         self.net_rule(net).clearance
     }
@@ -664,14 +670,13 @@ impl BoardModel {
         }
     }
 
-    /// `max(item net clearance, pad net clearance, pad local clearance, board minimum)`, nm;
+    /// `max(item net clearance, pad net clearance, pad local clearance)`, nm;
     /// an NPTH pad also charges `hole_clearance` ([`BoardModel::pad_own_clearance`]).
     pub fn required_clearance(&self, net: i32, pad: &Pad) -> f64 {
         let r = &self.rules;
         r.clearance_of(net)
             .max(r.clearance_of(pad.net))
             .max(pad.local_clearance.unwrap_or(0))
-            .max(r.min_clearance)
             .max(self.npth_hole_clearance(pad)) as f64
     }
 

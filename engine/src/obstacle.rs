@@ -150,7 +150,6 @@ pub struct ObstacleSet {
     empty: LayerObstacles,
     margin: f64,
     cell: f64,
-    min_clearance: f64,
     hole_clearance: f64,
     edge_clearance: f64,
     default_clearance: f64,
@@ -325,7 +324,6 @@ impl ObstacleSet {
         let mut max_clr = r
             .default
             .clearance
-            .max(r.min_clearance)
             .max(r.hole_clearance)
             .max(r.edge_clear());
         max_clr = r
@@ -355,7 +353,6 @@ impl ObstacleSet {
             empty: LayerObstacles::new(Vec::new(), Vec::new(), cell),
             margin,
             cell,
-            min_clearance: r.min_clearance as f64,
             hole_clearance: r.hole_clearance as f64,
             edge_clearance: r.edge_clear() as f64,
             default_clearance: r.default.clearance as f64,
@@ -595,7 +592,7 @@ impl ObstacleSet {
             ObsKind::Hole => self.hole_clearance,
             ObsKind::Edge => self.edge_clearance,
             ObsKind::Keepout => 0.0,
-            _ => self.clr(net).max(own_clr).max(self.min_clearance),
+            _ => self.clr(net).max(own_clr),
         }
     }
 

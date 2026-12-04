@@ -1111,7 +1111,7 @@ mod tests {
                 base[k] = v.clone();
             }
             let mut m = BoardModel::from_json(&base.to_string()).expect("model");
-            m.rules.min_clearance = 240_000;
+            m.rules.default.clearance = 240_000;
             m
         };
         let off = [seg(1, (0, -60_000), (0, -2_000_000))];
