@@ -61,6 +61,21 @@ fn checker_flags_the_net_pairs_kicad_flags() {
     assert_eq!(got, want, "{:?}", rep.violations);
 }
 
+/// A track over the copper shape of another custom-rule net: the shape check's required value
+/// (the violation's depth = required - gap, priced by the drawing) is the nets' 0.1 mm, not the
+/// 0.2 mm Board Setup minimum.
+#[test]
+fn a_shape_overlap_requires_the_net_clearance() {
+    let mut m = fixture();
+    m.kept.clear();
+    let cs1 = code(&m, "CS1");
+    let t: TrackItem = serde_json::from_value(serde_json::json!({"uuid": "t", "net": cs1, "layer": 0, "width": 200000, "prim": {"kind": "seg", "a": [11000000, 15450000], "b": [17000000, 15450000]}})).expect("track");
+    let rep = Checker::new(&m, &Options::default()).check_items(&[Item::Track(t)]);
+    let v: Vec<_> = rep.violations.iter().filter(|v| v.against.starts_with("shape:")).collect();
+    assert_eq!(v.len(), 1, "{:?}", rep.violations);
+    assert_eq!(v[0].required, 100_000, "{:?}", v[0]);
+}
+
 fn items_net(i: &Item) -> i32 {
     match i {
         Item::Track(t) => t.net,

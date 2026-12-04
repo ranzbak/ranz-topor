@@ -7699,6 +7699,26 @@ mod tests {
         assert!((other + 0.3 * FMM).abs() < 1.0, "another net: 0.3 mm short of the copper rule ({other})");
     }
 
+    /// CB-6: the drawing's via room ([`Drawer::point_room`], the via search's room term) reads the
+    /// net's own clearance, also below the Board Setup minimum (KiCad: a custom rule wins there,
+    /// fixture `clearance_floor`): 0.6 mm vias of nets 1 and 2 0.5 mm apart, 0.2 mm clearances,
+    /// a 0.3 mm board minimum: 0.3 mm short of the 0.8 mm the net rule needs, not 0.4 mm.
+    #[test]
+    fn point_room_reads_a_net_clearance_below_the_board_minimum() {
+        let mut j = fx_json(&[(1, 5.0, 15.0), (1, 35.0, 15.0)], false);
+        j["rules"]["min_clearance"] = serde_json::json!(300_000);
+        let m = BoardModel::from_json(&j.to_string()).unwrap();
+        let b = super::super::board::build(&m, &super::super::board::BuildOpts::default()).unwrap();
+        let o = Options::default();
+        let ck = Checker::new(&m, &o);
+        let st = State::new(&b.proj);
+        let mut dr = Drawer::new(&m, &o, &b, &st, &ck);
+        let sz = ViaSize { d: 600_000, drill: 300_000 };
+        dr.commit(&via_item(1, fp(20.0, 10.0), sz, None));
+        let other = dr.point_room(fp(20.5, 10.0), sz, 2);
+        assert!((other + 0.3 * FMM).abs() < 1.0, "0.3 mm short of the net rule ({other})");
+    }
+
     /// Math-frame point of the KiCad-frame mm coordinates.
     fn fp(x: f64, y: f64) -> Vec2 {
         Vec2 { x: x * FMM, y: -y * FMM }

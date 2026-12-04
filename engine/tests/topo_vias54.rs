@@ -17,6 +17,12 @@ type P = (i32, f64, f64, f64, f64, u32);
 
 /// 2-layer board `w` x `h` mm with SMD pads `pads`; net `k` has track width `widths[k-1]` (mm).
 fn board(w: f64, h: f64, pads: &[P], widths: &[f64]) -> BoardModel {
+    board_c(w, h, pads, widths, 200_000)
+}
+
+/// [`board`] with net clearance `clr` (nm) for the default and every net class; the Board Setup
+/// minimum stays 0.2 mm.
+fn board_c(w: f64, h: f64, pads: &[P], widths: &[f64], clr: i64) -> BoardModel {
     let p = |v: f64| (v * MM).round() as i64;
     let c = [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)];
     let segs: Vec<String> = (0..4)
@@ -43,7 +49,7 @@ fn board(w: f64, h: f64, pads: &[P], widths: &[f64]) -> BoardModel {
     let per: Vec<String> = widths
         .iter()
         .enumerate()
-        .map(|(i, &wd)| format!(r#""{}":{{"clearance":200000,"width":{},"via_d":800000,"via_drill":400000,"netclass":"C{i}","width_source":"netclass"}}"#, i + 1, p(wd)))
+        .map(|(i, &wd)| format!(r#""{}":{{"clearance":{clr},"width":{},"via_d":800000,"via_drill":400000,"netclass":"C{i}","width_source":"netclass"}}"#, i + 1, p(wd)))
         .collect();
     let s = format!(
         r#"{{"units":"nm","board":"t",
@@ -51,7 +57,7 @@ fn board(w: f64, h: f64, pads: &[P], widths: &[f64]) -> BoardModel {
             "nets":[{}],"pads":[{}],"outline":[{}],
             "rules":{{"min_clearance":200000,"min_track_width":200000,"min_via_diameter":450000,"min_via_drill":250000,
                      "min_annular":100000,"hole_to_hole":250000,"edge_clearance":500000,
-                     "default":{{"clearance":200000,"width":250000,"via_d":800000,"via_drill":400000}},
+                     "default":{{"clearance":{clr},"width":250000,"via_d":800000,"via_drill":400000}},
                      "per_net":{{{}}}}}}}"#,
         nets.join(","),
         pj.join(","),
@@ -188,6 +194,29 @@ fn branch_point_relocate_octilinear_and_fermat() {
             clean(&m, &r.items);
         }
     }
+}
+
+/// CB-6: the junction relocation keeps the arms' clearance by the net rule, also below the Board
+/// Setup minimum (KiCad: a custom rule wins there, fixture `clearance_floor`). The smooth T of
+/// [`branch_point_relocate_octilinear_and_fermat`] with 0.1 mm clearances (minimum 0.2 mm) and a
+/// net-2 pad 0.3 x 0.3 mm beside the arm Fermat point - (3, 2), its copper 0.275 mm off the arm's
+/// line: the arm keeps 0.125 + 0.1 mm, so the junction still goes to the Fermat point (a 0.2 mm
+/// clearance would hold it back).
+#[test]
+fn branch_point_relocate_reads_a_net_clearance_below_the_board_minimum() {
+    let (fx, fy): (f64, f64) = (5.887, 7.0);
+    let (mx, my) = (0.5 * (3.0 + fx), 0.5 * (2.0 + fy));
+    let (ux, uy) = ((fx - 3.0) / (fx - 3.0).hypot(fy - 2.0), (fy - 2.0) / (fx - 3.0).hypot(fy - 2.0));
+    // away from the old junction's side; the square's support along the normal is 0.15 (|nx| + |ny|)
+    let (nx, ny) = (uy, -ux);
+    let off = 0.275 + 0.15 * (nx.abs() + ny.abs());
+    let pads: Vec<P> = vec![(1, 3.0, 2.0, 0.8, 0.8, 0), (1, 3.0, 12.0, 0.8, 0.8, 0), (1, 17.0, 7.0, 0.8, 0.8, 0), (2, mx + nx * off, my + ny * off, 0.3, 0.3, 0)];
+    let m = board_c(20.0, 14.0, &pads, &[0.25, 0.25], 100_000);
+    let r = route_with(&m, &Options { draw_style: topor_engine::model::DrawStyle::Smooth, ..opts54(false) }, &RunControl::new());
+    assert_eq!(r.failed, 0, "{:?}", r.warnings);
+    let j = junctions(&r.items);
+    assert!(j.iter().any(|p| (p.0 - fx).hypot(p.1 - fy) <= 0.05), "{j:?} {:?}", tracks(&r.items));
+    clean(&m, &r.items);
 }
 
 /// branch_point_into_pad: the angle at M (10, 6) is 133.6 degrees, so the junction is M itself:

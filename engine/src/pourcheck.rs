@@ -1931,6 +1931,26 @@ mod tests {
         ));
     }
 
+    /// CB-6: the fill's knockout around foreign copper reads the net's own clearance
+    /// ([`crate::model::Rules::clearance_of`]), also below the Board Setup minimum (a custom rule
+    /// wins there in KiCad, fixture `clearance_floor`). Two net-2 tracks across the fill at x = 7 mm
+    /// leave a 0.8 mm gap at y = 15 mm: with 0.1 mm clearances the passage is 0.8 - 0.25 - 0.2 =
+    /// 0.35 mm, wider than the fill's 0.254 mm minimum width (U1 stays joined); with 0.2 mm it is
+    /// 0.15 mm (U1 cut off). The 0.2 mm board minimum must not decide it.
+    #[test]
+    fn knockout_reads_a_net_clearance_below_the_board_minimum() {
+        let items = [seg(2, 31, (7 * MM, 2_300_000), (7 * MM, 14_600_000)), seg(2, 31, (7 * MM, 15_400_000), (7 * MM, 31_700_000))];
+        let lost = |clr: i64| {
+            let mut m = model();
+            m.rules.default.clearance = clr;
+            m.rules.min_clearance = 200_000;
+            m.pours[0].clearance = 100_000;
+            check_pour_reach(&m, &items, &[]).lost_pads
+        };
+        assert_eq!(lost(100_000), Vec::<usize>::new(), "0.1 mm clearances leave a 0.35 mm passage");
+        assert_eq!(lost(200_000), vec![0], "0.2 mm clearances close it");
+    }
+
     #[test]
     fn same_net_track_and_via_bridge_the_cut_pad() {
         let m = model();
