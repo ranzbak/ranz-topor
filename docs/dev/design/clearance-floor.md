@@ -2,7 +2,8 @@
 
 ## What KiCad does (experiment, not literature)
 Fixture `tests/fixtures/kicad_accepts/clearance_floor.*` (generator `harness/kicad_accepts.py make_clearance_floor`),
-kicad-cli 10.0.8 DRC in an isolated home. Board Setup minimum clearance 0.2 mm, Default class 0.2 mm, class TIGHT
+kicad-cli 10.0.8 DRC in an isolated home (replay: `python -m harness.kicad_accepts <dir> clearance_floor`, then
+`python -m harness.kicad_accepts <dir>/clearance_floor.kicad_pcb clearance_floor_check`; tests/test_kicad_accepts.py). Board Setup minimum clearance 0.2 mm, Default class 0.2 mm, class TIGHT
 0.1 mm (nets T*), custom rule CUSTOM `clearance (min 0.1mm)` for nets CA*/CB* (Default class). Two parallel 0.2 mm
 tracks per case:
 
@@ -14,6 +15,8 @@ tracks per case:
 | CUS05 | CUSTOM / CUSTOM | 0.05 | violation "rule 'CUSTOM' clearance 0.1" |
 | MIX15 | TIGHT / Default | 0.15 | violation "netclass 'Default' 0.2" |
 | DEF15 | Default / Default | 0.15 | violation "netclass 'Default' 0.2" |
+| SHP15 | CUSTOM track / CUSTOM copper shape | 0.15 | **clean** |
+| SHD15 | Default track / Default copper shape | 0.15 | violation "netclass 'Default' 0.2" |
 | DPG25 | DP_P / DP_N, class gap 0.25, rule DPGAP `diff_pair_gap (min 0.3) (max 0.4)` | 0.25 | `diff_pair_gap_out_of_range` "DPGAP minimum gap 0.3" |
 
 So: a net's clearance = the matching custom rule's value as is (also below the Board Setup minimum); else
@@ -44,7 +47,7 @@ minimum gap, `toporlib/diffpair.py` takes the class gap 0.25.
 
 ## Invariants
 - Engine checker violation set on the fixture model (exported by harness.model + toporlib.rules, board authority)
-  = KiCad's clearance violation set by net pair: {TA, TB, CB, TC/DC, DA}; CA clean.
+  = KiCad's clearance violation set by net pair: {TA, TB, CB, TC/DC, DA, DS}; CA, CS clean.
 - `grep -n 'min_clearance' engine/src` hits only the model field, its default, the diff-pair gap floor and tests.
 - Copper: identical on qm / esp / bh26 (resolved per-net clearances: none below the minimum on any of the three,
   checked with toporlib.rules on the snapshots); changes only on a board with a custom clearance below the minimum.
