@@ -279,3 +279,29 @@ fn an_unwalkable_path_is_priced_as_open() {
     assert!(open > 1000.0);
     assert_eq!(PRICE_MISS.load(Ordering::Relaxed), miss + 1);
 }
+
+/// CB-3 S2d (RA-3, vfy F3): one board evaluation. P4 judges its plan by the number the TopoR loop
+/// judges the same plan by: the objective's value (length + via weight x vias) plus the `violation`
+/// weight per predicted violation, plus the graded rest (over-full capacity, via squeeze), never
+/// less. The loop is stopped at its first move, so its pick is the plan P4 ended with. On 3d2ff254
+/// P4 reported its own score ("objective 557": the capacity priced at the `overflow` weight inside
+/// it), the two violations of this plan unpriced against the loop's 3168.
+#[test]
+fn p4_and_the_loop_judge_a_plan_by_one_evaluation() {
+    let m = topor_engine::model::BoardModel::from_json(include_str!("fixtures/esp-rust-board-usb-crop.json")).expect("fixture parses");
+    let o = topor_engine::model::Options::from_json(r#"{"runs": 1, "topo_rounds": 1, "stop_when_stable": true, "reroute_rounds": 4, "crossing_rules": false, "moves": false}"#).expect("options");
+    let mut ctl = topor_engine::control::RunControl::new();
+    ctl.set_test_hook(|pt| pt == "loop move");
+    let r = topor_engine::route::route_with(&m, &o, &ctl);
+    let line = |start: &str| r.warnings.iter().find(|w| w.starts_with(start)).unwrap_or_else(|| panic!("{start}: {:#?}", r.warnings)).as_str();
+    let num = |s: &str, after: &str| -> f64 { s.split(after).nth(1).and_then(|t| t.split(|c: char| !(c.is_ascii_digit() || c == '.')).next()).and_then(|t| t.parse().ok()).unwrap_or_else(|| panic!("{after:?} in {s}")) };
+    let (p4, lp) = (line("P4 negotiated"), line("TopoR loop (Polubasov"));
+    // (3d2ff254 calls the number "objective")
+    let p4_eval: f64 = p4.split("evaluation ").nth(1).or_else(|| p4.split("objective ").nth(1)).and_then(|t| t.split(" -> ").nth(1)).and_then(|t| t.split(',').next()).and_then(|t| t.parse().ok()).expect("evaluation a -> b");
+    let (viol_n, vias, len) = (num(lp, "predicted "), num(lp, " violations, "), num(lp, " vias, "));
+    assert_eq!((viol_n, vias), (2.0, 8.0), "premise: the loop's initial pick is P4's plan: {lp}");
+    let o = Registry::standard();
+    let (viol_mm, base) = (num(lp, "violation weight ("), len + o.weight("via").expect("via weight") * vias);
+    let floor = base + viol_mm * viol_n;
+    assert!(p4_eval >= floor - 0.6, "P4's evaluation {p4_eval} prices the plan's {viol_n} violations at {viol_mm} mm each ({floor} at least): {p4}");
+}
