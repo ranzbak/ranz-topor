@@ -15,12 +15,12 @@
 //!   short as a tie-break (`[optimize] pick_shorts`, default on; see [`Criteria::shorts`]), then by `objective` and
 //!   `[optimize] pick`:
 //!   `length_vias` with `pick = "errors_vias_length"` (default) = fewest vias, then the shortest
-//!   length; with `pick = "errors_weighted"` = least `length + mm_per_via x vias` (the 25 mm/via
-//!   rule of the TopoR manual: a step to fewer vias is taken while it costs at most `mm_per_via`
-//!   of length per via removed; `mm_per_via` = the `via` factor's weight, a via at its ω); `area` = least occupied area (a trace counts `L x (w + s)`, a via
+//!   length; with `pick = "errors_weighted"` = least `length + weight.via x Σ ω(via)` (the 25 mm/via
+//!   rule of the TopoR manual: a step to fewer vias is taken while it costs at most `[factors]
+//!   weight.via` of length per via removed, a via at its ω; the field `mm_per_via` holds that weight); `area` = least occupied area (a trace counts `L x (w + s)`, a via
 //!   its disc of pad plus clearance on every layer). Ties: fewer shrinkages, then the earlier
 //!   variant. Only the pick differs: the archive membership (Pareto) and every internal price
-//!   (`mm_per_via` in the rip-up rounds and in the cap pruning) are the same in both modes.
+//!   (the via weight in the rip-up rounds and in the cap pruning) are the same in both modes.
 //!
 //! Deterministic: Vec in offer order, no hashing. Complexity: an offer is O(archive size).
 
@@ -79,7 +79,7 @@ pub struct Criteria {
     /// minimum) of the drawn copper. 0 for a plan.
     pub neck_vias: usize,
     /// pick-necks: the necking term of `pick = best`, mm equivalent: `[optimize] neck_mm_per_mm2 x
-    /// neck_mm2 + neck_via_mm x neck_vias`. Added to length + `mm_per_via` x vias in the value the
+    /// neck_mm2 + neck_via_mm x neck_vias`. Added to length + `weight.via` x vias in the value the
     /// pick ranks after errors and shorts (user 2026-11-27: "necking width reduced x length x
     /// constant"); shrinkages stay the last tie-break. 0 for a plan.
     pub necking: f64,
@@ -199,12 +199,13 @@ pub fn decider_kind(a: &Criteria, b: &Criteria) -> Option<&'static str> {
 /// The board objective (`[optimize] objective`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Objective {
-    /// Pareto archive pick: fewest errors, then least `length + mm_per_via x vias`.
+    /// Pareto archive pick: fewest errors, then least `length + mm_per_via x vias` (`mm_per_via` =
+    /// `[factors] weight.via`, [`super::factors::Registry::via_mm`]; the option of that name is gone).
     LengthVias { mm_per_via: f64 },
     /// The final pick strictly lexicographic: fewest errors, then fewest vias, then the shortest
     /// length, then fewest shrinkages. `mm_per_via` is kept for the internal prices
     /// ([`Objective::value`]: archive cap pruning, the P4 round pick, the stable meter), which
-    /// stay the graded `length + mm_per_via x vias`.
+    /// stay the graded `length + mm_per_via x vias` (`mm_per_via` = `[factors] weight.via`).
     ErrorsViasLength { mm_per_via: f64 },
     /// Fewest errors, then least occupied area.
     Area,

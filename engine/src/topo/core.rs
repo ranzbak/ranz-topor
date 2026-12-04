@@ -595,7 +595,7 @@ pub fn route_topo(model: &BoardModel, opts: &Options, ctl: &RunControl, post: &m
 /// `result.json` (`bests`), the report line, and when `pick` names a role other than the overall
 /// best, the run index (into `outs`) and the result of the drawn row holding that role among the
 /// drawn rows. The overall best is the objective's pick of the drawn variants (TopoR 6.3 manual pp.
-/// 72-73: violations first, then length at `mm_per_via`). O(rows).
+/// 72-73: violations first, then length at the one via price `weight.via x ω`). O(rows).
 fn four_bests(outs: &[RunOut], obj: &Objective, pick: Pick) -> (Vec<serde_json::Value>, Option<String>, Option<(usize, RouteResult)>) {
     use super::archive::{bests, Role};
     let rows: Vec<(usize, &Assigned, &Criteria, &RouteResult)> = outs.iter().enumerate().flat_map(|(i, o)| o.rows_drawn.iter().map(move |(a, c, r)| (i, a, c, r))).collect();
