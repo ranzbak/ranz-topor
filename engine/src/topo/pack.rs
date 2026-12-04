@@ -353,7 +353,12 @@ pub(super) fn static_free(pr: &Projection, q: Vec2, nb: Nb, s: f64, hk: f64, rv:
         Nb::Obs(o) => super::cutflow::signed_free(q, &pr.obstacles[o].poly) - pr.obstacles[o].sag - pr.via_clear(q, rv, o, s),
         Nb::Edge => pr.edge_dist(q) - pr.edge_clear,
         Nb::Hole(h) => (q - pr.holes[h].0).len() - pr.holes[h].1 - hk,
-        Nb::NoVia(k) => super::cutflow::signed_free(q, &pr.no_via[k]),
+        // a via keepout bounds the via but takes no room around it (tracks may pass): free until
+        // the via's reach touches it (via_fold: it squeezed a legal via at its edge away); graded
+        // to the whole disc (-rv: a deficit of the full via) and no deeper (a keepout may be a large
+        // area: a depth gradient led the relocation along the wire to the keepout's nearer side,
+        // away from the legal site)
+        Nb::NoVia(k) => Some(super::cutflow::signed_free(q, &pr.no_via[k]).max(-rv)).filter(|&f| f < rv).unwrap_or(f64::INFINITY),
     }
 }
 

@@ -308,9 +308,10 @@ pub struct RelocReport {
     pub gap_gain: f64,
     /// Per moved via: wire, index, from, to, smallest gap before / after (nm).
     pub moves: Vec<(WireId, usize, Vec2, Vec2, f64, f64)>,
-    /// The vias whose final site still predicts a violation (smallest rule gap below 0): the
-    /// plan's geometry has no legal room there, so the drawing may not take the site on the
-    /// plan's word alone (P6).
+    /// The vias whose final site still predicts a violation against the plan's copper (the
+    /// smallest rule gap to the wires and vias below 0, or a pinched interval): the plan's
+    /// geometry has no legal room there, so the drawing may not take the site on the plan's word
+    /// alone (P6). A deficit against static copper alone does not count (V0).
     pub tight: Vec<(WireId, usize)>,
     /// grid-snap: vias moved onto the via grid after the force balance ([`grid_site`]).
     pub gridded: usize,
@@ -416,15 +417,20 @@ impl Near {
 /// clearance: the copper that pushes the via in the force balance (a via between its own pad and
 /// a strip of another net sits in the middle, pattern `via_pair_slide`: "recommended = middle of
 /// the free interval"); it is no rule (a via may touch its own pad). `potential` =
-/// `sum(1 / g - 1 / POT_RANGE)` over the force gaps below `POT_RANGE`. O(near items).
+/// `sum(1 / g - 1 / POT_RANGE)` over the force gaps below `POT_RANGE`. `moving` = `rule` without
+/// the static terms (obstacles, keepouts, edge, drills): the gap to the planned copper only.
+/// O(near items).
 #[allow(clippy::too_many_arguments)]
-fn gap_at(cx: &ViaCtx, tracks: &[Track], near: &Near, sites: &[Site], pair: &PairNeed, me: (WireId, usize), net: i32, rv: f64, c: f64, kt: usize, p: Vec2) -> (f64, f64, f64) {
+fn gap_at(cx: &ViaCtx, tracks: &[Track], near: &Near, sites: &[Site], pair: &PairNeed, me: (WireId, usize), net: i32, rv: f64, c: f64, kt: usize, p: Vec2) -> (f64, f64, f64, f64) {
     let st = cx.st;
-    let mut grule = f64::INFINITY;
+    let (mut grule, mut gstatic) = (f64::INFINITY, f64::INFINITY);
     let mut gforce = f64::INFINITY;
     let mut pot = 0.0;
-    let mut add = |g: f64, rule: bool| {
-        if rule {
+    // `fixed`: a static term (the board's copper and areas, not the plan's)
+    let mut add_term = |g: f64, rule: bool, fixed: bool| {
+        if rule && fixed {
+            gstatic = gstatic.min(g);
+        } else if rule {
             grule = grule.min(g);
         }
         gforce = gforce.min(g);
@@ -433,6 +439,7 @@ fn gap_at(cx: &ViaCtx, tracks: &[Track], near: &Near, sites: &[Site], pair: &Pai
         }
     };
     // CB-2: the static terms are the plan's ([`super::pack::static_free`]; DU-2: the via keepouts too)
+    let mut add = |g: f64, rule: bool| add_term(g, rule, true);
     for &o in &near.obs {
         add(static_free(st.proj, p, Nb::Obs(o), c, 0.0, rv) - rv, st.proj.via_foreign(&st.proj.obstacles[o], net));
     }
@@ -445,6 +452,7 @@ fn gap_at(cx: &ViaCtx, tracks: &[Track], near: &Near, sites: &[Site], pair: &Pai
     for &h in &near.holes {
         add(static_free(st.proj, p, Nb::Hole(h), c, hk, rv) - rv, true);
     }
+    let mut add = |g: f64, rule: bool| add_term(g, rule, false);
     for &u in &near.wires {
         let wu = &st.wires[u];
         add(near.dist(tracks, u, p) - rv - 0.5 * wu.w - c.max(wu.s) - near.lane(kt, u), true);
@@ -468,7 +476,7 @@ fn gap_at(cx: &ViaCtx, tracks: &[Track], near: &Near, sites: &[Site], pair: &Pai
         }
         add((p - s.p).len() - need, true);
     }
-    (grule, gforce, pot)
+    (grule.min(gstatic), gforce, pot, grule)
 }
 
 /// draw-loss-shorts E: the graded price of a via of `net` (reach `rv`, clearance `c`) at `p`
@@ -873,7 +881,7 @@ pub fn relocate_vias(cx: &ViaCtx, plans: &mut BTreeMap<WireId, super::draw::Plan
             let turn_k: Vec<usize> = st.wires[v.w].turns.iter().map(|t| t.0).collect();
             let ok_k = |k: usize| k >= v.ka && k <= v.kb && !turn_k.contains(&k) && !st.proj.tri_out[st.wires[v.w].tris[k.min(st.wires[v.w].tris.len() - 1)]];
             let cur = sites[vi];
-            let (rc, gc, pc) = gap_at(cx, &tracks, &v.near, &sites, &pair, (v.w, v.i), net, rv, c, cur.k, cur.p);
+            let (rc, gc, pc, _) = gap_at(cx, &tracks, &v.near, &sites, &pair, (v.w, v.i), net, rv, c, cur.k, cur.p);
             // A site is allowed when it predicts no violation, or none worse than the old site
             // (maximin); graded (E): every site, judged by its deficit price first (gating the
             // graded price by the maximin rule brought esp IO9_BOOT's short back: §7).
@@ -885,7 +893,7 @@ pub fn relocate_vias(cx: &ViaCtx, plans: &mut BTreeMap<WireId, super::draw::Plan
                     return None;
                 }
                 let p = tr.at(s);
-                let (r, g, pot) = gap_at(cx, &tracks, &v.near, sites, &pair, (v.w, v.i), net, rv, c, k, p);
+                let (r, g, pot, _) = gap_at(cx, &tracks, &v.near, sites, &pair, (v.w, v.i), net, rv, c, k, p);
                 rule_ok(r).then(|| (g, pot, k, p, cost(k, p, sites)))
             };
             // E: a lower price wins (by more than 1e-6 of one violation); at an equal price the
@@ -949,7 +957,10 @@ pub fn relocate_vias(cx: &ViaCtx, plans: &mut BTreeMap<WireId, super::draw::Plan
             let ct = wt[cur.k.min(wt.len() - 1)];
             let site_ok = cur.k >= v.ka && cur.k <= v.kb && !turn_k.contains(&cur.k) && !st.proj.tri_out[ct];
             let in_cell = |q: Vec2| tri_holds(st.proj, ct, q);
-            let gap = |p: Vec2, sites: &[Site]| gap_at(cx, &tracks, &v.near, sites, &pair, (v.w, v.i), net, rv, c, cur.k, p);
+            let gap = |p: Vec2, sites: &[Site]| {
+                let g = gap_at(cx, &tracks, &v.near, sites, &pair, (v.w, v.i), net, rv, c, cur.k, p);
+                (g.0, g.1, g.2)
+            };
             if let Some((_, p)) = grid_site(&lat, price, tr, v.lo, v.hi, cur.p, &|_| site_ok, &in_cell, &|p| gap(p, &sites)) {
                 rep.gridded += 1;
                 rep.grid_moves.push((v.w, v.i, cur));
@@ -963,8 +974,8 @@ pub fn relocate_vias(cx: &ViaCtx, plans: &mut BTreeMap<WireId, super::draw::Plan
         let s = sites[vi];
         let net = st.wires[v.w].net;
         let (rv, c) = ((cx.via_r)(net), (cx.clear)(net));
-        let (g0, _, _) = gap_at(cx, &tracks, &v.near, &start, &pair, (v.w, v.i), net, rv, c, start[vi].k, start[vi].p);
-        let (g1, _, _) = gap_at(cx, &tracks, &v.near, &sites, &pair, (v.w, v.i), net, rv, c, s.k, s.p);
+        let (g0, _, _, _) = gap_at(cx, &tracks, &v.near, &start, &pair, (v.w, v.i), net, rv, c, start[vi].k, start[vi].p);
+        let (g1, _, _, g1_moving) = gap_at(cx, &tracks, &v.near, &sites, &pair, (v.w, v.i), net, rv, c, s.k, s.p);
         if (s.p - start[vi].p).len() > 1.0 {
             rep.moved += 1;
             rep.gap_gain += g1 - g0;
@@ -975,7 +986,10 @@ pub fn relocate_vias(cx: &ViaCtx, plans: &mut BTreeMap<WireId, super::draw::Plan
                 *a = s.k;
             }
         }
-        if g1 < 0.0 || v.pinched {
+        // V0 (via_fold): a deficit against the board's static copper alone (a pad, a keepout, the
+        // edge, a drill) leaves the site the wires' balance point: the drawing's search leaves the
+        // static copper nearest to it (`missed`); only the plan's own copper makes it tight
+        if g1_moving < 0.0 || v.pinched {
             rep.tight.push((v.w, v.i));
         }
         out.insert((v.w, v.i), (s.k, s.p));
@@ -1792,15 +1806,18 @@ mod tests {
 
     /// CB-2 DU-2: the relocation keeps a via out of a via-only keepout (KiCad: a keepout with
     /// "no vias"; the plan's site test and the checker had it, the relocation did not): a site
-    /// inside it is a predicted violation (gap < 0) and a fixed deficit (price + short ramp); one
-    /// 0.5 mm clear of it (more than the 0.2 mm reach) is free.
+    /// deep inside it is a predicted violation of the whole via (gap -2 x reach, V0: no deeper)
+    /// and a fixed deficit (price + short ramp); one 0.1 mm clear of it (less than the 0.2 mm
+    /// reach) is short by the rest of the reach; one 0.5 mm clear takes no room from it.
     #[test]
     fn relocation_refuses_a_no_via_keepout() {
         let bd = one_room_board();
         let (g, cost) = one_room_gaps(&bd, Vec2 { x: 13e6, y: -17e6 });
-        assert!(g < -0.2e6 && cost > short_price(0.2e6, 0.2e6) * 0.9, "inside the keepout: gap {g} price {cost}");
+        assert!((g + 0.4e6).abs() < 1.0 && cost > short_price(0.2e6, 0.2e6) * 0.9, "inside the keepout: gap {g} price {cost}");
+        let (g, _) = one_room_gaps(&bd, Vec2 { x: 13e6, y: -15.9e6 });
+        assert!((g + 0.1e6).abs() < 1.0, "0.1 mm clear: gap {g}");
         let (g, cost) = one_room_gaps(&bd, Vec2 { x: 13e6, y: -15.5e6 });
-        assert!((g - 0.3e6).abs() < 1.0 && cost == 0.0, "0.5 mm clear: gap {g} price {cost}");
+        assert!(g > 0.3e6 && cost == 0.0, "0.5 mm clear: gap {g} price {cost}");
     }
 
     /// CB-2 DU-3 + PL-1: the graded price grows with the depth of a site inside a foreign pad, as
