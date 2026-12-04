@@ -114,11 +114,9 @@ def _route_summary(report: dict | None, layers: list[dict] | None = None) -> dic
         "threads_used": report.get("threads_used"),
         "iterations": report.get("iterations"),
         "timed_out": report.get("timed_out"),
-        "clinches": report.get("clinches"),
         "zero_slack_wires": [{"id": w.get("conn"), "net": w.get("name")}
                              for w in (report.get("zero_slack_wires") or [])],
         "zero_slack": report.get("zero_slack"),
-        "via_reduction": report.get("via_reduction"),
     }
 
 
@@ -173,15 +171,10 @@ def _summary(board: str, result: dict, routed_drc, base_drc, out_dir: Path,
                                              for f in fl))
     rt = result.get("route")
     if rt:
-        cl = rt["clinches"]
-        reg = cl.get("regular", 0) if isinstance(cl, dict) else 0
-        reg = len(reg) if isinstance(reg, list) else reg
-        u = cl.get("u", 0) if isinstance(cl, dict) else cl
-        u = len(u) if isinstance(u, list) else u
         head.append(f"  route: routed {rt['routed']}/{rt['connections']} connections, "
                     f"{rt['nets_routed']}/{rt['nets']} nets, partial {rt['partial']}, "
                     f"failed {rt['failed']}, outside pads {rt['outside_mm']}, iters {rt['iterations']}, "
-                    f"clinches regular {reg} u {u}, vias {rt['vias']}, "
+                    f"vias {rt['vias']}, "
                     + " / ".join(f"{n} {v}" for n, v in rt['length_by_layer_mm'].items()) + " mm")
         zs = result.get("zero_slack") or {}
         names = [w["net"] for w in zs.get("wires") or []]
@@ -192,7 +185,6 @@ def _summary(board: str, result: dict, routed_drc, base_drc, out_dir: Path,
         if dg_:
             head.append(f"  {dg_.replace('detour', 'detour_ghost', 1)}")
         head.append(f"  {_columns_line(result['columns'])}")
-        head.append(f"  via reduction: {rt.get('via_reduction')}")
         head.append(f"  zero slack: {zs.get('status')}, {len(names)} wire(s)"
                     + (f" ({', '.join(names)})" if names else ""))
     partial = (result.get("router_report") or {}).get("partial") or 0

@@ -25,8 +25,7 @@ def test_m2_gate_eprom_router(engine, tmp_path):
     out = tmp_path / "bench"
     r = run_bench("eprom-to-kernal", out, router=route_router, rip="all")
     rep, rt, drc = r["router_report"], r["route"], r["routed_drc"]
-    zs = rep["zero_slack_wires"]
-
+    
     assert r["removed"]["removed_tracks"] == facts["segments"] and r["kept"]["kept_free_vias"] == 17
     assert rep["nets_total"] == rep["nets_routed"] == 25
     assert next(n for n in rep["nets"] if n["name"] == "GND")["status"] == "pour_served"
@@ -38,9 +37,6 @@ def test_m2_gate_eprom_router(engine, tmp_path):
     assert ra["arcs"] >= 1 and all("SS" not in c["pattern"] for c in rep["connections"])
     assert r["router_s"] < 2.0 and rep["threads_used"] == r["threads"] and not rep["timed_out"]
     assert rep["iterations"] <= 50
-    # R6/R8: a zero-slack wire is only kept when kicad-cli DRC accepted it (routing_new == 0 above)
-    assert not zs or r["zero_slack"]["status"] == "kept", (zs, r["zero_slack"])
-    assert len(zs) == len(rt["zero_slack_wires"])
 
     model_json = (out / "eprom-to-kernal--model.json").read_text()
     # byte-identical output; only the wall-clock field `runtime_s` of the report differs between runs
@@ -52,15 +48,11 @@ def test_m2_gate_eprom_router(engine, tmp_path):
     assert_unchanged(src.parent, hashes)
 
     mm = 1e6
-    cl = rep["clinches"]
-    zs_names = ", ".join(sorted({w["name"] for w in zs}))
     print(f"GATE M2 eprom: routed {rep['routed']}/{rep['connections_total']} nets {rep['nets_routed']}/{rep['nets_total']} "
           f"outside-pads {rep['length_outside_pads_nm'] / mm:.3f} mm "
           f"KiCad {ra['track_mm'] + ra['arc_mm']:.3f} (hand {facts['track_mm']}) info "
           f"drc_new {drc['routing_new']} unconnected {drc['incomplete']['unconnected_items']} arcs {ra['arcs']} "
-          f"router_s {r['router_s']} iters {rep['iterations']} "
-          f"clinches regular {len(cl['regular'])} u {len(cl['u'])} "
-          f"zero_slack_wires {len(zs)} [{zs_names}]")
+          f"router_s {r['router_s']} iters {rep['iterations']}")
 
 
 @pytest.mark.gate

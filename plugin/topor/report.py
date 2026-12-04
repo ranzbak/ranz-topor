@@ -273,7 +273,7 @@ class RunReport:
     floors_applied (toporlib.rules ``[{"name", "design", "floor"}]`` nm; set by run.py; listed only with the opt-in
     floor mode), fab_profile, rule_fallbacks (toporlib.rules.fallback_text lines; set by run.py), edge_zero (rule C text,
     toporlib.edge_zero.text; set by run.py when the board's copper-to-edge is 0);
-    set by build_report: connection_rows, net_rows, partial_routes, zero_slack_wires, vias_in_pads,
+    set by build_report: connection_rows, net_rows, partial_routes, vias_in_pads,
     ignored_pads, fallbacks, accepted_codes, non_defaults, versions, drc_by_type_*, unconnected_pre*."""
 
     def __init__(self, dir: Path, facts: dict | None = None):
@@ -326,8 +326,6 @@ class RunReport:
         ]
         if f.get("detour_line"):
             lines.append(f"Detours {f['detour_line']}")
-        if f.get("detour_ghost_line"):
-            lines.append(f"Detours vs ghost line {f['detour_ghost_line']}")
         if (bl := bests_summary_line(f.get("bests"))):
             lines.append(bl)
         if (cl := compass_summary_line(f.get("compass"))):
@@ -399,16 +397,10 @@ class RunReport:
                f"failed {_na(f.get('failed'))}.", ""]
         rows = f.get("connection_rows") or []
         if rows:
-            out += ["| net | from -> to | status | reason | blocked at |", "|---|---|---|---|---|"]
-            out += [f"| {r['net']} | {r['from']} -> {r['to']} | {r['status']} | {r['reason'] or ''} | "
-                    f"{r['blocking']} |" for r in rows]
+            out += ["| net | from -> to | status | reason |", "|---|---|---|---|"]
+            out += [f"| {r['net']} | {r['from']} -> {r['to']} | {r['status']} | {r['reason'] or ''} |" for r in rows]
             out.append("")
         out.append("Partial routes: " + (", ".join(f["partial_routes"]) if f.get("partial_routes") else "none"))
-        out.append("Zero-slack connections: " + (", ".join(f["zero_slack_wires"]) if f.get("zero_slack_wires")
-                                                  else "none"))
-        out.append("Exit stubs: " + (", ".join(f["exit_stubs"]) if f.get("exit_stubs") else "none"))
-        out.append("Necked stubs (narrower than the net width): " + (", ".join(f["necked_stubs"])
-                                                                     if f.get("necked_stubs") else "none"))
         out.append("Ignored pads: " + (", ".join(f["ignored_pads"]) if f.get("ignored_pads") else "none"))
         out.append("Excluded nets (do not touch): " + (", ".join(f["excluded_nets"]) if f.get("excluded_nets")
                                                       else "none"))
@@ -438,8 +430,6 @@ class RunReport:
             out += [f"| {r['net']} | {r['length_mm']} | {_na(r['length_before_mm'])} |" for r in rows] + [""]
         out.append(f"Outside pads {f['length_mm']} mm (current {_na(f.get('length_before_mm'))} mm).")
         out.append(f"Detours: {f.get('detour_line') or 'n/a'}")
-        if f.get("detour_ghost_line"):
-            out.append(f"Detours vs ghost line: {f['detour_ghost_line']}")
         out += [f"- {r.get('name')} {r.get('from')} -> {r.get('to')}: ratio {r.get('ratio')}"
                 for r in f.get("detour_top") or []]
         return out
@@ -618,18 +608,6 @@ def _vias_in_pads(items, pads) -> list:
     return out
 
 
-def _stub_text(s: dict) -> str:
-    """`U7.4 0.62 mm x 0.20 mm` (+ `, 0.05 mm off centre`, `, to U7.7` for a bridge) of a used stub row."""
-    t = f"{s.get('pad')} {s.get('length_nm', 0) / MM:.2f} mm x {s.get('width', 0) / MM:.2f} mm"
-    if s.get("necked"):
-        t += f" (net {s.get('net_width', 0) / MM:.2f} mm)"
-    if s.get("offset_nm"):
-        t += f", {abs(s['offset_nm']) / MM:.3f} mm off centre"
-    if s.get("bridge"):
-        t += f", to {s['bridge']}"
-    return t
-
-
 def build_report(result: dict, drc: dict | None, cfg, findings, scope, before_stats: dict | None,
                  timing: dict | None, *, dir: Path | None = None, report: RunReport | None = None,
                  facts: dict | None = None) -> RunReport:
@@ -645,20 +623,16 @@ def build_report(result: dict, drc: dict | None, cfg, findings, scope, before_st
     scope = {"mode": scope} if isinstance(scope, str) else dict(scope or {})
     conns = result.get("connections") or []
     items = result.get("items") or []
-    ref_stats = detour_stats(conns, field="ref_len_nm")
-    ghost_stats = detour_stats(conns)
-    # the DRC-feasible reference when the engine computed it (M3-R15), else the topological ghost
-    stats = ref_stats if ref_stats and ref_stats.get("n") else ghost_stats
+    stats = detour_stats(conns)
     inc = drc.get("incomplete") or {}
     nd = cfg.non_defaults() if cfg is not None else {}
     rows = []
     for c in conns:
         if c.get("status") == "routed":
             continue
-        b = c.get("blocking")
         rows.append({"net": c.get("name"), "from": (c.get("from") or {}).get("label", "?"),
                      "to": (c.get("to") or {}).get("label", "?"), "status": c.get("status"),
-                     "reason": c.get("reason"), "blocking": f"{b[0] / MM:.3f}, {b[1] / MM:.3f} mm" if b else ""})
+                     "reason": c.get("reason")})
     net_rows = [{"net": n.get("name"), "vias": n.get("vias", 0),
                  "vias_before": (before.get("vias_by_net") or {}).get(n.get("name"), 0),
                  "length_mm": round(n.get("length_nm", 0) / MM, 3),
@@ -680,7 +654,6 @@ def build_report(result: dict, drc: dict | None, cfg, findings, scope, before_st
         "drc_by_type_new": drc.get("by_type_new"), "drc_by_type_pre": drc.get("by_type_preexisting"),
         "drc_rounds": timing.get("drc_rounds"),
         "detour_line": detour_line(stats), "detour_top": (stats or {}).get("top10", [])[:5],
-        "detour_ghost_line": detour_line(ghost_stats) if stats is not ghost_stats else None,
         "stop_reason": result.get("stop_reason"), "iterations": result.get("iterations"),
         "elapsed_s": None if el is None else round(el, 1), "threads": result.get("threads_used"),
         "router_cpu_s": None if timing.get("router_cpu_s") is None else round(timing["router_cpu_s"], 1),
@@ -696,10 +669,7 @@ def build_report(result: dict, drc: dict | None, cfg, findings, scope, before_st
         "scope": scope.get("mode"),
         "connection_rows": rows, "net_rows": net_rows,
         "partial_routes": [r["net"] for r in rows if r["status"] == "partial"],
-        "zero_slack_wires": [w.get("name") or str(w.get("conn")) for w in result.get("zero_slack_wires") or []],
         "vias_in_pads": _vias_in_pads(items, before.get("pads") or []),
-        "exit_stubs": [_stub_text(s) for s in result.get("stubs") or [] if s.get("used")],
-        "necked_stubs": [_stub_text(s) for s in result.get("stubs") or [] if s.get("used") and s.get("necked")],
         "ignored_pads": list(scope.get("ignored_pads") or []),
         "excluded_nets": [n.get("name") for n in result.get("nets") or [] if n.get("status") == "excluded"],
         "fallbacks": list(scope.get("fallbacks") or []),

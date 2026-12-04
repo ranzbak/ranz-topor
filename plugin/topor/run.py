@@ -500,26 +500,6 @@ def _zone_reach(model: dict) -> float:
     return 2.0 * max(r) if r else 1_000_000.0
 
 
-def _ripup_notes(rr: dict) -> list:
-    """Run-report note for the rip-up escalation (engine ``ripup`` report; none when nothing was ripped)."""
-    rp = rr.get("ripup") or {}
-    if not rp.get("total"):
-        return []
-    per = rp.get("rips_per_connection") or []
-    pairs = rp.get("pairs_at_backstop") or []
-    line = (f"rip-up: {rp['total']} rips, {sum(1 for n in per if n)} connections ripped, "
-            f"max {rp.get('max_pair', 0)} per pair")
-    if pairs:
-        line += f"; backstop (max_per_pair) reached by {len(pairs)} pair(s): " + ", ".join(f"{a}->{b}" for a, b in pairs[:10])
-    return [line]
-
-
-def _via_relax_notes(rr: dict) -> list:
-    """Run-report note for the via-relaxation pass (engine ``via_relaxation``; none when off / not run)."""
-    v = rr.get("via_relaxation")
-    return [f"via relaxation: {v}"] if v and v not in ("off", "not run") else []
-
-
 def _profile_facts(out: RunOutcome) -> dict | None:
     """TW0: the engine's profile with the plugin's python split completed (after_s, total_s); None without one. O(1)."""
     p = out.profile
@@ -1375,7 +1355,7 @@ class _RunFlow:
                       "run_s": time.monotonic() - self.t0}, report=report,
                      facts={"layers": report.facts.get("layers"), "versions": report.facts.get("versions"),
                             "time_limit": out.time_limit, "compass": out.compass,
-                            "notes": [f"geometry: {self.geometry}", f"DRC rounds: {loop.rounds}"] + _ripup_notes(rr) + _via_relax_notes(rr) + (
+                            "notes": [f"geometry: {self.geometry}", f"DRC rounds: {loop.rounds}"] + (
                                 ["time budget exhausted"] if loop.budget_exhausted else [])})
         log.line(f"routed {out.routed}/{out.total}, stop {out.stop_reason}, router {out.router_s:.1f} s (optimizing "
                  f"{out.optimize_s:.1f} s, CPU {out.optimize_cpu_s:.1f} s; drawing {out.draw_s:.1f} s), CPU {out.router_cpu_s:.1f} s, "

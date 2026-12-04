@@ -50,13 +50,13 @@ def fake_run(state: Path, connections, warnings=(), extra=None) -> str:
 
 CONNS = [
     {"net": 1, "name": "GND", "status": "routed", "from": {"label": "U1.1"}, "to": {"label": "U2.1"},
-     "length_nm": 5_000_000, "length_outside_pads_nm": 5_000_000, "vias": 2, "crossings": 1, "neck_nm": 100},
+     "length_nm": 5_000_000, "length_outside_pads_nm": 5_000_000, "vias": 2, "neck_nm": 100},
     {"net": 1, "name": "GND", "status": "failed", "reason": "pad U3.25: no via site within 3 mm for a stub into its plane",
-     "from": {"label": "U3.25"}, "to": {"label": "pour:abc"}, "blocking": {"kind": "pad", "label": "U4.1"}},
+     "from": {"label": "U3.25"}, "to": {"label": "pour:abc"}},
     {"net": 2, "name": "/SIG", "status": "failed", "reason": "via 1 of 2: no site in its interval (no free disc for a via)",
-     "from": {"label": "R1.1"}, "to": {"label": "R2.1"}, "blocking": None},
+     "from": {"label": "R1.1"}, "to": {"label": "R2.1"}},
     {"net": 2, "name": "/SIG", "status": "failed", "reason": "via 2 of 4: no site in its interval (no free disc for a via)",
-     "from": {"label": "R1.2"}, "to": {"label": "R2.2"}, "blocking": None},
+     "from": {"label": "R1.2"}, "to": {"label": "R2.2"}},
 ]
 
 
@@ -152,7 +152,6 @@ def test_report_variant_table(state):
 def test_explain(state):
     rid = fake_run(state, CONNS)
     e = tools.explain(rid, "GND")
-    assert e["why_unrouted"][0]["blocking"] == {"kind": "pad", "label": "U4.1"}
     assert "no via site" in e["why_unrouted"][0]["reason"]
     top = e["connections"][0]["factors"]
     assert [x["factor"] for x in top][0] == "via" and top[0]["cost"] == 50.0

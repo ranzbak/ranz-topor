@@ -126,8 +126,7 @@ def _fake_topor(model, options):
     _fake_topor.seen.append(list(options.get("drc_spots") or []))
     return {"items": [item], "remove_uuids": [],
             "report": {"connections": [], "connections_total": 1, "routed": 1, "partial": 0,
-                       "failed": 0, "nets_total": 1, "nets_routed": 1, "iterations": 3,
-                       "clinches": {"regular": 0, "u": 0}}}
+                       "failed": 0, "nets_total": 1, "nets_routed": 1, "iterations": 3}}
 
 
 _fake_topor.seen = []
@@ -247,8 +246,7 @@ def test_bench_summary_prints_partial_line(fixture_board, tmp_path, capsys):
     def router(model, options):
         return {"items": [], "remove_uuids": [],
                 "report": {"connections": [], "connections_total": 4, "routed": 2, "partial": 2,
-                           "failed": 0, "nets_total": 2, "nets_routed": 1, "iterations": 1,
-                           "clinches": {"regular": 0, "u": 1}}}
+                           "failed": 0, "nets_total": 2, "nets_routed": 1, "iterations": 1}}
 
     bench.run_bench("fixture", tmp_path / "o", router=router, rip="none",
                     pcb_override=fixture_board.pcb)
@@ -307,7 +305,7 @@ def _fake_zero_slack(model, options):
     return {"items": [item], "remove_uuids": [],
             "report": {"connections": [], "connections_total": 1, "routed": 1, "partial": 0,
                        "failed": 0, "nets_total": 1, "nets_routed": 1, "iterations": 3,
-                       "clinches": {"regular": 0, "u": 0}, "zero_slack_wires": zs,
+                       "zero_slack_wires": zs,
                        "zero_slack": "kept" if on else "off"}}
 
 
