@@ -4524,11 +4524,9 @@ impl<'a> Drawer<'a> {
     /// `None`: the rung has no path for this run. O(the rung's path search).
     fn attempt_pts(&mut self, w: WireId, run: &Run, rt: &RunTry, attempt: isize) -> Option<Vec<Vec2>> {
         let Run { k0, k1, s, e, layer, pneck, ref band, .. } = *run;
-        let restored = attempt == ERBS_KEPT;
-        let pts = if restored {
-            rt.kept.as_ref().map(|k| k.2.clone()).unwrap_or_default()
-        } else if attempt < 0 {
-            match band {
+        let pts = match attempt {
+            ERBS_KEPT => rt.kept.as_ref().map(|k| k.2.clone()).unwrap_or_default(),
+            ..=-1 => match band {
                 Some(b) if b.len() >= 2 => {
                     let mut b = b.clone();
                     b[0] = s;
@@ -4537,26 +4535,23 @@ impl<'a> Drawer<'a> {
                     b
                 }
                 _ => return None,
-            }
-        } else if attempt == 0 && self.test_straight_seq && band.is_some() {
-            vec![s, e]
-        } else if attempt <= 1 {
-            if attempt == 1 && pneck.is_none() {
-                return None;
-            }
-            let base = self.base_polyline(w, k0, k1, s, e, 0);
-            let t_ex = std::time::Instant::now();
-            let fixed = self.exact_fix(w, k0, k1, layer, base, if attempt == 1 { pneck } else { None });
-            self.stats.exact_s += t_ex.elapsed().as_secs_f64();
-            match fixed {
-                Some(p) => p,
-                None => {
-                    self.stats.exact_none += 1;
-                    return None;
+            },
+            0 if self.test_straight_seq && band.is_some() => vec![s, e],
+            1 if pneck.is_none() => return None,
+            0 | 1 => {
+                let base = self.base_polyline(w, k0, k1, s, e, 0);
+                let t_ex = std::time::Instant::now();
+                let fixed = self.exact_fix(w, k0, k1, layer, base, if attempt == 1 { pneck } else { None });
+                self.stats.exact_s += t_ex.elapsed().as_secs_f64();
+                match fixed {
+                    Some(p) => p,
+                    None => {
+                        self.stats.exact_none += 1;
+                        return None;
+                    }
                 }
             }
-        } else {
-            self.run_polyline(w, k0, k1, s, e, (attempt - 3) as usize, layer)
+            _ => self.run_polyline(w, k0, k1, s, e, (attempt - 3) as usize, layer),
         };
         Some(pts)
     }
