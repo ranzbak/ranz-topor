@@ -73,6 +73,9 @@ pub enum Event {
     /// A necked stretch: `wire` narrowed from `from_nm` to `to_nm` over `mm`.
     /// `whole_supply`: the neck covers the whole wire of a net wider than the board default (neck-regrow).
     Necking { wire: WireId, from_nm: f64, to_nm: f64, mm: f64, whole_supply: bool },
+    /// CB-3: a crossing of `wire` (on its pass through `edge`) with another net's stretch that no layer
+    /// assignment separates (both held to one layer there: a short when drawn); the `violation` factor.
+    Unlayerable { wire: WireId, edge: EdgeId },
     /// A pass through an edge whose room is exceeded (a violation the search prices).
     Overflow { wire: WireId, edge: EdgeId },
     /// A pass of `wire` through `edge` between two other stretches that leaves `slack_nm` of the
@@ -202,6 +205,13 @@ pub trait Factor: Send + Sync {
     /// named factor (`shrinkage` follows `necking`). `None`: [`Factor::default_weight`].
     fn default_follows(&self) -> Option<&'static str> {
         None
+    }
+    /// CB-3: a board factor (`overflow`, `via`, `violation`): its events are an estimate in the search,
+    /// and every keep takes the board's measure of them instead (predicted violations, the layering's
+    /// vias); [`Registry::local`] leaves them out. The other factors are local: priced the same in the
+    /// search and in every keep.
+    fn board(&self) -> bool {
+        false
     }
     /// Default report level of the factor's events.
     fn default_report(&self) -> Report {
@@ -370,8 +380,27 @@ impl Registry {
         r
     }
 
+    /// The local factors only ([`Factor::board`] ones at weight 0): the price a keep reads per wire,
+    /// next to the board's measure. O(#factors).
+    pub fn local(&self) -> Registry {
+        let mut r = self.clone();
+        for (x, f) in r.res.iter_mut().zip(&self.factors) {
+            if f.board() {
+                x.weight *= 0.0;
+            }
+        }
+        r
+    }
+
     pub fn names(&self) -> Vec<&'static str> {
         self.factors.iter().map(|f| f.name()).collect()
+    }
+
+    /// PL-7 (CB-3): the one via price (mm per via at ω 1): the `via` factor's price of one via. The
+    /// search, the layering, every keep, the loop and the pick price a via of wire `w` at this x
+    /// ω(w) ([`super::layers::Omega`]). O(#factors).
+    pub fn via_mm(&self) -> f64 {
+        self.price(&Event::Via { wire: 0, count: 1, at: None }, &WireCtx::default())
     }
 
     pub fn weight(&self, name: &str) -> Option<f64> {
@@ -487,7 +516,7 @@ fn insert_events(st: &State, wire: &Wire, path: &[(EdgeId, usize)], tris: &[TriI
     }
     // A crossing no layer assignment separates (both held to one layer in its triangle).
     for e in unl {
-        out.push(Event::Overflow { wire: id, edge: e });
+        out.push(Event::Unlayerable { wire: id, edge: e });
     }
     for (j, &(e, g)) in path.iter().enumerate() {
         let (nt0, nt1) = (tris[j], tris[j + 1]);

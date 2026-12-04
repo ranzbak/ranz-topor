@@ -38,7 +38,7 @@ fn reroutes_kept(r: &RouteResult) -> (usize, usize) {
 fn a_connection_laid_again_legally_before_the_loop_is_no_longer_forced() {
     for (stage, extra, premise) in [
         ("P4 rip-up rounds", r#""reroute_rounds": 4, "crossing_rules": false"#, "P4 negotiated rip-up and reroute: 1 rounds, 6 wires ripped"),
-        ("crossing rules", r#""reroute_rounds": 0, "crossing_rules": true"#, "2 resolved in 1 kept passes"),
+        ("crossing rules", r#""reroute_rounds": 0, "crossing_rules": true"#, "2 resolved in 2 kept passes"),
         ("P4 moves", r#""reroute_rounds": 0, "crossing_rules": false, "moves": true"#, "(kept)"),
     ] {
         let r = run(extra);

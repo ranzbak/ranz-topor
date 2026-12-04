@@ -1344,7 +1344,7 @@ pub struct Options {
     /// only for a run more than table_lag cycles behind it. Deterministic for any lag.
     pub table_lag: usize,
     /// TW3 `[optimize] best_penalty` (D5): add the graded violation price to the overall best's
-    /// value (`pick = "best"`); off (default) = fewest errors, then length + mm_per_via x vias.
+    /// value (`pick = "best"`); off (default) = fewest errors, then length + weight.via x vias.
     pub best_penalty: bool,
     /// `[optimize] loop_stable_window`: the loop's plan is stable when its pick
     /// gained less than `stable_gain_pct` % over this many loop cycles (a loop cycle costs no
@@ -1467,14 +1467,10 @@ pub struct Options {
     /// over errors, vias, length and shrinkages; the final pick is set by `pick`) or `"area"` (fewest errors, then the least
     /// occupied area).
     pub objective: ObjectiveKind,
-    /// Topological core (S3, `topor.toml [optimize] mm_per_via`): the via price of the
-    /// `errors_weighted` pick (TopoR: good results at 25 mm/via), also the P4 round pick and the
-    /// archive's cap pruning.
-    pub mm_per_via: f64,
     /// Topological core (`topor.toml [optimize] pick`, TW3 / D5): the order of the final choice
     /// and which of the four bests goes to KiCad, for `objective = "length_vias"`. `"best"`
     /// (default) = the overall best at 100 % drawn: fewest errors (shorts first among equals),
-    /// then the least `length + mm_per_via x vias` (`best_penalty` adds the violation price), then
+    /// then the least `length + weight.via x vias` (`best_penalty` adds the violation price), then
     /// shrinkages (TopoR 6.3 manual pp. 72-73). `"errors"` / `"shortest"` / `"vias"` = that drawn
     /// best instead (fewest errors with the least violation price; shortest / least vias among the
     /// fewest errors). `"errors_weighted"` = `"best"` with the violation price (the order before
@@ -2059,7 +2055,6 @@ impl Default for Options {
             max_ripped: 5000,
             max_expansions: 2_000_000,
             objective: ObjectiveKind::default(),
-            mm_per_via: 25.0,
             pick: Pick::default(),
             pick_shorts: true,
             short_weight: 1.0,
@@ -2282,7 +2277,7 @@ pub const REMOVED_KEYS: &[&str] = &[
     "escape_take", "escape_walk", "existing_copper", "exit_stubs", "expert", "failed_pressure", "feedback_max_rip",
     "float_wire", "forced_shrink", "free_wire_cross", "history_fade", "initial", "junction_angle_exp",
     "keep_failed_vias", "lane_walls", "layer_direction", "loop_history", "loop_history_fade", "loop_p4",
-    "loop_p4_test_fail", "loop_shadow", "max_vias_per_connection", "min_gain_pct", "neck_in_drawing",
+    "loop_p4_test_fail", "loop_shadow", "max_vias_per_connection", "min_gain_pct", "mm_per_via", "neck_in_drawing",
     "opt_branch_move", "opt_loop", "opt_site_move", "opt_site_move_detour", "osc_amp_max", "osc_amp_min",
     "oscillation", "overflow_softness", "pad_bridge_max_nm", "partial_routes", "pathfinder_iter_cap", "patience",
     "pattern_moves", "pattern_share", "pattern_stuck", "pinned", "plane_via_max_nm", "plane_via_ring",

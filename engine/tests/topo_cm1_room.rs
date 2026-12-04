@@ -605,7 +605,7 @@ fn the_pick_takes_the_plan_with_the_smaller_no_site_shortfall() {
     assert!(shallow.2 > 0.0 && deep.2 > shallow.2 + 0.1, "a narrower gap, a deeper shortfall: {} vs {}", shallow.2, deep.2);
     for k in [1.0, 0.0] {
         let o = Options { nosite_depth: k, ..Options::default() };
-        let obj = Objective::from_options(ObjectiveKind::LengthVias, o.mm_per_via, Pick::Best);
+        let obj = Objective::from_options(ObjectiveKind::LengthVias, 25.0, Pick::Best);
         let crit = |m: &(usize, Vec<f64>, f64, f64)| criteria_of(Predicted::of((m.0, m.0 as f64), 0, 0).with_nosite(k * m.2).ranked_by(&o), 1.0, 1, 10.0, 0, 0.0);
         let mut a: Archive<&str> = Archive::new(4);
         a.offer(Variant { label: "deep".into(), crit: crit(&deep), payload: "deep" }, &obj);

@@ -427,7 +427,7 @@ pub fn route_topo(model: &BoardModel, opts: &Options, ctl: &RunControl, post: &m
         None => opts,
     };
     let n = opts.runs.max(1);
-    let obj = Objective::from_options(opts.objective, opts.mm_per_via, opts.pick).with_best_penalty(opts.best_penalty);
+    let obj = Objective::from_options(opts.objective, Registry::of(&opts.factors).via_mm(), opts.pick).with_best_penalty(opts.best_penalty);
     ctl.update("setup", 0, 0, 0, 0, 0.0);
     ctl.with_progress(|p| {
         p.runs = n as u32;
@@ -595,7 +595,7 @@ pub fn route_topo(model: &BoardModel, opts: &Options, ctl: &RunControl, post: &m
 /// `result.json` (`bests`), the report line, and when `pick` names a role other than the overall
 /// best, the run index (into `outs`) and the result of the drawn row holding that role among the
 /// drawn rows. The overall best is the objective's pick of the drawn variants (TopoR 6.3 manual pp.
-/// 72-73: violations first, then length at `mm_per_via`). O(rows).
+/// 72-73: violations first, then length at the one via price `weight.via x ω`). O(rows).
 fn four_bests(outs: &[RunOut], obj: &Objective, pick: Pick) -> (Vec<serde_json::Value>, Option<String>, Option<(usize, RouteResult)>) {
     use super::archive::{bests, Role};
     let rows: Vec<(usize, &Assigned, &Criteria, &RouteResult)> = outs.iter().enumerate().flat_map(|(i, o)| o.rows_drawn.iter().map(move |(a, c, r)| (i, a, c, r))).collect();
@@ -965,18 +965,33 @@ pub fn polish_line(n: usize, added_mm: f64) -> String {
 /// Warning when the time budget, the emergency stop, ended any part of the run.
 pub const TIME_HIT: &str = "time budget hit: result may differ between runs";
 
-/// The P4 score of a plan: (objective, predicted violations, vias, graded over-full price
-/// ([`CapModel::total`] plus the unlayerable and foreign-copper parts); predicted shorts among the violations: crossings no layer
-/// separates and traversals through foreign copper, 0 with `[optimize] pick_shorts` off;
-/// error-kinds: predicted clearance-kind places among them, over-full edges and rule-area
-/// traversals, [`Predicted::kinds`]).
-type Score = (f64, usize, usize, f64, usize, usize);
+/// RA-3 (CB-3): the plan's own sums: total length (mm), occupied area (mm of default trace:
+/// length x (w + s) / `ws0`) and, with `shr`, the shrinkages (necked stretches per wire).
+/// O(passes).
+fn plan_sums(st: &State, ws0: f64, shr: bool) -> (f64, f64, usize) {
+    let (mut len_mm, mut area_mm, mut n) = (0.0, 0.0, 0usize);
+    for w in (0..st.wires.len()).filter(|&w| st.wires[w].alive) {
+        let l = st.wire_len(w) / MM;
+        len_mm += l;
+        area_mm += l * (st.wires[w].w + st.wires[w].s) / ws0;
+        if shr {
+            let (na, nb, mid) = st.neck_runs(w);
+            n += usize::from(na > 0) + usize::from(nb > 0) + mid.iter().enumerate().filter(|&(i, &k)| i == 0 || mid[i - 1] + 1 != k).count();
+        }
+    }
+    (len_mm, area_mm, n)
+}
 
-/// error-kinds: what the P4 score's predicted kinds add to its ranked count at the kind weights
-/// minus 1 `kx` ([`super::archive::kind_extra`]): the shorts (`s.4`) and the clearance places
-/// (`s.5`); the plan predicts no other kind. O(1).
-fn p4_kind_more(kx: &[f64; 5], s: &Score) -> f64 {
-    kx[0] * s.4 as f64 + kx[2] * s.5 as f64
+/// CB-3 P2 (RA-3): the criteria of a plan (the state `st` layered as `lr`, its predicted
+/// violations `pred` from the loop's measure), one builder for the P4 keeps
+/// ([`PlanCtx::score`]) and the TopoR loop ([`Sp`]'s criteria); [`evaluation`] of them is the
+/// one board evaluation. The area objective's area counts the vias at `via_area_mm` each.
+/// O(passes).
+fn plan_criteria(st: &State, lr: &layers::LayerReport, pred: super::optimise::Predicted, obj: &Objective, viol_mm: f64, ws0: f64, via_area_mm: f64) -> Criteria {
+    let (len_mm, area_mm, shr) = plan_sums(st, ws0, true);
+    let area = if matches!(obj, Objective::Area) { area_mm + via_area_mm * lr.vias_w } else { 0.0 };
+    // PL-7: the vias at their priority weight ω (`lr.vias_w` = Σ ω over the planned vias).
+    Criteria { omega_extra: lr.vias_w - lr.vias as f64, ..super::optimise::criteria_of(pred, viol_mm, lr.vias, len_mm, shr, area) }
 }
 
 /// The decomposition connection of wire `w` (`wire_conn` -> connection index -> `conn_of`); None for
@@ -1317,6 +1332,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
     // Crossing directions for the capacity model's oblique factor: the taut paths (pack.rs).
     let dirs_of = |st: &State| -> Vec<Vec<Vec2>> { layerer.dirs_of(st) };
     let place = |st: &mut State, ci: usize, cap: usize, wire_conn: &mut Vec<usize>, rg: &Registry| -> bool { placer.place(st, ci, cap, wire_conn, rg) };
+    let price = |st: &State, ci: usize, w: &super::state::Wire, path: &[(super::state::EdgeId, usize)], rg: &Registry| -> f64 { placer.path_price(st, ci, w, path, rg) };
     let crossing_pass = |st: &mut State, wire_conn: &mut Vec<usize>, reroutes: &mut Vec<u32>, lr: &mut layers::LayerReport, ripped_total: &mut usize, stage: usize| cx.crossing_pass(st, wire_conn, reroutes, lr, ripped_total, stage);
     // ---- 5.1 the TopoR loop on the topology (shopping list 5.1–5.3,
     // 5.5; [`super::optimise`]). After the initial routing (once) and its rip-up rounds: cycles
@@ -1365,18 +1381,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         let share = opts.loop_time_share.clamp(0.05, 1.0);
         let loop_deadline = || if share >= 1.0 { None } else { ctl.deadline().map(|d| t_loop_c + d.saturating_duration_since(t_loop_c).mul_f64(share)) };
         let judge_local = opts.loop_judge != LoopJudge::Global;
-        let judge = Judge {
-            model,
-            opts,
-            lay: layerer,
-            forced,
-            overflow_mm,
-            nosite_k: opts.nosite_depth.max(0.0),
-            neck_k: if viol_mm > 0.0 { reg.weight("neck_depth").unwrap_or(0.0).max(0.0) / viol_mm } else { 0.0 },
-            pour_base: opts.pour_cuts.then(|| super::pourplan::PourBase::new(model, opts.pour_cut_cells)),
-            local_depth: opts.local_depth.max(1),
-            local_check: crate::dbg::on("TOPO_LOCALCHECK"),
-        };
+        let judge = cx.judge();
         let local_check = judge.local_check;
         let measure = |st: &State, lr: &layers::LayerReport| -> Predicted { judge.measure(st, lr) };
         let places = |st: &State, lr: &layers::LayerReport| -> super::compass::PlanPlaces { judge.places(st, lr) };
@@ -1449,6 +1454,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             packer,
             forced,
             place: place_ref,
+            price: &price,
             assign_t: assign_ref,
             measure: measure_ref,
             cross: cross_ref,
@@ -1456,7 +1462,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             ties: 0,
             pred: pred0,
             pair_move: opts.via_pair_move.then(|| opts.via_pair_max_mm.max(0.0) * MM),
-            via_mm: opts.mm_per_via,
+            via_mm: reg.via_mm(),
             scache: scache_ref,
             local: judge_local.then_some(local_ref),
             pred_local: false,
@@ -2187,7 +2193,7 @@ mod tests {
 
     fn coord_obj() -> Objective {
         let o = Options::default();
-        Objective::from_options(o.objective, o.mm_per_via, o.pick)
+        Objective::from_options(o.objective, Registry::standard().via_mm(), o.pick)
     }
 
     fn predicted(errors: usize) -> RunBest {
@@ -2708,12 +2714,23 @@ mod tests {
         assert_eq!(diff_pair_nets(&m).into_iter().collect::<Vec<_>>(), vec![1, 2, 3, 4]);
     }
 
+    /// CB-3 S2d (RA-3, lead decision 3): the one evaluation of a plan prices a predicted violation
+    /// at the `violation` weight and the labelling's via squeeze at its own mm (P4 priced the
+    /// capacity at the `overflow` weight and the loop did not see the squeeze), and the
+    /// loop-local judge's parts rebuild the same prediction.
     #[test]
-    fn p4_score_ranks_the_predicted_kinds_at_their_weights() {
-        // (own, count, vias, graded, shorts, clearance places)
-        let s: Score = (100.0, 5, 3, 0.0, 2, 3);
-        assert_eq!(p4_kind_more(&[0.0; 5], &s), 0.0, "weights 1: nothing added");
-        assert_eq!(p4_kind_more(&[2.0, 5.0, 0.5, 7.0, 9.0], &s), 2.0 * 2.0 + 0.5 * 3.0, "short and clearance only");
+    fn the_one_evaluation_prices_violations_at_their_weight_and_squeeze_in_mm() {
+        use super::super::optimise::{criteria_of, evaluation, Predicted};
+        let (obj, viol) = (Objective::from_options(ObjectiveKind::LengthVias, 25.0, Pick::Best), 1000.0);
+        let p = Predicted::of((1, 1.0), 0, 0);
+        let e = evaluation(&obj, &criteria_of(p, viol, 2, 100.0, 0, 0.0), viol);
+        assert_eq!(e, 100.0 + 2.0 * 25.0 + 1000.0);
+        let q = p.with_sq(7.5 / viol);
+        let eq = evaluation(&obj, &criteria_of(q, viol, 2, 100.0, 0, 0.0), viol);
+        assert!((eq - e - 7.5).abs() < 1e-9, "{e} -> {eq}");
+        let o = crate::model::Options::default();
+        assert_eq!(Predicted::from_parts(q.parts, &o), q.ranked_by(&o));
+        assert_eq!(p.with_sq(0.0), p);
     }
 
     /// The score display: every ended round publishes its criteria (`last_*`) against the best,

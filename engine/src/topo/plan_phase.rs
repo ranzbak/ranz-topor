@@ -3,7 +3,7 @@
 //! private items.
 
 use super::*;
-use super::super::optimise::{foreign_copper, foreign_copper_only, layers_now, layers_now_only, Predicted};
+use super::super::optimise::{evaluation, foreign_copper, foreign_copper_only, layers_now, layers_now_only, Predicted};
 
 /// The connections of the decomposition sorted for the round: pad-to-pad ones (and pads to a pour
 /// terminal no stub serves) into P2 (`conns`, with their connection `conn_of` and ranking width
@@ -225,8 +225,35 @@ impl Placer<'_> {
         self.dec.connections[i].tier
     }
     pub(super) fn weights(&self, rg: &Registry, c: &Conn, tier: u8, cap: usize) -> InitWeights {
-        let viol_mm = self.viol_mm;
-        InitWeights { same_layer_mm: viol_mm, max_expansions: cap, ..InitWeights::from_registry(rg, &WireCtx { net: c.net, tier }) }
+        InitWeights { max_expansions: cap, ..InitWeights::from_registry(rg, &WireCtx { net: c.net, tier }) }
+    }
+    /// CB-3: the ends the placing search gives `wire` of connection `ci` (taken out of `st`): in a
+    /// free net tree a junction end on the trunk that turns at it, or a pad end ([`tree::pad_end`]:
+    /// through-pad reward, its traces' arms), as [`tree::ends_of`]; else the plain pad ends.
+    fn wire_ends(&self, st: &State, ci: usize, wire: &super::super::state::Wire) -> [super::super::init::TreeEnd; 2] {
+        let c = &self.conns[ci];
+        let plain = super::super::init::TreeEnd::plain;
+        if !self.tree_free || self.pairs.width.contains_key(&c.net) {
+            return [plain(wire.a, wire.pa), plain(wire.b, wire.pb)];
+        }
+        let ecx = self.ecx();
+        let end = |v: VertId, obs: ObsId| {
+            if obs != NO_OBS {
+                return tree::pad_end(st, &ecx, v, obs, [c.a, c.b]);
+            }
+            let trunk = st.wires.iter().enumerate().filter(|(_, x)| x.alive).find_map(|(tw, x)| x.turns.iter().find(|t| t.1 == v).map(|t| (tw, t.0)));
+            trunk.map_or(plain(v, obs), |(tw, k)| tree::junction_end(st, &ecx, tw, k, v))
+        };
+        [end(wire.a, wire.pa), end(wire.b, wire.pb)]
+    }
+    /// CB-3: the one price (mm) of `wire` of connection `ci` along `path` (of `st` without it) under
+    /// `rg`: the placing search's own cost of that path with the ends it gives the wire
+    /// ([`super::super::moves::insert_price`]). The loop's keep reads it with the try's local
+    /// registry. O(path x traversals + the net's copper for the ends).
+    pub(super) fn path_price(&self, st: &State, ci: usize, wire: &super::super::state::Wire, path: &[(super::super::state::EdgeId, usize)], rg: &Registry) -> f64 {
+        let c = Conn { a: wire.a, b: wire.b, pa: wire.pa, pb: wire.pb, ..self.conns[ci] };
+        let ctx = WireCtx { net: c.net, tier: self.tier_of(self.conn_of[ci]) };
+        super::super::moves::insert_price(st, &c, &self.wire_ends(st, ci, wire), wire, path, &wire.tris, rg, &ctx, (c.w + c.s) / self.ws0)
     }
     // One connection into the state: with a free net tree it joins the two components of its net
     // that its pads lie in (any pad or junction of them, multi-source search); else pad to pad.
@@ -468,9 +495,12 @@ pub(super) struct Judge<'a, 'b> {
     /// tw4 T1 (`[factors] neck_depth`): the neck-depth part of the measure, as a share of the
     /// violation weight (graded only: price = viol_mm x graded).
     pub(super) neck_k: f64,
+    /// CB-3: 1 / the violation weight: the labelling's via squeeze (mm) as a graded part
+    /// ([`super::super::optimise::MeasureParts::sq`]).
+    pub(super) sq_k: f64,
     /// tw4-r2 (3) (`[capacity] pour_cuts`): the pour terminals the plan's copper cuts off
     /// ([`super::pourplan`]), against the board's own cut-off pads before routing.
-    pub(super) pour_base: Option<super::super::pourplan::PourBase>,
+    pub(super) pour_base: Option<&'b super::super::pourplan::PourBase>,
     pub(super) local_depth: usize,
     pub(super) local_check: bool,
 }
@@ -479,23 +509,23 @@ impl Judge<'_, '_> {
     /// par-refine item 3 (`[optimize] measure_reuse`): the per-edge model's violations come from
     /// the layer refinement's final model when it was taken for this packer, bottom layer,
     /// price, state and labels ([`super::super::refine::FinalCap`]); otherwise the model is built.
-    fn reused(&self, st: &State, lr: &layers::LayerReport) -> Option<((usize, f64), f64)> {
+    fn reused(&self, st: &State, lr: &layers::LayerReport) -> Option<((usize, f64), f64, f64)> {
         let Judge { opts, lay, overflow_mm, .. } = *self;
         let (packer, bottom) = (&*lay.packer, lay.bottom);
         let f = lr.fin_cap.filter(|_| opts.measure_reuse)?;
         if f.packer != packer as *const Packer as usize {
             super::super::refine::meter::REUSE_PTR_MISS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
-        (f.packer == packer as *const Packer as usize && f.bottom == bottom && f.price == overflow_mm.to_bits() && f.key == super::super::refine::cap_key(st, &lr.events)).then_some((f.viol, f.depth))
+        (f.packer == packer as *const Packer as usize && f.bottom == bottom && f.price == overflow_mm.to_bits() && f.key == super::super::refine::cap_key(st, &lr.events)).then_some((f.viol, f.depth, self.sq_k * f.sq))
     }
     fn depth_of(&self, cm: &CapModel, evl: &[Vec<(usize, f64, i32)>]) -> f64 {
         let nosite_k = self.nosite_k;
         if nosite_k > 0.0 { nosite_k * cm.nosite_depth(evl) } else { 0.0 }
     }
     fn pour_of(&self, st: &State, evl: &[Vec<(usize, f64, i32)>]) -> (usize, f64) {
-        let Judge { model, lay, ref pour_base, .. } = *self;
+        let Judge { model, lay, pour_base, .. } = *self;
         let (packer, b, bottom) = (&*lay.packer, lay.b, lay.bottom);
-        match pour_base.as_ref() {
+        match pour_base {
             Some(pb) if pb.any => super::super::pourplan::pour_cuts(model, &super::super::pourplan::plan_items(st, packer, b, evl, bottom), pb),
             _ => (0, 0.0),
         }
@@ -504,9 +534,9 @@ impl Judge<'_, '_> {
     /// tw4-r2 (3): the cut-off pour pieces of the plan with the wires bounding them (the plan's
     /// places of its predicted violations).
     fn pour_comps_fn(&self, st: &State, evl: &[Vec<(usize, f64, i32)>]) -> Vec<super::super::pourplan::CutComp> {
-        let Judge { model, lay, ref pour_base, .. } = *self;
+        let Judge { model, lay, pour_base, .. } = *self;
         let (packer, b, bottom) = (&*lay.packer, lay.b, lay.bottom);
-        match pour_base.as_ref() {
+        match pour_base {
             Some(pb) if pb.any => super::super::pourplan::cut_components(model, &super::super::pourplan::plan_items(st, packer, b, evl, bottom), pb),
             _ => Vec::new(),
         }
@@ -519,7 +549,7 @@ impl Judge<'_, '_> {
     /// connections placed without a legal path; the traversals through foreign copper (Q14b,
     /// [`foreign_copper`]: a short when drawn).
     pub(super) fn measure(&self, st: &State, lr: &layers::LayerReport) -> Predicted {
-        let Judge { opts, lay, forced, overflow_mm, nosite_k, neck_k, ref pour_base, .. } = *self;
+        let Judge { opts, lay, forced, overflow_mm, nosite_k, neck_k, sq_k, pour_base, .. } = *self;
         let (packer, bottom, lctr) = (&*lay.packer, lay.bottom, &lay.lctr);
         let _pg = super::super::prof::g(super::super::prof::K::Measure);
         let pour = if pour_base.is_some() {
@@ -531,14 +561,14 @@ impl Judge<'_, '_> {
         let neck = if neck_k > 0.0 { neck_k * st.neck_depth(None) } else { 0.0 };
         // tw4 fix round 2 (verifier F2, test hook): the neck-depth part of the last whole-board measure.
         super::super::optimise::neckcheck::LAST.store(neck.to_bits(), std::sync::atomic::Ordering::Relaxed);
-        let pred = |viol: (usize, f64), depth: f64| Predicted::of(viol, lr.unlayerable.len(), forced.borrow().len()).with_foreign(foreign_copper(st, &layers_now(st, &lr.events, bottom))).with_neck(neck).with_pour(pour).with_nosite(depth).ranked_by(opts);
-        if let Some((v, d)) = self.reused(st, lr) {
-            return pred(v, nosite_k * d);
+        let pred = |viol: (usize, f64), depth: f64, sq: f64| Predicted::of(viol, lr.unlayerable.len(), forced.borrow().len()).with_foreign(foreign_copper(st, &layers_now(st, &lr.events, bottom))).with_neck(neck).with_pour(pour).with_nosite(depth).with_sq(sq).ranked_by(opts);
+        if let Some((v, d, sq)) = self.reused(st, lr) {
+            return pred(v, nosite_k * d, sq);
         }
         LoopCtr::add(&lctr.measure_global, 1);
         let dirs = lay.dirs_of(st);
         let cm = CapModel::new(st, packer, &dirs, &lr.events, bottom, overflow_mm);
-        pred(cm.violations(), self.depth_of(&cm, &lr.events))
+        pred(cm.violations(), self.depth_of(&cm, &lr.events), sq_k * cm.squeeze())
     }
 
     /// plan-dots: the places of a plan's predicted violations, for its sketch (built only while
@@ -571,7 +601,7 @@ impl Judge<'_, '_> {
     /// cycle (stage 2), the escape from the local optima of this local layering.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn local_judge(&self, st: &mut State, saved: &super::super::state::Topology, gone: &[WireId], new: &[WireId], prev: &layers::LayerReport, pred: &Predicted, ties: u64) -> (layers::LayerReport, Predicted) {
-        let Judge { opts, lay, forced, overflow_mm, nosite_k, neck_k, ref pour_base, local_depth, local_check, .. } = *self;
+        let Judge { opts, lay, forced, overflow_mm, nosite_k, neck_k, sq_k, pour_base, local_depth, local_check, .. } = *self;
         let (packer, bottom, lctr) = (&*lay.packer, lay.bottom, &lay.lctr);
         let nw = st.wires.len();
         // The wires the move changed besides the ones it took out and laid: laying a branch
@@ -703,7 +733,7 @@ impl Judge<'_, '_> {
         let wm: Vec<bool> = (0..nw.max(nb)).map(|w| w_after.get(w).copied().unwrap_or(false) || w_before.get(w).copied().unwrap_or(false)).collect();
         // graded-nosite-pick: with the model's no-site shortfall part (`nosite_k` x depth).
         // shortcut: a pair partner outside the model wires is not seen (vpts of non-model wires are empty); the whole measure sees it at the next sync.
-        let cap_of = |st: &State, evl: &[Vec<(usize, f64, i32)>], only: &[bool]| -> ((usize, f64), f64) {
+        let cap_of = |st: &State, evl: &[Vec<(usize, f64, i32)>], only: &[bool]| -> ((usize, f64), f64, f64) {
             let only = &only[..st.wires.len().min(only.len())];
             let dirs = packer.taut_dirs_only(st, only);
             let cm = if opts.via_cuts {
@@ -712,9 +742,9 @@ impl Judge<'_, '_> {
             } else {
                 CapModel::new_only(st, packer, &dirs, evl, bottom, overflow_mm, only)
             };
-            (cm.violations(), self.depth_of(&cm, evl))
+            (cm.violations(), self.depth_of(&cm, evl), sq_k * cm.squeeze())
         };
-        let (cap_b, ns_b) = cap_of(st, &prev.events, &wm);
+        let (cap_b, ns_b, sq_b) = cap_of(st, &prev.events, &wm);
         // tw4 fix round 2 (verifier F1, test hook): the same change judged with every model wire in focus.
         let focus_check = opts.via_cuts && super::super::refine::viacheck::FOCUS_ON.load(std::sync::atomic::Ordering::Relaxed);
         let cap_all = |st: &State, evl: &[Vec<(usize, f64, i32)>]| -> (usize, f64) {
@@ -727,7 +757,7 @@ impl Judge<'_, '_> {
         let nd_b = if neck_k > 0.0 { st.neck_depth(Some(&wm)) } else { 0.0 };
         let fc_b = foreign_copper_only(st, &layers_now_only(st, &prev.events, bottom, Some(&free_b)), Some(&free_b));
         st.restore(after);
-        let (cap_a, ns_a) = cap_of(st, &lr.events, &wm);
+        let (cap_a, ns_a, sq_a) = cap_of(st, &lr.events, &wm);
         if focus_check {
             // the focus cut is exact for the change (after - before), not for each side's total
             let all_a = cap_all(st, &lr.events);
@@ -753,6 +783,7 @@ impl Judge<'_, '_> {
             foreign: (du(pp.foreign.0, fc_a.0, fc_b.0), (pp.foreign.1 + fc_a.1 - fc_b.1).max(0.0), du(pp.foreign.2, fc_a.2, fc_b.2)),
             neck: if neck_k > 0.0 { (pp.neck + neck_k * (nd_a - nd_b)).max(0.0) } else { 0.0 },
             nosite: if nosite_k > 0.0 { (pp.nosite + ns_a - ns_b).max(0.0) } else { 0.0 },
+            sq: (pp.sq + sq_a - sq_b).max(0.0),
             // tw4-r2 (3): the pour term of the state after the move, whole (a ring is no local
             // thing: the cut-off component is decided by the whole board's copper).
             pour: if pour_base.is_some() {
@@ -814,18 +845,19 @@ pub(super) struct PlanCtx<'a, 'r> {
     pub(super) tree_wires: BTreeSet<WireId>,
     /// found, tried, resolved, passes kept
     pub(super) xstats: std::cell::Cell<[usize; 4]>,
-    /// The P4 pick follows the board objective: the objective's own value (`length + mm_per_via x
-    /// vias`, or the occupied area in mm of default trace) plus the graded price of the predicted
-    /// violations (M0: one price S = sum k_i x_i, Polubasov 2010 «Оптимизация разводки»; the
-    /// archive judges the variants).
+    /// The P4 keeps and the loop judge a plan by one evaluation ([`PlanCtx::evaluate`], CB-3 /
+    /// RA-3): the board objective's value of the plan's criteria plus the `violation` weight per
+    /// predicted violation of the loop's measure ([`Judge::measure`]) (M0: one price S = sum k_i
+    /// x_i, Polubasov 2010 «Оптимизация разводки»; the archive judges the variants).
     pub(super) obj: Objective,
     pub(super) overflow_mm: f64,
     pub(super) via_area_mm: f64,
-    /// One graded sum: the objective plus the over-full price, where a predicted short is already
-    /// priced at least one violation and its kind weight w (`[optimize] error_weights`, the short's
-    /// `short_weight`, PS1 / error-kinds) adds (w - 1) more at the `overflow` weight. All weights 1
-    /// add nothing.
-    pub(super) kx: [f64; 5],
+    /// The `violation` weight (mm per predicted violation).
+    pub(super) viol_mm: f64,
+    pub(super) model: &'a BoardModel,
+    /// tw4-r2 (3) (`[capacity] pour_cuts`): the board's own cut-off pads before routing, built once
+    /// for the measure ([`Judge::pour_base`]).
+    pub(super) pour_base: Option<super::super::pourplan::PourBase>,
     pub(super) ws0: f64,
     pub(super) cap: usize,
     pub(super) opts: &'a Options,
@@ -834,36 +866,35 @@ pub(super) struct PlanCtx<'a, 'r> {
     pub(super) round: usize,
 }
 
-impl PlanCtx<'_, '_> {
-    /// M0: the over-full edge-layers are priced, never a hard gate.
-    pub(super) fn score(&self, st: &State, lr: &layers::LayerReport) -> Score {
-        let PlanCtx { ref layerer, obj, overflow_mm, via_area_mm, ws0, opts, .. } = *self;
-        let (packer, bottom) = (&*layerer.packer, layerer.bottom);
-        let dirs = layerer.dirs_of(st);
-        let cm = CapModel::new(st, packer, &dirs, &lr.events, bottom, overflow_mm);
-        let (mut len_mm, mut area_mm) = (0.0, 0.0);
-        for w in (0..st.wires.len()).filter(|&w| st.wires[w].alive) {
-            let l = st.wire_len(w) / MM;
-            len_mm += l;
-            area_mm += l * (st.wires[w].w + st.wires[w].s) / ws0;
+impl<'a> PlanCtx<'a, '_> {
+    /// The loop's measure and local judge over this plan's layerer (one for P4 and the loop).
+    pub(super) fn judge(&self) -> Judge<'a, '_> {
+        let (opts, viol_mm) = (self.opts, self.viol_mm);
+        Judge {
+            model: self.model,
+            opts,
+            lay: &self.layerer,
+            forced: &self.placer.forced,
+            overflow_mm: self.overflow_mm,
+            nosite_k: opts.nosite_depth.max(0.0),
+            neck_k: if viol_mm > 0.0 { self.reg.weight("neck_depth").unwrap_or(0.0).max(0.0) / viol_mm } else { 0.0 },
+            sq_k: if viol_mm > 0.0 { 1.0 / viol_mm } else { 0.0 },
+            pour_base: self.pour_base.as_ref(),
+            local_depth: opts.local_depth.max(1),
+            local_check: crate::dbg::on("TOPO_LOCALCHECK"),
         }
-        let own = match obj {
-            Objective::LengthVias { mm_per_via } | Objective::ErrorsViasLength { mm_per_via } | Objective::Best { mm_per_via, .. } => len_mm + mm_per_via * lr.vias_w,
-            Objective::Area => area_mm + via_area_mm * lr.vias_w,
-        };
-        // Predicted violations: over-full edge-layers, vias without a site, (M-B2) crossings
-        // that cannot be layered (both stretches held to one layer: a short when drawn) and
-        // (Q14b) traversals through foreign copper (a short when drawn).
-        let fc = super::super::optimise::foreign_copper(st, &super::super::optimise::layers_now(st, &lr.events, bottom));
-        let graded = cm.total() + overflow_mm * (lr.unlayerable.len() as f64 + fc.1);
-        let shorts = if opts.pick_shorts { lr.unlayerable.len() + fc.2 } else { 0 };
-        (own, cm.overfull() + lr.unlayerable.len() + fc.0, lr.vias, graded, shorts, cm.overfull() + fc.0 - fc.2)
     }
-    pub(super) fn p4_better(&self, a: &Score, b: &Score) -> bool {
-        let (overflow_mm, kx) = (self.overflow_mm, &self.kx);
-        let kind_more = |s: &Score| p4_kind_more(kx, s);
-        let extra = |s: &Score| overflow_mm * kind_more(s);
-        a.0 + a.3 + extra(a) < b.0 + b.3 + extra(b) - 1e-6
+    /// The plan's criteria under its measure ([`plan_criteria`]); M0: the predicted violations
+    /// are priced, never a hard gate.
+    pub(super) fn score(&self, st: &State, lr: &layers::LayerReport) -> Criteria {
+        plan_criteria(st, lr, self.judge().measure(st, lr), &self.obj, self.viol_mm, self.ws0, self.via_area_mm)
+    }
+    /// The one evaluation of a plan ([`evaluation`]). O(1).
+    pub(super) fn evaluate(&self, c: &Criteria) -> f64 {
+        evaluation(&self.obj, c, self.viol_mm)
+    }
+    pub(super) fn p4_better(&self, a: &Criteria, b: &Criteria) -> bool {
+        self.evaluate(a) < self.evaluate(b) - 1e-6
     }
     fn xadd(&self, i: usize, n: usize) {
         let xstats = &self.xstats;
@@ -873,7 +904,7 @@ impl PlanCtx<'_, '_> {
     }
     #[allow(clippy::too_many_arguments)]
     pub(super) fn crossing_pass(&self, st: &mut State, wire_conn: &mut Vec<usize>, reroutes: &mut Vec<u32>, lr: &mut layers::LayerReport, ripped_total: &mut usize, stage: usize) {
-        let PlanCtx { ref placer, ref layerer, ref tiers, ref tree_wires, overflow_mm, ws0, cap, opts, reg, rstop, round, .. } = *self;
+        let PlanCtx { ref placer, ref layerer, ref tiers, ref tree_wires, ws0, cap, opts, reg, rstop, round, .. } = *self;
         let (conns, tree_free) = (&placer.conns, layerer.tree_free);
         let _pg = super::super::prof::g(super::super::prof::K::CrossingPass);
         if !opts.crossing_rules || rstop.expired() {
@@ -914,7 +945,7 @@ impl PlanCtx<'_, '_> {
             max_evals: opts.max_moves.max(1),
             ripped: *ripped_total,
             max_ripped: opts.max_ripped,
-            ..Topo::new(reg.fluctuated(seed_of(opts.seed, round, 2000 + stage), opts.fluctuation), conns.clone(), tiers.clone(), wire_conn.clone(), reroutes.clone(), ws0, cap, overflow_mm)
+            ..Topo::new(reg.fluctuated(seed_of(opts.seed, round, 2000 + stage), opts.fluctuation), conns.clone(), tiers.clone(), wire_conn.clone(), reroutes.clone(), ws0, cap)
         };
         let mut resolved = 0usize;
         let mut moved: BTreeSet<WireId> = BTreeSet::new();
@@ -947,7 +978,7 @@ impl PlanCtx<'_, '_> {
         let keep = self.p4_better(&after, &before);
         if crate::dbg::on("TOPO_XRDBG") {
             let cs: Vec<usize> = moved.iter().filter_map(|&w| topo.wire_conn.get(w).copied()).collect();
-            eprintln!("XRDBG stage {stage} pairs {} resolved {resolved} score {:.3}+{:.3} viol {} -> {:.3}+{:.3} viol {}: {} conns {cs:?}", pairs.len(), before.0, before.3, before.1, after.0, after.3, after.1, if keep { "kept" } else { "refused" });
+            eprintln!("XRDBG stage {stage} pairs {} resolved {resolved} eval {:.3} viol {} -> {:.3} viol {}: {} conns {cs:?}", pairs.len(), self.evaluate(&before), before.errors, self.evaluate(&after), after.errors, if keep { "kept" } else { "refused" });
         }
         if keep {
             *wire_conn = topo.wire_conn;
@@ -1054,8 +1085,8 @@ pub(super) fn p4_phase<'a>(cx: &PlanCtx<'a, '_>, p: PlanState<'a>, warnings: &mu
     *forced.borrow_mut() = forced_b;
     if p4_rounds > 0 {
         warnings.push(format!(
-            "P4 negotiated rip-up and reroute: {p4_rounds} rounds, {p4_ripped} wires ripped; objective {:.0} -> {:.0}, over-full (edge-layers + vias without a site) {} -> {}, vias {} -> {}",
-            first_score.0, last_score.0, first_score.1, last_score.1, first_score.2, last_score.2
+            "P4 negotiated rip-up and reroute: {p4_rounds} rounds, {p4_ripped} wires ripped; evaluation {:.0} -> {:.0}, predicted violations {} -> {}, vias {} -> {}",
+            cx.evaluate(&first_score), cx.evaluate(&last_score), first_score.errors, last_score.errors, first_score.vias, last_score.vias
         ));
     }
     cx.crossing_pass(&mut st, &mut wire_conn, &mut reroutes, &mut lr, &mut ripped_total, 1);
@@ -1082,16 +1113,7 @@ pub(super) fn p4_phase<'a>(cx: &PlanCtx<'a, '_>, p: PlanState<'a>, warnings: &mu
             max_evals: opts.max_moves,
             ripped: ripped_total,
             max_ripped: opts.max_ripped,
-            tight: {
-                let dirs = dirs_of(&st);
-                let mut t = vec![false; proj.edges.len()];
-                let cm = CapModel::new(&st, packer, &dirs, &lr.events, bottom, overflow_mm);
-                for (e, _) in cm.overfull_list() {
-                    t[e] = true;
-                }
-                t
-            },
-            ..Topo::new(reg.clone(), conns.clone(), tiers.clone(), wire_conn.clone(), reroutes.clone(), ws0, cap, overflow_mm)
+            ..Topo::new(reg.clone(), conns.clone(), tiers.clone(), wire_conn.clone(), reroutes.clone(), ws0, cap)
         };
         let mut st2 = st.clone();
         let tt = descend_topo(&mut st2, &mut topo, reg, seed_of(opts.seed, round, 1000), opts.fluctuation);
@@ -1099,16 +1121,16 @@ pub(super) fn p4_phase<'a>(cx: &PlanCtx<'a, '_>, p: PlanState<'a>, warnings: &mu
         let s1 = cx.score(&st2, &lr2);
         let kept = cx.p4_better(&s1, &s0);
         warnings.push(format!(
-            "P4 moves on the topology: {} evaluations; {}; objective {:.0} -> {:.0} ({}); over-full (edge-layers + vias without a site) {} -> {}, vias {} -> {}",
+            "P4 moves on the topology: {} evaluations; {}; evaluation {:.0} -> {:.0} ({}); predicted violations {} -> {}, vias {} -> {}",
             topo.evals,
             tt.text(),
-            s0.0,
-            s1.0,
+            cx.evaluate(&s0),
+            cx.evaluate(&s1),
             if kept { "kept" } else { "not better: the state before the moves stays" },
-            s0.1,
-            s1.1,
-            s0.2,
-            s1.2
+            s0.errors,
+            s1.errors,
+            s0.vias,
+            s1.vias
         ));
         if kept {
             let n0 = st.wires.len();
@@ -1143,8 +1165,7 @@ pub(super) fn p4_phase<'a>(cx: &PlanCtx<'a, '_>, p: PlanState<'a>, warnings: &mu
             mask: &mask,
             partner: &partner,
             bottom,
-            via_mm: lp.via_mm,
-            omega: lp.omega,
+            cost: layers::LayerCost::of(&lp, st.proj.n_layers),
             n_signal: n_sig,
             evals: 0,
             max_evals: opts.max_moves,
@@ -1222,6 +1243,7 @@ pub(super) fn plan_phase<'a, 'r>(ri: &RoundIn<'a, 'r>, warnings: &mut Vec<String
     let mut crep = super::super::cutflow::Recorder::new(model, opts, &b.signal_layers, b.n_signal, round);
     let proj = &b.proj;
     let mut st = State::new(proj);
+    st.omega = layers::Omega::of_options(opts, model.rules.default.width as f64);
     st.cross_vias = opts.crossing_vias == CrossingVias::Via;
     st.free_crossing = opts.free_crossing;
     // exist-term: the hand copper's connectivity and the continued ends' directions.
@@ -1376,7 +1398,7 @@ pub(super) fn plan_phase<'a, 'r>(ri: &RoundIn<'a, 'r>, warnings: &mut Vec<String
     let via_need = crate::vias::plan_via_need(&model.rules, opts);
     let w_def = model.rules.default.width as f64;
     let lp = LayerParams {
-        via_mm: reg.price(&Event::Via { wire: 0, count: 1, at: None }, &WireCtx::default()),
+        via_mm: reg.via_mm(),
         site_price: opts.via_site_price == ViaSitePrice::Graded,
         n_signal: b.n_signal,
         plane_mm: reg.price(&Event::PlaneLength { wire: 0, layer: b.n_signal, mm: 1.0 }, &WireCtx::default()),
@@ -1385,11 +1407,7 @@ pub(super) fn plan_phase<'a, 'r>(ri: &RoundIn<'a, 'r>, warnings: &mut Vec<String
         cap_vias: false,
         via_between: opts.via_between,
         cap_reference: opts.test.refine_reference,
-        omega: layers::Omega {
-            a_w: opts.via_priority_weight.first().copied().unwrap_or(0.0).max(0.0),
-            a_t: opts.via_priority_weight.get(1).copied().unwrap_or(0.0).max(0.0),
-            w_def,
-        },
+        omega: layers::Omega::of_options(opts, w_def),
         ..LayerParams::default()
     };
     let mut packer = Packer::for_model(model, opts, proj);
@@ -1434,10 +1452,12 @@ pub(super) fn plan_phase<'a, 'r>(ri: &RoundIn<'a, 'r>, warnings: &mut Vec<String
         tiers,
         tree_wires,
         xstats: std::cell::Cell::new([0usize; 4]),
-        obj: Objective::from_options(opts.objective, opts.mm_per_via, opts.pick).with_best_penalty(opts.best_penalty),
+        obj: Objective::from_options(opts.objective, reg.via_mm(), opts.pick).with_best_penalty(opts.best_penalty),
         overflow_mm: reg.price(&Event::Overflow { wire: 0, edge: 0 }, &WireCtx::default()).max(1e-6),
         via_area_mm: std::f64::consts::PI * via_need * via_need * b.signal_layers.len().max(1) as f64 / ws0 / MM,
-        kx: super::super::archive::kind_extra(opts),
+        viol_mm,
+        model,
+        pour_base: opts.pour_cuts.then(|| super::super::pourplan::PourBase::new(model, opts.pour_cut_cells)),
         ws0,
         cap,
         opts,

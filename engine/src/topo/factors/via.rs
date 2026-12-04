@@ -16,6 +16,9 @@ impl Factor for Via {
     fn unit(&self) -> &'static str {
         "per via"
     }
+    fn board(&self) -> bool {
+        true
+    }
     fn default_weight(&self) -> f64 {
         25.0
     }

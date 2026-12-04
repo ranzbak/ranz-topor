@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prove a refactor copper-identical: copper_guard.sh <base-rev> <tip-rev> [qm] [esp] [--threads N] [--fresh]
+"""Prove a refactor copper-identical: copper_guard.sh <base-rev> <tip-rev> [qm] [esp] [bh26] [--threads N] [--fresh]
 
 For each board (default qm and esp) and each of the two revs: build the engine wheel of that commit (once per rev,
 cached), run one det seed-0 route (optimize.rounds=1, runs=1, harness.score_runs, clean env) in the ONE local slot
@@ -22,7 +22,9 @@ sys.path.insert(0, f"{AGENT}/tools")
 import copper_hash  # noqa: E402
 
 BOARDS = {"qm": ("qmtech-minimig", "scratch/boards/qmtech-hand/qmtech-minimig.kicad_pcb"),
-          "esp": ("esp-rust-board", "scratch/boards/esp-rust-board/4907cec7fec3/esp-rust-board.kicad_pcb")}
+          "esp": ("esp-rust-board", "scratch/boards/esp-rust-board/4907cec7fec3/esp-rust-board.kicad_pcb"),
+          # bh26 = the qmtech-minimig PCB under BornHack-2026 rules; only when named
+          "bh26": ("qmtech-bh26", "scratch/boards/qmtech-bh26/qmtech-bh26.kicad_pcb")}
 
 
 def rev12(r):
@@ -123,7 +125,7 @@ def main(a):
             threads = min(int(next(it)), 6)
         else:
             args.append(x)
-    boards = [x for x in args if x in BOARDS] or list(BOARDS)
+    boards = [x for x in args if x in BOARDS] or ["qm", "esp"]
     revs = [x for x in args if x not in BOARDS]
     if len(revs) != 2:
         sys.exit(__doc__)

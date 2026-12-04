@@ -15,6 +15,9 @@ impl Factor for Overflow {
     fn unit(&self) -> &'static str {
         "per overflowing pass"
     }
+    fn board(&self) -> bool {
+        true
+    }
     fn default_weight(&self) -> f64 {
         50.0
     }

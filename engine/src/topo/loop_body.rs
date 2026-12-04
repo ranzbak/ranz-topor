@@ -3,23 +3,30 @@
 //! `core`, so it sees core's private items.
 
 use super::*;
-use super::super::optimise::{criteria_of, evaluation, k_osc, reroute_set, wire_amp, CycleCtx, CycleStats, Predicted, Rerouter, Space, VIA_FACTORS};
+use super::super::optimise::{evaluation, k_osc, reroute_set, wire_amp, CycleCtx, CycleStats, Predicted, Rerouter, Space, VIA_FACTORS};
 
 pub(super) type PlaceFn<'f, 'p> = &'f dyn Fn(&mut State<'p>, usize, usize, &mut Vec<usize>, &Registry) -> bool;
 pub(super) type CrossFn<'f, 'p> = &'f dyn Fn(&mut State<'p>, &mut Vec<usize>, &mut Vec<u32>, &mut layers::LayerReport, &mut usize, usize);
 pub(super) type MeasureFn<'f, 'p> = &'f dyn Fn(&State<'p>, &layers::LayerReport) -> Predicted;
 pub(super) type AssignFn<'f, 'p> = &'f dyn Fn(&State<'p>, u64) -> layers::LayerReport;
+/// CB-3: the one price of a wire ([`Placer::path_price`]): `(state without the wire, connection,
+/// wire, its path, registry)`.
+pub(super) type PriceFn<'f, 'p> = &'f dyn Fn(&State<'p>, usize, &super::super::state::Wire, &[(super::super::state::EdgeId, usize)], &Registry) -> f64;
 pub(super) type LocalFn<'f, 'p> = &'f dyn Fn(&mut State<'p>, &super::super::state::Topology, &[WireId], &[WireId], &layers::LayerReport, &Predicted, u64) -> (layers::LayerReport, Predicted);
 /// The single-wire move's price and placement ([`Rerouter`]).
 pub(super) struct Rr<'a, 'p> {
-    pub(super) topo: &'a Topo,
-    /// The try's price registry: its coefficients with the `overflow` and `via` factors at
-    /// 0 (the predicted violations and the vias are priced by the board's own measure,
-    /// [`Rerouter::violations`]).
-    pub(super) price_reg: &'a Registry,
+    pub(super) price: PriceFn<'a, 'p>,
+    /// The try's registries per connection: `regs[reg_ix(ci)]` = (the search's, its price registry:
+    /// the same coefficients with the board factors at 0, [`Registry::local`]: the predicted
+    /// violations and the vias are priced by the board's own measure, [`Rerouter::violations`]).
+    pub(super) regs: &'a [(Registry, Registry)],
+    pub(super) reg_ix: &'a dyn Fn(usize) -> Option<usize>,
+    /// The price registry of a wire of a connection outside the move (laid again by the placing's
+    /// double-crossing swaps, [`Rr::place`]): the board's registry with the board factors at 0, no
+    /// try coefficients (one rule for the single reroute and the pair move).
+    pub(super) other: &'a Registry,
     pub(super) wire_conn: &'a mut Vec<usize>,
     pub(super) place: PlaceFn<'a, 'p>,
-    pub(super) reg: &'a Registry,
     pub(super) rank: &'a [usize],
     pub(super) cap: usize,
     pub(super) forced: &'a std::cell::RefCell<BTreeSet<usize>>,
@@ -48,7 +55,8 @@ impl<'p> Rerouter<'p> for Rr<'_, 'p> {
         let ci = self.wire_conn[w];
         let path = st.detach(w);
         let wire = st.wires[w].clone();
-        let c = self.topo.path_price(st, &wire, &path, &wire.tris, ci, self.price_reg);
+        let reg = (self.reg_ix)(ci).map_or(self.other, |i| &self.regs[i].1);
+        let c = (self.price)(st, ci, &wire, &path, reg);
         st.reattach(w, &path);
         c
     }
@@ -62,7 +70,8 @@ impl<'p> Rerouter<'p> for Rr<'_, 'p> {
         st.took_part.clear();
         let n0 = st.wires.len();
         for ci in cis {
-            if !(self.place)(st, ci, self.cap, self.wire_conn, self.reg) {
+            let ix = (self.reg_ix)(ci).expect("a placed connection is one of the move's");
+            if !(self.place)(st, ci, self.cap, self.wire_conn, &self.regs[ix].0) {
                 return None;
             }
         }
@@ -141,6 +150,7 @@ pub(super) struct Sp<'a, 'p> {
     pub(super) packer: &'a Packer<'p>,
     pub(super) forced: &'a std::cell::RefCell<BTreeSet<usize>>,
     pub(super) place: PlaceFn<'a, 'p>,
+    pub(super) price: PriceFn<'a, 'p>,
     pub(super) assign_t: AssignFn<'a, 'p>,
     pub(super) measure: MeasureFn<'a, 'p>,
     pub(super) cross: CrossFn<'a, 'p>,
@@ -152,7 +162,7 @@ pub(super) struct Sp<'a, 'p> {
     /// 5.8 `[vias] pair_move`: the length scale (nm, `[vias] pair_max_mm`) of the graded
     /// stretch price ([`super::super::viaopt::pair_len_price`]); `None` = off.
     pub(super) pair_move: Option<f64>,
-    /// The objective's price of a via (mm, `mm_per_via`), the unit of that stretch price.
+    /// The price of a via (mm, the `via` factor's weight), the unit of that stretch price.
     pub(super) via_mm: f64,
     /// loop-local Step A: the per-wire stretch cache of the layerings (exact).
     pub(super) scache: Option<&'a layers::StretchCache>,
@@ -293,7 +303,6 @@ impl<'p> Sp<'_, 'p> {
         let _pg = super::super::prof::g(super::super::prof::K::Reroute);
         let ci = self.wire_conn[w];
         let (reg_w, amp_i) = self.try_reg(w, seed, amp, via_w);
-        let viol_mm = self.viol_mm;
         // The price the move is kept by (5.2a): the same coefficients without the search's
         // own over-room count; the board's predicted violations are priced by the
         // archive's measure instead ([`Rerouter::violations`]). 5.2c: likewise the vias:
@@ -304,7 +313,6 @@ impl<'p> Sp<'_, 'p> {
         // off when another wire then passes without a via). So the kept price counts the
         // board's vias of the layering after the move (the archive's count) at the wire's
         // via coefficient, and not the wire's own estimate.
-        let reg_price = reg_w.scaled(|_, name| if name == "overflow" || name == "via" { 0.0 } else { 1.0 });
         let via_mm = reg_w.weight("via").unwrap_or(0.0);
         let gone: BTreeSet<WireId> = std::iter::once(w).collect();
         let mut set: Vec<WireId> = std::iter::once(w).chain(tree::dependents(self.st, &gone)).collect();
@@ -314,13 +322,14 @@ impl<'p> Sp<'_, 'p> {
             let ctx = WireCtx { net: self.conns[c].net, tier: self.tiers[c] };
             reg_w.price(&Event::Rerouted { wire: x, count: self.reroutes[c] }, &ctx)
         }).sum();
+        let regs = [(reg_w.clone(), reg_w.local())];
+        let reg_price = &regs[0].1;
         topo.reg = reg_w;
         let cis: Vec<usize> = set.iter().map(|&x| self.wire_conn[x]).collect();
-        let reg_place = topo.reg.clone();
         let by_old = if self.dbg {
             let mut m: BTreeMap<&'static str, f64> = BTreeMap::new();
             for &x in &set {
-                for (k, v) in topo.wire_price_by(self.st, x, self.wire_conn[x], &reg_price) {
+                for (k, v) in topo.wire_price_by(self.st, x, self.wire_conn[x], reg_price) {
                     *m.entry(k).or_insert(0.0) += v;
                 }
             }
@@ -331,36 +340,12 @@ impl<'p> Sp<'_, 'p> {
         let vias_before = self.lr.vias;
         let vc_before = if self.dbg { self.via_counts() } else { BTreeMap::new() };
         let len_before: f64 = set.iter().map(|&x| self.st.wire_len(x) / MM).sum();
-        let mut rr = Rr {
-            topo: &*topo,
-            price_reg: &reg_price,
-            wire_conn: self.wire_conn,
-            place: self.place,
-            reg: &reg_place,
-            rank: self.rank,
-            cap: self.cap,
-            forced: self.forced,
-            saved: None,
-            viol_mm,
-            viol_old: self.pred.price(viol_mm),
-            via_mm,
-            vias_old: self.lr.vias_w,
-            assign_t: self.assign_t,
-            ties: self.ties,
-            measure: self.measure,
-            pending: None,
-            local: self.local,
-            lr_old: &*self.lr,
-            pred_old: self.pred,
-        };
-        let out = reroute_set(self.st, &set, &mut rr, extra);
-        let pending = rr.pending.take();
-        drop(rr);
+        let (out, pending) = self.relay(&set, &regs, &|c| cis.contains(&c).then_some(0), via_mm, extra);
         if self.dbg && out.kept {
             let neww: Vec<WireId> = (0..self.st.wires.len()).filter(|&x| self.st.wires[x].alive && self.wire_conn.get(x).is_some_and(|c| cis.contains(c))).collect();
             let mut m: BTreeMap<&'static str, f64> = BTreeMap::new();
             for &x in &neww {
-                for (k, v) in topo.wire_price_by(self.st, x, self.wire_conn[x], &reg_price) {
+                for (k, v) in topo.wire_price_by(self.st, x, self.wire_conn[x], reg_price) {
                     *m.entry(k).or_insert(0.0) += v;
                 }
             }
@@ -390,6 +375,43 @@ impl<'p> Sp<'_, 'p> {
             self.stuck[ci] += 1;
         }
         out.kept
+    }
+}
+impl<'p> Sp<'_, 'p> {
+    /// RA-5 (CB-3): the one relay keep of the loop, for a single reroute and the pair move alike:
+    /// the wires `set` taken out and laid again ([`reroute_set`]), connection `ci` with the
+    /// registries `regs[reg_ix(ci)]` (a connection outside the move, laid again by a swap: [`Rr::other`]); kept when their price (the price registries) plus `extra`
+    /// plus the board's predicted violations and vias (at `via_mm` per via, [`Rerouter::violations`])
+    /// after the move is below the same before. Returns the outcome and the measured layering of the
+    /// state after it (`Some` when kept).
+    fn relay(&mut self, set: &[WireId], regs: &[(Registry, Registry)], reg_ix: &dyn Fn(usize) -> Option<usize>, via_mm: f64, extra: f64) -> (super::super::optimise::RerouteOut, Option<(layers::LayerReport, Predicted)>) {
+        let viol_mm = self.viol_mm;
+        let other = self.reg.local();
+        let mut rr = Rr {
+            price: self.price,
+            regs,
+            reg_ix,
+            other: &other,
+            wire_conn: self.wire_conn,
+            place: self.place,
+            rank: self.rank,
+            cap: self.cap,
+            forced: self.forced,
+            saved: None,
+            viol_mm,
+            viol_old: self.pred.price(viol_mm),
+            via_mm,
+            vias_old: self.lr.vias_w,
+            assign_t: self.assign_t,
+            ties: self.ties,
+            measure: self.measure,
+            pending: None,
+            local: self.local,
+            lr_old: &*self.lr,
+            pred_old: self.pred,
+        };
+        let out = reroute_set(self.st, set, &mut rr, extra);
+        (out, rr.pending.take())
     }
 }
 /// RA-13: per connection the planned vias of its live wires under the layering `events` (the
@@ -494,17 +516,16 @@ impl<'p> Sp<'_, 'p> {
     /// and laid again, in route order, each with its own try coefficients (as a single
     /// reroute of it: [`Sp::conn_reg`]) at the via weight `via_w`, so each prices crossing
     /// the stretch as the via it would imply and goes round it where that is cheaper; the
-    /// board is layered again (the loop's tie seed) and the change is kept when the
-    /// archive's evaluation of the whole board ([`evaluation`]: violations first, then
-    /// vias and length by the objective) plus the stretch's graded price (`c.price`,
-    /// [`super::super::viaopt::pair_len_price`]) drops below the evaluation before, else
-    /// everything comes back exactly. Every obstructing wire's connection counts the try
-    /// (its fruitless tries widen its coefficients, as a reroute's). A priced move, not a
-    /// gate: nothing is refused by a threshold. Whether it was kept.
+    /// change is kept by the single reroute's own price ([`Sp::relay`], RA-5): the wires'
+    /// prices with their coefficients plus the board's predicted violations and vias (layered
+    /// again with the loop's tie seed; a via at the `via` weight times `via_w`, no per-wire
+    /// oscillation: the move is several wires'), plus their reroute counters and the stretch's
+    /// graded price (`c.price`, [`super::super::viaopt::pair_len_price`]) on the new side; else
+    /// everything comes back exactly. Every obstructing wire's connection counts the try (its
+    /// fruitless tries widen its coefficients, as a reroute's). A priced move, not a gate:
+    /// nothing is refused by a threshold. Whether it was kept.
     pub(super) fn pair_move(&mut self, a: WireId, c: &PairCand, seed: u64, amp: f64, via_w: f64) -> bool {
         let _pg = super::super::prof::g(super::super::prof::K::PairMove);
-        let e0 = self.eval_now();
-        let before = self.snapshot();
         let ev = self.lr.events[a].clone();
         let (i, j) = c.span;
         if let Some(now) = self.st.layers_now.get_mut(a).filter(|n| !n.is_empty()) {
@@ -531,45 +552,38 @@ impl<'p> Sp<'_, 'p> {
         }
         let obs_cis: BTreeSet<usize> = c.obs.iter().map(|&x| self.wire_conn[x]).collect();
         let gone: BTreeSet<WireId> = c.obs.iter().copied().collect();
-        let set: Vec<WireId> = gone.iter().copied().chain(tree::dependents(self.st, &gone)).collect();
+        let mut set: Vec<WireId> = gone.iter().copied().chain(tree::dependents(self.st, &gone)).collect();
+        set.sort_by_key(|&x| (self.rank[self.wire_conn[x]], x));
         let mut cis: Vec<usize> = set.iter().map(|&x| self.wire_conn[x]).collect();
-        cis.sort_by_key(|&ci| (self.rank[ci], ci));
+        cis.sort_unstable();
         cis.dedup();
-        for &x in &set {
-            tree::remove_wire(self.st, x);
+        let regs: Vec<(Registry, Registry)> = cis.iter().map(|&ci| {
+            let r = self.conn_reg(ci, seed, amp, via_w).0;
+            let l = r.local();
+            (r, l)
+        }).collect();
+        let reg_ix = |ci: usize| cis.binary_search(&ci).ok();
+        let extra = c.price + set.iter().map(|&x| {
+            let ci = self.wire_conn[x];
+            let ctx = WireCtx { net: self.conns[ci].net, tier: self.tiers[ci] };
+            regs[reg_ix(ci).expect("a wire of the move")].0.price(&Event::Rerouted { wire: x, count: self.reroutes[ci] }, &ctx)
+        }).sum::<f64>();
+        let via_mm = self.reg.weight("via").unwrap_or(0.0) * via_w;
+        let (out, pending) = self.relay(&set, &regs, &reg_ix, via_mm, extra);
+        if self.dbg {
+            eprintln!("LOOPDBG[{}] pair move wire {a} events {i}..={j} ({} -> {} -> {}) onto {}: stretch {:.3} mm price {:.3}: wires {:?} laid again, old {:.3} (viol {:.3}) new {:.3} (viol {:.3}) extra {extra:.3} kept {}", self.dbg_tag, c.lv, ev[i].2, c.lu, c.t, c.len / MM, c.price, c.obs, out.old, out.viol_old, out.new, out.viol_new, out.kept);
         }
-        let regs: Vec<Registry> = cis.iter().map(|&ci| self.conn_reg(ci, seed, amp, via_w).0).collect();
-        let n0 = self.st.wires.len();
-        // loop-local: the wires this placing's double-crossing swaps take part in.
-        self.st.took_part.clear();
-        let placed = cis.iter().zip(&regs).all(|(&ci, reg)| (self.place)(self.st, ci, self.cap, self.wire_conn, reg));
-        let mut kept = false;
-        if placed {
-            if let Some(local) = self.local {
-                // loop-local: the obstructing wires' move layered and priced locally.
-                let new: Vec<WireId> = (n0..self.st.wires.len()).filter(|&x| self.st.wires[x].alive).collect();
-                let (lr, p) = local(self.st, &before.topo, &set, &new, &before.lr, &before.pred, self.ties);
-                self.set_lr(lr, Some(p));
-                self.pred_local = true;
-            } else {
-                let lr = (self.assign_t)(self.st, self.ties);
-                self.set_lr(lr, None);
+        if let (true, Some((lr, p))) = (out.kept, pending) {
+            self.set_lr(lr, Some(p));
+            self.pred_local = self.local.is_some();
+            for &ci in &cis {
+                self.reroutes[ci] += 1;
             }
-            let e1 = self.eval_now();
-            if self.dbg {
-                let c1 = self.criteria();
-                eprintln!("LOOPDBG[{}] pair move wire {a} events {i}..={j} ({} -> {} -> {}) onto {}: stretch {:.3} mm price {:.3}: wires {:?} laid again, eval {e0:.3} -> {e1:.3} (pred {} graded {:.3}, vias {}, len {:.3})", self.dbg_tag, c.lv, ev[i].2, c.lu, c.t, c.len / MM, c.price, c.obs, self.pred.count, self.pred.graded, c1.vias, c1.length_mm);
-            }
-            if e1 + c.price < e0 - 1e-6 {
-                for &ci in &cis {
-                    self.reroutes[ci] += 1;
-                }
-                kept = true;
-            }
+        } else {
+            // The held stretch goes back to its layering.
+            self.st.apply_layering(&self.lr.events, self.bottom);
         }
-        if !kept {
-            self.restore(&before);
-        }
+        let kept = out.kept;
         for ci in obs_cis {
             self.tries[ci] += 1;
             if kept {
@@ -585,18 +599,9 @@ impl<'p> Space for Sp<'_, 'p> {
     type Var = LoopVar;
     fn criteria(&mut self) -> Criteria {
         let _pg = super::super::prof::g(super::super::prof::K::Criteria);
-        let (mut len_mm, mut area_mm, mut shr) = (0.0, 0.0, 0usize);
-        for w in (0..self.st.wires.len()).filter(|&w| self.st.wires[w].alive) {
-            let l = self.st.wire_len(w) / MM;
-            len_mm += l;
-            area_mm += l * (self.st.wires[w].w + self.st.wires[w].s) / self.ws0;
-            let (na, nb, mid) = self.st.neck_runs(w);
-            shr += usize::from(na > 0) + usize::from(nb > 0) + mid.iter().enumerate().filter(|&(i, &k)| i == 0 || mid[i - 1] + 1 != k).count();
-        }
-        let area = if matches!(self.obj, Objective::Area) { area_mm + self.via_area_mm * self.lr.vias_w } else { 0.0 };
         // The predicted violations (5.2a): the same measure the moves paid for; the cut
         // model's necks are shrinkages too (2.4).
-        criteria_of(self.pred, self.viol_mm, self.lr.vias, len_mm, shr, area)
+        plan_criteria(self.st, self.lr, self.pred, &self.obj, self.viol_mm, self.ws0, self.via_area_mm)
     }
     fn snapshot(&mut self) -> LoopVar {
         let _pg = super::super::prof::g(super::super::prof::K::Snapshot);
@@ -695,7 +700,7 @@ impl<'p> Sp<'_, 'p> {
         }
         // Only the price is read here (the sweep order); the predicted violations are the board
         // measure's.
-        let mut topo = Topo::new(self.reg.clone(), self.conns.to_vec(), self.tiers.to_vec(), self.wire_conn.clone(), self.reroutes.clone(), self.ws0, self.cap, self.overflow_mm);
+        let mut topo = Topo::new(self.reg.clone(), self.conns.to_vec(), self.tiers.to_vec(), self.wire_conn.clone(), self.reroutes.clone(), self.ws0, self.cap);
         // The sweep: every wire once, the most to gain first (its price minus the price of its
         // straight length); the via weight rises from the cycle's start to its end (5.3).
         let ids: Vec<WireId> = (0..self.st.wires.len()).filter(|&w| self.st.wires[w].alive && self.wire_conn.get(w).is_some_and(|&ci| ci != usize::MAX)).collect();
@@ -851,8 +856,7 @@ impl<'p> Sp<'_, 'p> {
                 mask: &mask,
                 partner: &partner,
                 bottom: self.bottom,
-                via_mm: self.lp.via_mm,
-                omega: self.lp.omega,
+                cost: layers::LayerCost::of(&self.lp, self.st.proj.n_layers),
                 n_signal: self.n_sig,
                 evals: 0,
                 max_evals: self.max_moves,

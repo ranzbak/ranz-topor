@@ -25,7 +25,7 @@ pub struct ScoreRow {
     pub necking: f64,
     pub area_mm2: f64,
     /// The value the pick compares within one ranked error count
-    /// ([`crate::topo::archive::Objective::ranked_value`]: `best` = length + mm_per_via x vias +
+    /// ([`crate::topo::archive::Objective::ranked_value`]: `best` = length + weight.via x vias +
     /// necking; mm, or mm² for `area`).
     pub score: f64,
     pub shrinkages: usize,
