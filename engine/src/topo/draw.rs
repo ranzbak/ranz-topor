@@ -188,12 +188,7 @@ pub(super) fn proper_crossings(poly: &[Vec2], a: Vec2, b: Vec2) -> usize {
     poly.windows(2).filter(|x| seg_cross_sos(x[0], x[1], a, b)).count()
 }
 
-pub(super) fn seg_dist(p: Vec2, a: Vec2, b: Vec2) -> f64 {
-    let d = b - a;
-    let l2 = d.len2();
-    let t = if l2 > 0.0 { ((p - a).dot(d) / l2).clamp(0.0, 1.0) } else { 0.0 };
-    (p - (a + d * t)).len()
-}
+pub(super) use crate::geom::dist::seg_dist;
 
 /// Distance from `p` to the convex polygon `poly` (0 inside).
 pub(super) fn poly_dist(p: Vec2, poly: &[Vec2]) -> f64 {

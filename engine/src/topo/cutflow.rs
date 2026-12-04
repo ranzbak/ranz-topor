@@ -38,6 +38,7 @@ use super::sheet::SegScratch;
 use super::sheet::{JunctionFeat, LayerSheet, Norm, SheetInput, SheetOpts, SheetStats, ViaFeat};
 use super::state::{point_in_poly, Projection, State, VertId, VertKind, WireId, NO_OBS};
 use crate::geom::Vec2;
+use crate::geom::dist::seg_dist;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
@@ -541,13 +542,6 @@ pub fn band(sh: &LayerSheet, curve: &[Vec2]) -> Result<(Vec<Vec2>, Vec<Option<(u
         });
     }
     Ok((pts, wr))
-}
-
-fn seg_dist(p: Vec2, a: Vec2, b: Vec2) -> f64 {
-    let d = b - a;
-    let l2 = d.len2();
-    let t = if l2 > 0.0 { ((p - a).dot(d) / l2).clamp(0.0, 1.0) } else { 0.0 };
-    (p - (a + d * t)).len()
 }
 
 /// Clockwise angle from `a` to `b` in `[0, 2 pi)`.
