@@ -2694,6 +2694,437 @@ fn connectors_g(p: Vec2, q: Vec2, lat: Option<&super::gridsnap::Lattice>) -> Vec
     out
 }
 
+impl Drawer<'_> {
+    /// Post-pass of the octilinear style over a drawn wire (`wo`, plain legal copper only, as
+    /// [`Drawer::refit_run`]): every segment not at 0/45/90 degrees that a later step drew (a
+    /// branch end fused onto its trunk) is replaced by the elbow or Z shape with the least turning
+    /// that the checker accepts against everything drawn and `joined` lets through (fuse-octi r4,
+    /// H1 part 2: the split guard, `joined(wire before, wire as redrawn)` is false when the step
+    /// would split the net; the segment then goes back as it was); else it stays. `keep`: the points other copper
+    /// ends on (planned branch points, fused feet, r6: other wires' ends and vias within KiCad's reach,
+    /// projected), fixed vertices. Returns the number of segments
+    /// replaced. O(segments x shapes x checker query).
+    pub fn octi_polish(&mut self, wo: &mut super::draw::WireOut, keep: &[Vec2], joined: &mut dyn FnMut(&super::draw::WireOut, &super::draw::WireOut) -> bool) -> usize {
+        let mut n = 0;
+        for r in 0..wo.runs.len() {
+            let n_run = n;
+            let mut cur = wo.runs[r].1.clone();
+            // Every point other copper ends on (`keep`: a planned branch point or a fused foot) lying inside a
+            // segment becomes a vertex of it, so the segment is redrawn in two pieces that both end on it
+            // (fuse-octi r4: the elbow of the whole segment dropped the foot and orphaned the branch). Only
+            // segments the polish redraws (not at 0/45/90 degrees) take them: the others stay as they are.
+            for &p in keep {
+                if let Some(i) = (0..cur.len().saturating_sub(1)).find(|&i| {
+                    let ab = cur[i + 1] - cur[i];
+                    let t = (p - cur[i]).dot(ab) / ab.len2().max(1.0);
+                    octi_dir(ab).is_none() && t > 0.0 && t < 1.0 && (cur[i] + ab * t - p).len() < 1_000.0 && (p - cur[i]).len() > 1_000.0 && (p - cur[i + 1]).len() > 1_000.0
+                }) {
+                    cur.insert(i + 1, p);
+                }
+            }
+            if breaks(&cur).0.is_empty() {
+                continue;
+            }
+            let mut i = 0;
+            while i + 1 < cur.len() {
+                let (a, b) = (cur[i], cur[i + 1]);
+                if (b - a).len2() <= 1.0 || octi_dir(b - a).is_some() {
+                    i += 1;
+                    continue;
+                }
+                let u_in = if i > 0 { a - cur[i - 1] } else { Vec2::default() };
+                let u_out = if i + 2 < cur.len() { cur[i + 2] - b } else { Vec2::default() };
+                let mut shapes: Vec<(f64, Vec<Vec2>)> = connectors(a, b)
+                    .into_iter()
+                    .map(|s| {
+                        let pts: Vec<Vec2> = s.iter().map(|x| x.0).collect();
+                        let mut turn = 0.0;
+                        let (mut u, mut from) = (u_in, a);
+                        for &p in &pts {
+                            turn += turn_deg(u, p - from);
+                            u = p - from;
+                            from = p;
+                        }
+                        turn += turn_deg(u, u_out);
+                        (turn, pts)
+                    })
+                    .collect();
+                shapes.sort_by(|x, y| x.0.total_cmp(&y.0));
+                let mut done = false;
+                for (_, s) in shapes {
+                    let mut trial = cur[..=i].to_vec();
+                    trial.extend(s.iter().copied());
+                    trial.extend_from_slice(&cur[i + 2..]);
+                    let snap = wo.clone();
+                    if self.refit_run(wo, r, trial.clone()) {
+                        if !joined(&snap, wo) {
+                            let back = self.restore_wire(wo, &snap);
+                            *wo = back;
+                            continue;
+                        }
+                        i += s.len();
+                        cur = trial;
+                        n += 1;
+                        done = true;
+                        break;
+                    }
+                }
+                if !done {
+                    i += 1;
+                }
+            }
+            // r6: in a run the polish redrew, a kept foot between two legs that leave it in one
+            // direction is a collinear vertex; KiCad Cleanup would merge the two segments ("merge co-linear tracks"), so the
+            // run goes out with them merged (the same copper, the foot still on it).
+            let simple = drop_collinear(&wo.runs[r].1);
+            if n > n_run && simple.len() < wo.runs[r].1.len() {
+                let snap = wo.clone();
+                if self.refit_run(wo, r, simple) && !joined(&snap, wo) {
+                    let back = self.restore_wire(wo, &snap);
+                    *wo = back;
+                }
+            }
+        }
+        n
+    }
+}
+
+impl Drawer<'_> {
+    /// first-draw-45 P4 step 2, the straightening pass (Staepelaere 1992: StraightenLayer, ch. 5,
+    /// PDF p. 15, removes the jogs of the transformed layer; each segment is pushed onto the
+    /// already transformed ones, PDF pp. 16, 33). Over the drawn wire `wo` (plain legal copper,
+    /// as [`Drawer::refit_run`]), per run, from its first vertex on: the longest stretch
+    /// `cur[i..=j]` with two bends or more that one octilinear form of its ends replaces at a
+    /// lower price, checked against everything drawn ([`Drawer::refit_run`]) and the split guard
+    /// `joined`. The forms: straight, the two elbows, and the Z shapes of the two direction orders
+    /// with their middle leg centred ([`connectors`]) or at the clearance beside a parallel drawn
+    /// segment of another net (the depth of the middle leg is a tie on length; the bundle price
+    /// below breaks it towards the drawn neighbour).
+    /// Price, the octilinear DP's scale: length + [`style_price`] with the legs before and after
+    /// (bends by angle, the jog penalty: a staircase of short steps pays most) - `bundle_pull` x
+    /// the length running beside a drawn neighbour at its clearance (the DP's bundle following).
+    /// Graded, no bend count. A stretch from the run's first vertex (or to its last) keeps the
+    /// direction of that end leg (the pad exit the DP chose, a coupled pair's via leg) and at least
+    /// its length or the jog leg; any other via leg may turn at `[drawing] via_turn_share` of a
+    /// bend per 45 degrees (octi-tighten). The points in `keep` stay vertices. Returns the stretches replaced.
+    /// Deterministic (vertex order; forms by price, then in order). O(vertices^2 x forms x checker
+    /// query) per run.
+    /// `stop` (draw-bound: an optional pass of the drawing) is read at every corner; once true the
+    /// stretches replaced so far stay and the rest is left as drawn.
+    pub fn octi_straighten(&mut self, wo: &mut super::draw::WireOut, keep: &[Vec2], joined: &mut dyn FnMut(&super::draw::WireOut, &super::draw::WireOut) -> bool, stop: &dyn Fn() -> bool) -> usize {
+        let cfg = self.octi;
+        let w = wo.wire;
+        let wi = &self.st.wires[w];
+        let (net, ww, pitch, own) = (wi.net, wi.w, wi.w + wi.s, [wi.pa, wi.pb]);
+        let merr = self.model.rules.max_error as f64;
+        let leff = jog_leg(&cfg, pitch);
+        let tol = 0.05 * pitch + 1_000.0;
+        let plen = |p: &[Vec2]| p.windows(2).map(|x| (x[1] - x[0]).len()).sum::<f64>();
+        let dbg = crate::dbg::on("TOPO_STRDBG");
+        let mut n = 0;
+        for r in 0..wo.runs.len() {
+            crate::control::pause_point(); // pause-button: refit trials per corner, no stop test
+            let mut cur = drop_collinear(&wo.runs[r].1);
+            if cur.len() < 4 {
+                continue;
+            }
+            // bundle-turn r3 (cpu): a run [`Drawer::refit_run`] refuses whatever the form (the
+            // wire has violations or necks: its own drawing, which this pass does not change) is
+            // skipped. Every form would be priced and then refused with no side effect, so the
+            // copper is the same (qmtech-bh26: 78 % of the trials, the forced JS2 bundle).
+            if self.refit_counts(wo, r).is_none() {
+                if dbg {
+                    eprintln!("STRAIGHTEN wire {w} run {r}: {} pts, skipped (refit refuses this wire)", cur.len());
+                }
+                continue;
+            }
+            let layer = wo.runs[r].0;
+            let wp = Wp { wire: w, net, w: ww, s: wi.s, layer, own, neck: None, relax: 0.0, relax_on: None };
+            // The drawn octilinear segments of other nets near the run (the DP's `side`).
+            let region: Aabb = bbox_of(&cur).grow(2.0 * MM + 4.0 * pitch);
+            let side: Vec<(Vec2, Vec2, usize, f64)> = self
+                .local_ents(&wp, region.grow(self.qgrow))
+                .into_iter()
+                .filter(|&id| id >= self.n_static && self.ents[id].net != Some(net))
+                .filter_map(|id| match self.ents[id].core {
+                    Core::Seg(a, b) => octi_dir(b - a).map(|k| (a, b, k % 4, self.need_of(id, &wp, ww))),
+                    _ => None,
+                })
+                .collect();
+            let fidx = FollowIdx::new(&side);
+            let follow = |p: &[Vec2]| -> f64 {
+                if cfg.pull <= 0.0 {
+                    return 0.0;
+                }
+                p.windows(2).filter_map(|x| octi_dir(x[1] - x[0]).map(|k| fidx.follow(&side, tol, x[0], x[1], k))).sum()
+            };
+            if dbg {
+                eprintln!("STRAIGHTEN wire {w} run {r}: {} pts, side {}, refit preconditions {}", cur.len(), side.len(), self.refit_legal(wo, r, &wo.runs[r].1));
+            }
+            // The whole run's price: a step is taken only where it lowers this (by more than 1 nm),
+            // so the pass ends. The span price alone is not enough: the style price is not a sum
+            // over the spans (a jog's price reads both legs beside it), two overlapping spans can
+            // each look cheaper than the other (seen on K5: an endless swap).
+            // fd45 r10 (pad-snap): at an end of the wire on its own pad (pad-snap's one predicate,
+            // [`Drawer::own_pad_end`]), the end leg keeps leaving the pad: a shorter end leg whose
+            // far joint `new` leaves a stub wholly inside the pad ([`stub_price`] at base 1, any
+            // bend price) where the drawn joint `old` did not is refused. Tidy and KiCad's Cleanup
+            // delete such a stub, the end then sits off the pad centre (topo_pad_snap
+            // both_ends_on_soic_rows). The anchor itself never moves (a form starts at `cur[i]`).
+            let n_runs = wo.runs.len();
+            let ends = [cur[0], cur[cur.len() - 1]];
+            let pads: [Option<(Vec<Vec2>, Vec2, f64)>; 2] = [0usize, 1].map(|end| self.own_pad_end(w, end, if end == 0 { r == 0 } else { r + 1 == n_runs }, false, ends[end]).map(|(poly, c, ext)| (poly.to_vec(), c, ext)));
+            let pad_leave_lost = |end: usize, old: Vec2, new: Vec2| -> bool { pads[end].as_ref().is_some_and(|(poly, c, ext)| stub_price(poly, *c, *ext, ww, new, 1.0, merr) > 0.0 && stub_price(poly, *c, *ext, ww, old, 1.0, merr) <= 0.0) };
+            // octi-tighten (user 2026-12-02, qfn_ep_via_stub_multi: S3's via leg twist): a via is
+            // round, so a run end on one of the wire's own vias (no own pad there) has no exit
+            // direction to keep. Turning its end leg away from the leg drawn before this pass costs
+            // `[drawing] via_turn_share` (default half) of a bend per 45 degrees (graded): below a
+            // bend, so a bend saved next to the via pays for the turn (at a full bend's price a
+            // one-bend swap is a tie and the extra bend stays: S2 there), above the tie floor, so
+            // the drawn leg wins where a turn would only tidy a leg the jog penalty prices lightly.
+            // A short leg pays `style_price`'s jog penalty. Pad exits and a coupled pair's envelope
+            // (`NetRule::pair_disc`) keep the hard end-leg rule below: the pair's two-via disc is
+            // realised square to the leg, a turned leg on one layer runs the other layer's half
+            // past its partner via below the pair gap (r2, esp USB_D-: 0.155 mm vs 0.25).
+            let via_end = [0usize, 1].map(|e| pads[e].is_none() && !self.model.rules.pair_disc(net) && wo.vias.iter().any(|&(c, _)| (c - ends[e]).len() < 1_000.0));
+            let legs0 = [cur[1] - cur[0], cur[cur.len() - 1] - cur[cur.len() - 2]];
+            let turn_nm = cfg.via_turn * cfg.bend_nm.max(BEND_TIE_NM) / 45.0;
+            let via_turn = |p: &[Vec2], first: bool, last: bool| -> f64 {
+                let n = p.len();
+                let t0 = if first && via_end[0] { turn_deg(legs0[0], p[1] - p[0]) } else { 0.0 };
+                let t1 = if last && via_end[1] { turn_deg(legs0[1], p[n - 1] - p[n - 2]) } else { 0.0 };
+                (t0 + t1) * turn_nm
+            };
+            let full = |p: &[Vec2]| plen(p) + style_price(&cfg, pitch, p) - cfg.pull * follow(p) + via_turn(p, true, true);
+            let mut i = 0;
+            while i + 2 < cur.len() {
+                crate::control::pause_point(); // pause-button: refit trials per corner
+                if stop() {
+                    return n;
+                }
+                let mut done = false;
+                let full_old = full(&cur);
+                for j in (i + 2..cur.len()).rev() {
+                    if (i + 1..j).any(|m| keep.iter().any(|&p| (cur[m] - p).len() < 1_000.0)) {
+                        continue;
+                    }
+                    let last = cur.len() - 1;
+                    let price = |mid: &[Vec2]| -> f64 {
+                        let mut ext: Vec<Vec2> = if i > 0 { vec![cur[i - 1]] } else { Vec::new() };
+                        ext.extend_from_slice(mid);
+                        if j < last {
+                            ext.push(cur[j + 1]);
+                        }
+                        plen(mid) + style_price(&cfg, pitch, &ext) - cfg.pull * follow(mid) + via_turn(mid, i == 0, j == last)
+                    };
+                    let old = price(&cur[i..=j]);
+                    let (a, b) = (cur[i], cur[j]);
+                    let mut forms: Vec<Vec<Vec2>> = connectors(a, b).into_iter().map(|sh| sh.iter().map(|x| x.0).collect()).collect();
+                    // Z shapes with the middle leg at the clearance beside a parallel drawn segment.
+                    let d = b - a;
+                    if octi_dir(d).is_none() && d.len2() >= 1.0 {
+                        let ang = d.y.atan2(d.x).rem_euclid(std::f64::consts::TAU);
+                        let k0 = ((ang / FRAC_PI_4).floor() as usize) % 8;
+                        let k1 = (k0 + 1) % 8;
+                        let (d0, d1) = (dir(k0), dir(k1));
+                        let den = d0.cross(d1);
+                        let (al, be) = (d.cross(d1) / den, d0.cross(d) / den);
+                        for &(c, _, kk, need) in &side {
+                            for (u, um, lu, mk) in [(d0, d1, al, k1), (d1, d0, be, k0)] {
+                                if kk != mk % 4 {
+                                    continue;
+                                }
+                                let x = u.cross(um);
+                                for sg in [-1.0, 1.0] {
+                                    let s = ((c - a).cross(um) + sg * need) / x;
+                                    if s > 1_000.0 && s < lu - 1_000.0 {
+                                        let p1 = a + u * s;
+                                        let p2 = p1 + um * if mk == k1 { be } else { al };
+                                        if hug_within_range(&cfg, &cur[i..=j], p1, p2) {
+                                            forms.push(vec![p1, p2, b]);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let mut cands: Vec<(f64, usize, Vec<Vec2>)> = forms
+                        .into_iter()
+                        .enumerate()
+                        .filter_map(|(fi, sh)| {
+                            let mut mid = vec![a];
+                            mid.extend(sh);
+                            // A pad exit keeps its end leg's direction and length (via ends: `via_turn`).
+                            if i == 0 && !via_end[0] {
+                                let (o, q) = (cur[1] - cur[0], mid[1] - mid[0]);
+                                if octi_dir(q) != octi_dir(o) || q.len() + 1_000.0 < o.len().min(leff) || pad_leave_lost(0, cur[1], mid[1]) {
+                                    return None;
+                                }
+                            }
+                            if j == last && !via_end[1] {
+                                let m = mid.len();
+                                let (o, q) = (cur[last] - cur[last - 1], mid[m - 1] - mid[m - 2]);
+                                if octi_dir(q) != octi_dir(o) || q.len() + 1_000.0 < o.len().min(leff) || pad_leave_lost(1, cur[last - 1], mid[m - 2]) {
+                                    return None;
+                                }
+                            }
+                            let p = price(&mid);
+                            if p >= old - 1.0 {
+                                return None;
+                            }
+                            let mut trial = cur[..i].to_vec();
+                            trial.extend_from_slice(&mid);
+                            trial.extend_from_slice(&cur[j + 1..]);
+                            let trial = drop_collinear(&trial);
+                            (full(&trial) < full_old - 1.0).then_some((p, fi, trial))
+                        })
+                        .collect();
+                    cands.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
+                    for (p, _, trial) in cands {
+                        let snap = wo.clone();
+                        self.stats.straighten_trials += 1;
+                        let ok = self.refit_run(wo, r, trial.clone());
+                        if dbg {
+                            eprintln!("STRAIGHTEN wire {w} run {r} i {i} j {j}: old {old:.0} form {p:.0} legal {ok}");
+                        }
+                        if ok {
+                            if !joined(&snap, wo) {
+                                if dbg {
+                                    eprintln!("STRAIGHTEN wire {w} run {r} i {i} j {j}: refused by the split guard");
+                                }
+                                let back = self.restore_wire(wo, &snap);
+                                *wo = back;
+                                continue;
+                            }
+                            cur = trial;
+                            n += 1;
+                            done = true;
+                            break;
+                        }
+                    }
+                    if done {
+                        break;
+                    }
+                }
+                if !done {
+                    i += 1;
+                }
+            }
+        }
+        n
+    }
+}
+
+/// The polyline `pts` without its interior vertices that lie on the straight line between their
+/// kept neighbours (within 1 um, between them) or on the previous kept vertex: the same copper.
+/// O(points).
+pub fn drop_collinear(pts: &[Vec2]) -> Vec<Vec2> {
+    let mut out: Vec<Vec2> = Vec::with_capacity(pts.len());
+    for (k, &p) in pts.iter().enumerate() {
+        if let Some(&last) = out.last() {
+            if (p - last).len() < 1_000.0 && k + 1 < pts.len() {
+                continue;
+            }
+        }
+        if out.len() >= 2 {
+            let (a, b) = (out[out.len() - 2], out[out.len() - 1]);
+            let ab = p - a;
+            let t = (b - a).dot(ab) / ab.len2().max(1.0);
+            if t > 0.0 && t < 1.0 && (a + ab * t - b).len() < 1_000.0 {
+                out.pop();
+            }
+        }
+        out.push(p);
+    }
+    out
+}
+
+/// One bend that a bundle takes together (M-45 item 4): at `at` the inner wire turns by `deg`,
+/// and a wire of another net runs parallel outside it at centre distance `d_nm` on both legs.
+/// The outer wire is `skew_nm` = `2 d tan(deg / 2)` longer there (0.83 x pitch per 45 degree
+/// bend, the plan's diff-pair note); bends of the opposite sense cancel.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BundleBend {
+    pub at: Vec2,
+    pub deg: f64,
+    pub d_nm: f64,
+    pub skew_nm: f64,
+    /// +1 for a left turn, -1 for a right turn (for cancelling pairs).
+    pub sense: f64,
+}
+
+/// The bundle bends of the drawn runs `runs` = `(wire, net, layer, polyline)`: every bend of a
+/// run with a wire of another net parallel outside it on both legs within `1.5 x pitch`
+/// (`pitch(wire)`, centre to centre). O(bends x segments of the layer).
+pub fn bundle_bends(runs: &[(usize, i32, usize, &[Vec2])], pitch: &dyn Fn(usize) -> f64) -> Vec<BundleBend> {
+    let mut segs: Vec<(usize, i32, usize, Vec2, Vec2)> = Vec::new();
+    for &(w, net, l, pts) in runs {
+        for p in pts.windows(2) {
+            if (p[1] - p[0]).len2() > 1.0 {
+                segs.push((w, net, l, p[0], p[1]));
+            }
+        }
+    }
+    // Perpendicular offset of segment (c, e) from the line through a with unit direction u, if
+    // parallel and overlapping the stretch [s0, s1] of that line near the bend.
+    let par = |a: Vec2, u: Vec2, s0: f64, s1: f64, c: Vec2, e: Vec2| -> Option<f64> {
+        let d = e - c;
+        let l = d.len();
+        if l < 1.0 || (d.cross(u) / l).abs() > 1e-4 {
+            return None;
+        }
+        let (t0, t1) = ((c - a).dot(u), (e - a).dot(u));
+        let (lo, hi) = (t0.min(t1), t0.max(t1));
+        (hi > s0 && lo < s1).then(|| u.cross(c - a))
+    };
+    let mut out = Vec::new();
+    for &(w, net, l, pts) in runs {
+        let pts: Vec<Vec2> = {
+            let mut v = pts.to_vec();
+            v.dedup_by(|a, b| (*a - *b).len2() < 1.0);
+            v
+        };
+        let p0 = pitch(w);
+        for i in 1..pts.len().saturating_sub(1) {
+            let (a, v, b) = (pts[i - 1], pts[i], pts[i + 1]);
+            let (Some(u1), Some(u2)) = ((v - a).unit(), (b - v).unit()) else { continue };
+            let deg = turn_deg(u1, u2);
+            if !(0.5..=135.5).contains(&deg) {
+                continue;
+            }
+            let sense = if u1.cross(u2) > 0.0 { 1.0 } else { -1.0 };
+            // Outside of the turn: right of the travel for a left turn.
+            let side = -sense;
+            let (l1, l2) = ((v - a).len(), (b - v).len());
+            let reach = 1.5 * p0;
+            let mut best: Option<f64> = None;
+            for &(w2, n2, l2_, c, e) in &segs {
+                if w2 == w || n2 == net || l2_ != l {
+                    continue;
+                }
+                // Parallel to the incoming leg near its end, on the outside.
+                let Some(o1) = par(v, u1, -l1.min(reach * 4.0), 0.0, c, e) else { continue };
+                if o1 * side <= 0.0 || o1.abs() > reach {
+                    continue;
+                }
+                // The same wire parallel to the outgoing leg at the same distance.
+                let d = o1.abs();
+                let found = segs.iter().any(|&(w3, _, l3, c2, e2)| {
+                    w3 == w2 && l3 == l && par(v, u2, 0.0, l2.min(reach * 4.0), c2, e2).is_some_and(|o2| o2 * side > 0.0 && (o2.abs() - d).abs() <= 0.05 * d + 1_000.0)
+                });
+                if found && best.is_none_or(|x| d < x) {
+                    best = Some(d);
+                }
+            }
+            if let Some(d) = best {
+                let half = (deg * 0.5).to_radians();
+                out.push(BundleBend { at: v, deg, d_nm: d, skew_nm: 2.0 * d * half.tan(), sense });
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3210,437 +3641,6 @@ mod tests {
         assert_eq!(acute.len(), 1);
         assert!((acute[0].1 - 45.0).abs() < 1e-6);
     }
-}
-
-impl Drawer<'_> {
-    /// Post-pass of the octilinear style over a drawn wire (`wo`, plain legal copper only, as
-    /// [`Drawer::refit_run`]): every segment not at 0/45/90 degrees that a later step drew (a
-    /// branch end fused onto its trunk) is replaced by the elbow or Z shape with the least turning
-    /// that the checker accepts against everything drawn and `joined` lets through (fuse-octi r4,
-    /// H1 part 2: the split guard, `joined(wire before, wire as redrawn)` is false when the step
-    /// would split the net; the segment then goes back as it was); else it stays. `keep`: the points other copper
-    /// ends on (planned branch points, fused feet, r6: other wires' ends and vias within KiCad's reach,
-    /// projected), fixed vertices. Returns the number of segments
-    /// replaced. O(segments x shapes x checker query).
-    pub fn octi_polish(&mut self, wo: &mut super::draw::WireOut, keep: &[Vec2], joined: &mut dyn FnMut(&super::draw::WireOut, &super::draw::WireOut) -> bool) -> usize {
-        let mut n = 0;
-        for r in 0..wo.runs.len() {
-            let n_run = n;
-            let mut cur = wo.runs[r].1.clone();
-            // Every point other copper ends on (`keep`: a planned branch point or a fused foot) lying inside a
-            // segment becomes a vertex of it, so the segment is redrawn in two pieces that both end on it
-            // (fuse-octi r4: the elbow of the whole segment dropped the foot and orphaned the branch). Only
-            // segments the polish redraws (not at 0/45/90 degrees) take them: the others stay as they are.
-            for &p in keep {
-                if let Some(i) = (0..cur.len().saturating_sub(1)).find(|&i| {
-                    let ab = cur[i + 1] - cur[i];
-                    let t = (p - cur[i]).dot(ab) / ab.len2().max(1.0);
-                    octi_dir(ab).is_none() && t > 0.0 && t < 1.0 && (cur[i] + ab * t - p).len() < 1_000.0 && (p - cur[i]).len() > 1_000.0 && (p - cur[i + 1]).len() > 1_000.0
-                }) {
-                    cur.insert(i + 1, p);
-                }
-            }
-            if breaks(&cur).0.is_empty() {
-                continue;
-            }
-            let mut i = 0;
-            while i + 1 < cur.len() {
-                let (a, b) = (cur[i], cur[i + 1]);
-                if (b - a).len2() <= 1.0 || octi_dir(b - a).is_some() {
-                    i += 1;
-                    continue;
-                }
-                let u_in = if i > 0 { a - cur[i - 1] } else { Vec2::default() };
-                let u_out = if i + 2 < cur.len() { cur[i + 2] - b } else { Vec2::default() };
-                let mut shapes: Vec<(f64, Vec<Vec2>)> = connectors(a, b)
-                    .into_iter()
-                    .map(|s| {
-                        let pts: Vec<Vec2> = s.iter().map(|x| x.0).collect();
-                        let mut turn = 0.0;
-                        let (mut u, mut from) = (u_in, a);
-                        for &p in &pts {
-                            turn += turn_deg(u, p - from);
-                            u = p - from;
-                            from = p;
-                        }
-                        turn += turn_deg(u, u_out);
-                        (turn, pts)
-                    })
-                    .collect();
-                shapes.sort_by(|x, y| x.0.total_cmp(&y.0));
-                let mut done = false;
-                for (_, s) in shapes {
-                    let mut trial = cur[..=i].to_vec();
-                    trial.extend(s.iter().copied());
-                    trial.extend_from_slice(&cur[i + 2..]);
-                    let snap = wo.clone();
-                    if self.refit_run(wo, r, trial.clone()) {
-                        if !joined(&snap, wo) {
-                            let back = self.restore_wire(wo, &snap);
-                            *wo = back;
-                            continue;
-                        }
-                        i += s.len();
-                        cur = trial;
-                        n += 1;
-                        done = true;
-                        break;
-                    }
-                }
-                if !done {
-                    i += 1;
-                }
-            }
-            // r6: in a run the polish redrew, a kept foot between two legs that leave it in one
-            // direction is a collinear vertex; KiCad Cleanup would merge the two segments ("merge co-linear tracks"), so the
-            // run goes out with them merged (the same copper, the foot still on it).
-            let simple = drop_collinear(&wo.runs[r].1);
-            if n > n_run && simple.len() < wo.runs[r].1.len() {
-                let snap = wo.clone();
-                if self.refit_run(wo, r, simple) && !joined(&snap, wo) {
-                    let back = self.restore_wire(wo, &snap);
-                    *wo = back;
-                }
-            }
-        }
-        n
-    }
-}
-
-impl Drawer<'_> {
-    /// first-draw-45 P4 step 2, the straightening pass (Staepelaere 1992: StraightenLayer, ch. 5,
-    /// PDF p. 15, removes the jogs of the transformed layer; each segment is pushed onto the
-    /// already transformed ones, PDF pp. 16, 33). Over the drawn wire `wo` (plain legal copper,
-    /// as [`Drawer::refit_run`]), per run, from its first vertex on: the longest stretch
-    /// `cur[i..=j]` with two bends or more that one octilinear form of its ends replaces at a
-    /// lower price, checked against everything drawn ([`Drawer::refit_run`]) and the split guard
-    /// `joined`. The forms: straight, the two elbows, and the Z shapes of the two direction orders
-    /// with their middle leg centred ([`connectors`]) or at the clearance beside a parallel drawn
-    /// segment of another net (the depth of the middle leg is a tie on length; the bundle price
-    /// below breaks it towards the drawn neighbour).
-    /// Price, the octilinear DP's scale: length + [`style_price`] with the legs before and after
-    /// (bends by angle, the jog penalty: a staircase of short steps pays most) - `bundle_pull` x
-    /// the length running beside a drawn neighbour at its clearance (the DP's bundle following).
-    /// Graded, no bend count. A stretch from the run's first vertex (or to its last) keeps the
-    /// direction of that end leg (the pad exit the DP chose, a coupled pair's via leg) and at least
-    /// its length or the jog leg; any other via leg may turn at `[drawing] via_turn_share` of a
-    /// bend per 45 degrees (octi-tighten). The points in `keep` stay vertices. Returns the stretches replaced.
-    /// Deterministic (vertex order; forms by price, then in order). O(vertices^2 x forms x checker
-    /// query) per run.
-    /// `stop` (draw-bound: an optional pass of the drawing) is read at every corner; once true the
-    /// stretches replaced so far stay and the rest is left as drawn.
-    pub fn octi_straighten(&mut self, wo: &mut super::draw::WireOut, keep: &[Vec2], joined: &mut dyn FnMut(&super::draw::WireOut, &super::draw::WireOut) -> bool, stop: &dyn Fn() -> bool) -> usize {
-        let cfg = self.octi;
-        let w = wo.wire;
-        let wi = &self.st.wires[w];
-        let (net, ww, pitch, own) = (wi.net, wi.w, wi.w + wi.s, [wi.pa, wi.pb]);
-        let merr = self.model.rules.max_error as f64;
-        let leff = jog_leg(&cfg, pitch);
-        let tol = 0.05 * pitch + 1_000.0;
-        let plen = |p: &[Vec2]| p.windows(2).map(|x| (x[1] - x[0]).len()).sum::<f64>();
-        let dbg = crate::dbg::on("TOPO_STRDBG");
-        let mut n = 0;
-        for r in 0..wo.runs.len() {
-            crate::control::pause_point(); // pause-button: refit trials per corner, no stop test
-            let mut cur = drop_collinear(&wo.runs[r].1);
-            if cur.len() < 4 {
-                continue;
-            }
-            // bundle-turn r3 (cpu): a run [`Drawer::refit_run`] refuses whatever the form (the
-            // wire has violations or necks: its own drawing, which this pass does not change) is
-            // skipped. Every form would be priced and then refused with no side effect, so the
-            // copper is the same (qmtech-bh26: 78 % of the trials, the forced JS2 bundle).
-            if self.refit_counts(wo, r).is_none() {
-                if dbg {
-                    eprintln!("STRAIGHTEN wire {w} run {r}: {} pts, skipped (refit refuses this wire)", cur.len());
-                }
-                continue;
-            }
-            let layer = wo.runs[r].0;
-            let wp = Wp { wire: w, net, w: ww, s: wi.s, layer, own, neck: None, relax: 0.0, relax_on: None };
-            // The drawn octilinear segments of other nets near the run (the DP's `side`).
-            let region: Aabb = bbox_of(&cur).grow(2.0 * MM + 4.0 * pitch);
-            let side: Vec<(Vec2, Vec2, usize, f64)> = self
-                .local_ents(&wp, region.grow(self.qgrow))
-                .into_iter()
-                .filter(|&id| id >= self.n_static && self.ents[id].net != Some(net))
-                .filter_map(|id| match self.ents[id].core {
-                    Core::Seg(a, b) => octi_dir(b - a).map(|k| (a, b, k % 4, self.need_of(id, &wp, ww))),
-                    _ => None,
-                })
-                .collect();
-            let fidx = FollowIdx::new(&side);
-            let follow = |p: &[Vec2]| -> f64 {
-                if cfg.pull <= 0.0 {
-                    return 0.0;
-                }
-                p.windows(2).filter_map(|x| octi_dir(x[1] - x[0]).map(|k| fidx.follow(&side, tol, x[0], x[1], k))).sum()
-            };
-            if dbg {
-                eprintln!("STRAIGHTEN wire {w} run {r}: {} pts, side {}, refit preconditions {}", cur.len(), side.len(), self.refit_legal(wo, r, &wo.runs[r].1));
-            }
-            // The whole run's price: a step is taken only where it lowers this (by more than 1 nm),
-            // so the pass ends. The span price alone is not enough: the style price is not a sum
-            // over the spans (a jog's price reads both legs beside it), two overlapping spans can
-            // each look cheaper than the other (seen on K5: an endless swap).
-            // fd45 r10 (pad-snap): at an end of the wire on its own pad (pad-snap's one predicate,
-            // [`Drawer::own_pad_end`]), the end leg keeps leaving the pad: a shorter end leg whose
-            // far joint `new` leaves a stub wholly inside the pad ([`stub_price`] at base 1, any
-            // bend price) where the drawn joint `old` did not is refused. Tidy and KiCad's Cleanup
-            // delete such a stub, the end then sits off the pad centre (topo_pad_snap
-            // both_ends_on_soic_rows). The anchor itself never moves (a form starts at `cur[i]`).
-            let n_runs = wo.runs.len();
-            let ends = [cur[0], cur[cur.len() - 1]];
-            let pads: [Option<(Vec<Vec2>, Vec2, f64)>; 2] = [0usize, 1].map(|end| self.own_pad_end(w, end, if end == 0 { r == 0 } else { r + 1 == n_runs }, false, ends[end]).map(|(poly, c, ext)| (poly.to_vec(), c, ext)));
-            let pad_leave_lost = |end: usize, old: Vec2, new: Vec2| -> bool { pads[end].as_ref().is_some_and(|(poly, c, ext)| stub_price(poly, *c, *ext, ww, new, 1.0, merr) > 0.0 && stub_price(poly, *c, *ext, ww, old, 1.0, merr) <= 0.0) };
-            // octi-tighten (user 2026-12-02, qfn_ep_via_stub_multi: S3's via leg twist): a via is
-            // round, so a run end on one of the wire's own vias (no own pad there) has no exit
-            // direction to keep. Turning its end leg away from the leg drawn before this pass costs
-            // `[drawing] via_turn_share` (default half) of a bend per 45 degrees (graded): below a
-            // bend, so a bend saved next to the via pays for the turn (at a full bend's price a
-            // one-bend swap is a tie and the extra bend stays: S2 there), above the tie floor, so
-            // the drawn leg wins where a turn would only tidy a leg the jog penalty prices lightly.
-            // A short leg pays `style_price`'s jog penalty. Pad exits and a coupled pair's envelope
-            // (`NetRule::pair_disc`) keep the hard end-leg rule below: the pair's two-via disc is
-            // realised square to the leg, a turned leg on one layer runs the other layer's half
-            // past its partner via below the pair gap (r2, esp USB_D-: 0.155 mm vs 0.25).
-            let via_end = [0usize, 1].map(|e| pads[e].is_none() && !self.model.rules.pair_disc(net) && wo.vias.iter().any(|&(c, _)| (c - ends[e]).len() < 1_000.0));
-            let legs0 = [cur[1] - cur[0], cur[cur.len() - 1] - cur[cur.len() - 2]];
-            let turn_nm = cfg.via_turn * cfg.bend_nm.max(BEND_TIE_NM) / 45.0;
-            let via_turn = |p: &[Vec2], first: bool, last: bool| -> f64 {
-                let n = p.len();
-                let t0 = if first && via_end[0] { turn_deg(legs0[0], p[1] - p[0]) } else { 0.0 };
-                let t1 = if last && via_end[1] { turn_deg(legs0[1], p[n - 1] - p[n - 2]) } else { 0.0 };
-                (t0 + t1) * turn_nm
-            };
-            let full = |p: &[Vec2]| plen(p) + style_price(&cfg, pitch, p) - cfg.pull * follow(p) + via_turn(p, true, true);
-            let mut i = 0;
-            while i + 2 < cur.len() {
-                crate::control::pause_point(); // pause-button: refit trials per corner
-                if stop() {
-                    return n;
-                }
-                let mut done = false;
-                let full_old = full(&cur);
-                for j in (i + 2..cur.len()).rev() {
-                    if (i + 1..j).any(|m| keep.iter().any(|&p| (cur[m] - p).len() < 1_000.0)) {
-                        continue;
-                    }
-                    let last = cur.len() - 1;
-                    let price = |mid: &[Vec2]| -> f64 {
-                        let mut ext: Vec<Vec2> = if i > 0 { vec![cur[i - 1]] } else { Vec::new() };
-                        ext.extend_from_slice(mid);
-                        if j < last {
-                            ext.push(cur[j + 1]);
-                        }
-                        plen(mid) + style_price(&cfg, pitch, &ext) - cfg.pull * follow(mid) + via_turn(mid, i == 0, j == last)
-                    };
-                    let old = price(&cur[i..=j]);
-                    let (a, b) = (cur[i], cur[j]);
-                    let mut forms: Vec<Vec<Vec2>> = connectors(a, b).into_iter().map(|sh| sh.iter().map(|x| x.0).collect()).collect();
-                    // Z shapes with the middle leg at the clearance beside a parallel drawn segment.
-                    let d = b - a;
-                    if octi_dir(d).is_none() && d.len2() >= 1.0 {
-                        let ang = d.y.atan2(d.x).rem_euclid(std::f64::consts::TAU);
-                        let k0 = ((ang / FRAC_PI_4).floor() as usize) % 8;
-                        let k1 = (k0 + 1) % 8;
-                        let (d0, d1) = (dir(k0), dir(k1));
-                        let den = d0.cross(d1);
-                        let (al, be) = (d.cross(d1) / den, d0.cross(d) / den);
-                        for &(c, _, kk, need) in &side {
-                            for (u, um, lu, mk) in [(d0, d1, al, k1), (d1, d0, be, k0)] {
-                                if kk != mk % 4 {
-                                    continue;
-                                }
-                                let x = u.cross(um);
-                                for sg in [-1.0, 1.0] {
-                                    let s = ((c - a).cross(um) + sg * need) / x;
-                                    if s > 1_000.0 && s < lu - 1_000.0 {
-                                        let p1 = a + u * s;
-                                        let p2 = p1 + um * if mk == k1 { be } else { al };
-                                        if hug_within_range(&cfg, &cur[i..=j], p1, p2) {
-                                            forms.push(vec![p1, p2, b]);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    let mut cands: Vec<(f64, usize, Vec<Vec2>)> = forms
-                        .into_iter()
-                        .enumerate()
-                        .filter_map(|(fi, sh)| {
-                            let mut mid = vec![a];
-                            mid.extend(sh);
-                            // A pad exit keeps its end leg's direction and length (via ends: `via_turn`).
-                            if i == 0 && !via_end[0] {
-                                let (o, q) = (cur[1] - cur[0], mid[1] - mid[0]);
-                                if octi_dir(q) != octi_dir(o) || q.len() + 1_000.0 < o.len().min(leff) || pad_leave_lost(0, cur[1], mid[1]) {
-                                    return None;
-                                }
-                            }
-                            if j == last && !via_end[1] {
-                                let m = mid.len();
-                                let (o, q) = (cur[last] - cur[last - 1], mid[m - 1] - mid[m - 2]);
-                                if octi_dir(q) != octi_dir(o) || q.len() + 1_000.0 < o.len().min(leff) || pad_leave_lost(1, cur[last - 1], mid[m - 2]) {
-                                    return None;
-                                }
-                            }
-                            let p = price(&mid);
-                            if p >= old - 1.0 {
-                                return None;
-                            }
-                            let mut trial = cur[..i].to_vec();
-                            trial.extend_from_slice(&mid);
-                            trial.extend_from_slice(&cur[j + 1..]);
-                            let trial = drop_collinear(&trial);
-                            (full(&trial) < full_old - 1.0).then_some((p, fi, trial))
-                        })
-                        .collect();
-                    cands.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
-                    for (p, _, trial) in cands {
-                        let snap = wo.clone();
-                        self.stats.straighten_trials += 1;
-                        let ok = self.refit_run(wo, r, trial.clone());
-                        if dbg {
-                            eprintln!("STRAIGHTEN wire {w} run {r} i {i} j {j}: old {old:.0} form {p:.0} legal {ok}");
-                        }
-                        if ok {
-                            if !joined(&snap, wo) {
-                                if dbg {
-                                    eprintln!("STRAIGHTEN wire {w} run {r} i {i} j {j}: refused by the split guard");
-                                }
-                                let back = self.restore_wire(wo, &snap);
-                                *wo = back;
-                                continue;
-                            }
-                            cur = trial;
-                            n += 1;
-                            done = true;
-                            break;
-                        }
-                    }
-                    if done {
-                        break;
-                    }
-                }
-                if !done {
-                    i += 1;
-                }
-            }
-        }
-        n
-    }
-}
-
-/// The polyline `pts` without its interior vertices that lie on the straight line between their
-/// kept neighbours (within 1 um, between them) or on the previous kept vertex: the same copper.
-/// O(points).
-pub fn drop_collinear(pts: &[Vec2]) -> Vec<Vec2> {
-    let mut out: Vec<Vec2> = Vec::with_capacity(pts.len());
-    for (k, &p) in pts.iter().enumerate() {
-        if let Some(&last) = out.last() {
-            if (p - last).len() < 1_000.0 && k + 1 < pts.len() {
-                continue;
-            }
-        }
-        if out.len() >= 2 {
-            let (a, b) = (out[out.len() - 2], out[out.len() - 1]);
-            let ab = p - a;
-            let t = (b - a).dot(ab) / ab.len2().max(1.0);
-            if t > 0.0 && t < 1.0 && (a + ab * t - b).len() < 1_000.0 {
-                out.pop();
-            }
-        }
-        out.push(p);
-    }
-    out
-}
-
-/// One bend that a bundle takes together (M-45 item 4): at `at` the inner wire turns by `deg`,
-/// and a wire of another net runs parallel outside it at centre distance `d_nm` on both legs.
-/// The outer wire is `skew_nm` = `2 d tan(deg / 2)` longer there (0.83 x pitch per 45 degree
-/// bend, the plan's diff-pair note); bends of the opposite sense cancel.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct BundleBend {
-    pub at: Vec2,
-    pub deg: f64,
-    pub d_nm: f64,
-    pub skew_nm: f64,
-    /// +1 for a left turn, -1 for a right turn (for cancelling pairs).
-    pub sense: f64,
-}
-
-/// The bundle bends of the drawn runs `runs` = `(wire, net, layer, polyline)`: every bend of a
-/// run with a wire of another net parallel outside it on both legs within `1.5 x pitch`
-/// (`pitch(wire)`, centre to centre). O(bends x segments of the layer).
-pub fn bundle_bends(runs: &[(usize, i32, usize, &[Vec2])], pitch: &dyn Fn(usize) -> f64) -> Vec<BundleBend> {
-    let mut segs: Vec<(usize, i32, usize, Vec2, Vec2)> = Vec::new();
-    for &(w, net, l, pts) in runs {
-        for p in pts.windows(2) {
-            if (p[1] - p[0]).len2() > 1.0 {
-                segs.push((w, net, l, p[0], p[1]));
-            }
-        }
-    }
-    // Perpendicular offset of segment (c, e) from the line through a with unit direction u, if
-    // parallel and overlapping the stretch [s0, s1] of that line near the bend.
-    let par = |a: Vec2, u: Vec2, s0: f64, s1: f64, c: Vec2, e: Vec2| -> Option<f64> {
-        let d = e - c;
-        let l = d.len();
-        if l < 1.0 || (d.cross(u) / l).abs() > 1e-4 {
-            return None;
-        }
-        let (t0, t1) = ((c - a).dot(u), (e - a).dot(u));
-        let (lo, hi) = (t0.min(t1), t0.max(t1));
-        (hi > s0 && lo < s1).then(|| u.cross(c - a))
-    };
-    let mut out = Vec::new();
-    for &(w, net, l, pts) in runs {
-        let pts: Vec<Vec2> = {
-            let mut v = pts.to_vec();
-            v.dedup_by(|a, b| (*a - *b).len2() < 1.0);
-            v
-        };
-        let p0 = pitch(w);
-        for i in 1..pts.len().saturating_sub(1) {
-            let (a, v, b) = (pts[i - 1], pts[i], pts[i + 1]);
-            let (Some(u1), Some(u2)) = ((v - a).unit(), (b - v).unit()) else { continue };
-            let deg = turn_deg(u1, u2);
-            if !(0.5..=135.5).contains(&deg) {
-                continue;
-            }
-            let sense = if u1.cross(u2) > 0.0 { 1.0 } else { -1.0 };
-            // Outside of the turn: right of the travel for a left turn.
-            let side = -sense;
-            let (l1, l2) = ((v - a).len(), (b - v).len());
-            let reach = 1.5 * p0;
-            let mut best: Option<f64> = None;
-            for &(w2, n2, l2_, c, e) in &segs {
-                if w2 == w || n2 == net || l2_ != l {
-                    continue;
-                }
-                // Parallel to the incoming leg near its end, on the outside.
-                let Some(o1) = par(v, u1, -l1.min(reach * 4.0), 0.0, c, e) else { continue };
-                if o1 * side <= 0.0 || o1.abs() > reach {
-                    continue;
-                }
-                // The same wire parallel to the outgoing leg at the same distance.
-                let d = o1.abs();
-                let found = segs.iter().any(|&(w3, _, l3, c2, e2)| {
-                    w3 == w2 && l3 == l && par(v, u2, 0.0, l2.min(reach * 4.0), c2, e2).is_some_and(|o2| o2 * side > 0.0 && (o2.abs() - d).abs() <= 0.05 * d + 1_000.0)
-                });
-                if found && best.is_none_or(|x| d < x) {
-                    best = Some(d);
-                }
-            }
-            if let Some(d) = best {
-                let half = (deg * 0.5).to_radians();
-                out.push(BundleBend { at: v, deg, d_nm: d, skew_nm: 2.0 * d * half.tan(), sense });
-            }
-        }
-    }
-    out
 }
 
 #[cfg(test)]
