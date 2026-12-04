@@ -295,6 +295,14 @@ Topological core: the per-layer cut test (inflated sketch; docs/dev/inflated-ske
 | `compass_cut_check` | bool | `false` |  | true\|false | Compass (report.md, M1): also run the per-layer cut test on the plan handed to the drawing, read-only, after the drawing and outside the time limit (its time goes back to timeout_s), so the model gap (the per-edge packer says fits, the cut test says over-full; docs/dev/inflated-sketch.md §6.1) and its reverse (per-edge over-predicted) are measured. Off by default: the compass rows read "not measured (compass_cut_check off)". harness.score_runs turns it on. Never changes the routing. |
 | `cut_report` | str | `""` |  | any | Debug: a directory. When set, every routing cycle writes its per-layer cut test there (run<k>/cycle<c>.json: the cut counts after the layer assignment and after every rip-up round, and for the plan handed to the drawing every cut that traces cross, with its room, its need and its slack). Slower; never changes the routing. Empty = off (default). harness/cutclass.py classifies a run's violations with it. |
 
+## `[debug]`
+
+Debug aids for finding where strange copper came from: they never change the copper.
+
+| Key | Type | Default | Unit | Range | Description |
+|---|---|---|---|---|---|
+| `stage_snapshots` | bool | `false` |  | true\|false | Stage snapshots (debug, off by default): the run saves one picture per engine stage (not per loop cycle) in the report folder's stages/ (r<run>-NN-<stage>.svg + .json with the stage's counts, stages/index.json): plane stubs, P2 topological search (topology, every wire on one layer), P3 layer assignment, P4 rip-up and reroute (= the TopoR loop's start), the loop's picked plan handed to the drawing (its predicted violations as dots), each drawing pass (place_vias, draw_main, never_drop, join_junctions, straighten, fuse, polish, fuse_pour_check), diff pairs, pour stitching and the finished copper. All pictures share one board frame and scale, so stepping through them shows which stage made a piece of copper; the review gallery shows them as one stack. With [optimize] runs > 1 every run gets its own pictures (r<run>-), the drawn run is marked in index.json. Re-run a board with it on to look at a result: a run with a time limit may not repeat exactly (the report says whether the run was repeatable). The time it takes is not counted against [run] timeout_s. false = nothing is built or written. KiCad: no equivalent. |
+
 ## `[factors]`
 
 Price of what a route does (social factors), in mm of copper per unit: weight, scope and report level per factor name (docs/dev/factors.md). Factor code is trusted code: only add factor files you trust.

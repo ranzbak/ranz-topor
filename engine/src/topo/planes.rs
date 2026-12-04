@@ -60,6 +60,9 @@ pub struct Out {
     pub shared: Option<usize>,
     /// The [`Drawer::commit`] handles of `items` (for re-siting a shared via, [`resite`]).
     pub handles: Vec<usize>,
+    /// copper-trace: the site decision (the chosen option and its price, the best of each other
+    /// option and why it lost; the resites that moved it later).
+    pub dec: serde_json::Value,
 }
 
 /// Own-net copper on a plane that a plane pad's stub may end on (4.4, planes as terminals, user
@@ -487,23 +490,34 @@ pub fn place(dr: &mut Drawer, rq: &Req, cost: &SiteCost, vias: &[(Vec2, f64)], s
         (Some((bt, ..)), Some((bv, ..))) => !other_layers && bt <= bv,
         _ => false,
     };
+    // copper-trace: the three options with their prices (mm), the chosen one named at the end
+    let opt = |k: &str, pr: f64, p: Vec2| serde_json::json!({"option": k, "price_mm": (pr * 1e3).round() / 1e3, "at": super::trace::pt(p), "len_mm": (((p - c).len() / 1e3).round() / 1e3)});
+    let own_via = if share_wins { None } else { best_via };
+    let mut dec = serde_json::json!({
+        "track": best_track.map(|(pr, p, _)| opt("track into the fill", pr, p)),
+        "own_via": own_via.map(|(pr, p, _)| opt("own via", pr, p)),
+        "share": best_share.map(|(pr, k)| opt("share a via on the plane", pr, shared[k].at)),
+        "rule": if other_layers { "the pour fills a layer the pad has no copper on: a via site wins over a track" } else { "the cheaper option wins" },
+        "via_price_mm": via_price,
+    });
+    dec["chosen"] = serde_json::Value::from(if take_track { "track" } else if share_wins { "share" } else if best_via.is_some() { "own_via" } else { "none" });
     match (best_track, best_via) {
         (Some((_, p, tl)), _) if take_track => {
             let stub = track_item(rq.net, tl, rq.w, c, p, None);
             let h = dr.commit(&stub);
-            return Ok(Out { items: vec![stub], via: None, size: sizes.first().copied().unwrap_or(ViaSize { d: 0, drill: 0 }), end: p, layer: tl, stub_nm: (p - c).len(), shared: None, handles: vec![h] });
+            return Ok(Out { items: vec![stub], via: None, size: sizes.first().copied().unwrap_or(ViaSize { d: 0, drill: 0 }), end: p, layer: tl, stub_nm: (p - c).len(), shared: None, handles: vec![h], dec });
         }
         (_, Some((_, p, sz))) if share_wins => {
             let stub = track_item(rq.net, lid, rq.w, c, p, None);
             let h = dr.commit(&stub);
-            return Ok(Out { items: vec![stub], via: None, size: sz, end: p, layer: lid, stub_nm: (p - c).len(), shared: best_share.map(|(_, k)| k), handles: vec![h] });
+            return Ok(Out { items: vec![stub], via: None, size: sz, end: p, layer: lid, stub_nm: (p - c).len(), shared: best_share.map(|(_, k)| k), handles: vec![h], dec });
         }
         (_, Some((_, p, sz))) => {
             let vi = via_item(rq.net, p, sz, None);
             let stub = track_item(rq.net, lid, rq.w, c, p, None);
             let hv = dr.commit(&vi);
             let hs = dr.commit(&stub);
-            return Ok(Out { items: vec![stub, vi], via: Some(p), size: sz, end: p, layer: lid, stub_nm: (p - c).len(), shared: None, handles: vec![hs, hv] });
+            return Ok(Out { items: vec![stub, vi], via: Some(p), size: sz, end: p, layer: lid, stub_nm: (p - c).len(), shared: None, handles: vec![hs, hv], dec });
         }
         _ => {}
     }
@@ -997,6 +1011,13 @@ pub fn resite(dr: &mut Drawer, reqs: &[Req], outs: &mut [Option<Out>], v: &mut P
         }
         o.end = at;
         o.stub_nm = (at - c).len();
+        if (at - v.at).len() > 1.0 {
+            // copper-trace: the resite, its price terms (length of every member's stub + squeeze) and the Weber point
+            let mv = serde_json::json!({"resite": "shared via moved toward the Weber point of its members' pads (price = their stub lengths + squeeze; no other term)", "from": super::trace::pt(v.at), "to": super::trace::pt(at), "price_mm": [now, best.map_or(now, |x| x.0)], "weber": super::trace::pt(w), "members": members.len()});
+            if let Some(x) = o.dec.as_object_mut().and_then(|m| m.entry("resites").or_insert_with(|| serde_json::Value::Array(Vec::new())).as_array_mut()) {
+                x.push(mv);
+            }
+        }
     }
     let moved = (at - v.at).len() > 1.0;
     v.at = at;

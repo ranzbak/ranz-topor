@@ -85,6 +85,10 @@ WORDING: dict[str, dict[str, str]] = {
         "existing_tip": "Rip up keeps free and stitching vias as obstacles unless topor.toml sets "
                         "[run] rip_free_vias = true",
         "respect_locked": "Respect locked tracks and vias",
+        "stage_snapshots": "Debug: save a picture of every engine stage",
+        "stage_snapshots_tip": "[debug] stage_snapshots: the report folder's stages/ gets one picture per engine stage "
+                               "(topological search, layers, rip-up, picked plan, each drawing pass, stitching), all in "
+                               "one board frame, to see which stage made a piece of copper. Off: nothing is saved.",
         "timeout_label": "Time limit",
         "timeout_unit": "s",
         "timeout_hint": "0 = no limit",
@@ -1086,7 +1090,7 @@ class PreflightDialog(_FindingsMixin, _Base):
     _wk = "preflight"
     #: tab order from the note §2 (one Accept checkbox, relabelled per selected code)
     TAB_ORDER = ("findings", "cause", "accept", "use_default", "scope_whole", "scope_between",
-                 "scope_touching", "existing", "respect_locked", "drawing_style", "grid_snap", "timeout",
+                 "scope_touching", "existing", "respect_locked", "drawing_style", "grid_snap", "stage_snapshots", "timeout",
                  "timeout_clock", "save_toml", "help", "cancel", "route")
 
     def __init__(self, findings: list, summary: RunSummary, cfg: Config):
@@ -1225,6 +1229,13 @@ class PreflightDialog(_FindingsMixin, _Base):
         grid.AddSpacer(0)
         grid.Add(self.grid_line, 0)
 
+        # stage-snapshots: one picture per engine stage ([debug] stage_snapshots)
+        self.stage_snapshots = wx.CheckBox(self, label=_mn(W["stage_snapshots"], "e"), name="stage_snapshots")
+        self.stage_snapshots.SetValue(bool(cfg.get("debug", "stage_snapshots")))
+        self.stage_snapshots.SetToolTip(W["stage_snapshots_tip"])
+        grid.AddSpacer(0)
+        grid.Add(self.stage_snapshots)
+
         # time limit (reached by Tab; spin controls carry a preceding label)
         self.timeout = wx.SpinCtrlDouble(self, name="timeout", min=0, max=86400, inc=10,
                                          initial=min(86400.0, float(cfg.get("run", "timeout_s"))))
@@ -1325,6 +1336,8 @@ class PreflightDialog(_FindingsMixin, _Base):
         snap = grid_snap_value(self.grid_snap.Get3StateValue(), self._grid_snap0)
         if snap != self._grid_snap0:
             ov["grid_snap"] = snap
+        if self.stage_snapshots.GetValue() != bool(cfg.get("debug", "stage_snapshots")):
+            ov["stage_snapshots"] = self.stage_snapshots.GetValue()
         put("timeout_s", float(self.timeout.GetValue()))
         put("timeout_clock", self._clock_keys[self.timeout_clock.GetSelection()])
         use = tuple(k for k, on in self.use_default_state.items() if on)

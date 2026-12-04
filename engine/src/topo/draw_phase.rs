@@ -190,6 +190,15 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
         warnings.push(format!("plan metrics: {m}"));
         // M1 compass, after the plan metrics (its read-only cut test must not enter their meters).
         let (cp, pd) = plan_compass_report(ri, &cx, &st, &lr, &wire_conn, &cm_plan, &m, drew_row.as_ref(), fc_plan.0);
+        // stage-snapshots: the plan handed to the drawing (the TopoR loop's picked variant), with
+        // the places of the violations its compass predicts
+        ctl.stage_snap(opts.stage_snapshots, "loop_end_picked_plan", || {
+            let n = (0..st.wires.len()).filter(|&w| st.wires[w].alive).map(|w| st.crossings(w).iter().filter(|x| st.wires[x.other].net != st.wires[w].net).count()).sum::<usize>() / 2;
+            let (items, _, mut c) = super::plan_phase::plan_snap(&st, &layerer.packer, b, &lr.events, bottom, Some(&lr), n, out.iter().filter(|o| !o.routed && !o.reason.is_empty()).count());
+            let at = super::super::compass::plan_places(&st, &lr, &cm_plan, bottom, 0, &[]).at;
+            c.insert("predicted_violations".to_string(), at.len() as f64);
+            (items, at, c)
+        });
         (compass_plan, plan_dump) = (Some(cp), pd);
         if opts.stop_after == StopAfter::Plan {
             let mut r = unrouted(model_real, opts, "not drawn: [run] stop_after = \"plan\" ends each run after the plan of its first cycle");
@@ -354,7 +363,8 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
     let plan_vias: usize = book.plans().values().map(|p| p.vias.len()).sum();
     // Phase 1: the vias of every wire (they are obstacles for the wires drawn next).
     let (mut live, n_via_forced) = place_all_vias(&cx, &mut book, &mut dr, &draw_order, &mut timed_out);
-    book.check(&dr, "via placement");
+    book.check(&dr, "place_vias");
+    stage_snap(ri, &book, "place_vias");
     // Pass layers, via discs and intervals from the placed vias.
     dr.pass_layer = vec![-1; st.passes.len()];
     dr.pass_disc = vec![[0.0; 3]; st.passes.len()];
@@ -532,7 +542,8 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
     }
     let octi_on = dr.octi.on;
     let drawn_ok = draw_main(&cx, &mut book, &mut dr, &live, &mut timed_out);
-    book.check(&dr, "the main drawing");
+    book.check(&dr, "draw_main");
+    stage_snap(ri, &book, "draw_main");
     // ---- Never drop (M-B1): every wire still without copper (its drawing found no legal
     // geometry) is drawn once more, in force mode, against all copper drawn so far: its vias
     // placed once (legal sites first, else the least violating one) and the wire drawn once on its
@@ -540,7 +551,8 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
     // (costly, not failed). FF-2 (user 2026-12-03 "clean slate"): no probe drawings, no kept vias,
     // no second drawing; a wire this one drawing cannot place stays unrouted.
     let (n_forced, forced_list) = never_drop(&cx, &mut book, &mut dr, &live);
-    book.check(&dr, "never drop");
+    book.check(&dr, "never_drop");
+    stage_snap(ri, &book, "never_drop");
     // r8 RCA (`TOPO_VIAFINAL`, copper-neutral): every placed via's violations against the final
     // copper, as the drawing's checker sees them (det qm: a via KiCad finds on C22.1).
     if crate::dbg::on("TOPO_VIAFINAL") {
@@ -579,7 +591,8 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
     // junction on another layer than the trunk passes it, is not connected: its copper goes and
     // its connection fails (locally; the rest of the tree stays).
     let junction_join_vias = if tree_free { join_junctions(&cx, &mut book, &mut dr, &mut term_over, &mut warnings) } else { 0 };
-    book.check(&dr, "the junctions");
+    book.check(&dr, "join_junctions");
+    stage_snap(ri, &book, "join_junctions");
     // ---- The vias by cause (report line) ----
     let end_pads = |w: WireId| [st.wires[w].pa, st.wires[w].pb];
     let causes = |plans: &BTreeMap<WireId, Plan>, drawn: &BTreeMap<WireId, WireOut>| -> String {
@@ -636,7 +649,8 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
         straighten(&cx, &nets, &mut book, &mut dr, &live, &mut warnings);
     }
     free_snap("straighten", book.drawn(), &st);
-    book.check(&dr, "straightening");
+    book.check(&dr, "straighten");
+    stage_snap(ri, &book, "straighten");
     ctl.stage(rnd, rnds, "fuse and polish");
     let t_red = Instant::now();
     ctl.test_point("post passes begin");
@@ -667,19 +681,29 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
     if tree_free && opts.fuse_branches {
         fuse(&cx, &nets, &mut book, &mut dr, &mut post);
     }
+    let n_fuse = post.moves.len();
+    for (m, _) in &post.moves {
+        book.note(m.w, serde_json::json!({"fused_onto_wire": m.onto}));
+    }
     free_snap("fuse", book.drawn(), &st);
-    book.check(&dr, "the fuse");
+    book.check(&dr, "fuse");
+    stage_snap(ri, &book, "fuse");
     // M-45: what the steps after the drawing left not at 0/45/90 degrees (a fused branch end)
     // becomes an elbow or Z where the checker accepts it.
     if octi_on {
         polish(&cx, &nets, &mut book, &mut dr, &mut post, &mut warnings);
     }
+    for (m, _) in &post.moves[n_fuse..] {
+        book.note(m.w, serde_json::json!({"polished": "redrawn at 0/45/90 degrees"}));
+    }
     free_snap("polish", book.drawn(), &st);
-    book.check(&dr, "the polish");
+    book.check(&dr, "polish");
+    stage_snap(ri, &book, "polish");
     if !post.moves.is_empty() {
         let pc = PourCtx { model, opts, dec, term_over: &term_over, signal, reg, ctl, rstop, conn_of, wire_conn: &wire_conn, st: &st, moves: &post.moves, polish_of: &post.polish_of };
         warnings.extend(fuse_pour_check(&pc, &mut book, &mut dr, &mut post.fused, &mut post.polish));
-        book.check(&dr, "the fuse pour check");
+        book.check(&dr, "fuse_pour_check");
+        stage_snap(ri, &book, "fuse_pour_check");
     }
     if let Some((n, len)) = post.polish {
         warnings.push(polish_line(n, len / MM));
@@ -782,14 +806,19 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
         // One file per whole-route round (`<path>.r<round>`): the feedback rounds repeat the route.
         let _ = std::fs::write(format!("{path}.r{round}"), format!("[{}]", rows.join(",\n")));
     }
-    let (mut out, mut necking, drawn) = book.finish();
+    let (mut out, mut necking, drawn, hist) = book.finish();
+    let mut tsrc = trace_src(ri, &st, &wire_conn, conn_of, &drawn, &dr, hist);
     drop(dr);
     // ---- D7: the pairs' wires become two coupled tracks each ----
     if !pairs.coupled.is_empty() || !pairs.single.is_empty() {
         let t_dp = Instant::now();
         let real_checker = Checker::new(model_real, opts);
+        let before: Vec<Vec<Item>> = out.iter().map(|o| o.items.clone()).collect();
         warnings.extend(realise_pairs(model_real, opts, pairs, &mut out, &mut necking, octi_on, &real_checker, dec));
+        // copper-trace: the connections the pairs' realisation redrew
+        tsrc.pairs = (0..out.len()).filter(|&c| out[c].items != before[c]).collect();
         tlog("diff pairs", t_dp);
+        ctl.stage_snap(opts.stage_snapshots, "diff_pairs", || outcome_snap(&out, &[]));
     }
     let isl = planes::islands(model, b, &out_vias(&out, &plane_reqs), &plane_reqs);
     warnings.extend(isl);
@@ -997,6 +1026,9 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
         }),
 
         plan: plan_dump,
+        trace: None,
+        stages: None,
+        trace_src: Some(std::sync::Arc::new(tsrc)),
     };
     RoundOut { result, crit: crit_main, lp: loop_end, skipped: None, nothing: None, draw_exempt: rstop.draw_exempt.get(), drew: drew_row, extra: extra_rows, loop_counts }
 }
@@ -1946,4 +1978,52 @@ fn polish(cx: &DrawCx, nets: &NetCx, book: &mut DrawBook, dr: &mut Drawer, post:
             bb.iter().map(|x| x.skew_nm).sum::<f64>() / MM
         ));
     }
+}
+
+/// stage-snapshots: the copper of the outcomes (routed connections) plus `vias` (placed, not drawn
+/// yet), the places of the drawn violations and the counts. O(items).
+fn outcome_snap(out: &[Outcome], vias: &[Item]) -> (Vec<Item>, Vec<[i64; 2]>, BTreeMap<String, f64>) {
+    let routed: Vec<&Outcome> = out.iter().filter(|o| o.routed).collect();
+    let mut items: Vec<Item> = routed.iter().flat_map(|o| o.items.iter().cloned()).collect();
+    items.extend(vias.iter().cloned());
+    let at: Vec<[i64; 2]> = routed.iter().flat_map(|o| o.viol.iter()).map(|v| [v.at.x.round() as i64, (-v.at.y).round() as i64]).collect();
+    let mut c = BTreeMap::new();
+    c.insert("connections_placed".to_string(), routed.len() as f64);
+    c.insert("connections_open".to_string(), (out.len() - routed.len()) as f64);
+    c.insert("vias".to_string(), items.iter().filter(|i| matches!(i, Item::Via(_))).count() as f64);
+    c.insert("violations".to_string(), at.len() as f64);
+    c.insert("necked_connections".to_string(), routed.iter().filter(|o| o.neck_nm > 0.0).count() as f64);
+    (items, at, c)
+}
+
+/// stage-snapshots: the picture of drawing pass `stage` (with `[debug] stage_snapshots`): the drawn
+/// copper, the plane stubs and the vias placed for wires not drawn yet. Off: one bool test.
+fn stage_snap(ri: &RoundIn, book: &DrawBook, stage: &str) {
+    ri.ctl.stage_snap(ri.opts.stage_snapshots, stage, || {
+        let vias: Vec<Item> = book.placed().iter().filter(|(w, _)| !book.drawn().contains_key(w)).flat_map(|(&w, vs)| vs.iter().map(move |&(_, p, sz)| (w, p, sz))).map(|(w, p, sz)| super::super::draw::via_item(book.st_net(w), p, sz, Some(w))).collect();
+        let (items, at, mut c) = outcome_snap(book.out(), &vias);
+        c.insert("wires_drawn".to_string(), book.drawn().len() as f64);
+        c.insert("necks".to_string(), book.drawn().values().map(|wo| wo.necks.len()).sum::<usize>() as f64);
+        (items, at, c)
+    });
+}
+
+/// copper-trace: what the trace keeps of the drawing ([`super::super::trace::Src`]): per drawn wire
+/// its connection, runs (KiCad layer, points, how each came about), vias with how each was placed,
+/// and its trigger (violations, necks); the history of the passes; the plane stubs' decisions.
+#[allow(clippy::too_many_arguments)]
+fn trace_src(ri: &RoundIn, st: &State, wire_conn: &[usize], conn_of: &[usize], drawn: &BTreeMap<WireId, WireOut>, dr: &Drawer, hist: super::super::trace::History) -> super::super::trace::Src {
+    use super::super::trace::{run_src_name, Src, WireSrc};
+    let sig = &ri.b.signal_layers;
+    let wires = drawn
+        .iter()
+        .map(|(&w, wo)| {
+            let runs = wo.runs.iter().enumerate().map(|(r, (l, pts))| (sig.get(*l).copied().unwrap_or(u32::MAX), pts.clone(), wo.run_src.get(r).map_or_else(|| "sequential".to_string(), |s| run_src_name(*s)))).collect();
+            let vias = wo.vias.iter().enumerate().map(|(i, &(p, sz))| (p, sz.d, dr.via_why.get(&(w, i)).cloned().unwrap_or(serde_json::Value::Null))).collect();
+            let conn = wire_conn.get(w).filter(|&&c| c != usize::MAX).map_or(usize::MAX, |&c| conn_of[c]);
+            (w, WireSrc { conn, net: st.wires[w].net, w: st.wires[w].w, runs, vias, trigger: super::super::trace::trigger(wo) })
+        })
+        .collect();
+    let stubs = ri.stubs.res.iter().filter_map(|(c, r)| r.as_ref().ok().map(|o| (*c, o.dec.clone()))).collect();
+    Src { row: serde_json::json!({"round": ri.round, "seed": ri.opts.seed, "run": ri.ctl.run}), wires, hist, stubs, pairs: BTreeSet::new() }
 }

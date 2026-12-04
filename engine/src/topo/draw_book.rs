@@ -40,12 +40,14 @@ pub(super) struct DrawBook<'a, 'p> {
     jpos: BTreeMap<usize, Vec2>,
     /// The wires whose junction the plan moved (the fuse leaves them alone).
     jmoved: BTreeSet<WireId>,
+    /// copper-trace: the passes' history of every drawn wire (marked at [`DrawBook::check`]).
+    hist: super::super::trace::History,
 }
 
 impl<'a, 'p> DrawBook<'a, 'p> {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new(st: &'a State<'p>, b: &'a board::Board, octi: bool, w_def: f64, out: Vec<Outcome>, plans: BTreeMap<WireId, Plan>, jpos: BTreeMap<usize, Vec2>, jmoved: BTreeSet<WireId>) -> Self {
-        DrawBook { st, b, octi, w_def, plans, placed: BTreeMap::new(), via_ids: BTreeMap::new(), via_h: BTreeMap::new(), join_h: BTreeMap::new(), drawn: BTreeMap::new(), out, necking: Vec::new(), jpos, jmoved }
+        DrawBook { st, b, octi, w_def, plans, placed: BTreeMap::new(), via_ids: BTreeMap::new(), via_h: BTreeMap::new(), join_h: BTreeMap::new(), drawn: BTreeMap::new(), out, necking: Vec::new(), jpos, jmoved, hist: Default::default() }
     }
 
     pub(super) fn plans(&self) -> &BTreeMap<WireId, Plan> {
@@ -56,6 +58,10 @@ impl<'a, 'p> DrawBook<'a, 'p> {
     }
     pub(super) fn drawn(&self) -> &BTreeMap<WireId, WireOut> {
         &self.drawn
+    }
+    /// The net of wire `w`.
+    pub(super) fn st_net(&self, w: WireId) -> i32 {
+        self.st.wires[w].net
     }
     pub(super) fn out(&self) -> &[Outcome] {
         &self.out
@@ -168,8 +174,9 @@ impl<'a, 'p> DrawBook<'a, 'p> {
     }
 
     /// RB-2 invariant (debug builds, after every drawing phase; [`DrawBook::broken`]); `phase`
-    /// names the phase for the message.
-    pub(super) fn check(&self, dr: &Drawer, phase: &str) {
+    /// names the phase for the message. copper-trace: the phase's history events (every build).
+    pub(super) fn check(&mut self, dr: &Drawer, phase: &str) {
+        self.hist.mark(phase, &self.drawn);
         if cfg!(debug_assertions) {
             if let Some(e) = self.broken(dr) {
                 panic!("RB-2 after {phase}: {e}");
@@ -206,9 +213,14 @@ impl<'a, 'p> DrawBook<'a, 'p> {
         None
     }
 
-    /// The drawing is over: the outcomes, events and drawn wires for the pairs and the result.
-    pub(super) fn finish(self) -> (Vec<Outcome>, Events, BTreeMap<WireId, WireOut>) {
-        (self.out, self.necking, self.drawn)
+    /// copper-trace: a trigger of the pass running now for wire `w` (its next history event).
+    pub(super) fn note(&mut self, w: WireId, v: serde_json::Value) {
+        self.hist.note(w, v);
+    }
+
+    /// The drawing is over: the outcomes, events, drawn wires and their history for the pairs and the result.
+    pub(super) fn finish(self) -> (Vec<Outcome>, Events, BTreeMap<WireId, WireOut>, super::super::trace::History) {
+        (self.out, self.necking, self.drawn, self.hist)
     }
 }
 

@@ -171,6 +171,23 @@ impl RunControl {
         self.limit.passed()
     }
 
+    /// stage-snapshots (`[debug] stage_snapshots`, `on`): the picture of stage `stage` of this run,
+    /// built by `make` (items, places of its errors, counts) only when on; its time is a
+    /// measurement outside the limit ([`RunControl::measured`]). Off: one bool test. O(make).
+    pub(crate) fn stage_snap(&self, on: bool, stage: &str, make: impl FnOnce() -> (Vec<crate::model::Item>, Vec<[i64; 2]>, std::collections::BTreeMap<String, f64>)) {
+        if !on {
+            return;
+        }
+        let t0 = std::time::Instant::now();
+        let (items, errors_at, counts) = make();
+        let vias = items.iter().filter(|i| matches!(i, crate::model::Item::Via(_))).count();
+        let sketch = Sketch { run: self.run.max(1), kind: stage.into(), vias, violations: errors_at.len(), items, errors_at, at_s: self.limit.wall_s(), ..Default::default() };
+        if let Ok(mut v) = self.sketches.stages.lock() {
+            v.push(StageSnap { stage: stage.into(), counts, sketch });
+        }
+        self.measured(t0.elapsed().as_secs_f64());
+    }
+
     /// `seconds` spent on a measurement outside the time limit (the M1 compass's cut test): the
     /// wall-clock limit moves later by it and `Progress::measure_s` adds it up (the plugin's CPU
     /// clock leaves it out). O(1).

@@ -55,6 +55,7 @@ pub mod table;
 pub mod fusepour;
 pub mod netconn;
 pub mod tidy;
+pub mod trace;
 pub mod stats;
 pub mod tree;
 pub mod viacut;
