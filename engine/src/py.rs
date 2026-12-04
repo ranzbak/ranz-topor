@@ -230,11 +230,14 @@ fn topor_engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(default_options, m)?)?;
     m.add_function(wrap_pyfunction!(via_sizes, m)?)?;
     m.add_class::<RouteJob>()?;
+    #[cfg(feature = "test-hooks")]
     test_hooks::add(m)?;
     Ok(())
 }
 
-/// Test entry points of the Python tests (OP-17): never called by the plugin.
+/// Test entry points of the Python tests (OP-17): never called by the plugin, not in its wheel
+/// (cargo feature `test-hooks`, off in tools/build.sh).
+#[cfg(feature = "test-hooks")]
 mod test_hooks {
     use super::RouteJob;
     use crate::check::Checker;
