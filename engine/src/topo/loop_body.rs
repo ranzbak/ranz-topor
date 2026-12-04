@@ -20,7 +20,11 @@ pub(super) struct Rr<'a, 'p> {
     /// the same coefficients with the board factors at 0, [`Registry::local`]: the predicted
     /// violations and the vias are priced by the board's own measure, [`Rerouter::violations`]).
     pub(super) regs: &'a [(Registry, Registry)],
-    pub(super) reg_ix: &'a dyn Fn(usize) -> usize,
+    pub(super) reg_ix: &'a dyn Fn(usize) -> Option<usize>,
+    /// The price registry of a wire of a connection outside the move (laid again by the placing's
+    /// double-crossing swaps, [`Rr::place`]): the board's registry with the board factors at 0, no
+    /// try coefficients (one rule for the single reroute and the pair move).
+    pub(super) other: &'a Registry,
     pub(super) wire_conn: &'a mut Vec<usize>,
     pub(super) place: PlaceFn<'a, 'p>,
     pub(super) rank: &'a [usize],
@@ -51,7 +55,8 @@ impl<'p> Rerouter<'p> for Rr<'_, 'p> {
         let ci = self.wire_conn[w];
         let path = st.detach(w);
         let wire = st.wires[w].clone();
-        let c = (self.price)(st, ci, &wire, &path, &self.regs[(self.reg_ix)(ci)].1);
+        let reg = (self.reg_ix)(ci).map_or(self.other, |i| &self.regs[i].1);
+        let c = (self.price)(st, ci, &wire, &path, reg);
         st.reattach(w, &path);
         c
     }
@@ -65,7 +70,8 @@ impl<'p> Rerouter<'p> for Rr<'_, 'p> {
         st.took_part.clear();
         let n0 = st.wires.len();
         for ci in cis {
-            if !(self.place)(st, ci, self.cap, self.wire_conn, &self.regs[(self.reg_ix)(ci)].0) {
+            let ix = (self.reg_ix)(ci).expect("a placed connection is one of the move's");
+            if !(self.place)(st, ci, self.cap, self.wire_conn, &self.regs[ix].0) {
                 return None;
             }
         }
@@ -334,7 +340,7 @@ impl<'p> Sp<'_, 'p> {
         let vias_before = self.lr.vias;
         let vc_before = if self.dbg { self.via_counts() } else { BTreeMap::new() };
         let len_before: f64 = set.iter().map(|&x| self.st.wire_len(x) / MM).sum();
-        let (out, pending) = self.relay(&set, &regs, &|_| 0, via_mm, extra);
+        let (out, pending) = self.relay(&set, &regs, &|c| cis.contains(&c).then_some(0), via_mm, extra);
         if self.dbg && out.kept {
             let neww: Vec<WireId> = (0..self.st.wires.len()).filter(|&x| self.st.wires[x].alive && self.wire_conn.get(x).is_some_and(|c| cis.contains(c))).collect();
             let mut m: BTreeMap<&'static str, f64> = BTreeMap::new();
@@ -374,16 +380,18 @@ impl<'p> Sp<'_, 'p> {
 impl<'p> Sp<'_, 'p> {
     /// RA-5 (CB-3): the one relay keep of the loop, for a single reroute and the pair move alike:
     /// the wires `set` taken out and laid again ([`reroute_set`]), connection `ci` with the
-    /// registries `regs[reg_ix(ci)]`; kept when their price (the price registries) plus `extra`
+    /// registries `regs[reg_ix(ci)]` (a connection outside the move, laid again by a swap: [`Rr::other`]); kept when their price (the price registries) plus `extra`
     /// plus the board's predicted violations and vias (at `via_mm` per via, [`Rerouter::violations`])
     /// after the move is below the same before. Returns the outcome and the measured layering of the
     /// state after it (`Some` when kept).
-    fn relay(&mut self, set: &[WireId], regs: &[(Registry, Registry)], reg_ix: &dyn Fn(usize) -> usize, via_mm: f64, extra: f64) -> (super::super::optimise::RerouteOut, Option<(layers::LayerReport, Predicted)>) {
+    fn relay(&mut self, set: &[WireId], regs: &[(Registry, Registry)], reg_ix: &dyn Fn(usize) -> Option<usize>, via_mm: f64, extra: f64) -> (super::super::optimise::RerouteOut, Option<(layers::LayerReport, Predicted)>) {
         let viol_mm = self.viol_mm;
+        let other = self.reg.local();
         let mut rr = Rr {
             price: self.price,
             regs,
             reg_ix,
+            other: &other,
             wire_conn: self.wire_conn,
             place: self.place,
             rank: self.rank,
@@ -554,11 +562,11 @@ impl<'p> Sp<'_, 'p> {
             let l = r.local();
             (r, l)
         }).collect();
-        let reg_ix = |ci: usize| cis.binary_search(&ci).expect("a connection of the move");
+        let reg_ix = |ci: usize| cis.binary_search(&ci).ok();
         let extra = c.price + set.iter().map(|&x| {
             let ci = self.wire_conn[x];
             let ctx = WireCtx { net: self.conns[ci].net, tier: self.tiers[ci] };
-            regs[reg_ix(ci)].0.price(&Event::Rerouted { wire: x, count: self.reroutes[ci] }, &ctx)
+            regs[reg_ix(ci).expect("a wire of the move")].0.price(&Event::Rerouted { wire: x, count: self.reroutes[ci] }, &ctx)
         }).sum::<f64>();
         let via_mm = self.reg.weight("via").unwrap_or(0.0) * via_w;
         let (out, pending) = self.relay(&set, &regs, &reg_ix, via_mm, extra);
