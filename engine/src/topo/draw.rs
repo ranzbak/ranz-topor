@@ -1768,7 +1768,7 @@ impl<'a> Drawer<'a> {
             }
         }
         let r = &model.rules;
-        let maxclr = r.per_net.values().map(|n| n.clearance).fold(r.default.clearance.max(r.hole_clearance).max(r.edge_clear()), i64::max);
+        let maxclr = r.per_net.keys().map(|&k| r.clearance_of(k)).fold(r.default.clearance.max(r.hole_clearance).max(r.edge_clear()), i64::max);
         let maxw = r.per_net.values().map(|n| n.width).fold(r.default.width, i64::max);
         self.qgrow = (maxclr + maxw) as f64 + 4.0 * self.eps;
         self.n_static = self.ents.len();

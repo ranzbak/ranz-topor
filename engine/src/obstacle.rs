@@ -328,8 +328,8 @@ impl ObstacleSet {
             .max(r.edge_clear());
         max_clr = r
             .per_net
-            .values()
-            .map(|n| n.clearance)
+            .keys()
+            .map(|&k| r.clearance_of(k))
             .fold(max_clr, i64::max);
         max_clr = model
             .pads
