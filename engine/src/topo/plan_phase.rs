@@ -402,6 +402,7 @@ pub(super) struct Layerer<'a> {
     /// loop-local: the deterministic work counters of the TopoR loop (whole-board layerings and
     /// measures, local layerings and their sizes), read per cycle.
     pub(super) lctr: LoopCtr,
+    pub(super) n_sig: usize,
     pub(super) bottom: i32,
     pub(super) tree_free: bool,
     pub(super) b: &'a board::Board,
@@ -777,4 +778,385 @@ impl Judge<'_, '_> {
         }
         (lr, p)
     }
+}
+
+/// The plan's moving parts handed from phase to phase: the state, its connections per wire, its
+/// layering, the reroute counters and ripped wires, the outcomes and whether a stop cut the plan.
+pub(super) struct PlanState<'a> {
+    pub(super) st: State<'a>,
+    pub(super) wire_conn: Vec<usize>,
+    pub(super) lr: layers::LayerReport,
+    /// Reroute counter per connection: the P4 moves pay the `reroute` factor's price for it.
+    /// (Measured: ripping the least moved wires first in the negotiated rip-up routed fewer
+    /// connections on a 2-layer badge and qmtech, so the rip order stays routed-last first.)
+    pub(super) reroutes: Vec<u32>,
+    /// Wires taken out and routed again in this whole route (the `max_ripped` work cap).
+    pub(super) ripped_total: usize,
+    pub(super) out: Vec<Outcome>,
+    pub(super) timed_out: bool,
+}
+
+/// The plan's context after P3 (code-health CH-9, RA-15): the [`Placer`] and the [`Layerer`], the
+/// P4 order and prices, the crossing rules' wires and counters, with the run's stop tests.
+pub(super) struct PlanCtx<'a, 'r> {
+    pub(super) placer: Placer<'a>,
+    pub(super) layerer: Layerer<'a>,
+    pub(super) rank: Vec<usize>,
+    /// Crossing rules (M-B2, [`super::super::xrules`]): clinches at terminals, double crossings that
+    /// enclose an obstacle and crossings that cannot be layered are re-planned locally: the pair
+    /// is taken out and routed again in the rule's order (`Topo::try_joint`, kept when the pair's
+    /// social-factor price drops); the whole pass is kept when the plan's score gets better.
+    pub(super) tiers: Vec<u8>,
+    pub(super) tree_wires: BTreeSet<WireId>,
+    /// found, tried, resolved, passes kept
+    pub(super) xstats: std::cell::Cell<[usize; 4]>,
+    /// The P4 pick follows the board objective: the objective's own value (`length + mm_per_via x
+    /// vias`, or the occupied area in mm of default trace) plus the graded price of the predicted
+    /// violations (M0: one price S = sum k_i x_i, Polubasov 2010 «Оптимизация разводки»; the
+    /// archive judges the variants).
+    pub(super) obj: Objective,
+    pub(super) overflow_mm: f64,
+    pub(super) via_area_mm: f64,
+    /// One graded sum: the objective plus the over-full price, where a predicted short is already
+    /// priced at least one violation and its kind weight w (`[optimize] error_weights`, the short's
+    /// `short_weight`, PS1 / error-kinds) adds (w - 1) more at the `overflow` weight. All weights 1
+    /// add nothing.
+    pub(super) kx: [f64; 5],
+    pub(super) ws0: f64,
+    pub(super) cap: usize,
+    pub(super) opts: &'a Options,
+    pub(super) reg: &'r Registry,
+    pub(super) rstop: &'r RoundStop<'a>,
+    pub(super) round: usize,
+}
+
+impl PlanCtx<'_, '_> {
+    /// M0: the over-full edge-layers are priced, never a hard gate.
+    pub(super) fn score(&self, st: &State, lr: &layers::LayerReport) -> Score {
+        let PlanCtx { ref layerer, obj, overflow_mm, via_area_mm, ws0, opts, .. } = *self;
+        let (packer, bottom) = (&layerer.packer, layerer.bottom);
+        let dirs = layerer.dirs_of(st);
+        let cm = CapModel::new(st, packer, &dirs, &lr.events, bottom, overflow_mm);
+        let (mut len_mm, mut area_mm) = (0.0, 0.0);
+        for w in (0..st.wires.len()).filter(|&w| st.wires[w].alive) {
+            let l = st.wire_len(w) / MM;
+            len_mm += l;
+            area_mm += l * (st.wires[w].w + st.wires[w].s) / ws0;
+        }
+        let own = match obj {
+            Objective::LengthVias { mm_per_via } | Objective::ErrorsViasLength { mm_per_via } | Objective::Best { mm_per_via, .. } => len_mm + mm_per_via * lr.vias_w,
+            Objective::Area => area_mm + via_area_mm * lr.vias_w,
+        };
+        // Predicted violations: over-full edge-layers, vias without a site, (M-B2) crossings
+        // that cannot be layered (both stretches held to one layer: a short when drawn) and
+        // (Q14b) traversals through foreign copper (a short when drawn).
+        let fc = super::super::optimise::foreign_copper(st, &super::super::optimise::layers_now(st, &lr.events, bottom));
+        let graded = cm.total() + overflow_mm * (lr.unlayerable.len() as f64 + fc.1);
+        let shorts = if opts.pick_shorts { lr.unlayerable.len() + fc.2 } else { 0 };
+        (own, cm.overfull() + lr.unlayerable.len() + fc.0, lr.vias, graded, shorts, cm.overfull() + fc.0 - fc.2)
+    }
+    pub(super) fn p4_better(&self, a: &Score, b: &Score) -> bool {
+        let (overflow_mm, kx) = (self.overflow_mm, &self.kx);
+        let kind_more = |s: &Score| p4_kind_more(kx, s);
+        let extra = |s: &Score| overflow_mm * kind_more(s);
+        a.0 + a.3 + extra(a) < b.0 + b.3 + extra(b) - 1e-6
+    }
+    fn xadd(&self, i: usize, n: usize) {
+        let xstats = &self.xstats;
+        let mut x = xstats.get();
+        x[i] += n;
+        xstats.set(x);
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn crossing_pass(&self, st: &mut State, wire_conn: &mut Vec<usize>, reroutes: &mut Vec<u32>, lr: &mut layers::LayerReport, ripped_total: &mut usize, stage: usize) {
+        let PlanCtx { ref placer, ref layerer, ref tiers, ref tree_wires, overflow_mm, ws0, cap, opts, reg, rstop, round, .. } = *self;
+        let (conns, tree_free) = (&placer.conns, layerer.tree_free);
+        let _pg = super::super::prof::g(super::super::prof::K::CrossingPass);
+        if !opts.crossing_rules || rstop.expired() {
+            return;
+        }
+        let tree_now: BTreeSet<WireId> = if tree_free { tree::junctions(st).iter().flat_map(|j| [j.0, j.2]).chain(tree_wires.iter().copied()).collect() } else { BTreeSet::new() };
+        // Only plain pad-to-pad wires of their own connection are re-planned (a wire of a net
+        // tree, or one that ends at another pad of its tree, keeps its place).
+        let plain = |st: &State, wc: &[usize], w: WireId| {
+            let wi = &st.wires[w];
+            let Some(&ci) = wc.get(w) else { return false };
+            wi.alive && ci != usize::MAX && wi.turns.is_empty() && wi.pa != NO_OBS && wi.pb != NO_OBS && !tree_now.contains(&w) && {
+                let c = &conns[ci];
+                (wi.a, wi.b) == (c.a, c.b) || (wi.a, wi.b) == (c.b, c.a)
+            }
+        };
+        let pd = super::super::prof::g(super::super::prof::K::XrDetect);
+        let mut pairs: Vec<super::super::xrules::Pair> = super::super::xrules::terminal_clinches(st);
+        pairs.extend(super::super::xrules::double_crossings(st));
+        for &(a, b) in &lr.unlayerable_pairs {
+            pairs.push(super::super::xrules::Pair { first: a.min(b), second: a.max(b), kind: super::super::xrules::Kind::Unlayerable });
+        }
+        self.xadd(0, pairs.len());
+        let pairs: Vec<_> = pairs.into_iter().filter(|p| plain(st, wire_conn, p.first) && plain(st, wire_conn, p.second)).collect();
+        drop(pd);
+        // The pass is judged as a group (its pairs re-planned together, then one layering and one
+        // score), kept or undone as a whole.
+        if pairs.is_empty() || rstop.expired() {
+            return;
+        }
+        let pj = super::super::prof::g(super::super::prof::K::XrJudge);
+        let before = self.score(st, lr);
+        let saved = (st.clone(), wire_conn.clone(), reroutes.clone(), lr.clone(), *ripped_total);
+        let n0 = st.wires.len();
+        drop(pj);
+        let pr = super::super::prof::g(super::super::prof::K::XrReplan);
+        let mut topo = Topo {
+            max_evals: opts.max_moves.max(1),
+            ripped: *ripped_total,
+            max_ripped: opts.max_ripped,
+            ..Topo::new(reg.fluctuated(seed_of(opts.seed, round, 2000 + stage), opts.fluctuation), conns.clone(), tiers.clone(), wire_conn.clone(), reroutes.clone(), ws0, cap, overflow_mm)
+        };
+        let mut resolved = 0usize;
+        let mut moved: BTreeSet<WireId> = BTreeSet::new();
+        for p in &pairs {
+            if rstop.expired() {
+                break;
+            }
+            if moved.contains(&p.first) || moved.contains(&p.second) || !st.wires[p.first].alive || !st.wires[p.second].alive {
+                continue;
+            }
+            self.xadd(1, 1);
+            // Route the rule's first wire first, the interfering one after it (try_joint routes
+            // its second argument first).
+            if topo.try_joint(st, p.second, p.first).is_some() {
+                moved.extend([p.first, p.second]);
+                resolved += 1;
+            } else if topo.try_reroute(st, p.second).is_some() {
+                moved.insert(p.second);
+                resolved += 1;
+            }
+        }
+        drop(pr);
+        if resolved == 0 {
+            return;
+        }
+        let _pj = super::super::prof::g(super::super::prof::K::XrJudge);
+        st.uncross_all(50);
+        let lr2 = layerer.assign_t(st, 0);
+        let after = self.score(st, &lr2);
+        let keep = self.p4_better(&after, &before);
+        if crate::dbg::on("TOPO_XRDBG") {
+            let cs: Vec<usize> = moved.iter().filter_map(|&w| topo.wire_conn.get(w).copied()).collect();
+            eprintln!("XRDBG stage {stage} pairs {} resolved {resolved} score {:.3}+{:.3} viol {} -> {:.3}+{:.3} viol {}: {} conns {cs:?}", pairs.len(), before.0, before.3, before.1, after.0, after.3, after.1, if keep { "kept" } else { "refused" });
+        }
+        if keep {
+            *wire_conn = topo.wire_conn;
+            placer.unforce(st, wire_conn, n0);
+            *reroutes = topo.reroutes;
+            *ripped_total = topo.ripped;
+            *lr = lr2;
+            self.xadd(2, resolved);
+            self.xadd(3, 1);
+        } else {
+            (*st, *wire_conn, *reroutes, *lr, *ripped_total) = saved;
+        }
+    }
+}
+
+/// P4 (code-health CH-9): the first crossing pass, the negotiated rip-up and reroute rounds (the
+/// best kept), the second crossing pass, then the moves on the topology and on the layer labels.
+/// Returns the plan, the moves' tally and the connections the moves attached to other pads.
+#[allow(clippy::type_complexity)]
+pub(super) fn p4_phase<'a>(cx: &PlanCtx<'a, '_>, p: PlanState<'a>, warnings: &mut Vec<String>, crep: &mut Option<super::super::cutflow::Recorder>, draw_row: Option<&Assigned>, tlog: &dyn Fn(&str, Instant), t_p4: Instant) -> (PlanState<'a>, Tally, BTreeMap<usize, (TermRef, TermRef)>) {
+    let PlanCtx { ref placer, ref layerer, ref rank, ref tiers, overflow_mm, ws0, cap, opts, reg, rstop, round, .. } = *cx;
+    let (conns, conn_of, forced, proj, dec) = (&placer.conns, &placer.conn_of, &placer.forced, placer.proj, placer.dec);
+    let (packer, scache_ref, bottom, lp, n_sig, b, tree_free) = (&layerer.packer, Some(&layerer.scache), layerer.bottom, layerer.lp, layerer.n_sig, layerer.b, layerer.tree_free);
+    let PlanState { mut st, mut wire_conn, mut lr, mut reroutes, mut ripped_total, mut out, mut timed_out } = p;
+    let assign = |st: &State| layerer.assign_t(st, 0);
+    let dirs_of = |st: &State| layerer.dirs_of(st);
+    let mut history: Vec<f64> = vec![0.0; proj.edges.len()];
+    cx.crossing_pass(&mut st, &mut wire_conn, &mut reroutes, &mut lr, &mut ripped_total, 0);
+    let first_score = cx.score(&st, &lr);
+    let mut best_p4 = (st.clone(), wire_conn.clone(), lr.clone(), first_score, forced.borrow().clone());
+    let (mut p4_rounds, mut p4_stall, mut p4_ripped) = (0usize, 0usize, 0usize);
+    // TW3: a draw-only round takes its row's plan (no rounds).
+    let p4_rounds_max = if draw_row.is_some() { 0 } else { opts.reroute_rounds };
+    for _round in 0..p4_rounds_max {
+        if rstop.expired() {
+            timed_out = true;
+            break;
+        }
+        if ripped_total >= opts.max_ripped {
+            break;
+        }
+        let dirs = dirs_of(&st);
+        let cm = CapModel::new(&st, packer, &dirs, &lr.events, bottom, 1.0);
+        let Some(victims) = p4_victims(&st, &cm, rank, &wire_conn, &BTreeSet::new(), Some(&mut history)) else { break };
+        let victims: BTreeSet<WireId> = victims.into_keys().collect();
+        let alive = st.wires.iter().filter(|w| w.alive).count();
+        let max_rip = (alive / 4).max(10);
+        let mut vic: Vec<WireId> = victims.into_iter().collect();
+        vic.sort_by_key(|&w| std::cmp::Reverse(rank[wire_conn[w]]));
+        vic.truncate(max_rip.min(opts.max_ripped - ripped_total));
+        // A ripped trunk takes the branches that end on its junctions with it (D5 net trees).
+        let vic_set: BTreeSet<WireId> = vic.iter().copied().collect();
+        vic.extend(tree::dependents(&st, &vic_set));
+        vic.sort_by_key(|&w| rank[wire_conn[w]]);
+        if vic.is_empty() {
+            break;
+        }
+        p4_ripped += vic.len();
+        ripped_total += vic.len();
+        let vic_conns: Vec<usize> = vic.iter().map(|&w| wire_conn[w]).collect();
+        for &w in &vic {
+            tree::remove_wire(&mut st, w);
+        }
+        for &ci in &vic_conns {
+            reroutes[ci] += 1;
+        }
+        st.history = history.clone();
+        // Fluctuating coefficients: this round's searches price with perturbed weights.
+        let reg_r = reg.fluctuated(seed_of(opts.seed, round, 1 + p4_rounds), opts.fluctuation);
+        let mut lost = false;
+        for &ci in &vic_conns {
+            let ok = !rstop.expired() && placer.place(&mut st, ci, cap, &mut wire_conn, &reg_r);
+            if !ok {
+                timed_out |= rstop.expired();
+                lost = true;
+                break;
+            }
+        }
+        if lost {
+            // A wire found no path any more: this round is worth nothing, go back to the best.
+            break;
+        }
+        st.uncross_all(50);
+        lr = assign(&st);
+        p4_rounds += 1;
+        if let Some(r) = crep.as_mut() {
+            r.stage(&format!("after P4 round {p4_rounds}"), &st, &lr.events, packer, bottom, &|w| conn_of_wire(&wire_conn, conn_of, w));
+        }
+        let sc = cx.score(&st, &lr);
+        if cx.p4_better(&sc, &best_p4.3) {
+            best_p4 = (st.clone(), wire_conn.clone(), lr.clone(), sc, forced.borrow().clone());
+            p4_stall = 0;
+        } else {
+            p4_stall += 1;
+            if p4_stall >= 2 {
+                break;
+            }
+        }
+    }
+    let (st_b, wc_b, lr_b, last_score, forced_b) = best_p4;
+    st = st_b;
+    wire_conn = wc_b;
+    lr = lr_b;
+    *forced.borrow_mut() = forced_b;
+    if p4_rounds > 0 {
+        warnings.push(format!(
+            "P4 negotiated rip-up and reroute: {p4_rounds} rounds, {p4_ripped} wires ripped; objective {:.0} -> {:.0}, over-full (edge-layers + vias without a site) {} -> {}, vias {} -> {}",
+            first_score.0, last_score.0, first_score.1, last_score.1, first_score.2, last_score.2
+        ));
+    }
+    cx.crossing_pass(&mut st, &mut wire_conn, &mut reroutes, &mut lr, &mut ripped_total, 1);
+    if opts.crossing_rules {
+        warnings.push(format!(
+            "crossing rules (clinch at a terminal, double crossing, crossing that cannot be layered; Luzin & Popov 2012, Polubasov 2010): {} patterns found, {} pairs re-planned, {} resolved in {} kept passes",
+            cx.xstats.get()[0], cx.xstats.get()[1], cx.xstats.get()[2], cx.xstats.get()[3]
+        ));
+    }
+    tlog("P4 rip-up and reroute", t_p4);
+    // ---- P4 moves: descent on the topology, then on the layer labels ----
+    let mut tally = Tally::default();
+    let mut term_over: BTreeMap<usize, (TermRef, TermRef)> = BTreeMap::new();
+    // The topological moves re-search whole pad-to-pad connections; they do not know branch
+    // points yet (D5), so a state with branch points skips them.
+    let has_junctions = tree_free && st.wires.iter().any(|w| w.alive && !w.turns.is_empty());
+    if opts.moves && has_junctions {
+        warnings.push("P4 moves skipped: the net trees have branch points on traces, which the moves do not handle yet ([search] net_tree = \"fixed\" to use them)".into());
+    }
+    if opts.moves && opts.max_moves > 0 && !rstop.expired() && !has_junctions && draw_row.is_none() {
+        let t_mv = Instant::now();
+        let s0 = cx.score(&st, &lr);
+        let mut topo = Topo {
+            max_evals: opts.max_moves,
+            ripped: ripped_total,
+            max_ripped: opts.max_ripped,
+            tight: {
+                let dirs = dirs_of(&st);
+                let mut t = vec![false; proj.edges.len()];
+                let cm = CapModel::new(&st, packer, &dirs, &lr.events, bottom, overflow_mm);
+                for (e, _) in cm.overfull_list() {
+                    t[e] = true;
+                }
+                t
+            },
+            ..Topo::new(reg.clone(), conns.clone(), tiers.clone(), wire_conn.clone(), reroutes.clone(), ws0, cap, overflow_mm)
+        };
+        let mut st2 = st.clone();
+        let tt = descend_topo(&mut st2, &mut topo, reg, seed_of(opts.seed, round, 1000), opts.fluctuation);
+        let lr2 = assign(&st2);
+        let s1 = cx.score(&st2, &lr2);
+        let kept = cx.p4_better(&s1, &s0);
+        warnings.push(format!(
+            "P4 moves on the topology: {} evaluations; {}; objective {:.0} -> {:.0} ({}); over-full (edge-layers + vias without a site) {} -> {}, vias {} -> {}",
+            topo.evals,
+            tt.text(),
+            s0.0,
+            s1.0,
+            if kept { "kept" } else { "not better: the state before the moves stays" },
+            s0.1,
+            s1.1,
+            s0.2,
+            s1.2
+        ));
+        if kept {
+            let n0 = st.wires.len();
+            st = st2;
+            lr = lr2;
+            wire_conn = topo.wire_conn.clone();
+            placer.unforce(&st, &wire_conn, n0);
+            tally.add(&tt);
+            // Connections now attached to another pad pair of their tree: report the new pads.
+            let tref = |x: ObsId| -> Option<TermRef> {
+                let p = *b.pad_of.get(x)?;
+                dec.connections.iter().flat_map(|c| [&c.from, &c.to]).find(|t| matches!(t.kind, TermKind::Pad(q) if q == p)).cloned()
+            };
+            for (ci, (c0, c1)) in conns.iter().zip(&topo.conns).enumerate() {
+                if (c0.pa, c0.pb) != (c1.pa, c1.pb) {
+                    if let (Some(f), Some(t)) = (tref(c1.pa), tref(c1.pb)) {
+                        out[conn_of[ci]].ghost_nm = (proj.pos[c1.b] - proj.pos[c1.a]).len();
+                        term_over.insert(conn_of[ci], (f, t));
+                    }
+                }
+            }
+        }
+        // Label moves against the drawing's packer: flips, via shifts, segment lifting.
+        let dirs = dirs_of(&st);
+        let cm = CapModel::new(&st, packer, &dirs, &lr.events, bottom, overflow_mm);
+        let (v0, o0) = (lr.vias, cm.overfull());
+        let (mask, partner) = (lr.mask.clone(), lr.partner.clone());
+        let mut lb = Labels {
+            st: &st,
+            cm,
+            evl: lr.events.clone(),
+            mask: &mask,
+            partner: &partner,
+            bottom,
+            via_mm: lp.via_mm,
+            omega: lp.omega,
+            n_signal: n_sig,
+            evals: 0,
+            max_evals: opts.max_moves,
+            // Priced label moves may add a via when it removes over-full price worth more than the
+            // via ([capacity] cut_vias).
+            add_vias: opts.cut_vias,
+            tally: Tally::default(),
+        };
+        let lt = descend_labels(&mut lb);
+        let o1 = lb.cm.overfull();
+        let evl = std::mem::take(&mut lb.evl);
+        drop(lb);
+        layers::relabel_cached(&st, &evl, &lp, &mut lr, scache_ref);
+        tally.add(&lt);
+        warnings.push(format!("P4 moves on the layers: {}; vias {} -> {}, over-full (edge-layers + vias without a site) {} -> {}", lt.text(), v0, lr.vias, o0, o1));
+        tlog("P4 moves", t_mv);
+    }
+    (PlanState { st, wire_conn, lr, reroutes, ripped_total, out, timed_out }, tally, term_over)
 }
