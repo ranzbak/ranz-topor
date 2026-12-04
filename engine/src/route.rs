@@ -57,6 +57,10 @@ pub struct ConnReport {
     /// M-B1 never drop: rule violations of the routed connection's copper (listed in
     /// [`RouteResult::violations`]); 0 for legal copper.
     pub violations: usize,
+    /// RB-7: the time limit cut the drawing before this connection (core.rs `FailKind::DrawCut`);
+    /// counted by the limit report, not in result.json.
+    #[serde(skip)]
+    pub draw_cut: bool,
 }
 
 /// A rule the written copper breaks (M-B1 never drop: a connection the drawing could not make
@@ -548,6 +552,7 @@ impl ConnReport {
             neck_nm: 0,
             neck_width_nm: None,
             violations: 0,
+            draw_cut: false,
         }
     }
 }

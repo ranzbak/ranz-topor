@@ -234,6 +234,7 @@ fn settle(octi: bool, out: &mut [Outcome], necking: &mut Vec<(usize, Event)>, ci
     let o = &mut out[ci];
     o.routed = true;
     o.reason.clear();
+    o.kind = FailKind::Other;
     o.length_nm = wo.length_nm;
     o.layers = wo.runs.iter().map(|(l, _)| b.signal_layers[*l]).collect();
     o.layers.dedup();
@@ -293,11 +294,26 @@ impl LoopCtr {
     }
 }
 
+/// RB-7: the kind of a failed connection's reason, as data: control flow reads this, never the
+/// reason's words.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum FailKind {
+    /// Routed, or a failure nothing tells apart (plan, via site, pads, diff pair, Accept, ...).
+    #[default]
+    Other,
+    /// Its drawing found no legal geometry (a `drawing:` reason): never drop draws it by force.
+    Drawing,
+    /// The time limit cut the drawing before it ([`DRAW_CUT`]): the limit report counts them.
+    DrawCut,
+}
+
 /// What happened to one connection.
 #[derive(Clone, Debug, Default)]
 struct Outcome {
     routed: bool,
     reason: String,
+    /// What kind of failure `reason` is (RB-7).
+    kind: FailKind,
     items: Vec<Item>,
     vias: Vec<(Vec2, crate::vias::ViaSize)>,
     layers: Vec<u32>,
@@ -329,15 +345,21 @@ struct Outcome {
 fn unsettle(out: &mut [Outcome], necking: &mut Vec<(usize, Event)>, ci: usize, why: &str) {
     necking.retain(|(c, _)| *c != ci);
     out[ci].routed = false;
-    fail(out, ci, why);
+    fail_as(out, ci, FailKind::Drawing, why);
 }
 
 fn fail(o: &mut [Outcome], i: usize, reason: impl Into<String>) {
+    fail_as(o, i, FailKind::Other, reason);
+}
+
+/// [`fail`] with the kind of its reason (RB-7); the first reason stays, its kind with it.
+fn fail_as(o: &mut [Outcome], i: usize, kind: FailKind, reason: impl Into<String>) {
     if !o[i].routed && !o[i].reason.is_empty() {
         return;
     }
     o[i].routed = false;
     o[i].reason = reason.into();
+    o[i].kind = kind;
 }
 
 /// Route `model` with the topological core (see the module doc).
@@ -491,7 +513,13 @@ pub fn route_topo(model: &BoardModel, opts: &Options, ctl: &RunControl, post: &m
     // count as errors), so the picked board is the one the progress showed.
     let pick_k = outs[pick].k;
     let mut best = match role_result {
-        Some((_, r)) => r,
+        // CO-2: the role's drawn row has no variant table of its own (`Run::finish` adds it to the
+        // run's pick): the run's table goes with it
+        Some((_, mut r)) => {
+            r.variants = std::mem::take(&mut outs[pick].result.variants);
+            r.warnings.push(std::mem::take(&mut outs[pick].table_line));
+            r
+        }
         None => outs.swap_remove(pick).result,
     };
     best.warnings.extend(cycle_lines);
@@ -508,7 +536,7 @@ pub fn route_topo(model: &BoardModel, opts: &Options, ctl: &RunControl, post: &m
         let skipped_txt = if skipped.is_empty() {
             String::new()
         } else {
-            format!("; without a result of their own (Cancel / OK / the time limit came first): {}", skipped.iter().map(|(k, why)| format!("run {} ({why})", k + 1)).collect::<Vec<_>>().join(", "))
+            format!("; without a result of their own: {}", skipped.iter().map(|(k, why)| format!("run {} ({why})", k + 1)).collect::<Vec<_>>().join(", "))
         };
         best.warnings.push(format!("best of {n} seeded runs ([optimize] runs): run {} picked; {}{skipped_txt}", pick_k + 1, lines.join("; ")));
     }
@@ -726,7 +754,7 @@ fn limit_report(ctl: &RunControl, opts: &Options, r: &mut RouteResult) -> Option
     let steps = ctl.limit.cut_steps();
     let drawn_cut: Vec<CutStep> = steps.iter().copied().filter(|s| s.in_drawing()).collect();
     let cut = if steps.is_empty() { "none" } else if drawn_cut.is_empty() { "plan" } else { "drawing" };
-    let undrawn = r.connections.iter().filter(|c| c.reason.starts_with(DRAW_CUT)).count();
+    let undrawn = r.connections.iter().filter(|c| c.draw_cut).count();
     // What the limit did when it acted as hard (`hard`, or the soft limit past its overrun cap).
     let plan_text = |words: &str| format!("the step that ran then was cut and the kept plan (the best variant so far, or the initial plan) was drawn in full (cut: {words}; a cut initial routing leaves the connections it had not reached unrouted; a cut TopoR loop cycle is not kept)");
     let plan_words = steps.iter().filter(|s| !s.in_drawing()).map(|s| s.words()).collect::<Vec<_>>().join(", ");
@@ -978,6 +1006,8 @@ struct RunOut {
     /// Its summary for the report, and its cycle by cycle line.
     line: String,
     cycles_line: String,
+    /// CO-2: its variant table's report line (in `result.warnings`), for a role pick's row.
+    table_line: String,
 }
 
 /// The coordinator of the runs of one call: the progress fields of M-B0 over all runs.
@@ -1772,11 +1802,6 @@ struct Run {
     loop_lines: Vec<String>,
 }
 
-/// TW3-R5: the warnings that hold a loop's work counters.
-fn is_loop_counts(w: &str) -> bool {
-    w.starts_with("TopoR loop judge (")
-}
-
 impl Run {
     fn new(opts: &Options, k: usize) -> Run {
         Run {
@@ -1827,7 +1852,7 @@ impl Run {
         }
         if cycle == 1 && !coord.claim_first(self.k, ctl.is_cancelled() || over_budget) {
             // Cancel / the time limit before this run began, while another run routes: no result of its own.
-            self.notes.push("not begun".into());
+            self.notes.push("not begun: Accept or the time limit came before it began".into());
             self.time_hit = true;
             self.done = true;
             return;
@@ -1859,7 +1884,7 @@ impl Run {
         let drew = ro.drew.take();
         if cycle == 1 {
             // TW3-R5: the counters of this run's loop (taken before any early return below).
-            self.loop_lines = ro.result.warnings.iter().filter(|w| is_loop_counts(w)).cloned().collect();
+            self.loop_lines = ro.loop_counts.clone();
         }
         self.queue.extend(std::mem::take(&mut ro.extra));
         self.cycles = cycle;
@@ -2006,12 +2031,12 @@ impl Run {
             // uncounted, so it would look better than it is: offered only when nothing else is
             // there, like an interrupted cycle (M-B2: measurement runs cut at 600 s picked such
             // variants and KiCad found the GND pieces open).
-            let RoundOut { result, crit, .. } = ro;
+            let RoundOut { result, crit, loop_counts, .. } = ro;
             // TW3-R5: a draw-only round ran no loop: its rows carry the counts of this run's loop.
             let lines = self.loop_lines.clone();
             let with_counts = |mut r: RouteResult| -> RouteResult {
                 if cycle > 1 && !lines.is_empty() {
-                    r.warnings.retain(|w| !is_loop_counts(w));
+                    r.warnings.retain(|w| !loop_counts.contains(w));
                     r.warnings.extend(lines.iter().cloned());
                 }
                 r
@@ -2129,7 +2154,8 @@ impl Run {
         let crit = self.arch.items[pick].crit;
         let mut best = self.arch.items[pick].payload.result.clone();
         best.variants = self.arch.table(Some(pick), &obj);
-        best.warnings.push(format!("{} ({} offered)", table_text(&best.variants, &obj), self.arch.offered));
+        let table_line = format!("{} ({} offered)", table_text(&best.variants, &obj), self.arch.offered);
+        best.warnings.push(table_line.clone());
         let run = if opts.runs.max(1) == 1 { String::new() } else { format!("run {} ", self.k + 1) };
         let stable_txt = match self.stable_at {
             Some(s) => format!("stable after cycle {s}"),
@@ -2156,7 +2182,7 @@ impl Run {
             self.arch.items[pick].payload.cycle,
             self.busy_s
         );
-        Ok(RunOut { k: self.k, rows_drawn: std::mem::take(&mut self.rows_drawn), result: best, crit, time_hit: self.time_hit, stable_stop: self.stable_stop, relay_stop: self.relay_stop, share_stop: self.share_stop, loop_cycles: self.loop_cycles, loop_end_s: self.loop_end_s, draw_cut: self.draw_cut, stable: self.stable_at.is_some(), line, cycles_line })
+        Ok(RunOut { k: self.k, rows_drawn: std::mem::take(&mut self.rows_drawn), result: best, crit, time_hit: self.time_hit, stable_stop: self.stable_stop, relay_stop: self.relay_stop, share_stop: self.share_stop, loop_cycles: self.loop_cycles, loop_end_s: self.loop_end_s, draw_cut: self.draw_cut, stable: self.stable_at.is_some(), line, cycles_line, table_line })
     }
 }
 
@@ -2302,6 +2328,9 @@ struct RoundOut {
     /// draws next in draw-only rounds.
     drew: Option<Assigned>,
     extra: Vec<Assigned>,
+    /// TW3-R5 (RB-7): the warnings of this round that hold its loop's work counters ("TopoR loop
+    /// judge"), as data: a draw-only round's rows swap them for the counts of the run's loop.
+    loop_counts: Vec<String>,
 }
 
 /// One topological variant of the TopoR loop: the routed state, the wire -> connection map, the
@@ -2384,7 +2413,7 @@ struct LoopEnd {
 
 impl RoundOut {
     fn unrouted(r: RouteResult) -> RoundOut {
-        RoundOut { crit: Criteria { errors: r.failed, open: r.failed, ..Criteria::default() }, result: r, lp: None, skipped: None, nothing: None, draw_exempt: false, drew: None, extra: Vec::new() }
+        RoundOut { crit: Criteria { errors: r.failed, open: r.failed, ..Criteria::default() }, result: r, lp: None, skipped: None, nothing: None, draw_exempt: false, drew: None, extra: Vec::new(), loop_counts: Vec::new() }
     }
 
     /// A round that draws nothing: `skipped` (another run's pick is drawn) or `nothing` (no plan
@@ -3332,7 +3361,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
     let expired = || (!draw_through.get() && stop_now()) || limit_cut() || plan_over() || ctl.is_discarded();
     // The reason of a connection the drawing did not reach: a Cancel / OK's or the limit's (a
     // Cancel wins when both hold; verify-m2c 4: a Cancel wrote the limit's reason before).
-    let draw_cut_reason = || if !draw_through.get() && stop_now() { DRAW_CANCEL } else { DRAW_CUT };
+    let draw_cut_reason = || if !draw_through.get() && stop_now() { (FailKind::Other, DRAW_CANCEL) } else { (FailKind::DrawCut, DRAW_CUT) };
     // M2.TL: Cancel / OK cut the initial routing (P2) before every connection had its place: the
     // plan is not complete, so it is no variant (nothing kept to draw).
     let plan_cut = std::cell::Cell::new(false);
@@ -3357,6 +3386,8 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
     let model_real = model;
     let model: &BoardModel = fx.alias.as_ref().unwrap_or(model);
     let mut warnings: Vec<String> = dec.warnings.clone();
+    // the loop's work counters line (TW3-R5), as data beside `warnings`
+    let mut loop_counts: Vec<String> = Vec::new();
     warnings.extend(pairs.notes.iter().cloned());
     warnings.extend(stubs.notes.iter().cloned());
     for (net, r) in &dec.skipped {
@@ -5904,7 +5935,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             let st_ = &rep.stats;
             let per = |x: usize| x as f64 / rep.cycles.max(1) as f64;
             let mean = |x: usize| x as f64 / st_.layer_local.max(1) as f64;
-            warnings.push(format!(
+            let judge = format!(
                 "TopoR loop judge ([optimize] loop_judge = \"{}\"): per cycle {:.1} whole-board layerings, {:.1} whole-board measures, {:.1} local layerings (mean {:.1} wires laid again, {:.1} in the local capacity model; {} wires a move changed besides its own, laid out again with it){}",
                 if judge_local { "local" } else { "global" },
                 per(st_.layer_global),
@@ -5914,7 +5945,9 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                 mean(st_.local_model),
                 lctr.local_changed.get(),
                 if local_check { format!("; TOPO_LOCALCHECK: {} partner faults, {} unpriced held-held crossings, {} stale held events", lctr.local_faults.get(), lctr.local_unpriced.get(), lctr.local_stale.get()) } else { String::new() },
-            ));
+            );
+            loop_counts.push(judge.clone());
+            warnings.push(judge);
         }
         if time_hit && rep.stop == "loop_time_share" {
             warnings.push(format!("TopoR loop: its own time share ([optimize] loop_time_share = {share:.2} of the time left when it began) ended the loop at {:.1} s before its plan was stable; the time limit was not reached ({TIME_HIT})", ctl.limit.elapsed_s()));
@@ -5986,7 +6019,8 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         if let Some(why) = skip_draw {
             // TW3-R5: the loop ran, only its pick is drawn elsewhere: its counters go on to the rows this run draws.
             let mut ro = RoundOut { extra: extra_rows, ..RoundOut::not_drawn(model, opts, Some(why), None, loop_end) };
-            ro.result.warnings.extend(warnings.iter().filter(|w| is_loop_counts(w)).cloned());
+            ro.result.warnings.extend(loop_counts.iter().cloned());
+            ro.loop_counts = loop_counts;
             return ro;
         }
         draw_through.set(true);
@@ -6500,7 +6534,8 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
     for &w in &draw_order {
         if expired() {
             timed_out = true;
-            fail(&mut out, conn_of[wire_conn[w]], draw_cut_reason());
+            let (k, why) = draw_cut_reason();
+            fail_as(&mut out, conn_of[wire_conn[w]], k, why);
             continue;
         }
         let mut ids = Vec::new();
@@ -6761,7 +6796,8 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             for id in via_ids.remove(&w).unwrap_or_default() {
                 dr.uncommit(id);
             }
-            fail(&mut out, conn_of[wire_conn[w]], draw_cut_reason());
+            let (k, why) = draw_cut_reason();
+            fail_as(&mut out, conn_of[wire_conn[w]], k, why);
             continue;
         }
         let ci = conn_of[wire_conn[w]];
@@ -6772,7 +6808,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             for id in ids {
                 dr.uncommit(id);
             }
-            fail(&mut out, ci, "drawing: injected by the test hook");
+            fail_as(&mut out, ci, FailKind::Drawing, "drawing: injected by the test hook");
             continue;
         }
         let vh = ids[..placed[&w].len().min(ids.len())].to_vec();
@@ -6794,7 +6830,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             for id in ids {
                 dr.uncommit(id);
             }
-            fail(&mut out, ci, wo.reason);
+            fail_as(&mut out, ci, FailKind::Drawing, wo.reason);
         }
         if drawn_ok.is_multiple_of(50) {
             ctl.update("route", 3, drawn_ok, nconn, 0, t0.elapsed().as_secs_f64());
@@ -6828,12 +6864,14 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             if expired() {
                 // the cut skips it: the reason says so (Cancel's or the limit's) and keeps why its own
                 // drawing failed (user 2026-11-14: report both)
-                if out[ci].reason.starts_with("drawing:") {
-                    out[ci].reason = format!("{} (its own drawing had failed: {})", draw_cut_reason(), out[ci].reason);
+                if out[ci].kind == FailKind::Drawing {
+                    let (k, why) = draw_cut_reason();
+                    out[ci].reason = format!("{why} (its own drawing had failed: {})", out[ci].reason);
+                    out[ci].kind = k;
                 }
                 continue;
             }
-            if !out[ci].reason.starts_with("drawing:") {
+            if out[ci].kind != FailKind::Drawing {
                 continue;
             }
             let mut ids: Vec<usize> = Vec::new();
@@ -8249,7 +8287,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
 
         plan: plan_dump,
     };
-    RoundOut { result, crit: crit_main, lp: loop_end, skipped: None, nothing: None, draw_exempt: draw_exempt.get(), drew: drew_row, extra: extra_rows }
+    RoundOut { result, crit: crit_main, lp: loop_end, skipped: None, nothing: None, draw_exempt: draw_exempt.get(), drew: drew_row, extra: extra_rows, loop_counts }
 }
 
 /// D7: realise every coupled pair connection of `out`: the lead's drawn centre line becomes the P
@@ -8292,6 +8330,7 @@ fn realise_pairs(model: &BoardModel, opts: &Options, pairs: &Pairs, out: &mut [O
             fail(out, cn, format!("diff pair: the {} wire does not end at the pair's pads", r.p_name));
             out[cp_ci].routed = false;
             out[cp_ci].reason = "diff pair: the pair's wire does not end at its pads".into();
+            out[cp_ci].kind = FailKind::Other;
             out[cp_ci].items.clear();
             continue;
         };
@@ -8343,6 +8382,7 @@ fn realise_pairs(model: &BoardModel, opts: &Options, pairs: &Pairs, out: &mut [O
             let o = &mut out[cn];
             o.routed = true;
             o.reason.clear();
+            o.kind = FailKind::Other;
             o.items = rz.n_items.clone();
             o.vias = rz.n_vias.clone();
             o.length_nm = st.length_n;
@@ -8496,6 +8536,7 @@ fn assemble(model: &BoardModel, dec: &crate::decompose::Decomposition, out: &[Ou
             from,
             to,
         );
+        r.draw_cut = !o.routed && o.kind == FailKind::DrawCut;
         if o.routed {
             r.vias = o.vias.len();
             r.layers = o.layers.iter().map(|&l| layer_name(l)).collect();

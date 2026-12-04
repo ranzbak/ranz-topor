@@ -93,6 +93,8 @@ fn only_the_picked_variant_is_drawn() {
     let line = best_of_line(&one);
     let not_drawn = line.matches("pick not drawn (another run's is: [drawing] candidates = 1: the rows of the variant table's four bests are drawn by run(s)").count();
     assert_eq!(not_drawn, 2, "{line}");
+    // CO-5: runs whose pick is not drawn are listed by their own cause, not as stopped by Accept or the limit
+    assert!(line.contains("without a result of their own: run ") && !line.contains("Accept") && !line.contains("time limit came first"), "{line}");
     assert_eq!(one.bests.len(), 1, "{:?}", one.bests);
     assert_eq!(one.routed, one.connections_total, "the pick is drawn completely: {:?}", one.warnings);
     // the default draws the distinct rows of the four bests (eprom: one row holds all four)
@@ -100,6 +102,19 @@ fn only_the_picked_variant_is_drawn() {
     let roles: usize = all.bests.iter().map(|b| b["roles"].as_array().map_or(0, Vec::len)).sum();
     assert_eq!(roles, 4, "{:?}", all.bests);
     assert_eq!(all.variants.is_empty(), one.variants.is_empty());
+}
+
+/// CO-2: whatever `[optimize] pick` names, the result keeps the variant table (`variants` and its
+/// report line); a role other than "best" used to return the drawn row without it.
+#[test]
+fn every_pick_role_keeps_the_variant_table() {
+    let m = eprom();
+    for pick in ["best", "errors", "shortest", "vias"] {
+        let r = run(&m, &topor(&format!(r#", "runs": 2, "pick": "{pick}""#)));
+        assert!(!r.variants.is_empty(), "pick {pick}: no variant table");
+        assert_eq!(r.warnings.iter().filter(|w| w.starts_with("variants (")).count(), 1, "pick {pick}: {:?}", r.warnings);
+        assert_eq!(r.bests.iter().filter(|b| b["applied"] == true).count(), 1, "pick {pick}: {:?}", r.bests);
+    }
 }
 
 #[test]
@@ -497,6 +512,9 @@ fn a_wire_never_drop_skips_because_of_the_cut_keeps_both_reasons() {
     let own = "its own drawing had failed: drawing: injected by the test hook";
     let both: Vec<&String> = r.connections.iter().map(|c| &c.reason).filter(|w| w.starts_with(DRAW_CUT) && w.contains(own)).collect();
     assert_eq!(both.len(), 1, "one wire: the cut reason and its own failure: {:?}\n{:?} {:?}", r.connections.iter().map(|c| &c.reason).filter(|w| !w.is_empty()).collect::<Vec<_>>(), r.limit, r.warnings.iter().filter(|w| w.contains("never drop") || w.contains("limit")).collect::<Vec<_>>());
+    // RB-7: the limit report counts that wire as left undrawn by the cut (its kind, not its words)
+    let undrawn = r.connections.iter().filter(|c| c.reason.starts_with(DRAW_CUT)).count();
+    assert!(r.warnings.iter().any(|w| w.starts_with(DRAWING_CUT_LINE) && w.contains(&format!(", {undrawn} left undrawn by the cut"))), "{undrawn}: {:?}", r.warnings);
 }
 
 #[test]
