@@ -54,6 +54,7 @@ impl Factor for Violation {
         match *ev {
             Event::Violation { depth_nm, len_nm, .. } => violation_amount(depth_nm, len_nm),
             Event::Open { pitch_nm, len_nm, .. } => violation_amount(pitch_nm, len_nm),
+            Event::Unlayerable { .. } => 1.0,
             _ => 0.0,
         }
     }

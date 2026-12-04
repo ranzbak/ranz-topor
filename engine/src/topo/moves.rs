@@ -35,7 +35,7 @@
 //! (capped by `max_expansions`); a label move is O(passes of the edges it touches).
 
 use super::factors::{Event, Move, Registry, WireCtx};
-use super::init::{Conn, InitWeights};
+use super::init::{Conn, InitWeights, TreeEnd};
 use super::refine::{try_move, CapModel, LEv};
 use super::state::{EdgeId, ObsId, State, TriId, Wire, WireId};
 
@@ -165,6 +165,7 @@ impl Topo {
     pub fn path_cost(&self, st: &State, wire: &Wire, path: &[(EdgeId, usize)], tris: &[TriId], ci: usize) -> (f64, usize) {
         let mv = Move::Insert { wire, path, tris, scale: self.scale(ci) };
         let evs = super::factors::events(st, &mv);
+        let price = self.path_price(st, wire, path, tris, ci, &self.reg);
         let me = super::demand::Item { net: wire.net, w: wire.w, s: wire.s };
         let pr = st.proj;
         // A pass is safe when all passes of its cut, itself included, fit on the narrowest layer
@@ -175,17 +176,16 @@ impl Topo {
             self.tight.get(e).copied().unwrap_or(false) || (room.is_finite() && st.edge_need(e, Some((g, me))) > room)
         };
         let over = evs.iter().filter(|e| matches!(e, Event::Overflow { .. })).count() + path.iter().filter(|x| unsafe_pass(x)).count();
-        let ctx = self.ctx(ci);
-        (evs.iter().map(|e| self.reg.price(e, &ctx)).sum(), over)
+        (price, over)
     }
     /// Price (mm) of `wire` inserted along `path` into `st` (which must not hold it) under the
-    /// registry `reg` instead of [`Topo::reg`] (the TopoR loop prices its reroutes with the
-    /// try's own coefficients, shopping list 5.2). O(path x traversals).
+    /// registry `reg`: the search's own cost of that path with the plain pad ends this move's
+    /// search uses ([`State::path_cost`], CB-3). O(path x traversals).
     pub fn path_price(&self, st: &State, wire: &Wire, path: &[(EdgeId, usize)], tris: &[TriId], ci: usize, reg: &Registry) -> f64 {
         let _pg = super::prof::g(super::prof::K::PathPrice);
-        let mv = Move::Insert { wire, path, tris, scale: self.scale(ci) };
-        let ctx = self.ctx(ci);
-        super::factors::events(st, &mv).iter().map(|e| reg.price(e, &ctx)).sum()
+        let c = Conn { a: wire.a, b: wire.b, pa: wire.pa, pb: wire.pb, ..self.conns[ci] };
+        let ends = [TreeEnd::plain(wire.a, wire.pa), TreeEnd::plain(wire.b, wire.pb)];
+        insert_price(st, &c, &ends, wire, path, tris, reg, &self.ctx(ci), self.scale(ci))
     }
     /// Debug: [`Topo::path_price`] per factor of the alive wire `w` where it lies, summed by name.
     pub fn wire_price_by(&self, st: &mut State, w: WireId, ci: usize, reg: &Registry) -> std::collections::BTreeMap<&'static str, f64> {
@@ -541,6 +541,26 @@ impl Topo {
         }
         None
     }
+}
+
+/// CB-3 misses of [`insert_price`]: paths the search could not walk, priced by their events
+/// instead (tests read it; 0 expected).
+pub static PRICE_MISS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The one price (mm) of a wire insertion: `wire` (connection `c`, ends `ends` as its search took
+/// them) along `path` / `tris` of `st` without it, the search's own cost at the weights of `reg`
+/// for the wire context `ctx` ([`State::path_cost`]).
+/// shortcut: a path the search cannot walk (none seen) falls back to the sum of its event prices
+/// and counts in [`PRICE_MISS`]; make it an error once no test or board shows one.
+#[allow(clippy::too_many_arguments)]
+pub fn insert_price(st: &State, c: &Conn, ends: &[TreeEnd; 2], wire: &Wire, path: &[(EdgeId, usize)], tris: &[TriId], reg: &Registry, ctx: &WireCtx, scale: f64) -> f64 {
+    let wt = InitWeights { max_expansions: usize::MAX, ..InitWeights::from_registry(reg, ctx) };
+    st.path_cost(c, &ends[0], &ends[1], path, tris, &wt, scale).unwrap_or_else(|| {
+        if PRICE_MISS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0 {
+            eprintln!("topor: insert_price: a path of net {} the search cannot walk, priced by its events (first miss)", c.net);
+        }
+        super::factors::events(st, &Move::Insert { wire, path, tris, scale }).iter().map(|e| reg.price(e, ctx)).sum()
+    })
 }
 
 /// The labelling the label moves work on.

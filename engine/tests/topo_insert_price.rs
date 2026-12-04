@@ -1,0 +1,105 @@
+//! CB-3 INSERT-PRICE-ONE (docs/dev/design/insert-price-one.md): one price of a wire insertion. The
+//! search's own cost of a path ([`State::path_cost`]) is what every keep compares (Polubasov 2010
+//! «Оптимизация разводки»: a wire is laid again "along a cheaper path", the path's cost one integral
+//! criterion `S = Σ kᵢ xᵢ`), so a move the search prefers is never refused for a term the keep
+//! does not see.
+
+mod topo_d6b;
+
+use std::collections::BTreeMap;
+use std::sync::atomic::Ordering;
+use topo_d6b::{board, conn, opts};
+use topor_engine::topo::board as tb;
+use topor_engine::topo::factors::{standard_factors, FactorConfig, Registry};
+use topor_engine::topo::init::{Conn, InitWeights, TreeEnd};
+use topor_engine::topo::moves::{Topo, PRICE_MISS};
+use topor_engine::topo::state::State;
+
+const MM: f64 = 1e6;
+
+/// A 30 x 30 mm board: pads A (3, 15) and B (27, 15) of net 1 on F.Cu, a wall of net 2 on both
+/// layers at x = 15 from y = 5 to 25 with a 0.7 mm gap at y = 15 (0.8 mm needed at 0.4 mm width
+/// with 0.2 mm clearance, 0.6 mm at the 0.2 mm neck floor). Around the wall is about 7.5 mm longer.
+fn bottleneck() -> topor_engine::model::BoardModel {
+    let pads = vec![
+        ("A", 1, 3.0, 15.0, 1.0, 1.0, 0),
+        ("B", 1, 27.0, 15.0, 1.0, 1.0, 0),
+        ("WN", 2, 15.0, 9.825, 1.0, 9.65, 99),
+        ("WS", 2, 15.0, 20.175, 1.0, 9.65, 99),
+        ("C", 3, 9.0, 3.0, 1.0, 1.0, 0),
+        ("D", 3, 9.0, 27.0, 1.0, 1.0, 0),
+    ];
+    board(30.0, 30.0, 3, &pads)
+}
+
+fn wide(c: Conn) -> Conn {
+    Conn { w: 0.4 * MM, ..c }
+}
+
+/// Whether wire `w` passes the gap (a point within 1 mm of (15, 15), KiCad frame).
+fn through_gap(st: &State, w: usize) -> bool {
+    st.polyline(w).iter().any(|p| (p.x - 15.0 * MM).abs() < 1.0 * MM && (p.y + 15.0 * MM).abs() < 1.0 * MM)
+}
+
+/// The search's cost of the path it found equals the price of that path ([`State::path_cost`]),
+/// with a necked pass, a crossing of another net's wire, taut length, and a tree end with a reward
+/// and arms. On main the keep priced the event list, which had no necking, no junction angle, no
+/// reward and the room of all layers instead of the pinned ones.
+#[test]
+fn the_search_cost_is_the_path_price() {
+    let m = bottleneck();
+    let b = tb::build(&m, &opts()).unwrap();
+    for taut in [false, true] {
+        let mut st = State::new(&b.proj);
+        st.taut_len = taut;
+        st.floors.insert(1, 0.2 * MM);
+        let wt = InitWeights::default();
+        // Net 3 north-south first: net 1 crosses it.
+        let c3 = conn(&m, &b, 3, "C", "D");
+        st.route_conn(&c3, &wt, 1.0).expect("net 3 routed");
+        let c = wide(conn(&m, &b, 1, "A", "B"));
+        let ((path, tris), cost) = st.search_priced(&c, &wt, 1.0).expect("a path");
+        let (a, z) = (TreeEnd::plain(c.a, c.pa), TreeEnd::plain(c.b, c.pb));
+        let again = st.path_cost(&c, &a, &z, &path, &tris, &wt, 1.0).expect("the search walks its own path");
+        assert!((again - cost).abs() < 1e-6, "taut {taut}: search {cost} vs path price {again}");
+        // A tree end: the branch reward and an arm the new trace leaves at an angle.
+        let arm = topor_engine::geom::Vec2 { x: 0.0, y: 1.0 };
+        let src = [TreeEnd { adj: -1.0, arms: [Some(arm), None, None, None], ..a }];
+        let jw = InitWeights { junction_angle_mm: 10.0, ..wt };
+        let (((path, tris), _, _), cost) = st.search_tree_priced(&c, &src, &[z], &jw, 1.0).expect("a tree path");
+        let again = st.path_cost(&c, &src[0], &z, &path, &tris, &jw, 1.0).expect("the search walks its own path");
+        assert!((again - cost).abs() < 1e-6, "taut {taut}, tree end: search {cost} vs path price {again}");
+    }
+}
+
+/// The brief's test: a move the search prefers is never refused by the keep price for a missing
+/// term. Net 1 lies through the gap, necked (laid with the `necking` weight at 0); the search at
+/// the standard weights goes round the wall (7.5 mm longer, cheaper than the neck), and the keep
+/// ([`Topo::try_reroute`]) takes it. On main the keep priced the old path without its neck and
+/// refused the detour.
+#[test]
+fn a_move_the_search_prefers_is_never_refused_by_the_keep() {
+    let m = bottleneck();
+    let b = tb::build(&m, &opts()).unwrap();
+    let mut st = State::new(&b.proj);
+    st.floors.insert(1, 0.2 * MM);
+    let c = wide(conn(&m, &b, 1, "A", "B"));
+    let cfg = FactorConfig { weight: BTreeMap::from([("necking".to_string(), 0.0)]), ..FactorConfig::default() };
+    let (no_neck, _) = Registry::from_config(standard_factors(), &cfg);
+    let wt0 = InitWeights::from_registry(&no_neck, &Default::default());
+    let w = st.route_conn(&c, &wt0, 1.0).expect("routed").0;
+    assert!(through_gap(&st, w), "set-up: without a necking price the wire takes the gap");
+    let reg = Registry::standard();
+    let wt = InitWeights::from_registry(&reg, &Default::default());
+    let path = st.detach(w);
+    let found = st.search(&c, &wt, 1.0).expect("a path");
+    assert_ne!(found.0, path, "set-up: the search at the standard weights prefers another path");
+    st.reattach(w, &path);
+    // A crossing no layer assignment separates is a short when drawn: the violation price.
+    assert_eq!(wt.same_layer_mm, 1000.0);
+    let mut topo = Topo::new(reg, vec![c], vec![3], vec![0], vec![0], c.w + c.s, 2_000_000, 0.0);
+    let miss = PRICE_MISS.load(Ordering::Relaxed);
+    let nw = topo.try_reroute(&mut st, w).expect("the keep takes the path the search prefers");
+    assert!(!through_gap(&st, nw), "the new wire goes round the wall");
+    assert_eq!(PRICE_MISS.load(Ordering::Relaxed), miss, "both paths priced by the search");
+}

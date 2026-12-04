@@ -73,6 +73,9 @@ pub enum Event {
     /// A necked stretch: `wire` narrowed from `from_nm` to `to_nm` over `mm`.
     /// `whole_supply`: the neck covers the whole wire of a net wider than the board default (neck-regrow).
     Necking { wire: WireId, from_nm: f64, to_nm: f64, mm: f64, whole_supply: bool },
+    /// CB-3: a crossing of `wire` (on its pass through `edge`) with another net's stretch that no layer
+    /// assignment separates (both held to one layer there: a short when drawn); the `violation` factor.
+    Unlayerable { wire: WireId, edge: EdgeId },
     /// A pass through an edge whose room is exceeded (a violation the search prices).
     Overflow { wire: WireId, edge: EdgeId },
     /// A pass of `wire` through `edge` between two other stretches that leaves `slack_nm` of the
@@ -515,7 +518,7 @@ fn insert_events(st: &State, wire: &Wire, path: &[(EdgeId, usize)], tris: &[TriI
     }
     // A crossing no layer assignment separates (both held to one layer in its triangle).
     for e in unl {
-        out.push(Event::Overflow { wire: id, edge: e });
+        out.push(Event::Unlayerable { wire: id, edge: e });
     }
     for (j, &(e, g)) in path.iter().enumerate() {
         let (nt0, nt1) = (tris[j], tris[j + 1]);

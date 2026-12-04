@@ -9,10 +9,13 @@ pub(super) type PlaceFn<'f, 'p> = &'f dyn Fn(&mut State<'p>, usize, usize, &mut 
 pub(super) type CrossFn<'f, 'p> = &'f dyn Fn(&mut State<'p>, &mut Vec<usize>, &mut Vec<u32>, &mut layers::LayerReport, &mut usize, usize);
 pub(super) type MeasureFn<'f, 'p> = &'f dyn Fn(&State<'p>, &layers::LayerReport) -> Predicted;
 pub(super) type AssignFn<'f, 'p> = &'f dyn Fn(&State<'p>, u64) -> layers::LayerReport;
+/// CB-3: the one price of a wire ([`Placer::path_price`]): `(state without the wire, connection,
+/// wire, its path, registry)`.
+pub(super) type PriceFn<'f, 'p> = &'f dyn Fn(&State<'p>, usize, &super::super::state::Wire, &[(super::super::state::EdgeId, usize)], &Registry) -> f64;
 pub(super) type LocalFn<'f, 'p> = &'f dyn Fn(&mut State<'p>, &super::super::state::Topology, &[WireId], &[WireId], &layers::LayerReport, &Predicted, u64) -> (layers::LayerReport, Predicted);
 /// The single-wire move's price and placement ([`Rerouter`]).
 pub(super) struct Rr<'a, 'p> {
-    pub(super) topo: &'a Topo,
+    pub(super) price: PriceFn<'a, 'p>,
     /// The try's price registry: its coefficients with the board factors at 0 ([`Registry::local`]: the
     /// predicted violations and the vias are priced by the board's own measure, [`Rerouter::violations`]).
     pub(super) price_reg: &'a Registry,
@@ -47,7 +50,7 @@ impl<'p> Rerouter<'p> for Rr<'_, 'p> {
         let ci = self.wire_conn[w];
         let path = st.detach(w);
         let wire = st.wires[w].clone();
-        let c = self.topo.path_price(st, &wire, &path, &wire.tris, ci, self.price_reg);
+        let c = (self.price)(st, ci, &wire, &path, self.price_reg);
         st.reattach(w, &path);
         c
     }
@@ -147,6 +150,7 @@ pub(super) struct Sp<'a, 'p> {
     pub(super) packer: &'a Packer<'p>,
     pub(super) forced: &'a std::cell::RefCell<BTreeSet<usize>>,
     pub(super) place: PlaceFn<'a, 'p>,
+    pub(super) price: PriceFn<'a, 'p>,
     pub(super) assign_t: AssignFn<'a, 'p>,
     pub(super) measure: MeasureFn<'a, 'p>,
     pub(super) cross: CrossFn<'a, 'p>,
@@ -338,7 +342,7 @@ impl<'p> Sp<'_, 'p> {
         let vc_before = if self.dbg { self.via_counts() } else { BTreeMap::new() };
         let len_before: f64 = set.iter().map(|&x| self.st.wire_len(x) / MM).sum();
         let mut rr = Rr {
-            topo: &*topo,
+            price: self.price,
             price_reg: &reg_price,
             wire_conn: self.wire_conn,
             place: self.place,

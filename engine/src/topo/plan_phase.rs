@@ -225,8 +225,35 @@ impl Placer<'_> {
         self.dec.connections[i].tier
     }
     pub(super) fn weights(&self, rg: &Registry, c: &Conn, tier: u8, cap: usize) -> InitWeights {
-        let viol_mm = self.viol_mm;
-        InitWeights { same_layer_mm: viol_mm, max_expansions: cap, ..InitWeights::from_registry(rg, &WireCtx { net: c.net, tier }) }
+        InitWeights { max_expansions: cap, ..InitWeights::from_registry(rg, &WireCtx { net: c.net, tier }) }
+    }
+    /// CB-3: the ends the placing search gives `wire` of connection `ci` (taken out of `st`): in a
+    /// free net tree a junction end on the trunk that turns at it, or a pad end ([`tree::pad_end`]:
+    /// through-pad reward, its traces' arms), as [`tree::ends_of`]; else the plain pad ends.
+    fn wire_ends(&self, st: &State, ci: usize, wire: &super::super::state::Wire) -> [super::super::init::TreeEnd; 2] {
+        let c = &self.conns[ci];
+        let plain = super::super::init::TreeEnd::plain;
+        if !self.tree_free || self.pairs.width.contains_key(&c.net) {
+            return [plain(wire.a, wire.pa), plain(wire.b, wire.pb)];
+        }
+        let ecx = self.ecx();
+        let end = |v: VertId, obs: ObsId| {
+            if obs != NO_OBS {
+                return tree::pad_end(st, &ecx, v, obs, [c.a, c.b]);
+            }
+            let trunk = st.wires.iter().enumerate().filter(|(_, x)| x.alive).find_map(|(tw, x)| x.turns.iter().find(|t| t.1 == v).map(|t| (tw, t.0)));
+            trunk.map_or(plain(v, obs), |(tw, k)| tree::junction_end(st, &ecx, tw, k, v))
+        };
+        [end(wire.a, wire.pa), end(wire.b, wire.pb)]
+    }
+    /// CB-3: the one price (mm) of `wire` of connection `ci` along `path` (of `st` without it) under
+    /// `rg`: the placing search's own cost of that path with the ends it gives the wire
+    /// ([`super::super::moves::insert_price`]). The loop's keep reads it with the try's local
+    /// registry. O(path x traversals + the net's copper for the ends).
+    pub(super) fn path_price(&self, st: &State, ci: usize, wire: &super::super::state::Wire, path: &[(super::super::state::EdgeId, usize)], rg: &Registry) -> f64 {
+        let c = Conn { a: wire.a, b: wire.b, pa: wire.pa, pb: wire.pb, ..self.conns[ci] };
+        let ctx = WireCtx { net: c.net, tier: self.tier_of(self.conn_of[ci]) };
+        super::super::moves::insert_price(st, &c, &self.wire_ends(st, ci, wire), wire, path, &wire.tris, rg, &ctx, (c.w + c.s) / self.ws0)
     }
     // One connection into the state: with a free net tree it joins the two components of its net
     // that its pads lie in (any pad or junction of them, multi-source search); else pad to pad.

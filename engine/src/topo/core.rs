@@ -1334,6 +1334,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
     // Crossing directions for the capacity model's oblique factor: the taut paths (pack.rs).
     let dirs_of = |st: &State| -> Vec<Vec<Vec2>> { layerer.dirs_of(st) };
     let place = |st: &mut State, ci: usize, cap: usize, wire_conn: &mut Vec<usize>, rg: &Registry| -> bool { placer.place(st, ci, cap, wire_conn, rg) };
+    let price = |st: &State, ci: usize, w: &super::state::Wire, path: &[(super::state::EdgeId, usize)], rg: &Registry| -> f64 { placer.path_price(st, ci, w, path, rg) };
     let crossing_pass = |st: &mut State, wire_conn: &mut Vec<usize>, reroutes: &mut Vec<u32>, lr: &mut layers::LayerReport, ripped_total: &mut usize, stage: usize| cx.crossing_pass(st, wire_conn, reroutes, lr, ripped_total, stage);
     // ---- 5.1 the TopoR loop on the topology (shopping list 5.1–5.3,
     // 5.5; [`super::optimise`]). After the initial routing (once) and its rip-up rounds: cycles
@@ -1466,6 +1467,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             packer,
             forced,
             place: place_ref,
+            price: &price,
             assign_t: assign_ref,
             measure: measure_ref,
             cross: cross_ref,

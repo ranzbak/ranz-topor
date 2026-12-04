@@ -112,9 +112,7 @@ pub fn ends_of(st: &State, cx: &EndsCtx, net: i32, comp: &BTreeMap<VertId, VertI
     if let Some(ps) = cx.pads.get(&net) {
         for &(v, o) in ps {
             if comp_of(comp, v) == c {
-                let through = cx.junctions && !planned.contains(&v) && st.ends[v] == 1;
-                let adj = if through { -cx.reward + if cx.smd.get(o).copied().unwrap_or(false) { cx.smd_cost } else { 0.0 } } else { 0.0 };
-                out.push(TreeEnd { v, obs: o, on: None, adj, arms: pad_arms(st, v) });
+                out.push(pad_end(st, cx, v, o, planned));
                 pad_pts.push(st.proj.pos[v]);
             }
         }
@@ -142,15 +140,30 @@ pub fn ends_of(st: &State, cx: &EndsCtx, net: i32, comp: &BTreeMap<VertId, VertI
                     continue;
                 }
                 if st.junction_ok(wid, k, v) {
-                    let pts = st.polyline(wid);
-                    let p = st.proj.pos[v];
-                    let arms = [unit(pts[k] - p), unit(pts[k + 1] - p), None, None];
-                    out.push(TreeEnd { v, obs: NO_OBS, on: Some((wid, k)), adj: -cx.reward, arms });
+                    out.push(junction_end(st, cx, wid, k, v));
                 }
             }
         }
     }
     out
+}
+
+/// The end at pad `v` (obstacle `o`) of a tree search ([`ends_of`]): a pad other than the
+/// connection's own (`planned`) that already carries exactly one trace is a through-pad (the
+/// `branch` reward, plus the `smd_through` cost on a single-layer pad); the arms are its traces'.
+pub(crate) fn pad_end(st: &State, cx: &EndsCtx, v: VertId, o: ObsId, planned: [VertId; 2]) -> TreeEnd {
+    let through = cx.junctions && !planned.contains(&v) && st.ends[v] == 1;
+    let adj = if through { -cx.reward + if cx.smd.get(o).copied().unwrap_or(false) { cx.smd_cost } else { 0.0 } } else { 0.0 };
+    TreeEnd { v, obs: o, on: None, adj, arms: pad_arms(st, v) }
+}
+
+/// The junction end at vertex `v` on wire `wid`'s traversal `k` ([`ends_of`]): the `branch` reward,
+/// the arms toward the wire's pass points either side.
+pub(crate) fn junction_end(st: &State, cx: &EndsCtx, wid: WireId, k: usize, v: VertId) -> TreeEnd {
+    let pts = st.polyline(wid);
+    let p = st.proj.pos[v];
+    let arms = [unit(pts[k] - p), unit(pts[k + 1] - p), None, None];
+    TreeEnd { v, obs: NO_OBS, on: Some((wid, k)), adj: -cx.reward, arms }
 }
 
 fn unit(d: Vec2) -> Option<Vec2> {
