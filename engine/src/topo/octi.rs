@@ -1288,9 +1288,11 @@ impl Drawer<'_> {
             cfg.room * tot + corridor_cross(&cors, a, b)
         };
         // The same two prices with the per-leg work cut, exactly (see `RoomPre`, `FollowIdx`);
-        // the cached loop's (the scans above are the reference loop's, `OCTI_REF`).
+        // the cached loop's and the chosen form's (the scans above are the reference loop's,
+        // `OCTI_REF`).
         let rpre = RoomPre::new(&zones, &gates, &cors);
         let fidx = FollowIdx::new(&side);
+        let room = |a: Vec2, b: Vec2| -> f64 { cfg.room * rpre.room(pitch, a, b) + rpre.cross(a, b) };
         let follow_x = |a: Vec2, b: Vec2, k: usize| -> f64 {
             let best = fidx.follow(&side, tol, a, b, k);
             #[cfg(test)]
@@ -1298,7 +1300,7 @@ impl Drawer<'_> {
             best
         };
         let room_x = |a: Vec2, b: Vec2| -> f64 {
-            let v = cfg.room * rpre.room(pitch, a, b) + rpre.cross(a, b);
+            let v = room(a, b);
             #[cfg(test)]
             OCTI_HITS.with(|h| h.set([h.get()[0], h.get()[1] + usize::from(v > 0.0)]));
             v
@@ -1858,13 +1860,13 @@ impl Drawer<'_> {
         // (all-octilinear early return, or the taut path as the best form). Grid pass only.
         price[2] = 0.0;
         if grid && !room_none {
-            price[2] = taut.windows(2).map(|x| room_f(x[0], x[1])).sum();
+            price[2] = taut.windows(2).map(|x| room(x[0], x[1])).sum();
         }
         if !room_none {
             let mut from = taut[0];
             for s in &chain {
                 for &(e, _) in s {
-                    price[1] += room_f(from, e);
+                    price[1] += room(from, e);
                     from = e;
                 }
             }
@@ -1873,7 +1875,7 @@ impl Drawer<'_> {
             let mut from = taut[0];
             for s in &chain {
                 for &(e, dk) in s {
-                    eprintln!("OCTILEG w{w} ({:.3},{:.3})->({:.3},{:.3}) dir {:?} len {:.3} room {:.3} zones {} gates {}", from.x / MM, -from.y / MM, e.x / MM, -e.y / MM, dk, (e - from).len() / MM, (if room_none { 0.0 } else { room_f(from, e) }) / MM, zones.len(), gates.len());
+                    eprintln!("OCTILEG w{w} ({:.3},{:.3})->({:.3},{:.3}) dir {:?} len {:.3} room {:.3} zones {} gates {}", from.x / MM, -from.y / MM, e.x / MM, -e.y / MM, dk, (e - from).len() / MM, (if room_none { 0.0 } else { room(from, e) }) / MM, zones.len(), gates.len());
                     from = e;
                 }
             }
