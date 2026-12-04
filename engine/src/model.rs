@@ -1079,8 +1079,9 @@ pub struct Options {
     /// 2026-12-02) in the final drawing off the clock (`timeout_scope = "optimizing"`), where its
     /// optional passes stop at the run's start + the limit + this. Default 300 s.
     pub drawing_grace_s: f64,
-    /// An accepted path longer than this factor times its slot-free ghost counts as an absurd
-    /// detour and triggers rip-up of the blockers.
+    /// P2: a path longer than this factor times the straight distance of its connection is a
+    /// detour; the connection is searched again with cheaper crossings and layer fixings (the
+    /// cheapest last). `<= 0` = off.
     pub detour_factor: f64,
     /// Social factors (`topor.toml [factors]`): weight, scope and report level per factor name,
     /// used by the topological core (`topo::factors`).
@@ -1088,6 +1089,8 @@ pub struct Options {
     /// `[optimize] seed`: seeds the fluctuating coefficients; run k of the best-of-N runs uses a
     /// seed derived from it. Default 0 = the schema default the plugin sends (user D8 2026-12-04).
     pub seed: u64,
+    /// What to route ([`Scope`]: pads, nets, area), built per run by the plugin from the KiCad
+    /// selection (`plugin/topor/scope.py`); the default (empty) = the whole board.
     pub scope: Scope,
     pub skip_self_check: bool,
     /// Router: per-net circular obstacles from the harness DRC loop.
@@ -1109,12 +1112,12 @@ pub struct Options {
     /// Router (A10): allow via sites inside the net's own SMD pads (fab must fill and cap).
     pub via_in_pad: bool,
     /// Router (0.4.2): a terminal whose pour has fills only on plane (non-routed) layers is
-    /// joined by a through via onto the plane at a via site within `plane_via_max_nm` of its
-    /// copper (with `via_in_pad` the pad's own sites are the nearest). False: such a
+    /// joined by a through via onto the plane at the nearest via site of its copper (with
+    /// `via_in_pad` the pad's own sites are the nearest). False: such a
     /// connection fails with "terminal not on any routable layer".
     pub plane_vias: bool,
-    /// Net name -> priority tier `1..=4` (1 routed first and cheapest per length, 4 last; see
-    /// `search::tier_weight` / `via_weight`). Overrides the inferred tier (wide net 2, else 3).
+    /// Net name -> priority tier `1..=4` (1 routed first and cheapest per length, 4 last; read by
+    /// the decomposition, `decompose.rs`). Overrides the inferred tier (wide net 2, else 3).
     /// The plugin builds it from `@N` marker > `topor_pN` netclass > `[nets] priority` (1..3) and
     /// power-by-name (2); its numbers are the engine tiers 1:1. Values outside `1..=4` are
     /// ignored with a warning. Empty = inference.
@@ -1280,13 +1283,13 @@ pub struct Options {
     /// Polubasov 2010 «Многовариантная оптимизация»); 0 = never.
     pub loop_restart: usize,
     /// TW3 `[optimize] restart` (docs/dev/design/tw3-table.md, D7): `"periodic"`
-    /// (default) = at every period boundary a run reads the call's one variant table and, when its
+    /// = at every period boundary a run reads the call's one variant table and, when its
     /// descent is free (made no new table row since the last boundary, or its state equals a lower
     /// run's), goes on from a row drawn at random (seeded; worse ones too, never its own state); a
     /// descent that still gains is never cut (Polubasov 2010 «Многовариантная оптимизация»:
     /// "periodically stops working on the current variant and picks one from the table at
     /// random"). `"stall"` = after `loop_restart` cycles without a gain of the run's own pick (the
-    /// rule before TW3), `"off"` = never; `"hybrid"` (default, lead 2026-11-18) = a stall
+    /// rule before TW3), `"off"` = never; `"hybrid"` (the default, lead 2026-11-18) = a stall
     /// (`loop_restart` cycles without a gain of the run's own pick, no cycle floor) restarts
     /// through the shared table, the periodic check stays as the backstop.
     pub restart: Restart,
@@ -1588,7 +1591,7 @@ pub struct Options {
     /// relocation alike. `"farthest"` (default, the design addendum r3) = at the crossing farthest
     /// out of the crossers' shifted lanes (a crosser may move past the via's taut position);
     /// `"taut"` = at their taut crossings (a crosser moves away from the via only; the room is
-    /// still measured with the slack). Any other value = `"farthest"`.
+    /// still measured with the slack). An unknown value is an error at load (OP-8).
     pub via_site_window: ViaSiteWindow,
     /// thick-layer M1 (`topor.toml [vias] priority_weight`): `[a_w, a_t]` of the priority weight
     /// of a wide wire's own vias, ω = 1 + a_w · max(0, width / Default width − 1) + a_t when wider
@@ -1776,11 +1779,12 @@ pub struct Options {
     /// (`topo::sheet`, `topo::cutflow`) spaces neighbours of different nets on a cut:
     /// `"conservative"` (default; every gap at the largest clearance of the cut's items, the
     /// additive territory model of Maley 1987 p. 29) or `"pairwise"` (KiCad's max of the two).
-    /// Read only by the measurement (U1) so far.
+    /// Read by the measurements: U1 (`topo::cutflow`) and the compass's cut check (`topo::cutmodel`).
     pub mixed_clearance: MixedClearance,
     /// Inflated sketch U0 (`[capacity] cut_radius_mm`): the per-layer cut set keeps only cuts at
     /// most this long (mm); 0 = off, the exact critical-cut set (with it on, the report says
-    /// "routability not proven", Maley p. 53). Read only by the measurement so far.
+    /// "routability not proven", Maley p. 53). Read by the measurements: U1 (`topo::cutflow`) and
+    /// the compass's cut check (`topo::cutmodel`).
     pub cut_radius_mm: f64,
     /// Inflated sketch U1 (`[capacity] cut_report`, debug): a directory; when set, the topological
     /// core builds the per-layer sheets and cut flows after P3, after every P4 round and for the
