@@ -30,8 +30,8 @@
 //!
 //! The caller checks the result with the full checker and keeps the taut run when it is rejected.
 //!
-//! Complexity: nodes N (taut vertices plus octagon vertices within two pitches of the path,
-//! capped), connector window J: O(N x J x 8 x shapes) prices; each leg's clearance test is
+//! Complexity: nodes N (taut vertices plus octagon vertices near the path: two pitches for drawn
+//! wires, half a pitch plus 0.15 of the clearance need for static objects; capped), connector window J: O(N x J x 8 x shapes) prices; each leg's clearance test is
 //! O(local objects) and cached. Deterministic (index order, `total_cmp`).
 
 use super::draw::{bbox_of, graded, Core, Drawer};
@@ -47,8 +47,6 @@ const MM: f64 = 1e6;
 const MAX_NODES: usize = 260;
 /// draw-loss-shorts C: the longest via side wall ([`Drawer::via_side_walls`], nm).
 const VIA_WALL_MAX: f64 = 5.0 * MM;
-/// Connector window: a node connects to the next `WINDOW` nodes in path order, and to every node
-/// up to `REACH_MM` further along the taut path (at most `WINDOW_MAX` nodes).
 /// par-draw (docs/dev/design/par-draw.md section 13): a node of the octilinear DP whose
 /// (arrival state, successor) pairs reach this count runs its successors on the drawing's lanes
 /// ([`super::par::map`]); a smaller one stays on the calling thread. A work-size rule: the copper
@@ -96,6 +94,8 @@ fn memo_get<V: Copy>(shared: Option<&FxHashMap<[u64; 4], V>>, own: &mut FxHashMa
     *own.entry(key).or_insert_with(f)
 }
 
+/// Connector window: a node connects to the next `WINDOW` nodes in path order, and to every node
+/// up to `REACH_MM` further along the taut path (at most `WINDOW_MAX` nodes).
 const WINDOW: usize = 36;
 const WINDOW_MAX: usize = 160;
 const REACH_MM: f64 = 12.0;
@@ -672,7 +672,6 @@ impl<'d> Drawer<'d> {
 
     /// The run `pts` (passes `k0..k1` of `w` on `layer`, legal as drawn) redrawn octilinear in its
     /// sleeve (see the module doc). `None` when nothing changes or the run is too short.
-    #[allow(clippy::too_many_arguments)]
     /// `forced` (a run drawn by force, never drop; docs/dev/design/forced-draw.md): the clearance
     /// is a price, not a test. Every leg, the taut pieces included, pays the `violation` weight
     /// times the violation amount it has at the full rule ([`Drawer::seg_deficit_parts_near`]),
@@ -680,6 +679,7 @@ impl<'d> Drawer<'d> {
     /// (`Some(short_nm)`), on the DP's one scale (length, bends, `any_angle`, `planned_room`); the
     /// topology tests (region, strip, walls) stay. `None`: a leg must keep every clearance (the
     /// first draw).
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn octilinear(&self, w: WireId, k0: usize, k1: usize, layer: usize, pts: &[Vec2], neck: Option<Neck>, exits: [Option<Exit>; 2], forced: Option<f64>) -> Option<OctiOut> {
         use super::gridsnap::Mode;
         let t = std::time::Instant::now();
@@ -809,13 +809,13 @@ impl<'d> Drawer<'d> {
         pts.windows(2).map(|x| self.seg_deficit_parts_near(&nr, x[0], x[1])).collect()
     }
 
-    #[allow(clippy::too_many_arguments)]
     /// `price`: set to the DP's price of its best form (INFINITY when the DP does not run or finds
     /// no form; the taut path kept then).
     ///
     /// GE-1: the phases are [`Drawer::octi_ctx`] (strip and walls, the planned room of undrawn
     /// neighbours, the near set, the own-pad ends, the nodes), [`OctiCtx::dp`] (the node loop), then
     /// here the back-track, the chosen form's prices and the form.
+    #[allow(clippy::too_many_arguments)]
     fn octilinear_dp(&self, w: WireId, k0: usize, k1: usize, layer: usize, pts: &[Vec2], neck: Option<Neck>, exits: [Option<Exit>; 2], forced: Option<f64>, grid: bool, price: &mut [f64; 3]) -> Option<OctiOut> {
         let ctx = self.octi_ctx(w, k0, k1, layer, pts, neck, exits, forced, grid)?;
         ctx.debug_probe();
@@ -867,12 +867,12 @@ impl<'d> Drawer<'d> {
         Some(OctiOut { pts: out, asis, asis_below })
     }
 
-    #[allow(clippy::too_many_arguments)]
     /// GE-1, the set-up phases of [`Drawer::octilinear_dp`]: the taut run (`None` when an
     /// all-octilinear run stays as it is), its strip with the walls, the planned room of the
     /// undrawn neighbours (lane zones and gates, [`Drawer::lane_zones`]; corridors and P2 bands),
     /// the near set, the own-pad ends and the leg price inputs, then the nodes
     /// ([`OctiCtx::set_nodes`]).
+    #[allow(clippy::too_many_arguments)]
     fn octi_ctx<'a>(&'a self, w: WireId, k0: usize, k1: usize, layer: usize, pts: &[Vec2], neck: Option<Neck>, exits: [Option<Exit>; 2], forced: Option<f64>, grid: bool) -> Option<OctiCtx<'a, 'd>> {
         let cfg = self.octi;
         // grid-snap: the track grid of this pass (None: the plain pass, no grid node, no price).

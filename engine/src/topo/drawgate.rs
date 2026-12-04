@@ -3,11 +3,12 @@
 
 use super::*;
 
-/// M2 = 6.1 draw once, `[optimize] loop = "topor"`: which runs draw their TopoR loop pick. Every
-/// run offers its pick with its predicted criteria (the plan's measure, nothing drawn) or
-/// withdraws (it was not begun, or Cancel came before its initial routing ended: nothing kept);
-/// when no run can offer any more, the best `[drawing] candidates` picks by the objective draw
-/// (ties: the lower run), after Cancel / OK only the best one. TopoR judges its variants on the
+/// M2 = 6.1 draw once: which runs draw what. Every run offers its TopoR loop pick with its
+/// predicted criteria (the plan's measure, nothing drawn) or withdraws (it was not begun, or
+/// Cancel came before its initial routing ended: nothing kept); when no run can offer any more,
+/// the rows of the four bests of the call's one variant table (TW3, `table`) are given out to the
+/// runs that hold them ([`DrawGate::assign`]); without a table the best `[drawing] candidates`
+/// picks by the objective draw (ties: the lower run), after Cancel / OK only the best one. TopoR judges its variants on the
 /// topology and draws the one picked (6.3 manual pp. 72-73; Polubasov 2010: the exact geometry
 /// «на метрическом этапе»). Every run has a thread of its own ([`run_all`]), so the decision sees
 /// every run's pick and does not depend on the thread count; only `slots` of them compute at a
@@ -17,7 +18,7 @@ pub(super) struct DrawGate {
     pub(super) cv: std::sync::Condvar,
     /// The runs that compute at once (and the refinements' spare lanes).
     pub(super) slots: std::sync::Arc<Slots>,
-    /// TW3: the call's one variant table (`[optimize] loop = "topor"`); its four bests are drawn
+    /// TW3: the call's one variant table; its four bests are drawn
     /// ([`DrawGate::assign`]). `None`: the gate picks runs by their own picks (before TW3).
     pub(super) table: Option<std::sync::Arc<super::super::table::SharedTable<LoopVar>>>,
 }

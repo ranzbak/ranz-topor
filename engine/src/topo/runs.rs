@@ -197,8 +197,6 @@ impl<'a> Coord<'a> {
         true
     }
 
-    /// cancel-fix: some run has published a result ([`Coord::publish`]); `complete`: one of a
-    /// cycle not cut short. O(1).
     /// cancel-fix: is a cut-short cycle with criteria `crit` (before its stitching) worth stitching
     /// and judging after Cancel / OK? Not when a complete result is published, nor when a cut-short
     /// cycle judged before (`judged`: its criteria before the stitching) is at least as good. O(1).
@@ -207,6 +205,8 @@ impl<'a> Coord<'a> {
         !complete && judged.as_ref().is_none_or(|j| self.obj.better(crit, j))
     }
 
+    /// cancel-fix: some run has published a result ([`Coord::publish`]); `complete`: one of a
+    /// cycle not cut short. O(1).
     pub(super) fn has_result(&self, complete: bool) -> bool {
         self.snap.lock().is_ok_and(|s| s.as_ref().is_some_and(|(_, done)| *done || !complete))
     }
@@ -426,8 +426,8 @@ pub(super) struct Drawn {
     pub(super) result: RouteResult,
 }
 
-/// One run of a best-of-N call while it iterates: its archive, schedule, stable meter, drawing
-/// feedback and negotiation memory. A cycle ([`Run::step`]) depends only on this state, so the
+/// One run of a best-of-N call while it iterates: its archive, stop flags and loop counters, and
+/// the rows of the call's variant table it draws (TW3). A cycle ([`Run::step`]) depends only on this state, so the
 /// run's result does not depend on how the cycles of the runs are interleaved on the threads.
 pub(super) struct Run {
     pub(super) k: usize,

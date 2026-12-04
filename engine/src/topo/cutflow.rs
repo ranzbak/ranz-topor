@@ -1,6 +1,7 @@
 //! U1 of the inflated sketch (docs/dev/inflated-sketch.md §4.3 batch mode, §6.1): the cut flows
-//! of a labelled plan, per layer, measured on the layer sheets of [`super::sheet`]. Measurement
-//! only: nothing here feeds back into the planner or the drawing.
+//! of a labelled plan, per layer, measured on the layer sheets of [`super::sheet`]. Not only a
+//! measurement: [`measure`] feeds the ERBS drawing (`erbs::realise`), and [`point_free`] and its
+//! kin are the plan's via-room measure (`refine`, `pack`, `viaopt`, `cutmodel`, `pourplan`).
 //!
 //! 1. **Stretches** (§4.3 step 1): every alive wire is cut into its per-layer runs at its planned
 //!    vias and at the junction corners it turns at. A via gets a concrete point: the first static
@@ -337,8 +338,8 @@ fn stretches(plan: &Plan) -> Planned {
 /// `site(triangle, net, r, s)` gives a via's point and whether it is a static site ([`via_point`]).
 /// `fixed`: the vias as the drawing placed them (traversal, point), in place of `via_k` and the
 /// sites.
-#[allow(clippy::too_many_arguments)]
 /// `ends`: a pad end that does not lie at its vertex (edge-clear pad anchors), start and end.
+#[allow(clippy::too_many_arguments)]
 pub fn wire_stretches(st: &State, packer: &Packer, w: WireId, ev: &[LEv], via_k: &[usize], bottom: i32, conn: Option<usize>, site: &dyn Fn(usize, i32, f64, f64) -> (Vec2, bool), fixed: Option<&[(usize, Vec2)]>, ends: [Option<Vec2>; 2]) -> WireRuns {
     let pr = st.proj;
     let wi = &st.wires[w];
