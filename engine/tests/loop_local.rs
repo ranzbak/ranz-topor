@@ -662,3 +662,17 @@ fn the_relocation_keeps_hole_to_hole_from_a_board_drill() {
     let need = 0.15e6 + 0.5 * m.rules.default.via_drill as f64 + m.rules.hole_to_hole as f64;
     assert!(!tight && (p1 - p0).len() >= need - 1.0, "the via keeps hole_to_hole from the drill: {:.4} mm (need {:.4}), tight {tight}", (p1 - p0).len() / 1e6, need / 1e6);
 }
+
+/// CH-9 fix 2 (verifier V1): the loop's first measure reuses the layer refinement's final capacity
+/// model (`FinalCap` keys the packer by address; a packer that moves between the layering and the
+/// measure misses the key and builds the model again).
+#[test]
+fn loop_first_measure_reuses_the_final_cap_model() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let mut pads = fan_pads();
+    pads.push(("F3", 6, 26.0, 4.0, 1.0, 1.0, 0));
+    let m = board_layers(30.0, 20.0, 8, &pads, 2);
+    let before = topor_engine::topo::refine::meter::REUSE_PTR_MISS.load(Relaxed);
+    judge_line(&m, &loop_opts(r#""loop_judge": "local""#));
+    assert_eq!(topor_engine::topo::refine::meter::REUSE_PTR_MISS.load(Relaxed), before, "a measure saw the final model of another packer");
+}

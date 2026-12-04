@@ -307,3 +307,46 @@ pub(super) fn plan_metrics(st: &State, cm_plan: &CapModel, lr: &layers::LayerRep
     m["cut_split"] = serde_json::json!({"flushes": fl, "ms_stretches": st_ms.round(), "parts": np, "ms_parts": p_ms.round(), "cuts_priced": nc, "ms_install": i_ms.round()});
     m
 }
+
+/// M1 compass, after the plan metrics `m` (its read-only cut test must not enter their meters): the
+/// plan handed to the drawing as its predicted items per violation class, and with `[output]
+/// plan_report` the plan of this row as JSON (code-health CH-9: moved out of `route_round_in`).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn plan_compass_report(ri: &RoundIn, cx: &PlanCtx, st: &State, lr: &layers::LayerReport, wire_conn: &[usize], cm_plan: &CapModel, m: &serde_json::Value, drew_row: Option<&Assigned>, fc_plan_n: usize) -> (super::super::compass::Compass, Option<String>) {
+    let RoundIn { model, opts, round, b, .. } = *ri;
+    let PlanCtx { ref placer, ref layerer, .. } = *cx;
+    let (conn_of, forced, packer, bottom) = (&placer.conn_of, &placer.forced, &*layerer.packer, layerer.bottom);
+    let mut plan_dump: Option<String> = None;
+        let lname = |l: usize| b.signal_layers.get(l).and_then(|&id| model.layers.iter().find(|x| x.id == id)).map_or(format!("layer {l}"), |x| x.name.clone());
+        let wc = |w: WireId| conn_of_wire(wire_conn, conn_of, w);
+        let fset = forced.borrow().clone();
+        // `[capacity] compass_cut_check` (model = "edges"): the read-only cut test runs after the
+        // drawing (end of this round), outside the time limit.
+        // `pad_exits`: with 5.10's stubs on, the planned stubs and the needed exits no legal stub
+        // realises (compass::exit_stub_items); off: no pad-exit plan object (not predicted).
+        let mut px = opts.pad_exit_stubs.then(|| super::super::compass::exit_stub_items(b, st, &wc, &lname));
+        // tw4-r2 (1) `[capacity] pad_exits`: the plan's own exits with an over-full term.
+        if packer.pad_exits {
+            px.get_or_insert_with(Vec::new).extend(super::super::compass::plan_exit_items(&cm_plan.exit_items(), &wc, &lname));
+        }
+        let view = super::super::compass::PlanView { st, lr, cm_edge: cm_plan, cm_cut: None, bottom, conn: &wc, layer: &lname, forced: &fset, pad_exits: px.as_deref() };
+        let mut cp = super::super::refine::meter::suspended(|| super::super::compass::plan_compass(&view, round));
+        cp.loop_predicted = m.get("loop").and_then(|l| l.get("predicted")).and_then(|p| p.get("violations")).and_then(|v| v.as_u64()).map(|v| v as usize);
+        // thick-layer F4 (`[output] plan_report`): the plan of this row as the drawing gets
+        // it, carried with the round's result (the result handed back is a drawn row's, so it
+        // carries that row's plan). Measurement only; its time (well under a second on qmtech)
+        // is router time: moving the limit by it (`RunControl::measured`) would make the
+        // result's `limit.limit_s` differ between two equal runs.
+        if opts.plan_report {
+            let names: Vec<String> = (0..b.n_signal).map(lname).collect();
+            let net_name = |code: i32| model.net_name(code).map_or(String::new(), String::from);
+            let row = super::super::plandump::Row {
+                label: drew_row.as_ref().map(|a| a.label.as_str()),
+                roles: drew_row.as_ref().map_or_else(Vec::new, |a| a.roles.iter().map(|r| r.name()).collect()),
+                round,
+                seed: opts.seed,
+            };
+            plan_dump = Some(super::super::refine::meter::suspended(|| super::super::plandump::plan_json(st, lr, bottom, cm_plan, Some(&cp), &wc, &net_name, &names, fc_plan_n, &row)).to_string());
+        }
+    (cp, plan_dump)
+}
