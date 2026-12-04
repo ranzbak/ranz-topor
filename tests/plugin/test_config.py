@@ -243,20 +243,23 @@ def test_m0_defaults_are_the_topor_method(tmp_path):
     the TopoR loop on the topology, the initial routing once, taut lengths, the per-edge capacity model priced (user
     2026-11-13, interim: the per-layer cut test, the method's price, is too slow for qmtech within the time limit). The
     engine's own defaults agree (engine/src/model.rs m0_defaults_are_the_topor_method). FF-1c (2026-12-03): the TopoR
-    loop is the only loop; [optimize] loop and [search] drawing_feedback are removed keys the engine no longer gets."""
+    loop is the only loop; [optimize] loop and [search] drawing_feedback are removed keys the engine no longer gets.
+    FF-1d (2026-12-04): the cut capacity model is gone, [capacity] model is a removed key too."""
     d = Config.defaults()
-    assert (d.get("search", "length"), d.get("capacity", "model")) == ("taut", "edges")
+    assert d.get("search", "length") == "taut"
     e = d.engine_options()
-    assert (e["search_length"], e["capacity_model"]) == ("taut", "edges")
-    assert "opt_loop" not in e and "drawing_feedback" not in e
-    old = d.with_values({("search", "length"): "even", ("capacity", "model"): "edges"})
+    assert e["search_length"] == "taut"
+    assert "opt_loop" not in e and "drawing_feedback" not in e and "capacity_model" not in e and "overflow_softness" not in e
+    old = d.with_values({("search", "length"): "even"})
     o = old.engine_options()
-    assert (o["search_length"], o["capacity_model"], o["via_relocate"], o["via_between"]) == ("even", "edges", False, False)
-    (tmp_path / "topor.toml").write_text("version = 1\n[optimize]\nloop = \"cycles\"\n[search]\ndrawing_feedback = true\n")
+    assert (o["search_length"], o["via_relocate"], o["via_between"]) == ("even", False, False)
+    (tmp_path / "topor.toml").write_text("version = 1\n[optimize]\nloop = \"cycles\"\n[search]\ndrawing_feedback = true\n"
+                                         "[capacity]\nmodel = \"cuts\"\noverflow_softness = 0.2\n")
     cfg, findings = load_config(tmp_path)
     rem = {f.items[0] for f in findings if f.code == "CFG_REMOVED_KEY"}
-    assert rem == {"optimize.loop", "search.drawing_feedback"}, findings
-    assert "opt_loop" not in cfg.engine_options() and "drawing_feedback" not in cfg.engine_options()
+    assert rem == {"optimize.loop", "search.drawing_feedback", "capacity.model", "capacity.overflow_softness"}, findings
+    eo = cfg.engine_options()
+    assert not {"opt_loop", "drawing_feedback", "capacity_model", "overflow_softness"} & set(eo)
 
 
 def test_removed_keys_are_ignored_with_a_warning(tmp_path):

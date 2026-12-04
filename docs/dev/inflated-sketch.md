@@ -1,5 +1,9 @@
 # Inflated sketch: the exact cut test and spoke inflation per layer
 
+> Status 2026-12-04 (FF-1d, user "clean slate"): the cut capacity model built from this design (`[capacity] model =
+> "cuts"`, `overflow_softness`, the P2 sheet room) was removed; the per-layer cut test stays as a read-only
+> measurement (`[capacity] compass_cut_check`, `cut_report`; `engine/src/topo/cutmodel.rs`, `cutflow.rs`).
+
 Design document, written 2026-11-07 on branch `inflate-design` (from `topor-topo` @ ccd4a3a). Nothing here is
 implemented. It works out the user's request to "inflate" the traces during the topological phase, while changes are
 still cheap, so the drawing only realises a plan that already fits.

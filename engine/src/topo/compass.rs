@@ -64,7 +64,8 @@ pub struct CompassConn {
 /// The compass of one drawn round (see the module doc).
 #[derive(Clone, Debug, Default, Serialize, PartialEq)]
 pub struct Compass {
-    /// The plan's capacity authority: `cuts` (per-layer cut test) or `edges` (per-edge packer).
+    /// The plan's capacity authority: always `edges` (the per-edge packer; the per-layer cut
+    /// test is only the read-only [`model_check`]).
     pub model: String,
     /// The cycle (round) whose plan this is.
     pub round: usize,
@@ -97,11 +98,9 @@ pub struct PlanView<'a, 'p, 'c> {
     pub lr: &'a super::layers::LayerReport,
     /// The per-edge capacity model of the plan (the drawing's packer and via positions).
     pub cm_edge: &'a CapModel<'c>,
-    /// The cut model: the plan's (`[capacity] model = "cuts"`, `cut_is_plan`) or the read-only cut
-    /// test of the compass (`[capacity] compass_cut_check`); `None` = no cut test.
+    /// The read-only cut test of the compass (`[capacity] compass_cut_check`, [`model_check`]);
+    /// `None` = no cut test.
     pub cm_cut: Option<&'a CapModel<'c>>,
-    /// `cm_cut` is the plan's capacity authority (else a read-only check).
-    pub cut_is_plan: bool,
     pub bottom: i32,
     /// Wire -> connection id (`None`: a wire of no connection).
     pub conn: &'a dyn Fn(WireId) -> Option<usize>,
@@ -142,19 +141,19 @@ fn edge_items(v: &PlanView, cm: &CapModel, class: &str) -> Vec<CompassItem> {
         .collect()
 }
 
-/// Over-full cuts (`over` = true) or cuts that fit only necked (false) of the cut model. O(cuts).
-fn cut_items(v: &PlanView, cm: &CapModel, over: bool, class: &str) -> Vec<CompassItem> {
+/// Over-full cuts of the cut test. O(cuts).
+fn cut_items(v: &PlanView, cm: &CapModel, class: &str) -> Vec<CompassItem> {
     let Some(c) = cm.cut.as_ref() else { return Vec::new() };
     let tol = super::cutmodel::OVER_TOL;
     c.report()
         .into_iter()
-        .filter(|r| if over { r.slack < -tol } else { r.slack >= -tol && r.shrink > tol })
+        .filter(|r| r.slack < -tol)
         .map(|r| CompassItem {
             class: class.into(),
             layers: vec![(v.layer)(r.layer)],
             conns: conns_of(v, r.wires.iter().copied()),
             segs: vec![seg(r.p, r.q)],
-            over_nm: (if over { -r.slack } else { r.shrink }).round() as i64,
+            over_nm: (-r.slack).round() as i64,
             members: 1,
         })
         .collect()
@@ -237,7 +236,7 @@ pub struct PlanPlaces {
 
 /// plan-dots: one place per predicted violation the TopoR loop's measure counts for the plan
 /// `st` + `lr` ([`super::optimise::Predicted::count`]), part by part in its order: the capacity
-/// model `cm`'s count ([`CapModel::error_places`]: over-full edge-layers or cuts, vias without a
+/// model `cm`'s count ([`CapModel::error_places`]: over-full edge-layers, vias without a
 /// site, over-full via cuts), the crossings no layer separates (`lr.unlayerable`, at the
 /// crossing), the traversals through foreign copper (at the middle of the first chord inside
 /// the object, [`foreign_hits`]), the pour pieces the plan cuts off (`pour`, at the pieces'
@@ -425,8 +424,8 @@ pub fn bottlenecks(items: Vec<CompassItem>) -> Vec<CompassItem> {
     out
 }
 
-/// The note of a plan without a cut test (`[capacity] model = "edges"`, `compass_cut_check` off).
-pub const NOT_MEASURED: &str = "model_gap: not measured (compass_cut_check off: [capacity] model = \"edges\" and no cut test on this plan; harness.score_runs turns it on)";
+/// The note of a plan without a cut test (`compass_cut_check` off).
+pub const NOT_MEASURED: &str = "model_gap: not measured (compass_cut_check off: no cut test on this plan; harness.score_runs turns it on)";
 
 /// The two capacity models compared on the same plan (inflated-sketch §6.1): a cut over-full by
 /// the cut test that no per-edge over-full edge-layer carrying all its wires touches is a model
@@ -444,13 +443,13 @@ fn compare(edge_over: &[CompassItem], cut_over: &[CompassItem], items: &mut Vec<
     items.extend(g2);
 }
 
-/// `[capacity] compass_cut_check` (model = "edges"): the model comparison of the plan `v`, whose
+/// `[capacity] compass_cut_check`: the model comparison of the plan `v`, whose
 /// `cm_cut` is the read-only cut test, added to its compass `cp` after the drawing (the caller
 /// gives its time back to the run's limit). O(see [`compare`]).
 pub fn model_check(v: &PlanView, cp: &mut Compass) {
     let Some(cc) = v.cm_cut else { return };
     let edge_over = edge_items(v, v.cm_edge, "planner_overfull");
-    let cut_over = cut_items(v, cc, true, "planner_overfull");
+    let cut_over = cut_items(v, cc, "planner_overfull");
     compare(&edge_over, &cut_over, &mut cp.items, &mut cp.predicted, &mut cp.bottlenecks);
     cp.notes.retain(|n| n != NOT_MEASURED);
     cp.notes.push("model_gap: measured after the drawing by a read-only cut test ([capacity] compass_cut_check, outside the time limit); the plan and the drawing used the per-edge packer".into());
@@ -458,23 +457,18 @@ pub fn model_check(v: &PlanView, cp: &mut Compass) {
 
 /// The compass of the plan `v` (predicted side; the drawn side is filled by the caller and the
 /// Python classifier). O(see module doc).
-pub fn plan_compass(v: &PlanView, model: &str, round: usize) -> Compass {
+pub fn plan_compass(v: &PlanView, round: usize) -> Compass {
     let st = v.st;
-    let auth = if v.cut_is_plan { v.cm_cut.unwrap_or(v.cm_edge) } else { v.cm_edge };
+    let auth = v.cm_edge;
     let mut items: Vec<CompassItem> = Vec::new();
     let mut notes = Vec::new();
     let mut predicted = BTreeMap::new();
     let mut bn = BTreeMap::new();
     let n_nosite = auth.nosite();
     let n_over = auth.overfull().saturating_sub(n_nosite);
-    // Over-full: the authority's items, merged into bottlenecks. The two models compared on the
-    // same plan (§6.1): a cut over-full by the cut test that no per-edge over-full edge-layer
-    // carrying all its wires touches is a model gap; a per-edge over-full edge-layer that no
-    // over-full cut carrying all its wires touches is a per-edge over-prediction.
-    let edge_over = edge_items(v, v.cm_edge, "planner_overfull");
-    let cut_over = v.cm_cut.map(|c| cut_items(v, c, true, "planner_overfull")).unwrap_or_default();
-    let over_items = if v.cut_is_plan && v.cm_cut.is_some() { cut_over.clone() } else { edge_over.clone() };
-    let mut g = bottlenecks(over_items);
+    // Over-full: the per-edge model's items, merged into bottlenecks (the model comparison with
+    // the cut test, §6.1, is [`model_check`]'s, after the drawing).
+    let mut g = bottlenecks(edge_items(v, v.cm_edge, "planner_overfull"));
     // CM1 (tw4 T2, `[capacity] via_cuts`): the planned vias with an over-full gap or via-to-via
     // cut, located at the via (any layer), with the via's connection and its cuts' crossers.
     let xs: BTreeMap<WireId, Vec<WireId>> = auth.via_cut_list().into_iter().collect();
@@ -484,19 +478,9 @@ pub fn plan_compass(v: &PlanView, model: &str, round: usize) -> Compass {
     }
     bn.insert("planner_overfull".to_string(), g.len());
     items.extend(g);
-    if v.cut_is_plan {
-        if let Some(cc) = v.cm_cut {
-            let g = bottlenecks(cut_items(v, cc, false, "shrinkage"));
-            items.extend(g);
-        }
-    }
-    // The plan's necked stretches, located (every model; the cut items above are their cuts).
+    // The plan's necked stretches, located.
     items.extend(neck_items(v));
-    if v.cm_cut.is_some() {
-        compare(&edge_over, &cut_over, &mut items, &mut predicted, &mut bn);
-    } else {
-        notes.push(NOT_MEASURED.into());
-    }
+    notes.push(NOT_MEASURED.into());
     // Vias without a site: per wire, the vias of its intervals (points: the planned via
     // traversals' pass points).
     for w in auth.nosite_wires() {
@@ -522,8 +506,7 @@ pub fn plan_compass(v: &PlanView, model: &str, round: usize) -> Compass {
     predicted.insert("unlayerable".to_string(), v.lr.unlayerable.len());
     predicted.insert("foreign_copper".to_string(), n_fc);
     predicted.insert("forced_path".to_string(), v.forced.len());
-    // Shrinkages: necked stretches of the plan (the archive's measure; with the cut model the
-    // cut necks are in the pass widths by now).
+    // Shrinkages: necked stretches of the plan (the archive's measure).
     let empty = BTreeMap::new();
     let necks: Vec<(WireId, usize)> = (0..st.wires.len()).filter(|&w| st.wires[w].alive).map(|w| (w, st.neck_stretches_with(w, &empty))).collect();
     predicted.insert("shrinkage".to_string(), necks.iter().map(|x| x.1).sum());
@@ -547,7 +530,7 @@ pub fn plan_compass(v: &PlanView, model: &str, round: usize) -> Compass {
         e.necks += nk;
     }
     Compass {
-        model: model.into(),
+        model: "edges".into(),
         round,
         predicted,
         bottlenecks: bn,

@@ -1,11 +1,15 @@
-//! P1a / P1b of the abstract-first roadmap (shopping list 2.2 / 2.3): the per-layer cut test as
-//! the fit authority of the plan. "Does it fit?" is the flow of every critical cut of a layer
-//! sheet ([`super::sheet`], U0) against its capacity, priced by a graded over-full price.
+//! MEASUREMENT ONLY: the per-layer cut test. No routing step reads it: since 2026-12-04 (user
+//! "clean slate", the cut capacity model `[capacity] model = "cuts"` of P1a / P1b deleted) its one
+//! user is the compass's read-only model check (`[capacity] compass_cut_check`, on in every
+//! `harness.score_runs` run), after the drawing, which compares its over-full cuts with the
+//! per-edge model's ([`super::compass::model_check`]). "Does it fit?" is the flow of every
+//! critical cut of a layer sheet ([`super::sheet`], U0) against its capacity, priced by a graded
+//! over-full price. The planner-side parts below (per-wire updates with undo, necks, shrinkage)
+//! are what the deleted cut model used; the check reads the rows ([`CutPrice::report`]).
 //!
 //! **Interface.** [`flow`]`(sheet, runs, vias, opts)` -> the flow of every nonempty cut (items,
 //! capacity, need, slack): the standalone test feeds wires (per-layer polylines) straight in. The
-//! planner uses [`CutPrice`], the same flow kept per wire so a layer move is priced by the change
-//! of `sum price x phi` over the cuts it touches.
+//! compass check uses [`CutPrice`], the same flow kept per wire.
 //!
 //! **Model** (docs/dev/inflated-sketch.md §1.2, §4.3, §4.4; Maley 1987 pp. 29, 32-33, 40):
 //!
@@ -32,7 +36,7 @@
 //!   capacity - need (the planner: capacity - need at the neck floors, see "Three levels").
 //!
 //! **Price** (design §4.4): with `u = -slack / pitch` (overflow in track pitches, `pitch` = mean
-//! width + clearance of the cut's items) and the softness `tau` (`[capacity] overflow_softness`),
+//! width + clearance of the cut's items) and the softness `tau` (0.1, [`CutOpts::from_options`]),
 //! `phi(u) = logistic(u / tau) + tau ln(1 + e^(u / tau))`; a cut costs `overflow_mm x phi`. For
 //! `u >> tau` this is `1 + u`, the per-edge price `overflow_mm (1 + over / pitch)` of
 //! `refine.rs`, so the weights carry over; at `u = 0` it is about 0.57; for `u << 0` it goes to 0
@@ -60,7 +64,7 @@ use super::demand::{need_in_by, Bound, Item};
 use super::pack::Packer;
 use super::refine::LEv;
 use super::sheet::{SegScratch, FeatKind, JunctionFeat, LayerSheet, Norm, SheetInput, SheetOpts};
-use super::state::{point_in_poly, Projection, State, VertId, VertKind, WireId, NO_OBS};
+use super::state::{Projection, State, VertId, VertKind, WireId, NO_OBS};
 use crate::geom::Vec2;
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -88,7 +92,7 @@ impl CutOpts {
         CutOpts {
             sheet: SheetOpts { norm: Norm::for_style(&o.draw_style), radius_nm: o.cut_radius_mm.max(0.0) * 1e6, via_steps: 16, prune_walk: true },
             pairwise: o.mixed_clearance == "pairwise",
-            tau: o.overflow_softness.max(1e-3),
+            tau: 0.1, // the price's softness; the compass reads only the cut rows (slack), not the price
             shrink_mm: super::factors::Registry::from_config(super::factors::standard_factors(), &o.factors).0.weight("shrinkage").unwrap_or(30.0),
         }
     }
@@ -426,132 +430,7 @@ pub fn static_sheets(st: &State, outline: &[(Vec2, Vec2)], o: &CutOpts) -> Resul
         .collect()
 }
 
-/// Shopping list 2.3 (P1b in P2 and the per-edge layer masks, `[capacity] model = "cuts"`): the
-/// per-layer room of the projection edges that the shared projection leaves unbounded, from the
-/// layer's sheet. Returns `(edge, layer, room)` for every edge-layer whose room changes.
-///
-/// The per-edge model (`state.rs` `Projection::build`) gives an edge the length between its
-/// ends on a layer where both ends are copper or a wall, and *no bound* where an end is another
-/// layer's obstacle, a free (Steiner) vertex or a node (design §3.2 item 1). Here such an end
-/// does not bound the gap on layer `l`: the edge's line goes on past it to the first side of a
-/// layer-`l` feature (pad, drilled wall, keepout, board edge; [`LayerSheet::ray_hit`]), so the
-/// edge stands for the layer-`l` gap `p' q'` between the features `F1`, `F2` it meets. Its room is
-/// the smaller of `|p' q'|` (Euclidean, as the per-edge room of two blocking ends) and the
-/// capacity of every critical cut of the sheet that joins the same two features and crosses
-/// `p' q'` (the same gap measured where it is narrowest: a wire through `p' q'` that does not end
-/// inside the region between the two must cross such a cut too; Maley 1987 p. 40). A cut that
-/// only touches an end of `p' q'` is not counted: it leaves sideways and bounds another gap. Where the gap
-/// runs inside a keepout of the layer (a feature without a net), the layer is closed: room 0.
-/// Edges with both ends blocking, along one obstacle, or ending at a pad centre (inside its own
-/// pad) keep their room. A ray that meets nothing (no outline) keeps the edge unbounded.
-///
-/// O(edges x layers x (ray march + cuts in the gap's box)).
-pub fn sheet_room(pr: &Projection, sheets: &[LayerSheet]) -> Vec<(usize, usize, f64)> {
-    let mut out = Vec::new();
-    let mut buf: Vec<u32> = Vec::new();
-    for sh in sheets {
-        let l = sh.l;
-        let of_obs: HashMap<usize, usize> = sh.feats.iter().enumerate().filter_map(|(i, f)| if let FeatKind::Obstacle(o) = f.kind { Some((o, i)) } else { None }).collect();
-        // Keepouts of the layer (features without a net): a gap inside one is closed.
-        let keep: Vec<usize> = sh.feats.iter().enumerate().filter(|(_, f)| matches!(f.kind, FeatKind::Obstacle(o) if pr.obstacles[o].net.is_none() && !pr.obstacles[o].drilled)).map(|(i, _)| i).collect();
-        let (mut lo, mut hi) = (Vec2 { x: f64::INFINITY, y: f64::INFINITY }, Vec2 { x: f64::NEG_INFINITY, y: f64::NEG_INFINITY });
-        for &p in &pr.pos {
-            lo = Vec2 { x: lo.x.min(p.x), y: lo.y.min(p.y) };
-            hi = Vec2 { x: hi.x.max(p.x), y: hi.y.max(p.y) };
-        }
-        for (a, b) in &sh.outline {
-            for p in [a, b] {
-                lo = Vec2 { x: lo.x.min(p.x), y: lo.y.min(p.y) };
-                hi = Vec2 { x: hi.x.max(p.x), y: hi.y.max(p.y) };
-            }
-        }
-        let reach = (hi - lo).len() + 1.0;
-        // Some(Some(f)): the end blocks on the layer as feature f; Some(None): it does not
-        // block; None: a pad centre, or a blocking end without a feature (left alone).
-        let feat_of = |v: VertId| -> Option<Option<usize>> {
-            match pr.vkind[v] {
-                VertKind::Outline(o) if pr.obstacles[o].drilled || pr.obstacles[o].layers.has(l) => of_obs.get(&o).map(|&f| Some(f)),
-                VertKind::Edge => sh.edge_feat.map(Some),
-                VertKind::Centre(_) => None,
-                _ => Some(None),
-            }
-        };
-        for (e, &[p, q]) in pr.edges.iter().enumerate() {
-            if crate::control::cancelled() {
-                return out; // cancel-fix: Cancel / OK during the projection; the room is not used
-            }
-            if !pr.room[e][l].is_infinite() {
-                continue;
-            }
-            if matches!((pr.vkind[p], pr.vkind[q]), (VertKind::Outline(a), VertKind::Outline(b)) if a == b) {
-                continue;
-            }
-            let (Some(fp), Some(fq)) = (feat_of(p), feat_of(q)) else { continue };
-            let (pp, pq) = (pr.pos[p], pr.pos[q]);
-            let len = (pq - pp).len();
-            if len <= 0.0 {
-                continue;
-            }
-            let dir = (pq - pp) * (1.0 / len);
-            let mut end = |at: Vec2, f: Option<usize>, d: Vec2| -> Option<(Vec2, Option<usize>)> {
-                match f {
-                    Some(f) => Some((at, Some(f))),
-                    None => sh.ray_hit(at, d, reach, &mut buf).map(|(t, f)| (at + d * t, Some(f))),
-                }
-            };
-            let (Some((a, f1)), Some((b, f2))) = (end(pp, fp, dir * -1.0), end(pq, fq, dir)) else { continue };
-            let mid = (a + b) * 0.5;
-            let closed = keep.iter().any(|&k| point_in_poly(mid, &sh.feats[k].poly));
-            let mut room = if closed { 0.0 } else { (b - a).len() };
-            if let (Some(f1), Some(f2), false) = (f1, f2, closed) {
-                if f1 != f2 {
-                    let lo = Vec2 { x: a.x.min(b.x), y: a.y.min(b.y) };
-                    let hi = Vec2 { x: a.x.max(b.x), y: a.y.max(b.y) };
-                    sh.cut_grid.query(lo, hi, &mut buf);
-                    for &ci in buf.iter() {
-                        let c = &sh.cuts[ci as usize];
-                        if ((c.fp, c.fq) == (f1, f2) || (c.fp, c.fq) == (f2, f1)) && cut_meets_gap(c.p, c.q, a, b) {
-                            room = room.min(c.cap);
-                        }
-                    }
-                }
-            }
-            out.push((e, l, room));
-        }
-    }
-    out
-}
-
-/// Whether the cut `c d` meets the gap `a b` away from the gap's ends: it crosses it, or lies
-/// along it (a cut that only touches an end of the gap leaves it sideways and bounds another
-/// gap). 1 nm tolerance. O(1).
-fn cut_meets_gap(c: Vec2, d: Vec2, a: Vec2, b: Vec2) -> bool {
-    const TOL: f64 = 1.0;
-    let u = b - a;
-    let len = u.len();
-    if len <= TOL {
-        return false;
-    }
-    let v = d - c;
-    let den = u.cross(v);
-    let (dc, dd) = (u.cross(c - a) / len, u.cross(d - a) / len);
-    if dc.abs() <= TOL && dd.abs() <= TOL {
-        // Along the gap: an overlap longer than the tolerance.
-        let (t1, t2) = ((c - a).dot(u) / len, (d - a).dot(u) / len);
-        return t1.max(t2).min(len) - t1.min(t2).max(0.0) > TOL;
-    }
-    if den.abs() <= 1e-12 * len * v.len().max(1.0) {
-        return false;
-    }
-    // a + t u = c + s v.
-    let t = (c - a).cross(v) / den;
-    let s = (c - a).cross(u) / den;
-    let vl = v.len().max(1e-9);
-    s >= -TOL / vl && s <= 1.0 + TOL / vl && t * len > TOL && (1.0 - t) * len > TOL
-}
-
-/// The static sheets of a projection without any wire (no junctions): the sheets of the P2 room
-/// ([`sheet_room`]). O(layers x U0 sheet build).
+/// The static sheets of a projection without any wire (no junctions). O(layers x U0 sheet build).
 pub fn bare_sheets(pr: &Projection, outline: &[(Vec2, Vec2)], o: &CutOpts) -> Result<Vec<LayerSheet>, String> {
     let terms: Vec<Vec2> = pr.obstacles.iter().filter(|ob| ob.net.is_some()).map(|ob| ob.center).collect();
     (0..pr.n_layers)
@@ -580,30 +459,24 @@ fn junctions(st: &State) -> BTreeMap<VertId, JunctionFeat> {
     junc
 }
 
-/// The cut-model context of a packer (`[capacity] model = "cuts"`): options, the outline and a
-/// cache of the static sheets keyed by the junction points they hold (the sheets change only
-/// when a reroute moves a junction). Single-threaded, like the packer's other caches.
-/// A mutex's guard, also after a panic poisoned it (the guarded values are counters, a list of
-/// problems and a cache replaced whole). O(1).
-pub fn lockp<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+/// A mutex's guard, also after a panic poisoned it (the guarded value is a cache replaced
+/// whole). O(1).
+fn lockp<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// The cut-test context of a packer (set only by the compass check, `[capacity]
+/// compass_cut_check`): options, the outline and a cache of the static sheets keyed by the
+/// junction points they hold.
 pub struct CutCtx {
     pub o: CutOpts,
-    /// `[capacity] cut_vias`: the layer refinement may add vias to remove cut overflow.
-    pub add_vias: bool,
     outline: Vec<(Vec2, Vec2)>,
     cache: std::sync::Mutex<SheetCache>,
-    /// Sheet builds and cache hits (report).
-    pub builds: std::sync::Mutex<(usize, usize)>,
-    /// Sheet builds that failed (the capacity model of that plan fell back to the per-edge one).
-    pub problems: std::sync::Mutex<Vec<String>>,
 }
 
 impl CutCtx {
-    pub fn new(o: CutOpts, add_vias: bool, outline: Vec<(Vec2, Vec2)>) -> CutCtx {
-        CutCtx { o, add_vias, outline, cache: std::sync::Mutex::new(None), builds: std::sync::Mutex::new((0, 0)), problems: std::sync::Mutex::new(Vec::new()) }
+    pub fn new(o: CutOpts, outline: Vec<(Vec2, Vec2)>) -> CutCtx {
+        CutCtx { o, outline, cache: std::sync::Mutex::new(None) }
     }
 
     /// The static sheets of `st` (cached while its junction points stay).
@@ -611,12 +484,10 @@ impl CutCtx {
         let k: Vec<(i64, i64, i32)> = junctions(st).values().map(|j| (j.at.x.round() as i64, j.at.y.round() as i64, j.net)).collect();
         if let Some((ck, sh)) = lockp(&self.cache).as_ref() {
             if *ck == k && sh.len() == st.proj.n_layers {
-                lockp(&self.builds).1 += 1;
                 return Ok(sh.clone());
             }
         }
         let sh = Arc::new(static_sheets(st, &self.outline, &self.o)?);
-        lockp(&self.builds).0 += 1;
         *lockp(&self.cache) = Some((k, sh.clone()));
         Ok(sh)
     }
@@ -706,7 +577,8 @@ struct Txn {
     over: usize,
 }
 
-/// The cut model kept per wire for the planner (P3 / P4 label moves): the total over-full price
+/// The cut test kept per wire (written for the deleted planner's P3 / P4 label moves; now built
+/// only by the compass check, which reads [`CutPrice::report`]): the total over-full price
 /// `sum price x phi` and the over-full count, with per-wire updates and an undo.
 pub struct CutPrice<'a> {
     pr: &'a Projection,

@@ -1191,8 +1191,7 @@ pub struct Options {
     pub refine_reference: bool,
     /// `[optimize] measure_reuse` (par-refine item 3): the plan's measure takes the violations of
     /// the capacity model the layer refinement ended with ([`crate::topo::refine::FinalCap`])
-    /// instead of building the model again from the same layers (per-edge model; the cut model
-    /// always builds). Default true; false = the measure before par-refine.
+    /// instead of building the model again from the same layers. Default true; false = the measure before par-refine.
     pub measure_reuse: bool,
     /// `[optimize] loop_judge` (loop-local, docs/dev/design/loop-local.md): how the TopoR loop
     /// prices a re-lay's layering. `"local"` (default) = the moved wires and the wires they cross
@@ -1663,20 +1662,7 @@ pub struct Options {
     /// plan handed to the drawing, and writes them there as JSON (`run<k>/cycle<c>.json`). Empty
     /// (default): off. Never changes the routing.
     pub cut_report: String,
-    /// P1a fit authority (`[capacity] model`, shopping list 2.2): which capacity model prices the
-    /// layer assignment (P3), the P4 label moves and the P4 pick of the best round. `"edges"`
-    /// (default; user 2026-11-13, interim until the cut prices are fast enough for a large board
-    /// within the time limit and an early limit draws the initial plan): the per-edge packer of the shared projection
-    /// (`topo::refine::CapModel`), its over-full edge-layers priced. `"cuts"` (the method's capacity price, default in M0 before 2026-11-13): the per-layer cut test (`topo::cutmodel`, the critical cuts of each layer's sheet
-    /// in the planning norm) with the graded over-full price `overflow x phi` per cut; P2's
-    /// per-edge room of an edge with an end that is no copper on a layer then comes from that
-    /// layer's sheet (`topo::cutmodel::sheet_room`, shopping list 2.3), and P4 is priced by the
-    /// cuts (shopping list 3.2): victims of the negotiated rounds are the wires of over-full cuts,
-    /// the topology and label moves keep a change by its graded total (no hard capacity test) and
-    /// the pick of the best round is objective + over-full price.
-    pub capacity_model: String,
-    /// M1 compass (`[capacity] compass_cut_check`): with `capacity_model = "edges"` the compass
-    /// also runs the per-layer cut test on the plan handed to the drawing, read-only and after the
+    /// M1 compass (`[capacity] compass_cut_check`): the compass also runs the per-layer cut test on the plan handed to the drawing, read-only and after the
     /// drawing, so the model gap of `docs/dev/inflated-sketch.md` §6.1 (per-edge packer: fits,
     /// cut test: over-full) is measured. Its time goes back to the time limit. Off by default
     /// (user 2026-11-13); `harness.score_runs` turns it on. Never changes the routing.
@@ -1686,14 +1672,8 @@ pub struct Options {
     /// traced plan vs drawing without a re-route. On by default; measurement only (its time,
     /// well under a second on qmtech, counts as router time), never changes the routing.
     pub plan_report: bool,
-    /// `[capacity] overflow_softness` (model = "cuts"): the softness `tau` of the graded over-full
-    /// price, in track pitches: the price of a cut rises smoothly from almost 0 at a slack of a few
-    /// `tau` pitches through about 0.57 x `overflow` at zero slack to `overflow x (1 + overflow in
-    /// pitches)` (`topo::cutmodel::phi`).
-    pub overflow_softness: f64,
-    /// `[capacity] cut_vias`: the layer refinement (model = "cuts") and the P4 label moves (both
-    /// models since M0) may add vias where they
-    /// remove more over-full price than the vias cost (false: only moves that keep the via price).
+    /// `[capacity] cut_vias`: the P4 label moves may add vias where they remove more over-full
+    /// price than the vias cost (false: only moves that keep the via price).
     pub cut_vias: bool,
     /// CM1 (`[capacity] via_cuts`): a planned via is a feature of the capacity test in both
     /// capacity models: its gap cuts (from the closest point of each nearby obstacle through the
@@ -2002,10 +1982,8 @@ impl Default for Options {
             mixed_clearance: "conservative".into(),
             cut_radius_mm: 0.0,
             cut_report: String::new(),
-            capacity_model: "edges".into(),
             compass_cut_check: false,
             plan_report: true,
-            overflow_softness: 0.1,
             cut_vias: true,
             via_cuts: true,
             via_best_point: false,
@@ -2168,17 +2146,13 @@ mod tests {
 
     /// M0 (user 2026-11-12, "change the options to match TopoR"): the defaults are the TopoR method
     /// (Polubasov 2010): initial routing once, taut lengths, TopoR's loop on the topology, no drawing feedback, the vias relocated between their
-    /// crossings (the plugin's `auto` with taut), and every capacity judgement priced. The capacity
-    /// model is the per-edge one, priced (user 2026-11-13, interim: the cut model, the method's
-    /// price, is too slow for qmtech within the time limit). The plugin's
+    /// crossings (the plugin's `auto` with taut), and every capacity judgement priced (the per-edge
+    /// capacity model; the cut model was deleted 2026-12-04, user "clean slate"). The plugin's
     /// schema (`plugin/topor/schema.py`) has the same defaults (tests/plugin/test_config.py).
     #[test]
     fn m0_defaults_are_the_topor_method() {
         let o = Options::default();
-        assert_eq!(
-            (o.search_length.as_str(), o.capacity_model.as_str()),
-            ("taut", "edges")
-        );
+        assert_eq!(o.search_length, "taut");
         assert!(o.via_relocate && o.via_between);
     }
 

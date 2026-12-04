@@ -3,13 +3,13 @@ harness/fit_patterns.py) and toporlib/compass.py classifies the real result. The
 geometry (derivations in engine/tests/topo_compass.rs), not from the tool:
 
 - channel_overfull: 4 wires through a 1.60 mm slot that needs 2.00 (over-full by 0.40; every other way across is
-  over-full by 0.45, so the least violation is in the slot). The cut test predicts the slot: 2 cuts (its two ends),
-  1 bottleneck, 4 connections; the per-edge packer holds the same wires on the same segments (no model gap). The
+  over-full by 0.45, so the least violation is in the slot). The per-edge packer predicts the slot over-full; the
+  read-only cut test holds the same wires on the same segments (no model gap). The
   deficit lies in the slot, so the drawing violates there and every violation within reach of the slot is the plan's
   (planner: over-full), never a drawing loss; the slot is not drawn clean.
 - model_gap_cut: 8 wires across a 3.70 mm opening that needs 3.80 (over-full by 0.10); the per-edge packer has no
-  edge holding all 8 (TP1 / TP2 split the opening): with either model the cuts AC and its twin are the model gap
-  (with model = "edges" found by the read-only cut test), 2 cuts in 1 bottleneck, 8 connections. Violations within
+  edge holding all 8 (TP1 / TP2 split the opening): the cuts AC and its twin are the model gap (found by the
+  read-only cut test, compass_cut_check), 2 cuts in 1 bottleneck, 8 connections. Violations within
   reach of the opening are plan errors (over-full, model gap or over-full nearby), never a drawing loss.
 
 Violations away from the bottleneck are not fixed by the geometry and are not asserted: in the first runs
@@ -31,10 +31,10 @@ FIX = Path(__file__).resolve().parents[1] / "engine" / "tests" / "fixtures" / "f
 PLAN_ERRORS = {"planner_overfull", "model_gap", "overfull_nearby"}
 
 
-def _route(name: str, model: str) -> dict:
+def _route(name: str) -> dict:
     eng = pytest.importorskip("topor_engine")
     doc = json.loads((FIX / f"{name}.json").read_text())
-    opts = {"runs": 1, "wall_clock_s": 120.0, "topo_rounds": 1, "capacity_model": model, "compass_cut_check": True}
+    opts = {"runs": 1, "wall_clock_s": 120.0, "topo_rounds": 1, "compass_cut_check": True}
     r = json.loads(eng.route(json.dumps(doc["model"]), json.dumps(opts)))
     if r.get("compass") is None:
         pytest.skip("this engine writes no compass")
@@ -58,10 +58,10 @@ def _at(cp, box):
 
 
 def test_channel_overfull_drawn_violations_at_the_slot_are_the_predicted_bottleneck():
-    r = _route("channel_overfull", "cuts")
+    r = _route("channel_overfull")
     cp = compass.build(r, None, None)
     o = _row(cp, "planner_overfull")
-    assert (o["predicted"], o["bottlenecks"], o["predicted_conns"]) == (2, 1, 4), o
+    assert o["predicted"] >= 1 and o["predicted_conns"] == 4, o
     assert _row(cp, "model_gap")["predicted"] == 0
     slot = _at(cp, ((4.3, 5.6), (5.9, 6.4)))
     assert slot, "over-full by design: the drawing must violate in the slot"
@@ -69,9 +69,8 @@ def test_channel_overfull_drawn_violations_at_the_slot_are_the_predicted_bottlen
     assert o["predicted_clean"] == 0
 
 
-@pytest.mark.parametrize("model", ["cuts", "edges"])
-def test_model_gap_cut_drawn_violations_at_the_opening_are_plan_errors(model):
-    r = _route("model_gap_cut", model)
+def test_model_gap_cut_drawn_violations_at_the_opening_are_plan_errors():
+    r = _route("model_gap_cut")
     cp = compass.build(r, None, None)
     g = _row(cp, "model_gap")
     assert (g["predicted"], g["bottlenecks"], g["predicted_conns"]) == (2, 1, 8), g

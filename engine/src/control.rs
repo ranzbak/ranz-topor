@@ -1476,7 +1476,7 @@ pub fn cancelled() -> bool {
 
 /// Runs `f` with `flag` as the current thread's cancel flag (what [`cancelled`] reads); the flag
 /// before comes back after `f`, also when it panics. cancel-fix: the projection of the board
-/// (`[capacity] model = "cuts"`: minutes on a large board) has no `RunControl` to ask. O(1) + `f`.
+/// has no `RunControl` to ask. O(1) + `f`.
 pub fn with_cancel<R>(flag: Arc<AtomicBool>, f: impl FnOnce() -> R) -> R {
     with_cancel_state((flag, None), f)
 }

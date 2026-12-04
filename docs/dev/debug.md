@@ -59,7 +59,7 @@ Every engine result of the topological core carries `compass` (engine `topo/comp
 drawing, per violation class (docs/dev/inflated-sketch.md §6.1) its count and its located items (cuts, edge-layers,
 via sites, unlayerable crossings, traversals through foreign copper, forced paths; merged into physical bottlenecks, `Compass::bottlenecks`; the two capacity models compared on the
 same plan: `model_gap` = cuts over-full by the cut test that no per-edge over-full edge-layer carrying all their wires
-touches (inflated-sketch §6.1; with model = "edges" the cut test runs read-only after the drawing, outside the time
+touches (inflated-sketch §6.1; the cut test runs read-only after the drawing, outside the time
 limit, `[capacity] compass_cut_check`: off by default, on in `harness.score_runs`),
 `edge_overpredict` = the reverse), and per connection the
 planned vias, taut length and necked stretches. `toporlib/compass.py` classifies every drawn violation against those
@@ -71,7 +71,7 @@ metrics (`compass`, `compass_line`), `harness.score_runs` appends one row per ru
 
     .venv/bin/python -m harness.predict_vs_drawn <route_board out dir | score_runs root> [--cuts DIR] [--json OUT]
 
-`--cuts DIR`: a run with `[capacity] model = "edges"` and `--set capacity.cut_report=DIR` gets the model-gap class from
+`--cuts DIR`: a run with `--set capacity.cut_report=DIR` gets the model-gap class from
 the cut test (`harness.cutclass`). Shopping list 5.10 (pad exits as plan objects) fills the slot
 `topo::compass::PlanView::pad_exits` at the compass hand-off in `core.rs` (main passes `None`, so that row reads "not
 predicted"): `pad_exit_stub` items = the planned exit stubs (located, not counted; a drawn pad-exit violation next to one

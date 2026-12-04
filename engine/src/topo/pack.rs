@@ -492,8 +492,9 @@ pub struct Packer<'a> {
     /// M-45: the drawing is octilinear; a pass's oblique factor is the octilinear one
     /// ([`super::demand::octi_stretch`]).
     pub octi: bool,
-    /// P1a (`[capacity] model = "cuts"`): the planner's capacity price is the per-layer cut
-    /// test ([`super::cutmodel`]) instead of this packer's per-edge packing.
+    /// The read-only per-layer cut test ([`super::cutmodel`], `[capacity] compass_cut_check`): a
+    /// capacity model built on this packer prices the cuts instead of the per-edge packing.
+    /// `None` (every routing packer): the per-edge model.
     pub cuts: Option<super::cutmodel::CutCtx>,
     /// The capacity model's build memo ([`super::refine::EdgeMemo`], par-refine item 2).
     pub(crate) edge_memo: std::sync::Mutex<super::refine::EdgeMemo>,
@@ -705,9 +706,6 @@ impl<'a> Packer<'a> {
         p.exit_floor0 = floor(0);
         p.exit_floor = model.nets.iter().map(|n| (n.code, floor(n.code))).collect();
         p.octi = opts.draw_style == "octilinear" && opts.octi_room;
-        if opts.capacity_model == "cuts" {
-            p.cuts = Some(super::cutmodel::CutCtx::new(super::cutmodel::CutOpts::from_options(opts), opts.cut_vias, p.outline.clone()));
-        }
         p
     }
 

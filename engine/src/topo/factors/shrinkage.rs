@@ -1,4 +1,6 @@
-//! Shrinkage (shopping list 2.4): with `[capacity] model = "cuts"`, a per-layer cut whose wires
+//! Shrinkage (shopping list 2.4): the price of the per-layer cut test (`topo::cutmodel`; since the
+//! cut model left the planner on 2026-12-04 only the read-only `[capacity] compass_cut_check`
+//! builds it, and it reads the cut rows, not this price), a per-layer cut whose wires
 //! fit only when they neck below their netclass width (down to the neck floor: Board Setup
 //! minimum track width or the net's custom rule) costs this weight per track pitch (the nominal
 //! width plus the clearance) of width reduction it needs, graded from 0 where the nominal widths just fit up to
@@ -18,7 +20,7 @@ impl Factor for Shrinkage {
         "shrinkage"
     }
     fn doc(&self) -> &'static str {
-        "Cut model (capacity model = cuts): a per-layer cut whose traces fit only necked below their netclass width (not below the minimum track width), graded by the width reduction it needs; beyond the minimum widths the rest is a violation. Unset: the necking weight."
+        "Price of the per-layer cut test (only the read-only compass cut check builds it; no routing step reads this weight): a per-layer cut whose traces fit only necked below their netclass width (not below the minimum track width), graded by the width reduction it needs; beyond the minimum widths the rest is a violation. Unset: the necking weight."
     }
     fn unit(&self) -> &'static str {
         "per track pitch of width reduction in a cut"

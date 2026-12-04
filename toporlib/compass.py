@@ -166,8 +166,7 @@ def build(route: dict, drc_new=None, unconnected_new: int | None = None, *, reac
     the join of a KiCad item to a drawn violation ([output] compass_join_mm / compass_join_nets). Returns a JSON-able dict:
     ``rows`` (per class), ``violations`` (per drawn violation its class), ``connections`` (per connection),
     ``flags``, ``notes``. Never raises on a result without a compass (``available`` False). `model_gap`: violation
-    index -> sub-class text for violations an outside cut test found over-full (``harness.predict_vs_drawn --cuts``
-    with ``[capacity] model = "edges"``): such a drawing loss becomes a model gap."""
+    index -> sub-class text for violations an outside cut test found over-full (``harness.predict_vs_drawn --cuts``): such a drawing loss becomes a model gap."""
     cp = route.get("compass")
     conns = route.get("connections") or []
     viols = route.get("violations") or []

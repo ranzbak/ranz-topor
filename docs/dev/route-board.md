@@ -38,9 +38,8 @@ every other label fixed) and the swap is kept when the cost drops. A through via
 `[planes] signals = "costly"` (default) appends the plane layers (non-routable copper layers) to the projection
 as layers after the signal layers; a stretch there pays `plane_signal` per mm (on top of length) and half of
 `plane_cut` per change into or out of the plane. `"forbidden"` leaves the planes out. The report carries a
-`planes (...)` warning (signal mm on plane layers, plane cuts of the drawn copper) and a `capacity:` warning: edges that
-fail the layer-subset (Hall) check over the allowed masks before P3, and edge-layers that are overfull when packed
-after P3 (the drawing rejects a wire that does not fit; nothing DRC-violating is emitted).
+`planes (...)` warning (signal mm on plane layers, plane cuts of the drawn copper) and a `capacity:` warning: the
+edge-layers that are overfull when packed after P3 (the drawing rejects a wire that does not fit; nothing DRC-violating is emitted).
 
 Rule areas that forbid tracks close their layers in the projection (P1), so P2 routes around them.
 

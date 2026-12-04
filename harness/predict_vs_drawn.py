@@ -8,10 +8,9 @@ an older run without one is rebuilt from `reports/**/result.json` (the engine re
 DRC files `<name>--drc-routed.json` / `<name>--drc-input.json`. A score_runs root prints every `<board>/s<k>/` and a
 one-line summary per run.
 
-`--cuts DIR` (with a run of `[capacity] model = "edges"` and `--set capacity.cut_report=DIR`): the per-layer cut test
-of the picked plan (`harness.cutclass`) turns a drawing loss whose wire crosses an over-full cut into a model gap (the
-per-edge plan said fits, the cut test says over-full; docs/dev/inflated-sketch.md §6.1). With `model = "cuts"` the
-engine's compass already has the per-edge evidence and `--cuts` is not needed.
+`--cuts DIR` (with a run with `--set capacity.cut_report=DIR`): the per-layer cut test of the picked plan
+(`harness.cutclass`) turns a drawing loss whose wire crosses an over-full cut into a model gap (the per-edge plan said
+fits, the cut test says over-full; docs/dev/inflated-sketch.md §6.1).
 
 Columns (see toporlib/compass.py): predicted = what the plan handed to the drawing predicts (items, connections in
 them); predicted, drawn clean = predicted items no drawn violation is near; drawn = violations of the written copper

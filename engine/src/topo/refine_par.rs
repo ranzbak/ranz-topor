@@ -36,8 +36,7 @@
 //! Lanes come from the run's spare compute slots (`[optimize] refine_lanes`, [`lanes`]); one lane
 //! is the serial loop on this code path. A Cancel / time limit is seen by the run thread between
 //! candidates (the lanes drop theirs), so a stopped parallel refinement equals a serial one
-//! stopped at a candidate boundary. The cut model (`[capacity] model = "cuts"`) keeps the
-//! in-place serial loop.
+//! stopped at a candidate boundary.
 
 use super::pack::Disc;
 use super::refine::{meter, Around, Arrays, CapModel, EndKey, Frame, LEv, Mem, MemRead, RefineStats, ViaPt};
@@ -431,8 +430,8 @@ fn wire_cost_ev(ev: &[LEv], w: WireId, ctx: &Around) -> f64 {
     t + ev.iter().enumerate().map(|(i, e)| (ctx.unary)(w, i, e.2 as usize)).sum::<f64>()
 }
 
-/// Evaluate candidate `mv` on `base` through `ov` (the serial `try_move_in` with `strict` false
-/// and no cut model, the same operations in the same order); `None` when it was abandoned.
+/// Evaluate candidate `mv` on `base` through `ov` (the serial `try_move_in` with `strict` false,
+/// the same operations in the same order); `None` when it was abandoned.
 #[allow(clippy::too_many_arguments)]
 fn evaluate(fx: &Frame, base: &Arrays, ov: &mut Overlay, mid: Option<&FxHashMap<EndKey, Site>>, evl: &[Vec<LEv>], mv: &[((WireId, usize), i32)], ctx: &Around, stop: &(dyn Fn() -> bool + Sync)) -> Option<CandOut> {
     let t0 = std::time::Instant::now();

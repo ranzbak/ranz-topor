@@ -52,20 +52,17 @@ fn pred(r: &RouteResult, class: &str) -> Option<usize> {
 
 #[test]
 fn channel_fit_predicts_nothing() {
-    for model in ["cuts", "edges"] {
-        let r = run("channel_fit", &format!(r#", "capacity_model": "{model}", "compass_cut_check": true"#));
+    {
+        let r = run("channel_fit", r#", "compass_cut_check": true"#);
         let c = r.compass.as_ref().expect("compass");
-        assert_eq!(c.model, model);
-        // Hand: slack +0.05, the cut test finds nothing over-full: no model gap in either model.
-        assert_eq!(pred(&r, "model_gap"), Some(0), "{model}: {:?}", c.predicted);
-        if model == "cuts" {
-            assert_eq!(c.predicted_violations, 0, "{:?}", c.predicted);
-        }
+        assert_eq!(c.model, "edges");
+        // Hand: slack +0.05, the cut test finds nothing over-full: no model gap.
+        assert_eq!(pred(&r, "model_gap"), Some(0), "{:?}", c.predicted);
         // Whatever the per-edge packer flags here (its oblique factor, fit_patterns README "Capacity
         // definitions") is an over-prediction: the read-only cut test says it fits.
-        let edge_over = c.items.iter().filter(|i| i.class == if model == "edges" { "planner_overfull" } else { "edge_overpredict" }).map(|i| i.members).sum::<usize>();
-        assert_eq!(pred(&r, "edge_overpredict"), Some(edge_over), "{model}: {:?}", c.items);
-        assert!(r.violations.is_empty(), "{model}: drawn clean (solvable by construction): {:?}", r.violations);
+        let edge_over = c.items.iter().filter(|i| i.class == "planner_overfull").map(|i| i.members).sum::<usize>();
+        assert_eq!(pred(&r, "edge_overpredict"), Some(edge_over), "{:?}", c.items);
+        assert!(r.violations.is_empty(), "drawn clean (solvable by construction): {:?}", r.violations);
         // Every connection of the plan carries its planned vias and taut length.
         assert_eq!(c.conns.len(), 3, "{:?}", c.conns);
         assert!(c.conns.iter().all(|x| x.taut_nm > 0 && x.vias == 0), "{:?}", c.conns);
@@ -76,50 +73,26 @@ fn channel_fit_predicts_nothing() {
 }
 
 #[test]
-fn channel_overfull_predicts_one_bottleneck_of_two_cuts_with_its_four_connections() {
-    let r = run("channel_overfull", r#", "capacity_model": "cuts""#);
-    let c = r.compass.as_ref().expect("compass");
-    // Hand: 2 cuts (top and bottom of the slot), 1 bottleneck.
-    assert_eq!(pred(&r, "planner_overfull"), Some(2), "{:?}", c.predicted);
-    assert_eq!(c.bottlenecks.get("planner_overfull").copied(), Some(1), "{:?}", c.items);
-    let it: Vec<_> = c.items.iter().filter(|i| i.class == "planner_overfull").collect();
-    assert_eq!((it.len(), it[0].members, it[0].segs.len()), (1, 2, 2), "{:?}", it);
-    assert_eq!(it[0].conns.len(), 4, "{:?}", it[0]);
-    assert_eq!(it[0].layers, vec!["F.Cu".to_string()]);
-    let ys: Vec<i64> = it[0].segs.iter().map(|s| s[0][1]).collect();
-    assert!(ys.contains(&5_600_000) && ys.contains(&6_400_000), "{ys:?}");
-    // Over-full by 0.40 mm (hand number; at most the sheet's polygonisation off).
-    assert!((it[0].over_nm - 400_000).abs() < 2_000, "{:?}", it[0]);
-    // Hand: the per-edge model holds the same 4 wires on the same segments: no model gap.
-    assert_eq!(pred(&r, "model_gap"), Some(0), "{:?}", c.items);
-    assert_eq!(c.predicted_violations, c.predicted.iter().filter(|(k, _)| ["planner_overfull", "via_site", "unlayerable", "foreign_copper", "forced_path", "pad_exit"].contains(&k.as_str())).map(|(_, v)| v).sum::<usize>());
-}
-
-#[test]
-fn model_gap_cut_is_a_model_gap_in_both_models() {
+fn model_gap_cut_is_a_model_gap() {
     let across = |s: &[[i64; 2]; 2]| s[0][1] == s[1][1] && s[0][0].min(s[1][0]) == 5_300_000 && s[0][0].max(s[1][0]) == 9_000_000;
-    for model in ["cuts", "edges"] {
-        let r = run("model_gap_cut", &format!(r#", "capacity_model": "{model}", "compass_cut_check": true"#));
+    {
+        let model = "edges";
+        let r = run("model_gap_cut", r#", "compass_cut_check": true"#);
         let c = r.compass.as_ref().expect("compass");
         // Hand: AC and its twin, over-full by 0.10, 8 connections, 1 bottleneck; the per-edge
-        // model has no edge holding all 8: both are a model gap (with model = "edges" measured by
-        // the compass's read-only cut test).
+        // model has no edge holding all 8: both are a model gap (measured by the compass's
+        // read-only cut test).
         let gap: Vec<_> = c.items.iter().filter(|i| i.class == "model_gap").collect();
         assert_eq!(pred(&r, "model_gap"), Some(2), "{model}: {gap:?}");
         assert_eq!((gap.len(), gap[0].members, gap[0].conns.len()), (1, 2, 8), "{model}: {gap:?}");
         assert!(gap[0].segs.iter().all(across), "{model}: {gap:?}");
         assert!((gap[0].over_nm - 100_000).abs() < 2_000, "{model}: {gap:?}");
-        if model == "cuts" {
-            assert_eq!(pred(&r, "planner_overfull"), Some(2), "{:?}", c.predicted);
-            assert_eq!(c.bottlenecks.get("planner_overfull").copied(), Some(1));
-        } else {
-            // The per-edge plan never puts AC among its over-full items.
-            assert!(c.items.iter().filter(|i| i.class == "planner_overfull").all(|i| !i.segs.iter().any(across)), "{:?}", c.items);
-            assert!(c.notes.iter().any(|n| n.starts_with("model_gap: measured")), "{:?}", c.notes);
-        }
+        // The per-edge plan never puts AC among its over-full items.
+        assert!(c.items.iter().filter(|i| i.class == "planner_overfull").all(|i| !i.segs.iter().any(across)), "{:?}", c.items);
+        assert!(c.notes.iter().any(|n| n.starts_with("model_gap: measured")), "{:?}", c.notes);
     }
-    // Off (the default, user 2026-11-13): no cut test with the per-edge model, said so.
-    let e = run("model_gap_cut", r#", "capacity_model": "edges""#);
+    // Off (the default, user 2026-11-13): no cut test, said so.
+    let e = run("model_gap_cut", "");
     let ce = e.compass.as_ref().expect("compass");
     assert_eq!(ce.predicted.get("model_gap"), None);
     assert!(ce.notes.iter().any(|n| n.starts_with("model_gap: not measured")), "{:?}", ce.notes);
@@ -127,50 +100,41 @@ fn model_gap_cut_is_a_model_gap_in_both_models() {
 
 #[test]
 fn the_compass_is_the_same_plan_on_two_runs_and_with_stop_after_plan() {
-    let a = run("channel_overfull", r#", "capacity_model": "cuts""#);
-    let b = run("channel_overfull", r#", "capacity_model": "cuts""#);
+    let a = run("channel_overfull", "");
+    let b = run("channel_overfull", "");
     assert_eq!(a.items, b.items, "deterministic copper");
     assert_eq!(a.compass, b.compass);
-    let p = run("channel_overfull", r#", "capacity_model": "cuts", "stop_after": "plan""#);
+    let p = run("channel_overfull", r#", "stop_after": "plan""#);
     let (ca, cp) = (a.compass.unwrap(), p.compass.unwrap());
     assert_eq!(ca.predicted, cp.predicted, "the plan before the drawing is the plan the full run drew");
     assert_eq!(ca.items, cp.items);
     assert_eq!(cp.drawn_shrinkages, 0);
 }
 
-/// TW4 meter: the plan's necked stretches are located items (`compass::neck_items`) in both
-/// capacity models, so a drawn violation on a planned neck can be classified `neck_loss`.
+/// TW4 meter: the plan's necked stretches are located items (`compass::neck_items`), so a drawn violation on a planned neck can be classified `neck_loss`.
 /// `neck_fit` (harness/fit_patterns.py): the 0.8 mm VBUS wire must pass N1 (J1.1-J1.2, 0.84 mm,
 /// KiCad (2.30..3.14, 4.00)); at the nominal width it needs 1.20, so the plan necks it, at most to
 /// the 0.40 floor (the custom rule) and at least to 0.44 (gap - 2 s): the item's `over_nm` lies in
 /// 0.36..=0.40 mm, one of its chords passes within 0.5 mm of N1's middle (2.72, 4.00), on F.Cu
 /// (B.Cu is a rule area), and it carries the VBUS connection. A stretch item is one item
-/// (`members` 1) with the wire's chords; the cut model's own neck cuts are merged bottlenecks.
+/// (`members` 1) with the wire's chords.
 #[test]
 fn neck_fit_locates_its_planned_neck_at_n1() {
-    for model in ["edges", "cuts"] {
-        let r = run("neck_fit", &format!(r#", "capacity_model": "{model}", "compass_cut_check": true"#));
-        let c = r.compass.as_ref().expect("compass");
-        let necks: Vec<_> = c.items.iter().filter(|i| i.class == "shrinkage" && !i.conns.is_empty()).collect();
-        assert!(pred(&r, "shrinkage").unwrap_or(0) >= 1, "{model}: {:?}", c.predicted);
-        let mid = (2.72e6, 4.0e6);
-        let d = |s: &[[i64; 2]; 2]| {
-            let (a, b) = ((s[0][0] as f64, s[0][1] as f64), (s[1][0] as f64, s[1][1] as f64));
-            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-            let l2 = dx * dx + dy * dy;
-            let t = if l2 > 0.0 { (((mid.0 - a.0) * dx + (mid.1 - a.1) * dy) / l2).clamp(0.0, 1.0) } else { 0.0 };
-            ((mid.0 - a.0 - t * dx).powi(2) + (mid.1 - a.1 - t * dy).powi(2)).sqrt()
-        };
-        // The cut model's plan goes round J1.2 on this board (east of x 5.1 mm, its own necked
-        // bottleneck there): its stretch is located where that plan necks; the per-edge plan
-        // passes N1.
-        let at_n1 = if model == "edges" {
-            necks.iter().find(|i| i.segs.iter().any(|s| d(s) <= 0.5e6)).unwrap_or_else(|| panic!("{model}: no located neck at N1: {necks:?}"))
-        } else {
-            necks.iter().find(|i| i.members == 1 && i.segs.len() >= 2).unwrap_or_else(|| panic!("{model}: no located stretch: {necks:?}"))
-        };
-        assert!(at_n1.over_nm >= 360_000 && at_n1.over_nm <= 400_001, "{model}: neck depth {}", at_n1.over_nm);
-        assert!(at_n1.layers.is_empty() || at_n1.layers == vec!["F.Cu".to_string()], "{model}: {:?}", at_n1.layers);
-        assert_eq!(at_n1.conns.len(), 1, "{model}: the VBUS connection");
-    }
+    let r = run("neck_fit", r#", "compass_cut_check": true"#);
+    let c = r.compass.as_ref().expect("compass");
+    let necks: Vec<_> = c.items.iter().filter(|i| i.class == "shrinkage" && !i.conns.is_empty()).collect();
+    assert!(pred(&r, "shrinkage").unwrap_or(0) >= 1, "{:?}", c.predicted);
+    let mid = (2.72e6, 4.0e6);
+    let d = |s: &[[i64; 2]; 2]| {
+        let (a, b) = ((s[0][0] as f64, s[0][1] as f64), (s[1][0] as f64, s[1][1] as f64));
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let l2 = dx * dx + dy * dy;
+        let t = if l2 > 0.0 { (((mid.0 - a.0) * dx + (mid.1 - a.1) * dy) / l2).clamp(0.0, 1.0) } else { 0.0 };
+        ((mid.0 - a.0 - t * dx).powi(2) + (mid.1 - a.1 - t * dy).powi(2)).sqrt()
+    };
+    // The per-edge plan passes N1.
+    let at_n1 = necks.iter().find(|i| i.segs.iter().any(|s| d(s) <= 0.5e6)).unwrap_or_else(|| panic!("no located neck at N1: {necks:?}"));
+    assert!(at_n1.over_nm >= 360_000 && at_n1.over_nm <= 400_001, "neck depth {}", at_n1.over_nm);
+    assert!(at_n1.layers.is_empty() || at_n1.layers == vec!["F.Cu".to_string()], "{:?}", at_n1.layers);
+    assert_eq!(at_n1.conns.len(), 1, "the VBUS connection");
 }

@@ -38,7 +38,7 @@ pub struct RefineParams {
     /// only moves that keep or lower the layer-change price (capacity for free).
     pub add_vias: bool,
     /// The serial in-place loop of before par-refine (try, undo) instead of the lane executor
-    /// ([`super::refine_par`]); the tests' reference. The cut model always takes it.
+    /// ([`super::refine_par`]); the tests' reference.
     pub reference: bool,
 }
 
@@ -77,8 +77,7 @@ pub(crate) fn keep_rule(new_wc: f64, old_wc: f64, d_oc: f64, add_vias: bool) -> 
     (new_wc - old_wc) + d_oc < -EPS && (add_vias || new_wc <= old_wc + EPS)
 }
 
-/// Tests (par-refine): with [`shadow::ON`] every lane refinement ([`refine`] without the cut model
-/// and without `reference`) also runs the serial reference loop on its own model of the same
+/// Tests (par-refine): with [`shadow::ON`] every lane refinement ([`refine`] without `reference`) also runs the serial reference loop on its own model of the same
 /// labels and panics unless labels, model arrays, end-site memo, evaluations, stream and kept
 /// moves are equal bit for bit (a refinement a stop cut is not compared). Process-wide; a test
 /// binary sets it for itself. Off = one relaxed load per refinement.
@@ -443,7 +442,7 @@ pub mod meter {
     pub static MOVES: AtomicU64 = AtomicU64::new(0);
     pub static VIAPOS_NS: AtomicU64 = AtomicU64::new(0);
     pub static VIAPOS: AtomicU64 = AtomicU64::new(0);
-    /// Cut model split of the time: the wire's stretches (`runs_of`), the walks of the changed
+    /// Cut test (`[capacity] compass_cut_check`) split of the time: the wire's stretches (`runs_of`), the walks of the changed
     /// parts, and putting them in (repricing the dirty cuts); counts: parts walked, cuts priced.
     pub static STRETCH_NS: AtomicU64 = AtomicU64::new(0);
     pub static FLUSHES: AtomicU64 = AtomicU64::new(0);
@@ -494,7 +493,7 @@ pub mod meter {
         let ms = |a: &AtomicU64| a.load(Ordering::Relaxed) as f64 / 1e6;
         (VIACUT.load(Ordering::Relaxed), ms(&VIACUT_NS), BUILDS.load(Ordering::Relaxed), ms(&BUILD_NS))
     }
-    /// Cut model split: `(wire flushes, ms stretches, parts walked, ms walks, cuts priced, ms install)`.
+    /// Cut test split: `(wire flushes, ms stretches, parts walked, ms walks, cuts priced, ms install)`.
     pub fn read_split() -> (u64, f64, u64, f64, u64, f64) {
         let ms = |a: &AtomicU64| a.load(Ordering::Relaxed) as f64 / 1e6;
         (FLUSHES.load(Ordering::Relaxed), ms(&STRETCH_NS), PARTS.load(Ordering::Relaxed), ms(&PART_NS), CUTS_PRICED.load(Ordering::Relaxed), ms(&INSTALL_NS))
@@ -2167,11 +2166,12 @@ pub(crate) fn wire_heights_into(out: &mut [Disc], pr: &super::state::Projection,
 pub struct CapModel<'a> {
     pub(crate) fx: Frame<'a>,
     pub(crate) a: Arrays,
-    /// P1a (`[capacity] model = "cuts"`, [`super::cutmodel`]): the over-full price of the
-    /// per-layer cuts replaces the per-edge price `cost` (still kept, for the reports and the P4
-    /// rip-up); `None` = the per-edge model.
+    /// The read-only per-layer cut test of `[capacity] compass_cut_check` ([`super::cutmodel`],
+    /// built when the packer carries [`Packer::cuts`]; only its rows are read): its over-full
+    /// price replaces the per-edge price `cost` in the via traversal choice of the build; `None`
+    /// (every routing model) = the per-edge model.
     pub cut: Option<CutPrice<'a>>,
-    /// Cut model: the events of every wire as last applied, and the wires applied since the
+    /// Cut test: the events of every wire as last applied, and the wires applied since the
     /// last repricing.
     evs: Vec<Vec<LEv>>,
     pending: Vec<WireId>,
@@ -2194,7 +2194,7 @@ impl<'a> CapModel<'a> {
     /// The model of the labelling `evl` (events per wire). O(passes x margin lookups + vias x
     /// interval length x layers).
     pub fn new(st: &'a State<'a>, packer: &'a Packer<'a>, dirs: &'a [Vec<Vec2>], evl: &[Vec<LEv>], bottom: i32, price: f64) -> Self {
-        Self::build(st, packer, dirs, evl, bottom, price, false, None, None)
+        Self::build(st, packer, dirs, evl, bottom, price, None, None)
     }
 
     /// loop-local: the per-edge model of the wires `only[w]` alone (the other wires' passes are
@@ -2202,7 +2202,7 @@ impl<'a> CapModel<'a> {
     /// `dirs` needs only their directions ([`Packer::taut_dirs_only`]). O(their passes x margin
     /// lookups + their vias x interval x layers) plus O(passes) for the arrays.
     pub fn new_only(st: &'a State<'a>, packer: &'a Packer<'a>, dirs: &'a [Vec<Vec2>], evl: &[Vec<LEv>], bottom: i32, price: f64, only: &[bool]) -> Self {
-        Self::build(st, packer, dirs, evl, bottom, price, false, Some(only), None)
+        Self::build(st, packer, dirs, evl, bottom, price, Some(only), None)
     }
 
     /// [`CapModel::new_only`] with the via-cut focus `focus` ([`Frame::vfocus`]; tw4 T2: the
@@ -2210,18 +2210,11 @@ impl<'a> CapModel<'a> {
     /// same as `new_only`. O(as new_only).
     #[allow(clippy::too_many_arguments)]
     pub fn new_only_focus(st: &'a State<'a>, packer: &'a Packer<'a>, dirs: &'a [Vec<Vec2>], evl: &[Vec<LEv>], bottom: i32, price: f64, only: &[bool], focus: &[bool]) -> Self {
-        Self::build(st, packer, dirs, evl, bottom, price, false, Some(only), packer.via_cuts.map(|_| focus))
-    }
-
-    /// As [`CapModel::new`], priced by the per-layer cuts when `[capacity] model = "cuts"`
-    /// ([`Packer::cuts`]; the P3 refinement). A sheet build that fails is recorded in
-    /// [`super::cutmodel::CutCtx::problems`] and the model stays per-edge.
-    pub fn new_cut(st: &'a State<'a>, packer: &'a Packer<'a>, dirs: &'a [Vec<Vec2>], evl: &[Vec<LEv>], bottom: i32, price: f64) -> Self {
-        Self::build(st, packer, dirs, evl, bottom, price, true, None, None)
+        Self::build(st, packer, dirs, evl, bottom, price, Some(only), packer.via_cuts.map(|_| focus))
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn build(st: &'a State<'a>, packer: &'a Packer<'a>, dirs: &'a [Vec<Vec2>], evl: &[Vec<LEv>], bottom: i32, price: f64, cuts: bool, only: Option<&[bool]>, focus: Option<&[bool]>) -> Self {
+    fn build(st: &'a State<'a>, packer: &'a Packer<'a>, dirs: &'a [Vec<Vec2>], evl: &[Vec<LEv>], bottom: i32, price: f64, only: Option<&[bool]>, focus: Option<&[bool]>) -> Self {
         let tb = std::time::Instant::now();
         let used = |w: WireId| only.is_none_or(|o| o.get(w).copied().unwrap_or(false));
         let _pg = super::prof::g(super::prof::K::CapmodelBuild);
@@ -2243,14 +2236,11 @@ impl<'a> CapModel<'a> {
         let mut fx = Frame::new(st, packer, dirs, bottom, price, only);
         fx.vfocus = focus.map(|f| f.to_vec());
         let mut m = CapModel { fx, a, cut: None, evs: Vec::new(), pending: Vec::new() };
-        if let Some(ctx) = packer.cuts.as_ref().filter(|_| cuts) {
-            match ctx.sheets(st) {
-                Ok(sh) => {
-                    m.cut = Some(CutPrice::new(st.proj, sh, ctx.o, price, nw));
-                    m.evs = vec![Vec::new(); nw];
-                }
-                Err(e) => super::cutmodel::lockp(&ctx.problems).push(e),
-            }
+        // A packer with the read-only cut test ([`Packer::cuts`]; a sheet build that fails keeps
+        // the model per-edge).
+        if let Some((ctx, Ok(sh))) = packer.cuts.as_ref().map(|ctx| (ctx, ctx.sheets(st))) {
+            m.cut = Some(CutPrice::new(st.proj, sh, ctx.o, price, nw));
+            m.evs = vec![Vec::new(); nw];
         }
         let mut ch = Vec::new();
         for (w, ev) in evl.iter().enumerate().take(nw) {
@@ -2309,15 +2299,6 @@ impl<'a> CapModel<'a> {
     /// [`Frame::rank`] (debug output).
     pub fn rank_of(&self, w: WireId, k: usize) -> (bool, i64, usize, i64, usize) {
         self.fx.rank(&self.a, w, k)
-    }
-
-    /// Weight of the per-edge overflow price in the total: 0 when the cut model prices.
-    fn edge_w(&self) -> f64 {
-        if self.cut.is_some() {
-            0.0
-        } else {
-            1.0
-        }
     }
 
     /// The build's price of every edge-layer (par-refine item 2, exact): an edge-layer whose
@@ -2430,9 +2411,8 @@ impl<'a> CapModel<'a> {
     /// Total overflow price of the labelling (mm), vias without a site and via squeeze
     /// included.
     pub fn total(&self) -> f64 {
-        let cut = self.cut.as_ref().map_or(0.0, |c| c.total());
         let (edges, vias) = self.cost.split_at(self.fx.vbase);
-        self.edge_w() * edges.iter().sum::<f64>() + vias.iter().sum::<f64>() + self.sq.iter().sum::<f64>() + self.fx.price * self.nosite.iter().sum::<usize>() as f64 + cut
+        edges.iter().sum::<f64>() + vias.iter().sum::<f64>() + self.sq.iter().sum::<f64>() + self.fx.price * self.nosite.iter().sum::<usize>() as f64
     }
 
     /// Via squeeze price of the labelling (mm).
@@ -2440,12 +2420,9 @@ impl<'a> CapModel<'a> {
         self.sq.iter().sum()
     }
 
-    /// Over-full edge-layers (cut model: over-full cuts) plus vias without a site.
+    /// Over-full edge-layers plus vias without a site.
     pub fn overfull(&self) -> usize {
-        let over = match self.cut.as_ref() {
-            Some(c) => c.overfull(),
-            None => self.cost[..self.fx.vbase].iter().filter(|&&c| c > 0.0).count(),
-        };
+        let over = self.cost[..self.fx.vbase].iter().filter(|&&c| c > 0.0).count();
         over + self.nosite.iter().sum::<usize>() + self.via_cut_count()
     }
 
@@ -2590,24 +2567,20 @@ impl<'a> CapModel<'a> {
 
     /// plan-dots (the progress dialog's dots on a plan sketch): one place per predicted violation
     /// [`CapModel::overfull`] counts, in its order (math frame, nm): each over-full edge-layer at
-    /// its edge's middle (cut model: each over-full cut at its middle), each via without a site at
+    /// its edge's middle, each via without a site at
     /// that via ([`CapModel::nosite_places`]), each over-full via cut / pad-exit term at its via
     /// point / stub middle ([`CapModel::via_cut_places`]). `len() == overfull()`. Read-only.
     /// O(overfull + vias x their via-cut pricing).
     pub fn error_places(&self, evl: &[Vec<LEv>]) -> Vec<Vec2> {
-        let mut out = match self.cut.as_ref() {
-            Some(c) => c.over_places(),
-            None => {
-                let pr = self.fx.st.proj;
-                self.overfull_list()
-                    .into_iter()
-                    .map(|(e, _)| {
-                        let [a, b] = pr.edges[e];
-                        (pr.pos[a] + pr.pos[b]) * 0.5
-                    })
-                    .collect()
-            }
-        };
+        let pr = self.fx.st.proj;
+        let mut out: Vec<Vec2> = self
+            .overfull_list()
+            .into_iter()
+            .map(|(e, _)| {
+                let [a, b] = pr.edges[e];
+                (pr.pos[a] + pr.pos[b]) * 0.5
+            })
+            .collect();
         out.extend(self.nosite_places(evl));
         out.extend(self.via_cut_places());
         out
@@ -2712,33 +2685,16 @@ impl<'a> CapModel<'a> {
 
     /// The predicted violations of this labelling as the TopoR loop's archive and every loop move
     /// judge them (shopping list 5.2): `(count, graded)`. The count is [`CapModel::overfull`]
-    /// (over-full edge-layers, or over-full cuts with `[capacity] model = "cuts"`, plus vias
-    /// without a site); the graded amount gives each of them 1 plus how far it is over, as the
-    /// `violation` factor does (1 per violation plus its depth): an edge-layer its price factor
-    /// `1 + over / pitch` (the per-edge price, `Frame::eval`), a cut `1 - slack / pitch`
-    /// ([`CutPrice::over_amount`]), a via without a site 1. So `graded >= count`, and one more
-    /// over-full item always adds at least 1. O(edges x layers + cuts).
+    /// (over-full edge-layers plus vias without a site); the graded amount gives each of them 1
+    /// plus how far it is over, as the `violation` factor does (1 per violation plus its depth):
+    /// an edge-layer its price factor `1 + over / pitch` (the per-edge price, `Frame::eval`), a
+    /// via without a site 1. So `graded >= count`, and one more over-full item always adds at
+    /// least 1. O(edges x layers).
     pub fn violations(&self) -> (usize, f64) {
         let nosite = self.nosite.iter().sum::<usize>();
-        let over = match self.cut.as_ref() {
-            Some(c) => c.over_amount(),
-            None => self.cost[..self.fx.vbase].iter().filter(|&&c| c > 0.0).map(|&c| c / self.fx.price).sum(),
-        };
+        let over: f64 = self.cost[..self.fx.vbase].iter().filter(|&&c| c > 0.0).map(|&c| c / self.fx.price).sum();
         let vias: f64 = self.cost[self.fx.vbase..].iter().map(|&c| c / self.fx.price).sum();
         (self.overfull(), over + nosite as f64 + vias)
-    }
-
-    /// Shopping list 2.4: the cut model's shrinkage level, `(cuts that fit only necked, graded
-    /// amount in pitches of width reduction, price mm)` ([`CutPrice::shrinkage`]); zeros for the
-    /// per-edge model (it necks in P2, `State::refit_wire`). O(cuts).
-    pub fn shrinkage(&self) -> (usize, f64, f64) {
-        self.cut.as_ref().map_or((0, 0.0, 0.0), |c| c.shrinkage())
-    }
-
-    /// The cut model's necks `(wire, traversal, width)` ([`CutPrice::necks`]); empty for the
-    /// per-edge model.
-    pub fn cut_necks(&self) -> Vec<(WireId, usize, f64)> {
-        self.cut.as_ref().map_or_else(Vec::new, |c| c.necks())
     }
 
     /// The over-full `(edge, layer)` pairs, ascending.
@@ -2855,7 +2811,7 @@ pub fn refine_only(
     let price = if p.overflow_mm > 0.0 { p.overflow_mm } else { 1.0 };
     let mut cm = match only {
         Some(o) => CapModel::new_only(st, packer, dirs, evl, bottom, price, o),
-        None => CapModel::new_cut(st, packer, dirs, evl, bottom, price),
+        None => CapModel::new(st, packer, dirs, evl, bottom, price),
     };
     let mut stats = RefineStats { before: cm.overfull(), ..RefineStats::default() };
     if p.overflow_mm <= 0.0 {
@@ -2863,14 +2819,12 @@ pub fn refine_only(
         return stats;
     }
     crate::control::test_mark("refine start");
-    // The cut model may add vias when its setting says so (`[capacity] cut_vias`).
-    let add_vias = p.add_vias || (cm.cut.is_some() && packer.cuts.as_ref().is_some_and(|c| c.add_vias));
-    let ctx = Around { st, mask, partner, bottom, trans, unary, add_vias, max_evals: p.max_evals };
-    if cm.cut.is_some() || p.reference || only.is_some() {
+    let ctx = Around { st, mask, partner, bottom, trans, unary, add_vias: p.add_vias, max_evals: p.max_evals };
+    if p.reference || only.is_some() {
         refine_reference(&ctx, &mut cm, evl, &mut stats);
     } else if shadow::ON.load(std::sync::atomic::Ordering::Relaxed) {
         let mut evl_ref = evl.to_vec();
-        let mut cm_ref = CapModel::new_cut(st, packer, dirs, evl, bottom, if p.overflow_mm > 0.0 { p.overflow_mm } else { 1.0 });
+        let mut cm_ref = CapModel::new(st, packer, dirs, evl, bottom, if p.overflow_mm > 0.0 { p.overflow_mm } else { 1.0 });
         let mut st_ref = RefineStats { before: cm_ref.overfull(), ..RefineStats::default() };
         refine_reference(&ctx, &mut cm_ref, &mut evl_ref, &mut st_ref);
         super::refine_par::run(&ctx, &mut cm, evl, &mut stats);
@@ -2899,51 +2853,33 @@ pub fn refine_only(
         }
     }
     stats.memo = memo_hash(&cm.a.end_sites);
-    if cm.cut.is_none() && only.is_none() {
+    if only.is_none() {
         stats.fin = Some(FinalCap { packer: packer as *const Packer as usize, bottom, price: cm.fx.price.to_bits(), key: cap_key(st, evl), viol: cm.violations(), depth: cm.nosite_depth(evl) });
     }
     stats
 }
 
-/// The serial refinement loop (in-place tries with undo, as before par-refine): the cut model's
-/// loop and the reference of the lane executor ([`super::refine_par`]). The per-edge stream is
-/// the one [`super::refine_par::Cursor`] unrolls. O(`max_evals` x passes of the touched edges).
+/// The serial refinement loop (in-place tries with undo, as before par-refine): the loop-local
+/// refinement and the reference of the lane executor ([`super::refine_par`]). Its stream is the
+/// one [`super::refine_par::Cursor`] unrolls. O(`max_evals` x passes of the touched edges).
 fn refine_reference(ctx: &Around, cm: &mut CapModel, evl: &mut [Vec<LEv>], stats: &mut RefineStats) {
     let (st, max_evals) = (ctx.st, ctx.max_evals);
     let mut evals = 0usize;
     let nl = cm.fx.nl;
     for _sweep in 0..8 {
         let mut improved = false;
-        if cm.cut.is_some() {
-            // Cut model: the wires of every over-full cut, most over-full first.
-            let list = cm.cut.as_ref().map(|c| c.overfull_list()).unwrap_or_default();
-            for (l, ci, _) in list {
-                let mut seen = std::collections::BTreeSet::new();
-                let its: Vec<(WireId, usize)> = cm.cut.as_ref().map(|c| c.items_at(l, ci)).unwrap_or_default().into_iter().filter(|x| seen.insert(*x)).collect();
-                for (w, k) in its {
-                    if evals >= max_evals || !cm.cut.as_ref().is_some_and(|c| c.is_over(l, ci)) {
-                        break;
-                    }
-                    if !st.wires[w].alive {
-                        continue;
-                    }
-                    improved |= ctx.moves_around(cm, evl, w, k, &mut evals, stats);
-                }
+        for (e, l) in cm.overfull_list() {
+            if cm.cost[e * nl + l] <= 0.0 {
+                continue;
             }
-        } else {
-            for (e, l) in cm.overfull_list() {
-                if cm.cost[e * nl + l] <= 0.0 {
-                    continue;
+            let passes: Vec<usize> = st.edge_order[e].iter().copied().filter(|&q| cm.pass_layer[q] == l as i32).collect();
+            for pid in passes {
+                if evals >= max_evals || cm.cost[e * nl + l] <= 0.0 {
+                    break;
                 }
-                let passes: Vec<usize> = st.edge_order[e].iter().copied().filter(|&q| cm.pass_layer[q] == l as i32).collect();
-                for pid in passes {
-                    if evals >= max_evals || cm.cost[e * nl + l] <= 0.0 {
-                        break;
-                    }
-                    let w = st.passes[pid].wire;
-                    let k = st.wires[w].passes.iter().position(|&x| x == pid).expect("pass of its wire");
-                    improved |= ctx.moves_around(cm, evl, w, k, &mut evals, stats);
-                }
+                let w = st.passes[pid].wire;
+                let k = st.wires[w].passes.iter().position(|&x| x == pid).expect("pass of its wire");
+                improved |= ctx.moves_around(cm, evl, w, k, &mut evals, stats);
             }
         }
         if !improved || evals >= max_evals {
@@ -3091,11 +3027,6 @@ fn try_move_in(
         })
         .collect();
     let old_ns: usize = wires.iter().map(|&w| cm.nosite[w]).sum();
-    let old_evs: Vec<Vec<LEv>> = if cm.cut.is_some() { wires.iter().map(|&w| cm.evs[w].clone()).collect() } else { Vec::new() };
-    let cut0 = cm.cut.as_mut().map(|c| {
-        c.begin();
-        c.total()
-    });
     cm.a.log = Some(Vec::new());
     {
         let (fx, mut ms) = cm.master();
@@ -3110,24 +3041,10 @@ fn try_move_in(
         before.entry(i).or_insert((c, q));
     }
     let new_ns: usize = wires.iter().map(|&w| cm.nosite[w]).sum();
-    let ew = cm.edge_w();
-    let d_cut = match (cm.cut.as_ref(), cut0) {
-        (Some(c), Some(t0)) => c.total() - t0,
-        _ => 0.0,
-    };
-    let d_oc: f64 = before.iter().map(|(&i, &(c, q))| ew * (cm.cost[i] - c) + (cm.sq[i] - q)).sum::<f64>() + cm.fx.price * (new_ns as f64 - old_ns as f64) + d_cut;
+    let d_oc: f64 = before.iter().map(|(&i, &(c, q))| (cm.cost[i] - c) + (cm.sq[i] - q)).sum::<f64>() + cm.fx.price * (new_ns as f64 - old_ns as f64);
     let delta = (new_wc - old_wc) + d_oc;
     if keep_rule(new_wc, old_wc, d_oc, add_vias) {
-        if let Some(c) = cm.cut.as_mut() {
-            c.commit();
-        }
         return (true, delta);
-    }
-    if let Some(c) = cm.cut.as_mut() {
-        c.rollback();
-        for (&w, e) in wires.iter().zip(old_evs) {
-            cm.evs[w] = e;
-        }
     }
     for (&i, &(c, q)) in &before {
         cm.cost[i] = c;

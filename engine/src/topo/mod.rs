@@ -11,7 +11,6 @@
 //! per-layer cut test), [`gate`], [`witness`], [`dwitness`], [`learn`], [`stats`].
 
 pub mod board;
-pub mod capacity;
 pub mod compass;
 pub mod archive;
 pub mod core;

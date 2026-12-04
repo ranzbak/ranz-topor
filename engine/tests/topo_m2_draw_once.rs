@@ -175,12 +175,11 @@ fn plane_stubs(r: &RouteResult) -> String {
 }
 
 /// [`plan_line`] without what differs between two runs that draw the same initial plan: the loop's
-/// own block and the cut sheets' cache hits.
+/// own block.
 fn plan_core(r: &RouteResult) -> serde_json::Value {
     let mut v = plan_line(r);
     if let Some(m) = v.as_object_mut() {
         m.remove("loop");
-        m.remove("cut_sheets");
     }
     v
 }
@@ -207,9 +206,9 @@ fn a_limit_reached_in_p3_p4_still_draws_the_initial_plan_on(crops: &[&str]) {
     // stopped at it): their counts are those of the same plan drawn without a limit.
     for fx in crops.iter().copied() {
         let m = fixture(fx);
-        let o = topor(r#", "runs": 1, "capacity_model": "cuts""#);
+        let o = topor(r#", "runs": 1"#);
         // The reference: the initial plan drawn with no limit.
-        let free = initial_plan_free(&m, r#", "runs": 1, "capacity_model": "cuts""#);
+        let free = initial_plan_free(&m, r#", "runs": 1"#);
         assert!(via_reduction(&free).1.is_empty(), "{fx}: {:?}", via_reduction(&free));
         let ctl = RunControl::new();
         ctl.limit.init(o.wall_clock_s);
@@ -263,8 +262,9 @@ fn a_limit_reached_in_p3_p4_still_draws_the_initial_plan_qmtech() {
 
 #[test]
 fn cancel_before_any_plan_is_a_loud_error() {
-    // the TopoR loop, and the cut model (Cancel during its projection)
-    for extra in [r#", "runs": 2"#, r#", "runs": 2, "capacity_model": "cuts""#] {
+    // the TopoR loop
+    {
+        let extra = r#", "runs": 2"#;
         let m = eprom();
         let o = topor(extra);
         let ctl = RunControl::new();
@@ -288,7 +288,7 @@ fn cancel_in_p3_p4_draws_the_plan_so_far_on(crops: &[&str]) {
     // 2026-11-13: no plan, the loud "nothing to draw yet").
     for fx in crops.iter().copied() {
         let m = crop(fx);
-        let o = topor(r#", "runs": 2, "capacity_model": "cuts""#);
+        let o = topor(r#", "runs": 2"#);
         let ctl = RunControl::new();
         ctl.limit.init(o.wall_clock_s);
         let c2 = ctl.clone();
@@ -368,7 +368,7 @@ fn a_soft_limit_in_p3_p4_does_not_cut_their_moves_until_its_overrun_cap() {
     // The optional P4 moves are on ([optimize] moves; they skip net trees with branch points on
     // traces, so the net trees are fixed) so there are moves to count.
     let m = crop(SMALL_CROP);
-    let o = topor(r#", "runs": 1, "capacity_model": "cuts", "moves": true, "net_tree": "fixed""#);
+    let o = topor(r#", "runs": 1, "moves": true, "net_tree": "fixed""#);
     let free = run(&m, &o);
     let want = move_counts(&free);
     assert!(want[0].contains(" evaluations") && !want[0].contains(": 0 evaluations"), "the fixture moves in P4: {want:?}");
@@ -380,7 +380,7 @@ fn a_soft_limit_in_p3_p4_does_not_cut_their_moves_until_its_overrun_cap() {
     assert!(!r.warnings.iter().any(|w| w.contains("overrun cap reached")), "{:?}", r.warnings);
     // F3 `[run] timeout_overrun_s` (user 2026-11-13): past the cap the soft limit acts as the hard
     // one: the moves stop, what exists is drawn, and a loud warning says so.
-    let capped = topor(r#", "runs": 1, "capacity_model": "cuts", "moves": true, "net_tree": "fixed", "timeout_overrun_s": 0.001"#);
+    let capped = topor(r#", "runs": 1, "moves": true, "net_tree": "fixed", "timeout_overrun_s": 0.001"#);
     let r = reached_in_p3(&m, &capped);
     let l = r.limit.as_ref().expect("limit report");
     assert!(l.reached && l.mode == "soft" && l.cap_hit && l.cap_s.is_some_and(|c| (c - 0.001).abs() < 1e-9), "{l:?}");
@@ -401,8 +401,8 @@ fn a_hard_limit_before_the_drawing_draws_the_kept_plan_in_full() {
     // the variants before any copper and draws the chosen one, 6.3 manual pp. 72-73, p. 237).
     // Before, the hard limit cut the drawing too and left a nearly empty board.
     let m = crop(SMALL_CROP);
-    let soft = reached_in_p3(&m, &topor(r#", "runs": 1, "capacity_model": "cuts""#));
-    let r = reached_in_p3(&m, &topor(r#", "runs": 1, "capacity_model": "cuts", "timeout_mode": "hard""#));
+    let soft = reached_in_p3(&m, &topor(r#", "runs": 1"#));
+    let r = reached_in_p3(&m, &topor(r#", "runs": 1, "timeout_mode": "hard""#));
     let l = r.limit.as_ref().expect("limit report");
     assert!(l.reached && l.mode == "hard" && l.cut == "plan" && !l.cap_hit, "{l:?}");
     let undrawn: Vec<_> = r.connections.iter().filter(|c| c.reason.contains("before this connection was drawn")).collect();
@@ -474,7 +474,7 @@ fn a_hard_limit_reached_in_the_drawing_cuts_it_loudly() {
     // drawing runs cuts it; the board is drawn only in part, and a WARNING line says how much and
     // what to change. The report names the step cut: the drawing (not "plan ... drawn in full").
     let m = crop(SMALL_CROP);
-    let o = topor(r#", "runs": 1, "capacity_model": "cuts", "timeout_mode": "hard""#);
+    let o = topor(r#", "runs": 1, "timeout_mode": "hard""#);
     let (r, hit) = act_at(&m, &o, &["drawing the traces"], |c| c.limit.reach());
     assert!(hit, "the run ended before the drawing");
     let l = r.limit.as_ref().expect("limit report");
@@ -496,7 +496,7 @@ fn a_hard_limit_reached_in_the_via_reduction_names_that_step() {
     // starts, the run is then over within a few ms of the reach, i.e. less than the limit's own clock
     // (`reached` read the run's later clock: cut_steps named the step with reached = false).
     let m = crop(SMALL_CROP);
-    let o = topor(r#", "runs": 1, "capacity_model": "cuts", "timeout_mode": "hard", "topo_rounds": 1"#);
+    let o = topor(r#", "runs": 1, "timeout_mode": "hard", "topo_rounds": 1"#);
     let mut ctl = RunControl::new();
     ctl.limit.init(o.wall_clock_s);
     let l2 = ctl.limit.clone();
@@ -548,7 +548,7 @@ fn the_overrun_cap_firing_in_the_drawing_cuts_it() {
     // caller hardens the limit, as the plugin's CPU clock does) once the drawing runs: the drawing
     // began before it, so the cap cuts it (one path with `hard`).
     let m = crop(SMALL_CROP);
-    let o = topor(r#", "runs": 1, "capacity_model": "cuts""#);
+    let o = topor(r#", "runs": 1"#);
     let ctl = RunControl::new();
     ctl.limit.init(o.wall_clock_s);
     let (m2, o2, c2) = (m.clone(), o.clone(), ctl.clone());
@@ -578,7 +578,7 @@ fn a_cancel_is_no_limit_cut_and_leaves_its_own_reason() {
     // verify-m2c 4: Cancel / OK is no cut by the time limit (cut "none", whatever the mode). The
     // TopoR loop, hard: a Cancel in P3 is no limit cut.
     let m = crop(SMALL_CROP);
-    let o = topor(r#", "runs": 1, "capacity_model": "cuts", "timeout_mode": "hard""#);
+    let o = topor(r#", "runs": 1, "timeout_mode": "hard""#);
     let (r, hit) = act_at(&m, &o, &["layer assignment"], |c| c.request_cancel());
     assert!(hit, "the run ended before P3");
     let l = r.limit.as_ref().expect("limit report");

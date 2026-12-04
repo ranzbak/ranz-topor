@@ -397,53 +397,16 @@ fn segment_lifting_puts_a_stretch_on_its_neighbours_layer() {
 }
 
 #[test]
-fn cut_model_label_moves_are_kept_on_price_alone() {
-    // Shopping list 3.2: with [capacity] model = "cuts" the label moves have no hard capacity
-    // test. Lifting wire 0's middle stretch onto layer 1 drops two vias (2 x 25) and over-fills
-    // the door on layer 1 (one track too many): at a dear overflow price the cut price refuses
-    // it, at a cheap one the move pays and is kept.
-    let m = door();
-    let b = board::build(&m, &BuildOpts::default()).unwrap();
-    let conns = b.connections(&m);
-    let mut st = State::new(&b.proj);
-    route(&mut st, &conns, &InitWeights::default());
-    let opts = Options { capacity_model: "cuts".into(), ..Options::default() };
-    let packer = Packer::for_model(&m, &opts, &b.proj);
-    let polys = packer.taut_dirs(&st);
-    let n = st.wires[0].passes.len();
-    let evl = vec![vec![(0, 0.5, 1), (1, 0.5, 0), (n, 0.5, 1)], vec![(0, 0.5, 1)]];
-    // The ends stay on layer 1 (their pads' layer here); only the middle stretch may move.
-    let (mask, partner) = (vec![vec![0b10, 0b11, 0b10], vec![0b10]], vec![vec![None; 3], vec![None]]);
-    let vias = |lb: &Labels| lb.evl[0].windows(2).filter(|x| x[0].2 != x[1].2).count();
-    for (price, kept) in [(200.0, false), (2.0, true)] {
-        let cm = CapModel::new_cut(&st, &packer, &polys, &evl, 1, price);
-        assert!(cm.cut.is_some(), "priced by the cuts");
-        let before = cm.total();
-        let mut lb = labels(&st, cm, evl.clone(), &mask, &partner);
-        let lifted = lb.lifts(0);
-        let after = lb.cm.total();
-        eprintln!("overflow price {price}: lifted {lifted}, vias {}, cut price {before:.3} -> {after:.3}", vias(&lb));
-        assert_eq!(lifted >= 1, kept, "price {price}");
-        if kept {
-            assert!(after > before, "the door is over-full after the kept lift");
-            assert!(after - before < 50.0, "the overflow costs less than the two vias saved");
-        }
-    }
-}
-
-#[test]
 fn edge_model_label_moves_are_priced() {
-    // M0: with [capacity] model = "edges" the label moves are priced too (Polubasov 2010: one
-    // price S = sum k_i x_i): the lift of cut_model_label_moves_are_kept_on_price_alone drops two
-    // vias (2 x 25) and over-fills the door on layer 1; at a cheap overflow price it is kept, at
+    // M0: the label moves are priced (Polubasov 2010: one price S = sum k_i x_i): lifting wire
+    // 0's middle stretch onto layer 1 drops two vias (2 x 25) and over-fills the door on layer 1; at a cheap overflow price it is kept, at
     // a dear one refused by the price.
     let m = door();
     let b = board::build(&m, &BuildOpts::default()).unwrap();
     let conns = b.connections(&m);
     let mut st = State::new(&b.proj);
     route(&mut st, &conns, &InitWeights::default());
-    let opts = Options { capacity_model: "edges".into(), ..Options::default() };
-    let packer = Packer::for_model(&m, &opts, &b.proj);
+    let packer = Packer::for_model(&m, &Options::default(), &b.proj);
     let polys = packer.taut_dirs(&st);
     let n = st.wires[0].passes.len();
     let evl = vec![vec![(0, 0.5, 1), (1, 0.5, 0), (n, 0.5, 1)], vec![(0, 0.5, 1)]];
