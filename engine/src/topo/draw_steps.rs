@@ -94,7 +94,7 @@ pub(super) struct PourCtx<'a, 'p> {
 /// polish moves that leave pour pieces cut off which the copper without them keeps connected
 /// (moves undone in rounds, then re-checked); `fused` and `polish` lose the undone moves. Returns
 /// the report lines. Called only with moves.
-pub(super) fn fuse_pour_check(c: &PourCtx, out: &mut Vec<Outcome>, drawn: &mut BTreeMap<WireId, WireOut>, necking: &mut Vec<(usize, Event)>, dr: &mut Drawer, fused: &mut Vec<(f64, f64)>, polish: &mut Option<(usize, f64)>) -> Vec<String> {
+pub(super) fn fuse_pour_check(c: &PourCtx, book: &mut DrawBook, dr: &mut Drawer, fused: &mut Vec<(f64, f64)>, polish: &mut Option<(usize, f64)>) -> Vec<String> {
     let PourCtx { model, opts, dec, term_over, signal, reg, ctl, rstop, conn_of, wire_conn, st, moves, polish_of } = *c;
     let mut lines = Vec::new();
     use super::super::fusepour;
@@ -121,12 +121,12 @@ pub(super) fn fuse_pour_check(c: &PourCtx, out: &mut Vec<Outcome>, drawn: &mut B
         let pads = super::super::stitch::routed_pour_pads(model, &a.reports);
         super::super::stitch::stitch_until(model, opts, &sreg, &a.items, &pads, None, &pc_stop).left
     };
-    let mut unfused = out.clone();
+    let mut unfused = book.out().to_vec();
     for (m, sv) in moves.iter().rev() {
         unfused[conn_of[wire_conn[m.w]]] = sv.1.clone();
     }
     let base = left_of(&unfused);
-    let mut cur = left_of(out);
+    let mut cur = left_of(book.out());
     let first = cur.len();
     let first_new = fusepour::new_pieces(&cur, &base).len();
     let mv: Vec<fusepour::Move> = moves.iter().map(|(m, _)| m.clone()).collect();
@@ -137,21 +137,15 @@ pub(super) fn fuse_pour_check(c: &PourCtx, out: &mut Vec<Outcome>, drawn: &mut B
     // Undo the moves of `set` that are still kept, latest first: each wire ends at the state
     // its earliest undone move replaced (drawn wire with the drawing's index, outcome, necked
     // stretches). Returns how many it undid.
-    let undo = |set: &BTreeSet<usize>, live: &mut Vec<bool>, drawn: &mut BTreeMap<WireId, WireOut>, out: &mut Vec<Outcome>, necking: &mut Vec<(usize, Event)>, dr: &mut Drawer, names: &mut BTreeSet<String>| -> usize {
+    let undo = |set: &BTreeSet<usize>, live: &mut Vec<bool>, book: &mut DrawBook, dr: &mut Drawer, names: &mut BTreeSet<String>| -> usize {
         let mut n = 0;
         for &i in set.iter().rev() {
             if !std::mem::replace(&mut live[i], false) {
                 continue;
             }
             n += 1;
-            let (m, (wo, o, nk)) = &moves[i];
-            let ci = conn_of[wire_conn[m.w]];
-            let now = drawn.remove(&m.w).expect("moved wire is drawn");
-            let back = dr.restore_wire(&now, wo);
-            out[ci] = o.clone();
-            necking.retain(|(c, _)| *c != ci);
-            necking.extend(nk.iter().cloned());
-            drawn.insert(m.w, back);
+            let (m, sv) = &moves[i];
+            book.restore(dr, conn_of[wire_conn[m.w]], m.w, sv);
             names.insert(net_name(m.w));
         }
         n
@@ -188,32 +182,32 @@ pub(super) fn fuse_pour_check(c: &PourCtx, out: &mut Vec<Outcome>, drawn: &mut B
         let pre: BTreeMap<WireId, usize> = if all {
             BTreeMap::new()
         } else {
-            mv.iter().zip(&live).filter(|(_, l)| **l).map(|(m, _)| m.w).collect::<BTreeSet<_>>().into_iter().map(|w| (w, drawn.get(&w).map_or(0, |wo| dr.wire_viols(wo)))).collect()
+            mv.iter().zip(&live).filter(|(_, l)| **l).map(|(m, _)| m.w).collect::<BTreeSet<_>>().into_iter().map(|w| (w, book.drawn().get(&w).map_or(0, |wo| dr.wire_viols(wo)))).collect()
         };
-        undo(&fusepour::with_dependents(&mv, &seed), &mut live, drawn, out, necking, dr, &mut undone_nets);
+        undo(&fusepour::with_dependents(&mv, &seed), &mut live, book, dr, &mut undone_nets);
         // Re-check (verify V3): the moves kept were legal with the undone copper in place;
         // the copper that came back may clash with them. Undo those too, until none clashes.
         while !all && live.iter().any(|l| *l) {
             let fake_w = fake_clash.get().then(|| mv.iter().zip(&live).find(|(m, l)| **l && m.onto != fusepour::NO_WIRE).map(|(m, _)| m.w)).flatten();
             fake_clash.set(false);
-            let clash = fusepour::recheck_seed(&mv, &live, &pre, &|w| drawn.get(&w).map_or(0, |wo| dr.wire_viols(wo)) + if fake_w == Some(w) { 1_000_000 } else { 0 });
+            let clash = fusepour::recheck_seed(&mv, &live, &pre, &|w| book.drawn().get(&w).map_or(0, |wo| dr.wire_viols(wo)) + if fake_w == Some(w) { 1_000_000 } else { 0 });
             if clash.is_empty() {
                 break;
             }
-            rechecked += undo(&clash, &mut live, drawn, out, necking, dr, &mut undone_nets);
+            rechecked += undo(&clash, &mut live, book, dr, &mut undone_nets);
         }
         rounds += 1;
         if all || live.iter().all(|l| !l) {
             cur = base.clone();
             break;
         }
-        cur = left_of(out);
+        cur = left_of(book.out());
     }
     let n_undone = live.iter().filter(|l| !**l).count();
     let n_fuse = mv.iter().filter(|m| m.onto != fusepour::NO_WIRE).count();
     let fuse_undone = mv.iter().zip(&live).filter(|(m, l)| m.onto != fusepour::NO_WIRE && !**l).count();
     // Self-check: the undone wires' tracks are back in the drawing's index.
-    let stale = moves.iter().enumerate().filter(|(i, (m, _))| !live[*i] && drawn.get(&m.w).is_some_and(|wo| !dr.handles_hold(wo))).count();
+    let stale = moves.iter().enumerate().filter(|(i, (m, _))| !live[*i] && book.drawn().get(&m.w).is_some_and(|wo| !dr.handles_hold(wo))).count();
     if stale > 0 {
         lines.push(format!("fuse pour self-check: {stale} undone moves left wires whose tracks are not in the drawing's index (engine bug)"));
     }

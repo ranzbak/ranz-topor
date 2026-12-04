@@ -318,9 +318,11 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
         ));
         tlog("branch relocation", t_j);
     }
+    // RB-2: from here on the plans, the vias, the drawn wires and the outcomes are the book's.
+    let mut book = DrawBook::new(&st, b, dr.octi.on, w_def, out, plans, jpos, jmoved);
     // Draw order: widest first (a pair by its whole band, `prio_w`), then shortest.
     let wire_pw = |w: WireId| wire_conn.get(w).and_then(|&ci| prio_w.get(ci)).copied().unwrap_or(st.wires[w].w);
-    let mut draw_order: Vec<WireId> = plans.keys().copied().collect();
+    let mut draw_order: Vec<WireId> = book.plans().keys().copied().collect();
     draw_order.sort_by(|&x, &y| {
         wire_pw(y).total_cmp(&wire_pw(x)).then(wire_len(x).total_cmp(&wire_len(y))).then(x.cmp(&y))
     });
@@ -340,13 +342,13 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
     }
     // Where each branch meets its drawn trunk: the trunk run's point nearest the junction vertex,
     // on the layer the branch ends on.
-    let joint_of = |bw: WireId, drawn: &BTreeMap<WireId, WireOut>, plans: &BTreeMap<WireId, Plan>| -> Option<((WireId, usize), Vec2)> {
+    let joint_of = |bw: WireId, book: &DrawBook| -> Option<((WireId, usize), Vec2)> {
         let &(_, end, tw, _, v) = tree_js.iter().find(|j| j.0 == bw)?;
-        let pl = plans.get(&bw)?;
+        let pl = book.plans().get(&bw)?;
         let layer = if end == 0 { *pl.layers.first()? } else { *pl.layers.last()? };
-        let pv = jpos.get(&v).copied().unwrap_or(proj.pos[v]);
+        let pv = book.jpos().get(&v).copied().unwrap_or(proj.pos[v]);
         let mut best: Option<(f64, Vec2)> = None;
-        for (l, pts) in &drawn.get(&tw)?.runs {
+        for (l, pts) in &book.drawn().get(&tw)?.runs {
             if *l != layer {
                 continue;
             }
@@ -361,8 +363,8 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
         best.map(|b| ((bw, end), b.1))
     };
     // The branch `bw` ends at its joint (`dr.end_at`) when it is drawn.
-    let pin_joint = |dr: &mut Drawer, bw: WireId, drawn: &BTreeMap<WireId, WireOut>, plans: &BTreeMap<WireId, Plan>| {
-        if let Some((key, q)) = joint_of(bw, drawn, plans) {
+    let pin_joint = |dr: &mut Drawer, bw: WireId, book: &DrawBook| {
+        if let Some((key, q)) = joint_of(bw, book) {
             dr.end_at.insert(key, q);
         }
     };
@@ -391,38 +393,35 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
     };
     dr.prov_layer = vec![-1; st.passes.len()];
     dr.plan_layers = vec![Vec::new(); st.wires.len()];
-    for (&w, pl) in &plans {
+    for (&w, pl) in book.plans() {
         set_layers(pl, None, &st.wires[w].passes, &mut dr.prov_layer);
         dr.plan_layers[w] = pl.layers.clone();
     }
     // Pack with the planned vias (their discs take room, as in P3/P4), so the vias can be put
     // where the packing left them room: on their wire's nominal chord.
-    for (&w, pl) in &plans {
+    for (&w, pl) in book.plans() {
         let d = packer.via_d(st.wires[w].net);
         let pts: Vec<super::super::refine::ViaPt> = (0..pl.at.len()).map(|i| dr.via_site.get(&(w, i)).copied()).collect();
         dr.set_wire_layers(w, pl, &pl.at, &vec![d; pl.at.len()], &pts);
     }
     dr.compute_intervals();
     // 5.4 task 2: the vias the plan hands to the drawing (the plan vs drawn summary below).
-    let plan_vias: usize = plans.values().map(|p| p.vias.len()).sum();
+    let plan_vias: usize = book.plans().values().map(|p| p.vias.len()).sum();
     // Phase 1: the vias of every wire (they are obstacles for the wires drawn next).
-    let mut placed: BTreeMap<WireId, Vec<(usize, Vec2, crate::vias::ViaSize)>> = BTreeMap::new();
-    let mut via_ids: BTreeMap<WireId, Vec<usize>> = BTreeMap::new();
     let mut live: Vec<WireId> = Vec::new();
     let mut via_forced: Vec<(WireId, String)> = Vec::new();
     for &w in &draw_order {
         if rstop.expired() {
             timed_out = true;
             let (k, why) = rstop.draw_cut_reason();
-            fail_as(&mut out, conn_of[wire_conn[w]], k, why);
+            book.fail_as(conn_of[wire_conn[w]], k, why);
             continue;
         }
         let mut ids = Vec::new();
-        match dr.place_vias(w, &plans[&w], &mut ids) {
+        match dr.place_vias(w, &book.plans()[&w], &mut ids) {
             Ok(v) => {
-                set_layers(&plans[&w], Some(&v), &st.wires[w].passes, &mut dr.prov_layer);
-                placed.insert(w, v);
-                via_ids.insert(w, ids);
+                set_layers(&book.plans()[&w], Some(&v), &st.wires[w].passes, &mut dr.prov_layer);
+                book.place(w, v, ids);
                 live.push(w);
             }
             Err(r) => {
@@ -435,7 +434,7 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
                 if opts.allow_violations {
                     via_forced.push((w, r));
                 } else {
-                    fail(&mut out, conn_of[wire_conn[w]], r);
+                    book.fail(conn_of[wire_conn[w]], r);
                 }
             }
         }
@@ -447,22 +446,18 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
         dr.force = true;
         for (w, r) in via_forced {
             let mut ids = Vec::new();
-            match dr.place_vias(w, &plans[&w], &mut ids) {
+            match dr.place_vias(w, &book.plans()[&w], &mut ids) {
                 Ok(v) => {
-                    set_layers(&plans[&w], Some(&v), &st.wires[w].passes, &mut dr.prov_layer);
-                    placed.insert(w, v);
-                    via_ids.insert(w, ids);
+                    set_layers(&book.plans()[&w], Some(&v), &st.wires[w].passes, &mut dr.prov_layer);
+                    book.place(w, v, ids);
                     live.push(w);
-                    let ci = conn_of[wire_conn[w]];
-                    if out[ci].cause.is_empty() {
-                        out[ci].cause = r;
-                    }
+                    book.note_cause(conn_of[wire_conn[w]], r);
                 }
                 Err(e) => {
                     for id in ids {
                         dr.uncommit(id);
                     }
-                    fail(&mut out, conn_of[wire_conn[w]], e);
+                    book.fail(conn_of[wire_conn[w]], e);
                 }
             }
         }
@@ -475,7 +470,7 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
     dr.pass_layer = vec![-1; st.passes.len()];
     dr.pass_disc = vec![[0.0; 3]; st.passes.len()];
     for &w in &live {
-        let (pl, vs) = (&plans[&w], &placed[&w]);
+        let (pl, vs) = (&book.plans()[&w], &book.placed()[&w]);
         let ks: Vec<usize> = vs.iter().map(|v| v.0).collect();
         // The disc as its reach (5.4 task 1: the drill's hole clearance where it reaches further).
         let ds: Vec<f64> = vs.iter().map(|v| 2.0 * crate::vias::via_reach(&model.rules, st.wires[w].net, v.2)).collect();
@@ -486,7 +481,7 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
     // edge-clear: a pad end whose centre breaks a static clearance (a track wider than its pad
     // beside the board edge) ends at the nearest legal point inside the pad, for ERBS and drawing
     // alike (`padend`; static only, so independent of the draw order).
-    let pad_ends: Vec<(WireId, [usize; 2])> = live.iter().filter_map(|&w| plans.get(&w).filter(|p| !p.layers.is_empty()).map(|p| (w, [p.layers[0], p.layers[p.layers.len() - 1]]))).collect();
+    let pad_ends: Vec<(WireId, [usize; 2])> = live.iter().filter_map(|&w| book.plans().get(&w).filter(|p| !p.layers.is_empty()).map(|p| (w, [p.layers[0], p.layers[p.layers.len() - 1]]))).collect();
     dr.set_pad_ends(&pad_ends);
     // M3 `[drawing] realise = "erbs"`: every run's extended rubber band from the plan with the
     // placed vias (independent of the draw order), the wires in the precedes order.
@@ -503,7 +498,7 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
         // itself.) ERBS reads the limit live at every stretch (`ErbsOpts::limit`): the overrun cap (wall clock from the
         // floor on, on both clocks; lead 2026-11-17) and, soft, the drawing bound from `t_draw` (a
         // limit the CPU clock reaches during ERBS moves it), and says which stopped it first (`Realised::stopped`).
-        let pts: BTreeMap<WireId, Vec<(usize, Vec2)>> = placed.iter().map(|(&w, v)| (w, v.iter().map(|x| (x.0, x.1)).collect())).collect();
+        let pts: BTreeMap<WireId, Vec<(usize, Vec2)>> = book.placed().iter().map(|(&w, v)| (w, v.iter().map(|x| (x.0, x.1)).collect())).collect();
         let layers: Vec<usize> = (0..b.n_signal).collect();
         let conn = |w: WireId| conn_of_wire(&wire_conn, conn_of, w);
         let mo = super::super::cutflow::MeasureOpts::from_options(opts);
@@ -603,14 +598,14 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
             });
             let rank: BTreeMap<WireId, usize> = draw_order.iter().enumerate().map(|(i, &w)| (w, i)).collect();
             let key = |w: WireId| (wire_conn.get(w).filter(|&&c| c != usize::MAX).map_or(u8::MAX, |&c| tier_of(conn_of[c])), rank.get(&w).copied().unwrap_or(usize::MAX));
-            let skip: BTreeSet<(WireId, usize)> = tree_js.iter().filter_map(|&(bw, end, ..)| plans.get(&bw).map(|p| (bw, if end == 0 { 0 } else { p.layers.len().saturating_sub(1) }))).collect();
+            let skip: BTreeSet<(WireId, usize)> = tree_js.iter().filter_map(|&(bw, end, ..)| book.plans().get(&bw).map(|p| (bw, if end == 0 { 0 } else { p.layers.len().saturating_sub(1) }))).collect();
             if ctl.test_point("reverse draw order") {
                 // test-only: the precedes order backwards (the kept bands must not change)
                 live.reverse();
             }
-            dr.reserve_bands(&live, &plans, &placed, &skip, &key, mode);
+            dr.reserve_bands(&live, book.plans(), book.placed(), &skip, &key, mode);
             // draw-via-neck C r5: the reserved end runs' tip anchors, before any run is drawn.
-            dr.tip_anchor_reserved(&plans);
+            dr.tip_anchor_reserved(book.plans());
         }
     }
     let over_n = dr.over.iter().filter(|&&o| o).count();
@@ -638,11 +633,11 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
         // Planning counter per round (D4): planned over-full edge-layers and vias without a static
         // site against the drawing's packing and its via placement.
         let (mut ns, mut ns_same, mut ns_other) = (0usize, 0usize, 0usize);
-        for (&w, pl) in &plans {
+        for (&w, pl) in book.plans() {
             for (i, &k) in pl.at.iter().enumerate() {
                 if cm_plan.rank_of(w, k).0 {
                     ns += 1;
-                    match placed.get(&w).and_then(|v| v.get(i)) {
+                    match book.placed().get(&w).and_then(|v| v.get(i)) {
                         Some(&(kk, _, _)) if kk == k => ns_same += 1,
                         Some(_) => ns_other += 1,
                         None => {}
@@ -658,11 +653,7 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
         );
     }
     let mut drawn_ok = 0usize;
-    // Necked stretches and (M-45) the octilinear style's breaks, per connection.
-    let mut necking: Vec<(usize, Event)> = Vec::new();
     let octi_on = dr.octi.on;
-    let mut drawn: BTreeMap<WireId, WireOut> = BTreeMap::new();
-    let mut via_h: BTreeMap<WireId, Vec<usize>> = BTreeMap::new();
     dline(format!("drawing {} wires", live.len()));
     for (i, &w) in live.iter().enumerate() {
         if i > 0 && i % 25 == 0 {
@@ -672,42 +663,38 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
             timed_out = true;
             dr.release_bands(w);
             // draw-loss-shorts r5: its placed vias go with it (no copper without a drawn wire)
-            for id in via_ids.remove(&w).unwrap_or_default() {
-                dr.uncommit(id);
-            }
+            book.drop_vias(&mut dr, w);
             let (k, why) = rstop.draw_cut_reason();
-            fail_as(&mut out, conn_of[wire_conn[w]], k, why);
+            book.fail_as(conn_of[wire_conn[w]], k, why);
             continue;
         }
         let ci = conn_of[wire_conn[w]];
-        let mut ids = via_ids.remove(&w).unwrap_or_default();
+        let mut ids = book.take_vias(w);
         if ctl.test_point("fail wire drawing") {
             // test-only fault: this wire's drawing fails (no feedback diagnosis), so never drop meets it
             dr.release_bands(w);
             for id in ids {
                 dr.uncommit(id);
             }
-            fail_as(&mut out, ci, FailKind::Drawing, "drawing: injected by the test hook");
+            book.fail_as(ci, FailKind::Drawing, "drawing: injected by the test hook");
             continue;
         }
-        let vh = ids[..placed[&w].len().min(ids.len())].to_vec();
-        pin_joint(&mut dr, w, &drawn, &plans);
-        let mut wo = dr.draw_wire(w, &plans[&w], &placed[&w], &mut ids);
+        let vh = ids[..book.placed()[&w].len().min(ids.len())].to_vec();
+        pin_joint(&mut dr, w, &book);
+        let mut wo = dr.draw_wire(w, &book.plans()[&w], &book.placed()[&w], &mut ids);
         if !wo.ok && dr.split_at.remove(&w).is_some() {
             // 5.4: the moved junction did not draw; the wire as before.
-            wo = dr.draw_wire(w, &plans[&w], &placed[&w], &mut ids);
+            wo = dr.draw_wire(w, &book.plans()[&w], &book.placed()[&w], &mut ids);
         }
         if wo.ok {
-            via_h.insert(w, vh);
             drawn_ok += 1;
-            settle(octi_on, &mut out, &mut necking, ci, w, &wo, b, &st, w_def);
-            drawn.insert(w, wo);
+            book.accept(ci, w, wo, None, vh);
         } else {
             // its copper and placed vias go (no copper without a drawn wire)
             for id in ids {
                 dr.uncommit(id);
             }
-            fail_as(&mut out, ci, FailKind::Drawing, wo.reason);
+            book.fail_as(ci, FailKind::Drawing, wo.reason);
         }
         if drawn_ok.is_multiple_of(50) {
             ctl.update("route", 3, drawn_ok, nconn, 0, t0.elapsed().as_secs_f64());
@@ -732,28 +719,29 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
     if opts.allow_violations {
         dr.force = true;
         ctl.test_point("never drop");
-        dline(format!("never drop: {} wires without copper", live.iter().filter(|w| !drawn.contains_key(w)).count()));
+        dline(format!("never drop: {} wires without copper", live.iter().filter(|w| !book.drawn().contains_key(w)).count()));
         for &w in &live {
-            if drawn.contains_key(&w) {
+            if book.drawn().contains_key(&w) {
                 continue;
             }
             let ci = conn_of[wire_conn[w]];
             if rstop.expired() {
                 // the cut skips it: the reason says so (Cancel's or the limit's) and keeps why its own
                 // drawing failed (user 2026-11-14: report both)
-                if out[ci].kind == FailKind::Drawing {
+                if book.out()[ci].kind == FailKind::Drawing {
                     let (k, why) = rstop.draw_cut_reason();
-                    out[ci].reason = format!("{why} (its own drawing had failed: {})", out[ci].reason);
-                    out[ci].kind = k;
+                    let o = book.out_mut(ci);
+                    o.reason = format!("{why} (its own drawing had failed: {})", o.reason);
+                    o.kind = k;
                 }
                 continue;
             }
-            if out[ci].kind != FailKind::Drawing {
+            if book.out()[ci].kind != FailKind::Drawing {
                 continue;
             }
             let mut ids: Vec<usize> = Vec::new();
             dr.via_viol.remove(&w);
-            let Ok(vs) = dr.place_vias(w, &plans[&w], &mut ids) else {
+            let Ok(vs) = dr.place_vias(w, &book.plans()[&w], &mut ids) else {
                 for id in ids {
                     dr.uncommit(id);
                 }
@@ -761,8 +749,8 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
                 continue;
             };
             let vh = ids[..vs.len().min(ids.len())].to_vec();
-            pin_joint(&mut dr, w, &drawn, &plans);
-            let wo = dr.draw_wire(w, &plans[&w], &vs, &mut ids);
+            pin_joint(&mut dr, w, &book);
+            let wo = dr.draw_wire(w, &book.plans()[&w], &vs, &mut ids);
             if !wo.ok {
                 for id in ids {
                     dr.uncommit(id);
@@ -771,21 +759,17 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
                 continue;
             }
             n_forced += 1;
-            if out[ci].cause.is_empty() {
-                out[ci].cause = out[ci].reason.clone();
-            }
-            placed.insert(w, vs);
-            via_h.insert(w, vh);
-            settle(octi_on, &mut out, &mut necking, ci, w, &wo, b, &st, w_def);
-            forced_list.push((ci, out[ci].viol.len()));
-            drawn.insert(w, wo);
+            let reason = book.out()[ci].reason.clone();
+            book.note_cause(ci, reason);
+            book.accept(ci, w, wo, Some(vs), vh);
+            forced_list.push((ci, book.out()[ci].viol.len()));
         }
         dr.force = false;
     }
     // r8 RCA (`TOPO_VIAFINAL`, copper-neutral): every placed via's violations against the final
     // copper, as the drawing's checker sees them (det qm: a via KiCad finds on C22.1).
     if crate::dbg::on("TOPO_VIAFINAL") {
-        for (&w, vs) in &placed {
+        for (&w, vs) in book.placed() {
             for &(k, p, sz) in vs {
                 let v = dr.via_site_viols(w, p, sz);
                 let deep = v.iter().map(|x| x.depth_nm).fold(0.0, f64::max);
@@ -795,20 +779,20 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
     }
     // draw-loss-shorts r5 (invariant 0): no via is left in the drawing's copper without its wire
     // drawn (a kept via not released would be an obstacle no wire owns).
-    let orphans = dr.orphan_vias(&|w| drawn.contains_key(&w));
+    let orphans = dr.orphan_vias(&|w| book.drawn().contains_key(&w));
     if orphans > 0 {
         warnings.push(format!("drawing: {orphans} vias left in the copper without their wire drawn (an engine bug, please report)"));
     }
     // draw-loss-shorts r5 (lead 2026-11-27, power via rule): every via smaller than its net
     // class via, per net with the reason.
-    if let Some(line) = shrunk_vias_line(model, opts, &dr, &drawn, &placed) {
+    if let Some(line) = shrunk_vias_line(model, opts, &dr, book.drawn(), book.placed()) {
         warnings.push(line);
     }
     // TW2: how the drawing drew each run (`realise = "erbs"`): the ERBS line and result.json route.erbs.
-    let mut erbs_runs = (opts.realise == "erbs" && erbs_err.is_none()).then(|| super::super::joint::tally(drawn.values(), &dr.joint, &opts.erbs_conflict_keep));
+    let mut erbs_runs = (opts.realise == "erbs" && erbs_err.is_none()).then(|| super::super::joint::tally(book.drawn().values(), &dr.joint, &opts.erbs_conflict_keep));
     if let Some(rep) = erbs_runs.as_mut() {
         // Only the runs of wires that were drawn; their connection by name.
-        rep.no_band_list.retain(|x| drawn.contains_key(&x.wire));
+        rep.no_band_list.retain(|x| book.drawn().contains_key(&x.wire));
         for x in &mut rep.no_band_list {
             let c = &dec.connections[conn_of[wire_conn[x.wire]]];
             x.net = model.net_name(c.net).map_or(c.net.to_string(), String::from);
@@ -828,20 +812,20 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
         loop {
             let mut more = false;
             for &(bw, end, tw, _, v) in &js {
-                if gone.contains(&bw) || !drawn.contains_key(&bw) {
+                if gone.contains(&bw) || !book.drawn().contains_key(&bw) {
                     continue;
                 }
-                let why = if !drawn.contains_key(&tw) || gone.contains(&tw) {
+                let why = if !book.drawn().contains_key(&tw) || gone.contains(&tw) {
                     lost_trunk += 1;
                     "drawing: its branch point lies on a connection that was not drawn"
                 } else {
                     let pv = dr.end_at.get(&(bw, end)).copied().unwrap_or(proj.pos[v]);
                     let on = |pts: &[Vec2]| pts.windows(2).any(|x| (seg_foot(pv, x[0], x[1]) - pv).len() < 2.0);
-                    let tl = drawn[&tw].runs.iter().find(|(_, pts)| on(pts)).map(|x| x.0);
-                    let bl = if end == 0 { drawn[&bw].runs.first() } else { drawn[&bw].runs.last() }.map(|x| x.0);
+                    let tl = book.drawn()[&tw].runs.iter().find(|(_, pts)| on(pts)).map(|x| x.0);
+                    let bl = if end == 0 { book.drawn()[&bw].runs.first() } else { book.drawn()[&bw].runs.last() }.map(|x| x.0);
                     // Any trunk run there on the branch's layer (a via at the junction ends one
                     // run and starts the next on the other layer, D6b).
-                    if bl.is_some() && drawn[&tw].runs.iter().any(|(l, pts)| Some(*l) == bl && on(pts)) {
+                    if bl.is_some() && book.drawn()[&tw].runs.iter().any(|(l, pts)| Some(*l) == bl && on(pts)) {
                         continue;
                     }
                     if crate::dbg::on("TOPO_TREEDBG") {
@@ -849,11 +833,11 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
                             "TREE layer mismatch round {round}: branch {bw} end {end} trunk {tw} at ({:.3}, {:.3}): trunk run layer {tl:?} (runs {:?}, plan {:?}, events {:?}, turns {:?}), branch end layer {bl:?} (runs {:?}, events {:?})",
                             pv.x / MM,
                             -pv.y / MM,
-                            drawn[&tw].runs.iter().map(|r| (r.0, r.1.len())).collect::<Vec<_>>(),
-                            plans.get(&tw).map(|p| (p.layers.clone(), p.vias.clone())),
+                            book.drawn()[&tw].runs.iter().map(|r| (r.0, r.1.len())).collect::<Vec<_>>(),
+                            book.plans().get(&tw).map(|p| (p.layers.clone(), p.vias.clone())),
                             lr.events.get(tw),
                             st.wires[tw].turns,
-                            drawn[&bw].runs.iter().map(|r| (r.0, r.1.len())).collect::<Vec<_>>(),
+                            book.drawn()[&bw].runs.iter().map(|r| (r.0, r.1.len())).collect::<Vec<_>>(),
                             lr.events.get(bw)
                         );
                     }
@@ -869,7 +853,7 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
                                 add.push(draw::via_item(net, pv, sz, Some(bw)));
                             } else {
                                 let near = |only: Option<usize>| -> Option<(f64, usize, Vec2)> {
-                                    drawn[&tw]
+                                    book.drawn()[&tw]
                                         .runs
                                         .iter()
                                         .filter(|(l, _)| only.is_none_or(|o| o == *l))
@@ -892,13 +876,13 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
                                 let mut vs = dr.viols_of(&add, &rep);
                                 let base = dr.run_src(bw, "junction_join", "join", "", "", 0, false, false, &add);
                                 dr.tag_viols(&mut vs, &base);
-                                let mut wo = drawn.remove(&bw).expect("drawn branch");
+                                let mut wo = book.take(bw);
                                 for it in &add {
                                     let h = dr.commit(it);
                                     match it {
                                         Item::Via(v) => {
                                             junction_join_vias += 1;
-                                            via_h.entry(bw).or_default().push(h);
+                                            book.join_via(bw, h);
                                             wo.vias.push((Vec2 { x: v.at.x as f64, y: -(v.at.y as f64) }, sz));
                                         }
                                         Item::Track(_) => wo.handles.push(h),
@@ -922,11 +906,9 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
                                 }).sum();
                                 wo.viol.extend(vs);
                                 let ci = conn_of[wire_conn[bw]];
-                                if out[ci].cause.is_empty() {
-                                    out[ci].cause = "the branch reaches its junction on another layer than its trunk (joined by force)".into();
-                                }
-                                settle(octi_on, &mut out, &mut necking, ci, bw, &wo, b, &st, w_def);
-                                drawn.insert(bw, wo);
+                                book.note_cause(ci, "the branch reaches its junction on another layer than its trunk (joined by force)");
+                                book.put(bw, wo);
+                                book.settle(ci, bw);
                                 junction_joins += 1;
                                 continue;
                             }
@@ -935,15 +917,7 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
                     lost_layer += 1;
                     "drawing: it does not meet the trace it branches from (another layer, or the trace was redrawn elsewhere)"
                 };
-                for &h in &drawn[&bw].handles {
-                    dr.uncommit(h);
-                }
-                for h in via_h.remove(&bw).unwrap_or_default() {
-                    dr.uncommit(h);
-                }
-                drawn.remove(&bw);
-                placed.remove(&bw);
-                unsettle(&mut out, &mut necking, conn_of[wire_conn[bw]], why);
+                book.lose(&mut dr, conn_of[wire_conn[bw]], bw, why);
                 gone.insert(bw);
                 more = true;
             }
@@ -989,7 +963,7 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
                 } else {
                     other_pad += 1;
                 }
-                out[ci].ghost_nm = (proj.pos[wi.b] - proj.pos[wi.a]).len();
+                book.out_mut(ci).ghost_nm = (proj.pos[wi.b] - proj.pos[wi.a]).len();
                 term_over.insert(ci, (f, t));
             }
         }
@@ -1045,7 +1019,7 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
     // The nets' drawn wires and terminals, and their copper pieces (the split guard of the
     // straightening, the fuse and the polish, [`super::super::netconn`]).
     let mut net_wires: BTreeMap<i32, Vec<WireId>> = BTreeMap::new();
-    for &w in drawn.keys() {
+    for &w in book.drawn().keys() {
         net_wires.entry(st.wires[w].net).or_default().push(w);
     }
     let mut net_terms: BTreeMap<i32, Vec<usize>> = BTreeMap::new();
@@ -1087,12 +1061,12 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
     // room, its middle legs beside them (each segment pushed onto the transformed ones, PDF pp.
     // 16, 33). Keep points: the other wires' ends and vias of the net on it ([`super::super::netconn::feet_on`]);
     // the split guard as for the fuse and the polish.
-    free_snap("draw", &drawn, &st);
+    free_snap("draw", book.drawn(), &st);
     if octi_on && opts.octi_straighten {
         let t_str = Instant::now();
         let (mut n_str, mut str_nm, mut str_refused) = (0usize, 0.0, 0usize);
         let mut str_pieces: BTreeMap<i32, super::super::netconn::Conn> = BTreeMap::new();
-        let order: Vec<WireId> = live.iter().copied().filter(|w| drawn.contains_key(w)).collect();
+        let order: Vec<WireId> = live.iter().copied().filter(|w| book.drawn().contains_key(w)).collect();
         // Passes over the order until one changes nothing (each step lowers the wire's price, so
         // it ends; at most `[drawing] straighten_passes`, a work bound): a wire straightened before
         // its neighbours gets another turn once they have moved.
@@ -1108,11 +1082,11 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
                 if off_clock_stop() {
                     break;
                 }
-                let mut wo = drawn.remove(&w).expect("drawn wire");
+                let mut wo = book.take(w);
                 let (len0, net) = (wo.length_nm, st.wires[w].net);
                 let mut joined = |pre: &WireOut, now: &WireOut| -> bool {
-                    let before = str_pieces.entry(net).or_insert_with(|| pieces_of(net, &drawn, Some((w, pre)))).clone();
-                    let after = pieces_of(net, &drawn, Some((w, now)));
+                    let before = str_pieces.entry(net).or_insert_with(|| pieces_of(net, book.drawn(), Some((w, pre)))).clone();
+                    let after = pieces_of(net, book.drawn(), Some((w, now)));
                     if super::super::netconn::worse(&before, &after) {
                         str_refused += 1;
                         return false;
@@ -1121,31 +1095,31 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
                     true
                 };
                 let keep: Vec<Vec2> = {
-                    let others: Vec<super::super::netconn::Piece> = net_wires.get(&net).map_or(&[][..], |v| v.as_slice()).iter().filter(|&&x| x != w).filter_map(|&x| drawn.get(&x).map(|o| o.piece(st.wires[x].w / 2.0))).collect();
+                    let others: Vec<super::super::netconn::Piece> = net_wires.get(&net).map_or(&[][..], |v| v.as_slice()).iter().filter(|&&x| x != w).filter_map(|&x| book.drawn().get(&x).map(|o| o.piece(st.wires[x].w / 2.0))).collect();
                     super::super::netconn::feet_on(&wo.piece(st.wires[w].w / 2.0), &others)
                 };
                 let k = dr.octi_straighten(&mut wo, &keep, &mut joined, &off_clock_stop);
+                let dl = wo.length_nm - len0;
+                book.put(w, wo);
                 if k > 0 {
                     pass_changed = true;
                     n_str += k;
-                    str_nm += wo.length_nm - len0;
-                    let ci = conn_of[wire_conn[w]];
-                    settle(octi_on, &mut out, &mut necking, ci, w, &wo, b, &st, w_def);
+                    str_nm += dl;
+                    book.settle(conn_of[wire_conn[w]], w);
                 }
-                drawn.insert(w, wo);
             }
         }
         if n_str > 0 || str_refused > 0 {
             warnings.push(straighten_line(n_str, str_nm / MM, str_refused, passes, cap, !pass_changed, t_str.elapsed().as_secs_f64()));
         }
     }
-    free_snap("straighten", &drawn, &st);
+    free_snap("straighten", book.drawn(), &st);
     ctl.stage(rnd, rnds, "fuse and polish");
     let t_red = Instant::now();
     ctl.test_point("post passes begin");
     dline(format!("fuse and polish ({} copper objects; straightening trials {})", dr.ents.len(), dr.stats.straighten_trials));
     // FF-2 (clean slate, RB-3): no via reduction after the drawing; the vias are the plan's.
-    warnings.push(format!("vias by cause after drawing: {}", causes(&plans, &drawn)));
+    warnings.push(format!("vias by cause after drawing: {}", causes(book.plans(), book.drawn())));
     // ---- Fuse (D6b): a branch that leaves its junction (or a pad) beside its trunk leaves the
     // trunk's copper where the two part (TopoR FreeStyle auto move of T-points, black-box E8c-e;
     // overlap removal, REPORT section 4.C). Geometric, after everything is drawn: the checker sees
@@ -1195,7 +1169,9 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
             anchors.entry(tw).or_default().push(dr.end_at.get(&(bw, end)).copied().unwrap_or(proj.pos[v]));
         }
         let near_poly = |p: Vec2, pts: &[Vec2]| pts.windows(2).any(|x| (seg_foot(p, x[0], x[1]) - p).len() < 1_000.0);
-        let ids: Vec<WireId> = drawn.keys().copied().collect();
+        let ids: Vec<WireId> = book.drawn().keys().copied().collect();
+        // the book changes under the fuse: its moved junctions as they are (set before the drawing)
+        let jmoved = book.jmoved().clone();
         let pad_nm = opts.junction_pad_mm * MM;
         // octi-bundle r2: the links and prices of the octilinear first draw (A1c).
         let ocfg = dr.octi;
@@ -1329,7 +1305,7 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
                 continue;
             }
             for end in 0..2 {
-                let c = best_of(w, end, &drawn, &dr, &anchors, &fused_at, &refused);
+                let c = best_of(w, end, book.drawn(), &dr, &anchors, &fused_at, &refused);
                 if fdbg {
                     if let Some(c) = &c {
                         eprintln!("FUSE key wire {w} net {} end {end}: best legal gain {:.2} mm onto {} at ({:.3}, {:.3})", st.wires[w].net, c.0, c.2, c.6.x / MM, -c.6.y / MM);
@@ -1348,7 +1324,7 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
                 draw::LazyStep::Done => break,
                 draw::LazyStep::Reeval(k) => {
                     let (w, end) = (pool[k].w, pool[k].end);
-                    let c = best_of(w, end, &drawn, &dr, &anchors, &fused_at, &refused);
+                    let c = best_of(w, end, book.drawn(), &dr, &anchors, &fused_at, &refused);
                     pool[k].key = c.as_ref().map_or(f64::NEG_INFINITY, |c| c.0);
                     pool[k].stamp = version;
                     cands[k] = c;
@@ -1361,27 +1337,22 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
                 pool[k].stamp = usize::MAX;
                 continue;
             };
-            let saved: Option<Saved> = pour_check.then(|| {
-                let ci = conn_of[wire_conn[w]];
-                (drawn[&w].clone(), out[ci].clone(), necking.iter().filter(|(c, _)| *c == ci).cloned().collect())
-            });
+            let saved: Option<Saved> = pour_check.then(|| book.save(conn_of[wire_conn[w]], w));
             let before = pieces.entry(net).or_insert_with(|| {
-                let n = pieces_of(net, &drawn, None);
+                let n = pieces_of(net, book.drawn(), None);
                 pieces0.insert(net, n.clone());
                 n
             }).clone();
-            let pre = drawn[&w].clone();
-            let mut wo = drawn.remove(&w).expect("drawn wire");
+            let pre = book.drawn()[&w].clone();
+            let mut wo = book.take(w);
             let mut ok = dr.refit_run(&mut wo, r, pts);
-            drawn.insert(w, wo);
+            book.put(w, wo);
             if ok {
                 // The split guard: the step is not taken when it splits a piece of the net that was
                 // joined (partitions, not counts: r5 verifier M2) or leaves a new dangling end.
-                let after = pieces_of(net, &drawn, None);
+                let after = pieces_of(net, book.drawn(), None);
                 if super::super::netconn::worse(&before, &after) && !guard_off {
-                    let now = drawn.remove(&w).expect("drawn wire");
-                    let back = dr.restore_wire(&now, &pre);
-                    drawn.insert(w, back);
+                    book.unrefit(&mut dr, w, &pre);
                     split_refused.0 += 1;
                     ok = false;
                     if fdbg {
@@ -1399,8 +1370,7 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
                 pool[k].stamp = usize::MAX;
                 continue;
             }
-            let ci = conn_of[wire_conn[w]];
-            settle(octi_on, &mut out, &mut necking, ci, w, &drawn[&w], b, &st, w_def);
+            book.settle(conn_of[wire_conn[w]], w);
             if let Some(sv) = saved {
                 // Where the copper changed: the stretch taken away and the new link.
                 let mut path = cut.clone();
@@ -1413,18 +1383,18 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
             if fdbg {
                 let wi = &st.wires[w];
                 let pl = |p: &[Vec2]| p.windows(2).map(|x| (x[1] - x[0]).len()).sum::<f64>() / MM;
-                eprintln!("FUSED round {round} wire {w} net {} end {end} onto {u} at ({:.3}, {:.3}) gain {gain:.2} mm, length gain {len_gain:.3} mm, i {i}, cut {:.3} mm, wire now {:.3} mm", wi.net, q.x / MM, -q.y / MM, pl(&cut), drawn[&w].length_nm / MM);
+                eprintln!("FUSED round {round} wire {w} net {} end {end} onto {u} at ({:.3}, {:.3}) gain {gain:.2} mm, length gain {len_gain:.3} mm, i {i}, cut {:.3} mm, wire now {:.3} mm", wi.net, q.x / MM, -q.y / MM, pl(&cut), book.drawn()[&w].length_nm / MM);
             }
             pool.swap_remove(k);
             cands.swap_remove(k);
             version = draw::lazy_taken(&mut pool, version, net);
         }
     }
-    free_snap("fuse", &drawn, &st);
+    free_snap("fuse", book.drawn(), &st);
     // M-45: what the steps after the drawing left not at 0/45/90 degrees (a fused branch end)
     // becomes an elbow or Z where the checker accepts it.
     if octi_on {
-        let ids: Vec<WireId> = drawn.keys().copied().collect();
+        let ids: Vec<WireId> = book.drawn().keys().copied().collect();
         let (mut n_pol, mut pol_nm) = (0usize, 0.0);
         // Test hook "polish drops feet": the polish gets no fixed vertices (the r3 bug), so only the
         // split guard keeps the feet on their trunks.
@@ -1436,19 +1406,19 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
             if off_clock_stop() {
                 break; // draw-bound: an optional pass, past the drawing bound the wires polished so far stay
             }
-            let mut wo = drawn.remove(&w).expect("drawn wire");
-            let len0 = wo.length_nm;
             let ci = conn_of[wire_conn[w]];
-            let saved: Option<Saved> = pour_check.then(|| (wo.clone(), out[ci].clone(), necking.iter().filter(|(c, _)| *c == ci).cloned().collect()));
+            let saved: Option<Saved> = pour_check.then(|| book.save(ci, w));
+            let mut wo = book.take(w);
+            let len0 = wo.length_nm;
             let net = st.wires[w].net;
             // The split guard (H1 part 2): each redrawn segment keeps the net's pieces.
             let mut joined = |pre: &WireOut, now: &WireOut| -> bool {
                 let before = pieces.entry(net).or_insert_with(|| {
-                    let n = pieces_of(net, &drawn, Some((w, pre)));
+                    let n = pieces_of(net, book.drawn(), Some((w, pre)));
                     pieces0.entry(net).or_insert_with(|| n.clone());
                     n
                 }).clone();
-                let after = pieces_of(net, &drawn, Some((w, now)));
+                let after = pieces_of(net, book.drawn(), Some((w, now)));
                 if super::super::netconn::worse(&before, &after) && !guard_off {
                     split_refused.1 += 1;
                     if fdbg {
@@ -1468,7 +1438,7 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
             let keep: Vec<Vec2> = if drop_feet {
                 Vec::new()
             } else {
-                let others: Vec<super::super::netconn::Piece> = net_wires.get(&net).map_or(&[][..], |v| v.as_slice()).iter().filter(|&&x| x != w).filter_map(|&x| drawn.get(&x).map(|o| o.piece(st.wires[x].w / 2.0))).collect();
+                let others: Vec<super::super::netconn::Piece> = net_wires.get(&net).map_or(&[][..], |v| v.as_slice()).iter().filter(|&&x| x != w).filter_map(|&x| book.drawn().get(&x).map(|o| o.piece(st.wires[x].w / 2.0))).collect();
                 let mut k: Vec<Vec2> = if drop_anchors { Vec::new() } else { anchors.get(&w).cloned().unwrap_or_default() };
                 k.extend(super::super::netconn::feet_on(&wo.piece(st.wires[w].w / 2.0), &others));
                 k
@@ -1482,15 +1452,17 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
                 }
                 n_pol += k;
                 pol_nm += wo.length_nm - len0;
-                settle(octi_on, &mut out, &mut necking, ci, w, &wo, b, &st, w_def);
             }
-            drawn.insert(w, wo);
+            book.put(w, wo);
+            if k > 0 {
+                book.settle(ci, w);
+            }
         }
         polish = Some((n_pol, pol_nm));
         // Bundles (M-45 item 4): bends a wire takes together with a parallel neighbour, and the
         // skew each such bend gives the outer wire (2 d tan(a/2): 0.83 x pitch per 45 degrees).
         let wires = &st.wires;
-        let runs: Vec<(usize, i32, usize, &[Vec2])> = drawn.iter().flat_map(|(&w, wo)| wo.runs.iter().map(move |(l, p)| (w, wires[w].net, *l, p.as_slice()))).collect();
+        let runs: Vec<(usize, i32, usize, &[Vec2])> = book.drawn().iter().flat_map(|(&w, wo)| wo.runs.iter().map(move |(l, p)| (w, wires[w].net, *l, p.as_slice()))).collect();
         let bb = super::super::octi::bundle_bends(&runs, &|w| st.wires[w].w + st.wires[w].s);
         if !bb.is_empty() {
             let med = |mut v: Vec<f64>| {
@@ -1507,10 +1479,10 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
             ));
         }
     }
-    free_snap("polish", &drawn, &st);
+    free_snap("polish", book.drawn(), &st);
     if !moves.is_empty() {
         let pc = PourCtx { model, opts, dec, term_over: &term_over, signal, reg, ctl, rstop, conn_of, wire_conn: &wire_conn, st: &st, moves: &moves, polish_of: &polish_of };
-        warnings.extend(fuse_pour_check(&pc, &mut out, &mut drawn, &mut necking, &mut dr, &mut fused, &mut polish));
+        warnings.extend(fuse_pour_check(&pc, &mut book, &mut dr, &mut fused, &mut polish));
     }
     if let Some((n, len)) = polish {
         warnings.push(polish_line(n, len / MM));
@@ -1522,7 +1494,7 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
     // the steps after the drawing touched whose copper joined before them ends apart.
     let split_nets: Vec<String> = pieces0
         .iter()
-        .filter(|&(&net, p0)| super::super::netconn::worse(p0, &pieces_of(net, &drawn, None)))
+        .filter(|&(&net, p0)| super::super::netconn::worse(p0, &pieces_of(net, book.drawn(), None)))
         .map(|(&net, _)| model.net_name(net).map_or_else(|| net.to_string(), String::from))
         .collect();
     warnings.extend(split_line(split_refused.0, split_refused.1, &split_nets));
@@ -1530,8 +1502,8 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
     // passages keep less slack than half its diameter in the drawing's packing.
     {
         let (mut n_vias, mut narrow) = (0usize, 0usize);
-        for &w in drawn.keys() {
-            let Some(vs) = placed.get(&w) else { continue };
+        for &w in book.drawn().keys() {
+            let Some(vs) = book.placed().get(&w) else { continue };
             let ci = conn_of[wire_conn[w]];
             let ctx = WireCtx { net: dec.connections[ci].net, tier: dec.connections[ci].tier };
             for &(k, p, sz) in vs {
@@ -1565,7 +1537,7 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
     // cuts dumped after the drawing (read by the packing classifier); nothing reads the result, so
     // the copper and the drawing's time are those of the run without the dump.
     if opts.realise != "erbs" && crate::dbg::on("TOPO_ERBS_DUMP") {
-        let pts: BTreeMap<WireId, Vec<(usize, Vec2)>> = placed.iter().map(|(&w, v)| (w, v.iter().map(|x| (x.0, x.1)).collect())).collect();
+        let pts: BTreeMap<WireId, Vec<(usize, Vec2)>> = book.placed().iter().map(|(&w, v)| (w, v.iter().map(|x| (x.0, x.1)).collect())).collect();
         let layers: Vec<usize> = (0..b.n_signal).collect();
         let conn = |w: WireId| conn_of_wire(&wire_conn, conn_of, w);
         let mo = super::super::cutflow::MeasureOpts::from_options(opts);
@@ -1580,8 +1552,8 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
         diag: &diag,
         lr: &lr,
         opts,
-        plans: &plans,
-        drawn: &drawn,
+        plans: book.plans(),
+        drawn: book.drawn(),
         live: &live,
         plane_res: &plane_res,
         erbs_line: &erbs_line,
@@ -1612,6 +1584,7 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
         // One file per whole-route round (`<path>.r<round>`): the feedback rounds repeat the route.
         let _ = std::fs::write(format!("{path}.r{round}"), format!("[{}]", rows.join(",\n")));
     }
+    let (mut out, mut necking, drawn) = book.finish();
     drop(dr);
     // ---- D7: the pairs' wires become two coupled tracks each ----
     if !pairs.coupled.is_empty() || !pairs.single.is_empty() {

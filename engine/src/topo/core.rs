@@ -94,6 +94,10 @@ use self::plan_phase::*;
 mod draw_phase;
 use self::draw_phase::*;
 
+#[path = "draw_book.rs"]
+mod draw_book;
+use self::draw_book::*;
+
 const MM: f64 = 1e6;
 
 /// Failure reason of a differential pair (counted separately in the gate).
