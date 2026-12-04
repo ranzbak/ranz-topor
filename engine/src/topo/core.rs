@@ -226,8 +226,11 @@ fn shrunk_text(n: usize, per: &BTreeMap<(String, i64, i64, &'static str), usize>
 
 /// `octi`: the octilinear style is on; every stretch not at 0/45/90 degrees and every acute bend
 /// of the drawn runs is an event (`any_angle`, `acute_bend`, M-45) next to the necked stretches.
+/// RB-1: a connection's events of an earlier settle go first (one alive wire per connection: a
+/// re-settle replaces them, never adds a second copy).
 #[allow(clippy::too_many_arguments)]
 fn settle(octi: bool, out: &mut [Outcome], necking: &mut Vec<(usize, Event)>, ci: usize, w: WireId, wo: &WireOut, b: &board::Board, st: &State, dflt_w: f64) {
+    necking.retain(|(c, _)| *c != ci);
     let o = &mut out[ci];
     o.routed = true;
     o.reason.clear();
@@ -319,6 +322,14 @@ struct Outcome {
     dp_events: Vec<Event>,
     /// Why its drawing found no legal geometry (the failed attempt's reason), for the report.
     cause: String,
+}
+
+/// RB-1: a settled connection fails after all (a lost tree branch): its necking and angle events
+/// go with its copper.
+fn unsettle(out: &mut [Outcome], necking: &mut Vec<(usize, Event)>, ci: usize, why: &str) {
+    necking.retain(|(c, _)| *c != ci);
+    out[ci].routed = false;
+    fail(out, ci, why);
 }
 
 fn fail(o: &mut [Outcome], i: usize, reason: impl Into<String>) {
@@ -7007,8 +7018,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                 }
                 drawn.remove(&bw);
                 placed.remove(&bw);
-                out[conn_of[wire_conn[bw]]].routed = false;
-                fail(&mut out, conn_of[wire_conn[bw]], why);
+                unsettle(&mut out, &mut necking, conn_of[wire_conn[bw]], why);
                 gone.insert(bw);
                 more = true;
             }
@@ -8831,6 +8841,42 @@ mod tests {
         let a = super::assemble(&m, &dec, &out, &BTreeMap::new(), 0, &reg);
         assert_eq!(a.items.iter().filter(|it| matches!(it, Item::Via(_))).count(), 1, "one shared via");
         assert_eq!(a.tot_vias, 1, "and it counts once");
+    }
+
+    /// CB-1 RB-1: a connection settled again (the never-drop junction join re-settles a drawn
+    /// branch) keeps ONE copy of its necking events, and a settled connection that fails after
+    /// all (a lost tree branch) keeps none; another connection's events stay. Before the fix the
+    /// second settle doubled them (criteria and warnings counted them twice) and the lost branch
+    /// kept them.
+    #[test]
+    fn a_resettled_or_lost_connection_keeps_one_or_no_copy_of_its_events() {
+        let pad = |i: usize, x: i64| format!(r#"{{"uuid":"p{i}","ref":"R{i}","number":"1","net":1,"attr":"smd","center":[{x},6000000],"rotation_deg":0.0,"layers":[0],"shapes":{{"0":{{"kind":"rect","w":1000000,"h":1000000}}}}}}"#);
+        let s = format!(
+            r#"{{"units":"nm","board":"t","layers":[{{"id":0,"name":"F.Cu","kind":"signal","routable":true}},{{"id":2,"name":"B.Cu","kind":"signal","routable":true}}],
+            "nets":[{{"code":1,"name":"N"}}],"pads":[{},{}],"kept":[],"vias":[],
+            "outline":[{{"kind":"seg","a":[0,0],"b":[20000000,0]}},{{"kind":"seg","a":[20000000,0],"b":[20000000,12000000]}},{{"kind":"seg","a":[20000000,12000000],"b":[0,12000000]}},{{"kind":"seg","a":[0,12000000],"b":[0,0]}}],
+            "rules":{{"default":{{"clearance":200000,"width":250000}},"min_connection":127000,"max_error":5000,"per_net":{{}}}}}}"#,
+            pad(0, 3_000_000),
+            pad(1, 17_000_000)
+        );
+        let m = BoardModel::from_json(&s).expect("model");
+        let b = board::build(&m, &BuildOpts { steiner_mm: 0.0, ..BuildOpts::default() }).expect("board");
+        let mut st = State::new(&b.proj);
+        let c = b.connections(&m)[0];
+        st.route_conn(&c, &InitWeights::default(), 1.0).expect("routes");
+        let wo = WireOut { wire: 0, ok: true, necks: vec![(Vec2 { x: 5e6, y: -6e6 }, 1.5e5, 1e6)], ..WireOut::default() };
+        let mut out = vec![Outcome::default(), Outcome::default()];
+        let other = (1, Event::AcuteBend { wire: 9, at: Vec2::default(), interior_deg: 30.0 });
+        let mut necking = vec![other.clone()];
+        let of = |n: &[(usize, Event)], ci: usize| n.iter().filter(|(c, _)| *c == ci).count();
+        super::settle(false, &mut out, &mut necking, 0, 0, &wo, &b, &st, 250_000.0);
+        assert_eq!(of(&necking, 0), 1, "premise: one necked stretch, one event");
+        super::settle(false, &mut out, &mut necking, 0, 0, &wo, &b, &st, 250_000.0);
+        assert_eq!(of(&necking, 0), 1, "settled again: still one copy");
+        super::unsettle(&mut out, &mut necking, 0, "drawing: lost branch");
+        assert_eq!(of(&necking, 0), 0, "a lost connection keeps no events");
+        assert!(!out[0].routed && out[0].reason == "drawing: lost branch", "{:?}", out[0].reason);
+        assert_eq!(necking.len(), 1, "the other connection's event stays");
     }
 
     /// draw-loss-shorts D (r6): a via in planned room pays a graded short: 0 with room to spare
