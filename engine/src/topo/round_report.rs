@@ -257,3 +257,53 @@ pub(super) fn never_drop_lines(f: &ViolFacts) -> Vec<String> {
     }
     lines
 }
+
+/// C0 plan metrics: the plan handed to the drawing as one JSON object (the round's "plan metrics"
+/// line): its size, vias, crossings and lengths, the loop's report (`loop_json`, taken) and the
+/// process-wide move-cost meters.
+pub(super) fn plan_metrics(st: &State, cm_plan: &CapModel, lr: &layers::LayerReport, round: usize, unlayerable_errors: usize, dropped: &BTreeSet<WireId>, loop_json: &mut Option<serde_json::Value>) -> serde_json::Value {
+    let alive: Vec<WireId> = (0..st.wires.len()).filter(|&w| st.wires[w].alive).collect();
+    let crossings: usize = alive.iter().map(|&w| st.crossings(w).iter().filter(|c| st.wires[c.other].net != st.wires[w].net).count()).sum::<usize>() / 2;
+    // Polyline through the evenly spaced pass points (comparable across `[search] length`);
+    // `taut_length_mm`: the clearance-keeping shortest paths through the sleeves (4.3).
+    let topo_len: f64 = alive.iter().map(|&w| st.polyline(w).windows(2).map(|x| (x[1] - x[0]).len()).sum::<f64>()).sum();
+    let taut_len: f64 = alive.iter().map(|&w| st.taut_points(w).windows(2).map(|x| (x[1] - x[0]).len()).sum::<f64>()).sum();
+    let vias: usize = alive.iter().map(|&w| cm_plan.via_k[w].len()).sum();
+    let m = serde_json::json!({
+        "round": round,
+        "wires": alive.len(),
+        "crossings": crossings,
+        "vias": vias,
+        "vias_without_site": cm_plan.nosite(),
+        "overfull_edge_layers": cm_plan.overfull_list().len(),
+        "unlayerable_crossings": unlayerable_errors,
+        "dropped_unlayerable": dropped.len(),
+        "topo_length_mm": (topo_len / MM * 1e3).round() / 1e3,
+        "taut_length_mm": (taut_len / MM * 1e3).round() / 1e3,
+    });
+    let mut m = m;
+    if let Some(lj) = loop_json.take() {
+        m["loop"] = lj;
+    }
+    // Cost per move (shopping list 3.1 measurement; process-wide sums so far).
+    let (mv_n, mv_us, vp_n, vp_us) = super::super::refine::meter::read();
+    m["move_cost"] = serde_json::json!({"moves": mv_n, "us_per_move": (mv_us * 10.0).round() / 10.0, "via_positions": vp_n, "us_per_via_position": (vp_us * 10.0).round() / 10.0});
+    let (vc_n, vc_ms, bd_n, bd_ms) = super::super::refine::meter::read_cm1();
+    m["move_cost"]["via_cut"] = serde_json::json!({"calls": vc_n, "ms_in": vc_ms.round(), "builds": bd_n, "ms_builds": bd_ms.round()});
+    let (pg_n, pl_n, p_ms) = super::super::pourplan::meter::read();
+    m["move_cost"]["pour_cut"] = serde_json::json!({"global": pg_n, "local": pl_n, "ms_in": p_ms.round()});
+    // par-refine: the lane executor's epochs, lane-epochs, candidates evaluated past a kept one
+    // (wasted) and again for an end-site fill (redone); the build memo's hits and misses.
+    {
+        use std::sync::atomic::Ordering::Relaxed;
+        use super::super::refine_par::stats as ls;
+        m["move_cost"]["lanes"] = serde_json::json!({"epochs": ls::EPOCHS.load(Relaxed), "lane_epochs": ls::LANE_EPOCHS.load(Relaxed), "wasted": ls::WASTED.load(Relaxed), "redone": ls::REDONE.load(Relaxed)});
+        m["move_cost"]["build_memo"] = serde_json::json!({"hits": super::super::refine::meter::MEMO_HIT.load(Relaxed), "misses": super::super::refine::meter::MEMO_MISS.load(Relaxed)});
+        // the plan's refinement: candidates, stream and memo fingerprint (equal for every lane count)
+        let (ev, sh, mh) = lr.refine_stream;
+        m["move_cost"]["refine_stream"] = serde_json::json!({"evals": ev, "stream": format!("{sh:016x}"), "memo": format!("{mh:016x}")});
+    }
+    let (fl, st_ms, np, p_ms, nc, i_ms) = super::super::refine::meter::read_split();
+    m["cut_split"] = serde_json::json!({"flushes": fl, "ms_stretches": st_ms.round(), "parts": np, "ms_parts": p_ms.round(), "cuts_priced": nc, "ms_install": i_ms.round()});
+    m
+}
