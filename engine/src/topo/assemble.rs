@@ -325,6 +325,9 @@ pub(super) fn criteria(model: &BoardModel, model_real: &BoardModel, dec: &crate:
     let vias_by_net: BTreeMap<i32, i64> = a.items.iter().filter_map(|it| if let Item::Via(v) = it { Some(v.net) } else { None }).collect::<BTreeSet<_>>().into_iter().map(|n| (n, crate::vias::via_sizes(&model_real.rules, n, opts).first().map_or(0, |s| s.d))).collect();
     let full_w = |ci: usize, net: i32| model_real.rules.diff_pairs.iter().find(|p| (p.p == net || p.n == net) && p.width > 0).map_or(dec.connections[ci].width, |p| p.width);
     let (neck_mm2, neck_vias) = drawn_necking(&a.items, &a.item_conn, &full_w, &|_, net| vias_by_net.get(&net).copied().unwrap_or(0));
+    // PL-7: each drawn via at the priority weight ω of its connection's width, as the plan prices it.
+    let om = super::super::layers::Omega::of_options(opts, model.rules.default.width as f64);
+    let omega_extra: f64 = a.items.iter().zip(&a.item_conn).filter(|(it, _)| matches!(it, Item::Via(_))).map(|(_, &ci)| om.of_width(dec.connections[ci].width as f64) - 1.0).sum();
     Criteria {
         errors: open + violating,
         shorts,
@@ -342,6 +345,7 @@ pub(super) fn criteria(model: &BoardModel, model_real: &BoardModel, dec: &crate:
         warnings,
         area_mm2: area / (MM * MM),
         nosite: 0.0,
+        omega_extra,
     }
 }
 

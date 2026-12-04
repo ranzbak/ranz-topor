@@ -17,7 +17,7 @@
 //!   `length_vias` with `pick = "errors_vias_length"` (default) = fewest vias, then the shortest
 //!   length; with `pick = "errors_weighted"` = least `length + mm_per_via x vias` (the 25 mm/via
 //!   rule of the TopoR manual: a step to fewer vias is taken while it costs at most `mm_per_via`
-//!   of length per via removed); `area` = least occupied area (a trace counts `L x (w + s)`, a via
+//!   of length per via removed; `mm_per_via` = the `via` factor's weight, a via at its ω); `area` = least occupied area (a trace counts `L x (w + s)`, a via
 //!   its disc of pad plus clearance on every layer). Ties: fewer shrinkages, then the earlier
 //!   variant. Only the pick differs: the archive membership (Pareto) and every internal price
 //!   (`mm_per_via` in the rip-up rounds and in the cap pruning) are the same in both modes.
@@ -92,6 +92,10 @@ pub struct Criteria {
     /// counts `1 + k x deficit / (d + s)` in [`Criteria::ranked`], its 1 being in `errors`.
     /// 0 for drawn copper (its violations are counted, not predicted).
     pub nosite: f64,
+    /// PL-7 (CB-3): the vias' priority weight above 1, `Σ (ω - 1)` over the vias ([`super::layers::Omega`],
+    /// `[vias] priority_weight`; 0 at the default): [`Objective::base`] prices `vias + omega_extra` vias, so
+    /// the pick weighs a via as the layering and every keep do.
+    pub omega_extra: f64,
 }
 
 impl Criteria {
@@ -207,7 +211,7 @@ pub enum Objective {
     /// TW3 / D5 (user 2026-11-18), `[optimize] pick = "best"` (the default): fewest ranked errors
     /// (shorts first among equals), then least `length + mm_per_via x vias` (TopoR 6.3 manual
     /// pp. 72-73: the table sorted by violations, then by length; "good results are achieved at
-    /// the ratio of 25 mm/via", p. 73; `mm_per_via` is the option, never a constant), then fewer
+    /// the ratio of 25 mm/via", p. 73; `mm_per_via` is `[factors] weight.via`, never a constant), then fewer
     /// shrinkages. `penalty` (`[optimize] best_penalty`, default off): the graded violation price
     /// ([`Criteria::penalty`]) is added to the value, which orders exactly as `LengthVias`.
     /// The internal prices ([`Objective::value`]) are those of `LengthVias`.
@@ -334,8 +338,8 @@ impl Objective {
     /// The objective's own value, without the violation price (the scale of a relative gain).
     pub fn base(&self, c: &Criteria) -> f64 {
         match *self {
-            Objective::Best { mm_per_via, .. } => c.length_mm + mm_per_via * c.vias as f64 + c.necking,
-            Objective::LengthVias { mm_per_via } | Objective::ErrorsViasLength { mm_per_via } => c.length_mm + mm_per_via * c.vias as f64,
+            Objective::Best { mm_per_via, .. } => c.length_mm + mm_per_via * (c.vias as f64 + c.omega_extra) + c.necking,
+            Objective::LengthVias { mm_per_via } | Objective::ErrorsViasLength { mm_per_via } => c.length_mm + mm_per_via * (c.vias as f64 + c.omega_extra),
             Objective::Area => c.area_mm2,
         }
     }
@@ -1040,6 +1044,16 @@ mod tests {
                 assert!(b(3).ranked() == r(3).ranked() && b(3).vias <= r(3).vias, "seed {seed}: least vias lost");
             }
         }
+    }
+
+    #[test]
+    fn a_via_is_priced_at_its_priority_weight() {
+        // PL-7 (CB-3): one wide via (ω 3) costs as much as three thin ones in the objective.
+        let obj = Objective::Best { mm_per_via: 25.0, penalty: false };
+        let wide = Criteria { vias: 1, omega_extra: 2.0, length_mm: 100.0, ..Criteria::default() };
+        let thin = Criteria { vias: 2, length_mm: 100.0, ..Criteria::default() };
+        assert_eq!(obj.base(&wide), 175.0);
+        assert!(obj.better(&thin, &wide), "2 thin vias beat one at ω 3");
     }
 
     #[test]

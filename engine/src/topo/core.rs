@@ -427,7 +427,7 @@ pub fn route_topo(model: &BoardModel, opts: &Options, ctl: &RunControl, post: &m
         None => opts,
     };
     let n = opts.runs.max(1);
-    let obj = Objective::from_options(opts.objective, opts.mm_per_via, opts.pick).with_best_penalty(opts.best_penalty);
+    let obj = Objective::from_options(opts.objective, Registry::of(&opts.factors).via_mm(), opts.pick).with_best_penalty(opts.best_penalty);
     ctl.update("setup", 0, 0, 0, 0, 0.0);
     ctl.with_progress(|p| {
         p.runs = n as u32;
@@ -990,7 +990,8 @@ fn plan_sums(st: &State, ws0: f64, shr: bool) -> (f64, f64, usize) {
 fn plan_criteria(st: &State, lr: &layers::LayerReport, pred: super::optimise::Predicted, obj: &Objective, viol_mm: f64, ws0: f64, via_area_mm: f64) -> Criteria {
     let (len_mm, area_mm, shr) = plan_sums(st, ws0, true);
     let area = if matches!(obj, Objective::Area) { area_mm + via_area_mm * lr.vias_w } else { 0.0 };
-    super::optimise::criteria_of(pred, viol_mm, lr.vias, len_mm, shr, area)
+    // PL-7: the vias at their priority weight ω (`lr.vias_w` = Σ ω over the planned vias).
+    Criteria { omega_extra: lr.vias_w - lr.vias as f64, ..super::optimise::criteria_of(pred, viol_mm, lr.vias, len_mm, shr, area) }
 }
 
 /// The decomposition connection of wire `w` (`wire_conn` -> connection index -> `conn_of`); None for
@@ -1461,7 +1462,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             ties: 0,
             pred: pred0,
             pair_move: opts.via_pair_move.then(|| opts.via_pair_max_mm.max(0.0) * MM),
-            via_mm: opts.mm_per_via,
+            via_mm: reg.via_mm(),
             scache: scache_ref,
             local: judge_local.then_some(local_ref),
             pred_local: false,
@@ -2192,7 +2193,7 @@ mod tests {
 
     fn coord_obj() -> Objective {
         let o = Options::default();
-        Objective::from_options(o.objective, o.mm_per_via, o.pick)
+        Objective::from_options(o.objective, Registry::standard().via_mm(), o.pick)
     }
 
     fn predicted(errors: usize) -> RunBest {

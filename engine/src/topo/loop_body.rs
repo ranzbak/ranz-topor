@@ -156,7 +156,7 @@ pub(super) struct Sp<'a, 'p> {
     /// 5.8 `[vias] pair_move`: the length scale (nm, `[vias] pair_max_mm`) of the graded
     /// stretch price ([`super::super::viaopt::pair_len_price`]); `None` = off.
     pub(super) pair_move: Option<f64>,
-    /// The objective's price of a via (mm, `mm_per_via`), the unit of that stretch price.
+    /// The price of a via (mm, the `via` factor's weight), the unit of that stretch price.
     pub(super) via_mm: f64,
     /// loop-local Step A: the per-wire stretch cache of the layerings (exact).
     pub(super) scache: Option<&'a layers::StretchCache>,

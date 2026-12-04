@@ -567,11 +567,10 @@ fn four_layer_wide_keeps_its_layer() {
     assert!(thin(&on) > 0, "ω: a thin signal dives: {on:?}");
 }
 
-/// F1 (seed-align 2026-12-04, open): at the plugin defaults (seed 0, fluctuation 0.2) cycle 1 finds P's 1-via plan
-/// and the variant pick (length + 25 mm/via, blind to `via_priority_weight`) keeps it over the layering's 2 thin
-/// vias: ω has no effect on the result. Passes once the pick weights vias by ω.
+/// F1 (seed-align 2026-12-04): at the plugin defaults (seed 0, fluctuation 0.2) cycle 1 finds P's 1-via plan;
+/// the variant pick weighs a via at the one via price `weight.via x ω` (PL-7, CB-3 S2f), so it keeps the
+/// layering's 2 thin vias over P's one wide via. Before S2f the pick counted vias at 25 mm each, blind to ω.
 #[test]
-#[ignore = "F1: the TopoR variant pick ignores [vias] priority_weight (seed-align 2026-12-04)"]
 fn four_layer_wide_keeps_its_layer_through_the_variant_pick() {
     let m = four_layer(&[("F1", 3.0, 0), ("I1", 5.0, 4), ("I2", 7.0, 6), ("B1", 9.0, 2)]);
     let on = per_net(&route(&m, &[("via_priority_weight", serde_json::json!([1.0, 0.5])), ("seed", serde_json::json!(0))]));

@@ -396,6 +396,13 @@ impl Registry {
         self.factors.iter().map(|f| f.name()).collect()
     }
 
+    /// PL-7 (CB-3): the one via price (mm per via at ω 1): the `via` factor's price of one via. The
+    /// search, the layering, every keep, the loop and the pick price a via of wire `w` at this x
+    /// ω(w) ([`super::layers::Omega`]). O(#factors).
+    pub fn via_mm(&self) -> f64 {
+        self.price(&Event::Via { wire: 0, count: 1, at: None }, &WireCtx::default())
+    }
+
     pub fn weight(&self, name: &str) -> Option<f64> {
         self.factors.iter().position(|f| f.name() == name).map(|i| self.res[i].weight)
     }

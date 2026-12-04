@@ -675,7 +675,7 @@ pub fn route_lite(s: &Sample, reg: &Registry, base: &Registry, tier: Option<u8>,
     st.uncross_all(50);
     let p3 = if tier.is_none() { reg } else { base };
     let lp = LayerParams {
-        via_mm: p3.price(&Event::Via { wire: 0, count: 1, at: None }, &WireCtx::default()),
+        via_mm: p3.via_mm(),
         via_site_r: 0.5 * s.model.rules.default.via_d as f64 + s.model.rules.default.clearance as f64,
         n_signal: b.n_signal,
         plane_mm: p3.price(&Event::PlaneLength { wire: 0, layer: b.n_signal, mm: 1.0 }, &WireCtx::default()),

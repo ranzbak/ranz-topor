@@ -1243,6 +1243,7 @@ pub(super) fn plan_phase<'a, 'r>(ri: &RoundIn<'a, 'r>, warnings: &mut Vec<String
     let mut crep = super::super::cutflow::Recorder::new(model, opts, &b.signal_layers, b.n_signal, round);
     let proj = &b.proj;
     let mut st = State::new(proj);
+    st.omega = layers::Omega::of_options(opts, model.rules.default.width as f64);
     st.cross_vias = opts.crossing_vias == CrossingVias::Via;
     st.free_crossing = opts.free_crossing;
     // exist-term: the hand copper's connectivity and the continued ends' directions.
@@ -1397,7 +1398,7 @@ pub(super) fn plan_phase<'a, 'r>(ri: &RoundIn<'a, 'r>, warnings: &mut Vec<String
     let via_need = crate::vias::plan_via_need(&model.rules, opts);
     let w_def = model.rules.default.width as f64;
     let lp = LayerParams {
-        via_mm: reg.price(&Event::Via { wire: 0, count: 1, at: None }, &WireCtx::default()),
+        via_mm: reg.via_mm(),
         via_site_r: via_need,
         site_price: opts.via_site_price == ViaSitePrice::Graded,
         n_signal: b.n_signal,
@@ -1407,11 +1408,7 @@ pub(super) fn plan_phase<'a, 'r>(ri: &RoundIn<'a, 'r>, warnings: &mut Vec<String
         cap_vias: false,
         via_between: opts.via_between,
         cap_reference: opts.test.refine_reference,
-        omega: layers::Omega {
-            a_w: opts.via_priority_weight.first().copied().unwrap_or(0.0).max(0.0),
-            a_t: opts.via_priority_weight.get(1).copied().unwrap_or(0.0).max(0.0),
-            w_def,
-        },
+        omega: layers::Omega::of_options(opts, w_def),
         ..LayerParams::default()
     };
     let mut packer = Packer::for_model(model, opts, proj);
@@ -1456,7 +1453,7 @@ pub(super) fn plan_phase<'a, 'r>(ri: &RoundIn<'a, 'r>, warnings: &mut Vec<String
         tiers,
         tree_wires,
         xstats: std::cell::Cell::new([0usize; 4]),
-        obj: Objective::from_options(opts.objective, opts.mm_per_via, opts.pick).with_best_penalty(opts.best_penalty),
+        obj: Objective::from_options(opts.objective, reg.via_mm(), opts.pick).with_best_penalty(opts.best_penalty),
         overflow_mm: reg.price(&Event::Overflow { wire: 0, edge: 0 }, &WireCtx::default()).max(1e-6),
         via_area_mm: std::f64::consts::PI * via_need * via_need * b.signal_layers.len().max(1) as f64 / ws0 / MM,
         viol_mm,

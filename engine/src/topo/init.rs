@@ -1013,6 +1013,10 @@ impl<'p> State<'p> {
     fn run_search(&self, c: &Conn, src: &[TreeEnd], dst: &[TreeEnd], wt: &InitWeights, scale: f64, hook: Option<&PassHook>, corridor: Option<Corridor>) -> Option<(TreePath, f64)> {
         let _pg = super::prof::g(super::prof::K::SearchTree);
         let pr = self.proj;
+        // PL-7 (CB-3): the one via price: a via of this connection (LayerForced, a crossing held
+        // to its layer, a start pad off the triangle's layers) costs `via x ω` of its width.
+        let om = self.omega.of_width(c.w);
+        let wt = &InitWeights { smd_over_mm: wt.smd_over_mm * om, forced_layer_mm: wt.forced_layer_mm * om, ..*wt };
         let mut off = Vec::with_capacity(pr.edges.len() + 1);
         let mut acc = 0;
         for e in 0..pr.edges.len() {

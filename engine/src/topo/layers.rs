@@ -512,6 +512,12 @@ pub struct Omega {
 }
 
 impl Omega {
+    /// `[vias] priority_weight` `[a_w, a_t]` (negative = 0) with the Default netclass width `w_def` (nm).
+    pub fn of_options(opts: &crate::model::Options, w_def: f64) -> Omega {
+        let a = |i: usize| opts.via_priority_weight.get(i).copied().unwrap_or(0.0).max(0.0);
+        Omega { a_w: a(0), a_t: a(1), w_def }
+    }
+
     /// ω of a wire of width `w` (nm). O(1).
     pub fn of_width(&self, w: f64) -> f64 {
         if self.w_def <= 0.0 || (self.a_w == 0.0 && self.a_t == 0.0) {
