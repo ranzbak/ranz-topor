@@ -63,13 +63,12 @@ enum Act {
 }
 
 /// What should have cut ERBS: `Bound` = drawing_grace_s, `Cap` = the overrun cap (wall or CPU),
-/// `Hard` = the hard limit, `Cancel` = the user's Cancel, `Free` = nothing.
+/// `Hard` = the hard limit, `Free` = nothing.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Want {
     Bound,
     Cap,
     Hard,
-    Cancel,
     Free,
     /// The hard limit on the wall clock inside the round's 1 s floor: no ERBS cut yet.
     FloorKept,
@@ -81,7 +80,6 @@ struct Case {
     wall: f64,
     grace: f64,
     cap: f64,
-    lp: &'static str,
     /// at the TopoR loop's first stage check (the limit falls in the loop step)
     in_loop: &'static [Act],
     at_end: &'static [Act],
@@ -105,11 +103,10 @@ fn apply(l: &RunControl, acts: &[Act]) {
 
 fn run(c: &Case) -> RouteResult {
     let o = Options::from_json(&format!(
-        r#"{{"timeout_scope": "all", "wall_clock_s": {}, "timeout_mode": "{}", "timeout_overrun_s": {}, "opt_loop": "{}", "initial": "once", "runs": 1, "topo_rounds": 1, "drawing_grace_s": {}, "via_reduce": false, "realise": "erbs"}}"#,
+        r#"{{"timeout_scope": "all", "wall_clock_s": {}, "timeout_mode": "{}", "timeout_overrun_s": {}, "runs": 1, "topo_rounds": 1, "drawing_grace_s": {}, "via_reduce": false, "realise": "erbs"}}"#,
         c.wall,
         if c.hard { "hard" } else { "soft" },
         c.cap,
-        c.lp,
         c.grace
     ))
     .expect("options parse");
@@ -158,10 +155,6 @@ fn check(c: &Case) {
             assert!(!hit && n == 0, "{}: hard: {l:?}", c.name);
             assert!(et_s.starts_with("erbs_timeout: the time limit passed ([run] timeout_mode = hard)"), "{}: {et_s}", c.name);
         }
-        Want::Cancel => {
-            assert!(!hit && n == 0, "{}: a Cancel is no drawing_grace hit: {l:?}", c.name);
-            assert!(et_s.starts_with("erbs_timeout: the run was cancelled before"), "{}: {et_s}", c.name);
-        }
         Want::Free => {
             assert!(!hit && n == 0, "{}: {l:?}", c.name);
             assert!(et.is_none(), "{}: {et_s}", c.name);
@@ -196,56 +189,52 @@ const W: f64 = 86400.0;
 const NONE: &[Act] = &[];
 cases! {
     // soft, wall clock
-    lw_s_none_gm1: Case { name: "s_none_gm1", hard: false, wall: W, grace: -1.0, cap: 1.5, lp: "topor", in_loop: NONE, at_end: NONE, in_nap: NONE, nap_ms: 0, want: Want::Free };
-    lw_s_none_g0: Case { name: "s_none_g0", hard: false, wall: W, grace: 0.0, cap: 1.5, lp: "topor", in_loop: NONE, at_end: NONE, in_nap: NONE, nap_ms: 0, want: Want::Free };
-    lw_s_none_g60: Case { name: "s_none_g60", hard: false, wall: W, grace: 60.0, cap: 0.0, lp: "topor", in_loop: NONE, at_end: NONE, in_nap: NONE, nap_ms: 0, want: Want::Free };
-    lw_s_bound_g0: Case { name: "s_bound_g0", hard: false, wall: W, grace: 0.0, cap: 0.0, lp: "topor", in_loop: NONE, at_end: &[Reach], in_nap: NONE, nap_ms: 0, want: Want::Bound };
-    lw_s_bound_g03: Case { name: "s_bound_g03", hard: false, wall: W, grace: 0.3, cap: 0.0, lp: "topor", in_loop: NONE, at_end: &[Reach], in_nap: NONE, nap_ms: 800, want: Want::Bound };
-    lw_s_nobound_gm1: Case { name: "s_nobound_gm1", hard: false, wall: W, grace: -1.0, cap: 0.0, lp: "topor", in_loop: NONE, at_end: &[Reach], in_nap: NONE, nap_ms: 800, want: Want::Free };
-    lw_s_nobound_g60: Case { name: "s_nobound_g60", hard: false, wall: W, grace: 60.0, cap: 0.0, lp: "topor", in_loop: NONE, at_end: &[Reach], in_nap: NONE, nap_ms: 800, want: Want::Free };
-    lw_s_cap_gm1: Case { name: "s_cap_gm1", hard: false, wall: W, grace: -1.0, cap: 1.5, lp: "topor", in_loop: NONE, at_end: &[Reach], in_nap: NONE, nap_ms: 1800, want: Want::Cap };
-    lw_s_cap_g60: Case { name: "s_cap_g60", hard: false, wall: W, grace: 60.0, cap: 1.5, lp: "topor", in_loop: NONE, at_end: &[Reach], in_nap: NONE, nap_ms: 1800, want: Want::Cap };
-    lw_s_cap_g3_first: Case { name: "s_cap_g3_first", hard: false, wall: W, grace: 3.0, cap: 1.0, lp: "topor", in_loop: NONE, at_end: &[Reach], in_nap: NONE, nap_ms: 1500, want: Want::Cap };
+    lw_s_none_gm1: Case { name: "s_none_gm1", hard: false, wall: W, grace: -1.0, cap: 1.5, in_loop: NONE, at_end: NONE, in_nap: NONE, nap_ms: 0, want: Want::Free };
+    lw_s_none_g0: Case { name: "s_none_g0", hard: false, wall: W, grace: 0.0, cap: 1.5, in_loop: NONE, at_end: NONE, in_nap: NONE, nap_ms: 0, want: Want::Free };
+    lw_s_none_g60: Case { name: "s_none_g60", hard: false, wall: W, grace: 60.0, cap: 0.0, in_loop: NONE, at_end: NONE, in_nap: NONE, nap_ms: 0, want: Want::Free };
+    lw_s_bound_g0: Case { name: "s_bound_g0", hard: false, wall: W, grace: 0.0, cap: 0.0, in_loop: NONE, at_end: &[Reach], in_nap: NONE, nap_ms: 0, want: Want::Bound };
+    lw_s_bound_g03: Case { name: "s_bound_g03", hard: false, wall: W, grace: 0.3, cap: 0.0, in_loop: NONE, at_end: &[Reach], in_nap: NONE, nap_ms: 800, want: Want::Bound };
+    lw_s_nobound_gm1: Case { name: "s_nobound_gm1", hard: false, wall: W, grace: -1.0, cap: 0.0, in_loop: NONE, at_end: &[Reach], in_nap: NONE, nap_ms: 800, want: Want::Free };
+    lw_s_nobound_g60: Case { name: "s_nobound_g60", hard: false, wall: W, grace: 60.0, cap: 0.0, in_loop: NONE, at_end: &[Reach], in_nap: NONE, nap_ms: 800, want: Want::Free };
+    lw_s_cap_gm1: Case { name: "s_cap_gm1", hard: false, wall: W, grace: -1.0, cap: 1.5, in_loop: NONE, at_end: &[Reach], in_nap: NONE, nap_ms: 1800, want: Want::Cap };
+    lw_s_cap_g60: Case { name: "s_cap_g60", hard: false, wall: W, grace: 60.0, cap: 1.5, in_loop: NONE, at_end: &[Reach], in_nap: NONE, nap_ms: 1800, want: Want::Cap };
+    lw_s_cap_g3_first: Case { name: "s_cap_g3_first", hard: false, wall: W, grace: 3.0, cap: 1.0, in_loop: NONE, at_end: &[Reach], in_nap: NONE, nap_ms: 1500, want: Want::Cap };
     // r5 finding 1: the bound first, then the cap cuts the drawing (routed 0/3): no "every wire was drawn"
-    lw_s_both_g0_bound_first: Case { name: "s_both_g0_bound_first", hard: false, wall: W, grace: 0.0, cap: 1.5, lp: "topor", in_loop: NONE, at_end: &[Reach], in_nap: NONE, nap_ms: 1800, want: Want::Bound };
-    lw_s_both_g03_bound_first: Case { name: "s_both_g03_bound_first", hard: false, wall: W, grace: 0.3, cap: 1.5, lp: "topor", in_loop: NONE, at_end: &[Reach], in_nap: NONE, nap_ms: 1800, want: Want::Bound };
+    lw_s_both_g0_bound_first: Case { name: "s_both_g0_bound_first", hard: false, wall: W, grace: 0.0, cap: 1.5, in_loop: NONE, at_end: &[Reach], in_nap: NONE, nap_ms: 1800, want: Want::Bound };
+    lw_s_both_g03_bound_first: Case { name: "s_both_g03_bound_first", hard: false, wall: W, grace: 0.3, cap: 1.5, in_loop: NONE, at_end: &[Reach], in_nap: NONE, nap_ms: 1800, want: Want::Bound };
     // r5 finding 1, wait line: the limit falls in the TopoR loop (which ends within limit_grace_s), the drawing bound
     // then cuts ERBS and the cap cuts the drawing of the traces: the "; then the drawing:" note must not say every wire was drawn
-    lw_s_loop_bound_then_cap: Case { name: "s_loop_bound_then_cap", hard: false, wall: W, grace: 0.0, cap: 1.5, lp: "topor", in_loop: &[Reach], at_end: NONE, in_nap: NONE, nap_ms: 1800, want: Want::Bound };
+    lw_s_loop_bound_then_cap: Case { name: "s_loop_bound_then_cap", hard: false, wall: W, grace: 0.0, cap: 1.5, in_loop: &[Reach], at_end: NONE, in_nap: NONE, nap_ms: 1800, want: Want::Bound };
     // r5 finding 5 (m_cut_nocap / m_cut_ge): both passed at the first check, the cap first (the wall cap counts from
     // the round's 1 s floor on, ~1 s; the bound from the drawing's start + 1.5 s)
-    lw_s_both_cap_first: Case { name: "s_both_cap_first", hard: false, wall: W, grace: 1.5, cap: 0.1, lp: "topor", in_loop: NONE, at_end: &[Reach], in_nap: NONE, nap_ms: 1800, want: Want::Cap };
+    lw_s_both_cap_first: Case { name: "s_both_cap_first", hard: false, wall: W, grace: 1.5, cap: 0.1, in_loop: NONE, at_end: &[Reach], in_nap: NONE, nap_ms: 1800, want: Want::Cap };
     // ... and inside the floor the earlier wall cap does not count: the bound (0.3 s) came first
-    lw_s_both_cap_in_floor: Case { name: "s_both_cap_in_floor", hard: false, wall: W, grace: 0.3, cap: 0.1, lp: "topor", in_loop: NONE, at_end: &[Reach], in_nap: NONE, nap_ms: 1000, want: Want::Bound };
+    lw_s_both_cap_in_floor: Case { name: "s_both_cap_in_floor", hard: false, wall: W, grace: 0.3, cap: 0.1, in_loop: NONE, at_end: &[Reach], in_nap: NONE, nap_ms: 1000, want: Want::Bound };
     // soft, CPU clock (engine wall limit off and engine cap 0, like run.py): reach at the limit, harden at the cap; the cap counts
     // from the harden's moment, not before the round's 1 s floor (lead 2026-11-17, r6 D1), so these cases nap past it
-    lw_c_harden_gm1: Case { name: "c_harden_gm1", hard: false, wall: 0.0, grace: -1.0, cap: 0.0, lp: "topor", in_loop: NONE, at_end: &[Reach], in_nap: &[Harden], nap_ms: 1800, want: Want::Cap };
+    lw_c_harden_gm1: Case { name: "c_harden_gm1", hard: false, wall: 0.0, grace: -1.0, cap: 0.0, in_loop: NONE, at_end: &[Reach], in_nap: &[Harden], nap_ms: 1800, want: Want::Cap };
     // r5 finding 5 (m_cut_nonow): harden with the bound 60 s ahead
-    lw_c_harden_g60: Case { name: "c_harden_g60", hard: false, wall: 0.0, grace: 60.0, cap: 0.0, lp: "topor", in_loop: NONE, at_end: &[Reach], in_nap: &[Harden], nap_ms: 1800, want: Want::Cap };
+    lw_c_harden_g60: Case { name: "c_harden_g60", hard: false, wall: 0.0, grace: 60.0, cap: 0.0, in_loop: NONE, at_end: &[Reach], in_nap: &[Harden], nap_ms: 1800, want: Want::Cap };
     // the bound passed at the drawing start, the harden's cap instant (not before the 1 s floor) after it: the bound came first
-    lw_c_harden_g0: Case { name: "c_harden_g0", hard: false, wall: 0.0, grace: 0.0, cap: 0.0, lp: "topor", in_loop: NONE, at_end: &[Reach], in_nap: &[Harden], nap_ms: 0, want: Want::Bound };
-    lw_c_bound_g0: Case { name: "c_bound_g0", hard: false, wall: 0.0, grace: 0.0, cap: 0.0, lp: "topor", in_loop: NONE, at_end: &[Reach], in_nap: NONE, nap_ms: 0, want: Want::Bound };
+    lw_c_harden_g0: Case { name: "c_harden_g0", hard: false, wall: 0.0, grace: 0.0, cap: 0.0, in_loop: NONE, at_end: &[Reach], in_nap: &[Harden], nap_ms: 0, want: Want::Bound };
+    lw_c_bound_g0: Case { name: "c_bound_g0", hard: false, wall: 0.0, grace: 0.0, cap: 0.0, in_loop: NONE, at_end: &[Reach], in_nap: NONE, nap_ms: 0, want: Want::Bound };
     // r5 finding 3: the CPU limit is reached once ERBS has its options (the bound read live, not a snapshot)
-    lw_c_late_reach_g0: Case { name: "c_late_reach_g0", hard: false, wall: 0.0, grace: 0.0, cap: 0.0, lp: "topor", in_loop: NONE, at_end: NONE, in_nap: &[Reach], nap_ms: 200, want: Want::Bound };
-    lw_c_late_reach_gm1: Case { name: "c_late_reach_gm1", hard: false, wall: 0.0, grace: -1.0, cap: 0.0, lp: "topor", in_loop: NONE, at_end: NONE, in_nap: &[Reach], nap_ms: 200, want: Want::Free };
-    lw_c_late_harden_gm1: Case { name: "c_late_harden_gm1", hard: false, wall: 0.0, grace: -1.0, cap: 0.0, lp: "topor", in_loop: NONE, at_end: NONE, in_nap: &[Harden], nap_ms: 1800, want: Want::Cap };
-    // Cancel (r5 finding 2): the TopoR loop's one drawing runs through a Cancel; with loop = cycles a Cancel stops ERBS
-    lw_k_topor_g0: Case { name: "k_topor_g0", hard: false, wall: W, grace: 0.0, cap: 0.0, lp: "topor", in_loop: NONE, at_end: NONE, in_nap: &[Cancel], nap_ms: 0, want: Want::Free };
-    lw_k_cycles_g0: Case { name: "k_cycles_g0", hard: false, wall: W, grace: 0.0, cap: 0.0, lp: "cycles", in_loop: NONE, at_end: NONE, in_nap: &[Cancel], nap_ms: 0, want: Want::Cancel };
-    lw_k_cycles_gm1: Case { name: "k_cycles_gm1", hard: false, wall: W, grace: -1.0, cap: 0.0, lp: "cycles", in_loop: NONE, at_end: NONE, in_nap: &[Cancel], nap_ms: 0, want: Want::Cancel };
-    lw_k_bound_then_cancel_g0: Case { name: "k_bound_then_cancel_g0", hard: false, wall: W, grace: 0.0, cap: 0.0, lp: "topor", in_loop: NONE, at_end: &[Reach], in_nap: &[Cancel], nap_ms: 0, want: Want::Bound };
-    lw_k_cycles_none_g60: Case { name: "k_cycles_none_g60", hard: false, wall: W, grace: 60.0, cap: 0.0, lp: "cycles", in_loop: NONE, at_end: NONE, in_nap: NONE, nap_ms: 0, want: Want::Free };
-    lw_h_cancel_cycles_g0: Case { name: "h_cancel_cycles_g0", hard: true, wall: W, grace: 0.0, cap: 0.0, lp: "cycles", in_loop: NONE, at_end: NONE, in_nap: &[Cancel], nap_ms: 0, want: Want::Cancel };
+    lw_c_late_reach_g0: Case { name: "c_late_reach_g0", hard: false, wall: 0.0, grace: 0.0, cap: 0.0, in_loop: NONE, at_end: NONE, in_nap: &[Reach], nap_ms: 200, want: Want::Bound };
+    lw_c_late_reach_gm1: Case { name: "c_late_reach_gm1", hard: false, wall: 0.0, grace: -1.0, cap: 0.0, in_loop: NONE, at_end: NONE, in_nap: &[Reach], nap_ms: 200, want: Want::Free };
+    lw_c_late_harden_gm1: Case { name: "c_late_harden_gm1", hard: false, wall: 0.0, grace: -1.0, cap: 0.0, in_loop: NONE, at_end: NONE, in_nap: &[Harden], nap_ms: 1800, want: Want::Cap };
+    // Cancel (r5 finding 2): the TopoR loop's one drawing runs through a Cancel
+    lw_k_topor_g0: Case { name: "k_topor_g0", hard: false, wall: W, grace: 0.0, cap: 0.0, in_loop: NONE, at_end: NONE, in_nap: &[Cancel], nap_ms: 0, want: Want::Free };
+    lw_k_bound_then_cancel_g0: Case { name: "k_bound_then_cancel_g0", hard: false, wall: W, grace: 0.0, cap: 0.0, in_loop: NONE, at_end: &[Reach], in_nap: &[Cancel], nap_ms: 0, want: Want::Bound };
     // hard
-    lw_h_none_g0: Case { name: "h_none_g0", hard: true, wall: W, grace: 0.0, cap: 0.0, lp: "topor", in_loop: NONE, at_end: NONE, in_nap: NONE, nap_ms: 0, want: Want::Free };
-    lw_h_reach_gm1: Case { name: "h_reach_gm1", hard: true, wall: W, grace: -1.0, cap: 0.0, lp: "topor", in_loop: NONE, at_end: &[Reach], in_nap: NONE, nap_ms: 1800, want: Want::Hard };
-    lw_h_reach_g0: Case { name: "h_reach_g0", hard: true, wall: W, grace: 0.0, cap: 0.0, lp: "topor", in_loop: NONE, at_end: &[Reach], in_nap: NONE, nap_ms: 1800, want: Want::Hard };
-    lw_h_reach_g60: Case { name: "h_reach_g60", hard: true, wall: W, grace: 60.0, cap: 0.0, lp: "topor", in_loop: NONE, at_end: &[Reach], in_nap: NONE, nap_ms: 1800, want: Want::Hard };
+    lw_h_none_g0: Case { name: "h_none_g0", hard: true, wall: W, grace: 0.0, cap: 0.0, in_loop: NONE, at_end: NONE, in_nap: NONE, nap_ms: 0, want: Want::Free };
+    lw_h_reach_gm1: Case { name: "h_reach_gm1", hard: true, wall: W, grace: -1.0, cap: 0.0, in_loop: NONE, at_end: &[Reach], in_nap: NONE, nap_ms: 1800, want: Want::Hard };
+    lw_h_reach_g0: Case { name: "h_reach_g0", hard: true, wall: W, grace: 0.0, cap: 0.0, in_loop: NONE, at_end: &[Reach], in_nap: NONE, nap_ms: 1800, want: Want::Hard };
+    lw_h_reach_g60: Case { name: "h_reach_g60", hard: true, wall: W, grace: 60.0, cap: 0.0, in_loop: NONE, at_end: &[Reach], in_nap: NONE, nap_ms: 1800, want: Want::Hard };
     // r6 D1, lead 2026-11-17: the 1 s floor holds on the CPU clock too: a harden inside the round's first second cuts nothing ...
-    lw_h_cpu_g0: Case { name: "h_cpu_g0", hard: true, wall: 0.0, grace: 0.0, cap: 0.0, lp: "topor", in_loop: NONE, at_end: &[Harden], in_nap: NONE, nap_ms: 0, want: Want::FloorKept };
+    lw_h_cpu_g0: Case { name: "h_cpu_g0", hard: true, wall: 0.0, grace: 0.0, cap: 0.0, in_loop: NONE, at_end: &[Harden], in_nap: NONE, nap_ms: 0, want: Want::FloorKept };
     // ... and cuts ERBS once the floor has passed
-    lw_h_cpu_late_g0: Case { name: "h_cpu_late_g0", hard: true, wall: 0.0, grace: 0.0, cap: 0.0, lp: "topor", in_loop: NONE, at_end: &[Harden], in_nap: NONE, nap_ms: 1800, want: Want::Hard };
+    lw_h_cpu_late_g0: Case { name: "h_cpu_late_g0", hard: true, wall: 0.0, grace: 0.0, cap: 0.0, in_loop: NONE, at_end: &[Harden], in_nap: NONE, nap_ms: 1800, want: Want::Hard };
     // ... and the wall clock keeps its floor: a wall cap of 0.05 s below it cuts nothing
-    lw_h_cap_floor_g0: Case { name: "h_cap_floor_g0", hard: true, wall: W, grace: 0.0, cap: 0.05, lp: "topor", in_loop: NONE, at_end: &[Reach], in_nap: NONE, nap_ms: 100, want: Want::FloorKept };
-    lw_s_capped_floor_gm1: Case { name: "s_capped_floor_gm1", hard: false, wall: W, grace: -1.0, cap: 0.05, lp: "topor", in_loop: NONE, at_end: &[Reach], in_nap: NONE, nap_ms: 100, want: Want::FloorKept };
+    lw_h_cap_floor_g0: Case { name: "h_cap_floor_g0", hard: true, wall: W, grace: 0.0, cap: 0.05, in_loop: NONE, at_end: &[Reach], in_nap: NONE, nap_ms: 100, want: Want::FloorKept };
+    lw_s_capped_floor_gm1: Case { name: "s_capped_floor_gm1", hard: false, wall: W, grace: -1.0, cap: 0.05, in_loop: NONE, at_end: &[Reach], in_nap: NONE, nap_ms: 100, want: Want::FloorKept };
 }

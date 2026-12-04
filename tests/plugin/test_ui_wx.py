@@ -597,7 +597,7 @@ def test_progress_routes_stable_keeps_both_buttons(app):
     W = ui_wx.WORDING["progress"]
     assert dlg.phase.GetLabel() == "Routing — drawing the traces"
     assert dlg.cancel_button.GetLabel().replace("&", "") == "Cancel"
-    assert dlg.gain_value.GetLabel() == "2.5 % / 4 rounds"
+    assert dlg.gain_value.GetLabel() == "2.5 % / 8 rounds"  # [optimize] loop_stable_window
     assert dlg.runs_value.GetLabel() == "2 of 5 stable"
     assert _row7(dlg, "best") == ["3", "2", "85", "85", "180", "2.310 m", "drawn"]
     assert _row(dlg, "last") == ["–"] * len(ui_wx.SCORE_KEYS), "no round judged yet"
@@ -976,12 +976,12 @@ def test_preflight_offers_use_the_current_default_for_pinned_lines(app):
 @pytest.mark.parametrize("field", [False, True])
 def test_use_the_current_default_also_reaches_the_progress_dialog(app, monkeypatch, ticked, field):
     """verify-sl3 F3: "Use the current default" for a pinned run.timeout_s / run.timeout_clock (or optimize.rounds /
-    stable_window) makes the run use the default (run.apply_use_defaults); the progress dialog shows the same limit,
+    loop_stable_window) makes the run use the default (run.apply_use_defaults); the progress dialog shows the same limit,
     clock and caps, not the pinned topor.toml values. Unticked: the pinned values, as the run uses them. A limit typed in
     the pre-flight field wins over both (run.py applies the dialog's overrides last)."""
     from topor.config import Config as _Config
     pinned = {("run", "timeout_s"): 300.0, ("run", "timeout_clock"): "cpu", ("optimize", "rounds"): 7,
-              ("optimize", "stable_window"): 9}
+              ("optimize", "loop_stable_window"): 9}
     cfg = _Config.defaults().with_values(pinned)
     use = tuple(f"{s}.{k}" for s, k in pinned) if ticked else ()
 
@@ -1006,7 +1006,7 @@ def test_use_the_current_default_also_reaches_the_progress_dialog(app, monkeypat
     dlg = ui._progress
     assert dlg.timeout_s == (120.0 if field else float(want.get("run", "timeout_s")))
     assert dlg.timeout_clock == want.get("run", "timeout_clock")
-    assert dlg.iteration_cap == want.get("optimize", "rounds") and dlg.stable_window == want.get("optimize", "stable_window")
+    assert dlg.iteration_cap == want.get("optimize", "rounds") and dlg.stable_window == want.get("optimize", "loop_stable_window")
     ui._close_progress()
 
 

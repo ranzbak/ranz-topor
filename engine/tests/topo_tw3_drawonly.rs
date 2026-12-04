@@ -13,7 +13,7 @@ fn eprom() -> BoardModel {
 
 /// The TopoR method's settings, headless; `extra` adds keys (`, "key": value ...`).
 fn topor(extra: &str) -> Options {
-    let mut o: serde_json::Map<String, serde_json::Value> = serde_json::from_str(r#"{"wall_clock_s": 86400.0, "opt_loop": "topor", "initial": "once", "search_length": "taut"}"#).expect("base");
+    let mut o: serde_json::Map<String, serde_json::Value> = serde_json::from_str(r#"{"wall_clock_s": 86400.0, "search_length": "taut"}"#).expect("base");
     let more: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&format!("{{{}}}", extra.trim_start_matches(','))).expect("extra options");
     o.extend(more);
     Options::from_json(&serde_json::Value::Object(o).to_string()).expect("options parse")
@@ -50,20 +50,19 @@ fn a_row_drawn_in_a_draw_only_round_is_the_same_copper() {
 
 
 /// TW3-R5 (tw5 r3 finding 4): the applied variant drawn in a draw-only round carries the loop's
-/// real counters in result.json's warnings (the loop judge and the TW5 escapes lines), not the
+/// real counters in result.json's warnings (the loop judge line), not the
 /// zeros of a round that ran no loop. The same run drawn in its own round has the same lines.
 #[test]
 fn a_draw_only_row_keeps_the_loops_counter_warnings() {
     let m = eprom();
-    let o = topor(r#", "runs": 1, "draw_candidates": 1, "escape": "layering", "topo_rounds": 3"#);
+    let o = topor(r#", "runs": 1, "draw_candidates": 1, "topo_rounds": 3"#);
     let own = run(&m, &o, 2);
     let only = run(&m, &Options { draw_test_drawonly: true, ..o.clone() }, 2);
     let lines = |r: &RouteResult, p: &str| r.warnings.iter().filter(|w| w.starts_with(p)).cloned().collect::<Vec<_>>();
-    for p in ["TopoR loop judge (", "TopoR loop escapes (TW5)"] {
-        let (a, b) = (lines(&own, p), lines(&only, p));
-        assert_eq!(a.len(), 1, "{p}: one line in the own round: {a:?}");
-        assert_eq!(b, a, "{p}: the draw-only round carries the loop's counts");
-    }
-    let judge = &lines(&only, "TopoR loop judge (")[0];
+    let p = "TopoR loop judge (";
+    let (a, b) = (lines(&own, p), lines(&only, p));
+    assert_eq!(a.len(), 1, "{p}: one line in the own round: {a:?}");
+    assert_eq!(b, a, "{p}: the draw-only round carries the loop's counts");
+    let judge = &lines(&only, p)[0];
     assert!(!judge.contains("per cycle 0.0 whole-board layerings, 0.0 whole-board measures"), "real counts, not zeros: {judge}");
 }

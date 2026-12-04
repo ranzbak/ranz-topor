@@ -196,8 +196,8 @@ def test_topological_core_settings_reach_the_engine():
 
 
 def test_via_auto_settings_follow_the_taut_length(tmp_path):
-    """5.4 defaults: [vias] relocate / between_crossings = "auto" are on with [search] length = "taut" in any loop
-    (user 2026-11-11: cycles too), off with the "even" length; "on" / "off" / true / false force them (toml and
+    """5.4 defaults: [vias] relocate / between_crossings = "auto" are on with [search] length = "taut", off with the
+    "even" length; "on" / "off" / true / false force them (toml and
     --set). M0: "taut" is the default length, so the defaults have them on."""
     keys = ("via_relocate", "via_between")
     pick = lambda c: tuple(c.engine_options()[k] for k in keys)
@@ -205,10 +205,8 @@ def test_via_auto_settings_follow_the_taut_length(tmp_path):
     assert pick(d) == (True, True)
     even = d.with_values({("search", "length"): "even"})
     assert pick(even) == (False, False)
-    tl = d.with_values({("optimize", "loop"): "topor", ("search", "length"): "taut"})
+    tl = d.with_values({("search", "length"): "taut"})
     assert pick(tl) == (True, True)
-    assert pick(d.with_values({("optimize", "loop"): "cycles"})) == (True, True)  # the cycles loop too
-    assert pick(even.with_values({("optimize", "loop"): "topor"})) == (False, False)  # relocate needs taut
     assert pick(tl.with_values({("vias", "relocate"): "off", ("vias", "between_crossings"): False})) == (False, False)
     assert pick(even.with_values({("vias", "relocate"): "on", ("vias", "between_crossings"): True})) == (True, True)
     (tmp_path / "topor.toml").write_text("version = 1\n[vias]\nrelocate = true\nbetween_crossings = \"off\"\n")
@@ -240,35 +238,25 @@ def test_via_disc_height_follows_the_graded_site_price(tmp_path, monkeypatch):
     assert h(cfg) is True and not [f for f in findings if f.code == "CFG_VALUE"]
 
 
-def test_site_move_detour_reaches_the_engine(monkeypatch):
-    """TW6 r4: [optimize] site_move_detour (excess-ratio scale of E's detour price, default 0.5, 0 = none) goes to the
-    engine as opt_site_move_detour, a float."""
-    monkeypatch.setenv("TOPOR_UNRELEASED_SETTINGS", "1")
-    d = Config.defaults()
-    assert d.engine_options()["opt_site_move_detour"] == 0.5
-    assert d.with_values({("optimize", "site_move_detour"): 0}).engine_options()["opt_site_move_detour"] == 0.0
-
-
 def test_m0_defaults_are_the_topor_method(tmp_path):
     """M0 (user 2026-11-12, "change the options to match TopoR"): the defaults are TopoR's method (Polubasov 2010):
     the TopoR loop on the topology, the initial routing once, taut lengths, the per-edge capacity model priced (user
-    2026-11-13, interim: the per-layer cut test, the method's price, is too slow for qmtech within the time limit), no drawing feedback with the TopoR loop. The engine's own defaults agree
-    (engine/src/model.rs m0_defaults_are_the_topor_method). The values before M0 stay available, and drawing_feedback
-    "auto" is on with the cycles loop (the behaviour before M0)."""
+    2026-11-13, interim: the per-layer cut test, the method's price, is too slow for qmtech within the time limit). The
+    engine's own defaults agree (engine/src/model.rs m0_defaults_are_the_topor_method). FF-1c (2026-12-03): the TopoR
+    loop is the only loop; [optimize] loop and [search] drawing_feedback are removed keys the engine no longer gets."""
     d = Config.defaults()
-    assert (d.get("optimize", "loop"), d.get("search", "length"), d.get("capacity", "model"),
-            d.get("search", "drawing_feedback")) == ("topor", "taut", "edges", "auto")
+    assert (d.get("search", "length"), d.get("capacity", "model")) == ("taut", "edges")
     e = d.engine_options()
-    assert (e["opt_loop"], e["search_length"], e["capacity_model"], e["drawing_feedback"]) == ("topor", "taut", "edges", False)
-    old = d.with_values({("optimize", "loop"): "cycles", ("search", "length"): "even", ("capacity", "model"): "edges"})
+    assert (e["search_length"], e["capacity_model"]) == ("taut", "edges")
+    assert "opt_loop" not in e and "drawing_feedback" not in e
+    old = d.with_values({("search", "length"): "even", ("capacity", "model"): "edges"})
     o = old.engine_options()
-    assert (o["opt_loop"], o["search_length"], o["capacity_model"], o["drawing_feedback"],
-            o["via_relocate"], o["via_between"]) == ("cycles", "even", "edges", True, False, False)
-    assert d.with_values({("search", "drawing_feedback"): "on"}).engine_options()["drawing_feedback"] is True
-    assert old.with_values({("search", "drawing_feedback"): "off"}).engine_options()["drawing_feedback"] is False
-    (tmp_path / "topor.toml").write_text("version = 1\n[search]\ndrawing_feedback = true\n")
+    assert (o["search_length"], o["capacity_model"], o["via_relocate"], o["via_between"]) == ("even", "edges", False, False)
+    (tmp_path / "topor.toml").write_text("version = 1\n[optimize]\nloop = \"cycles\"\n[search]\ndrawing_feedback = true\n")
     cfg, findings = load_config(tmp_path)
-    assert cfg.engine_options()["drawing_feedback"] is True and not [f for f in findings if f.code == "CFG_VALUE"]
+    rem = {f.items[0] for f in findings if f.code == "CFG_REMOVED_KEY"}
+    assert rem == {"optimize.loop", "search.drawing_feedback"}, findings
+    assert "opt_loop" not in cfg.engine_options() and "drawing_feedback" not in cfg.engine_options()
 
 
 def test_removed_keys_are_ignored_with_a_warning(tmp_path):
@@ -324,10 +312,9 @@ def test_draw_lanes_auto_or_count(tmp_path):
 def test_m6_removed_keys_name_m6_and_leave_the_engine_alone(tmp_path):
     """M6 (6b, user 2026-11-18): [search] neck_in_drawing and [drawing] lane_walls are removed keys. Every value an
     old topor.toml can hold (true / false, "price" / "hard") is ignored with CFG_REMOVED_KEY naming M6, the engine
-    options no longer carry them, and drawing_feedback stays a live key."""
-    from topor.schema import REMOVED_IN, REMOVED_WHEN, SETTINGS_BY_KEY
+    options no longer carry them."""
+    from topor.schema import REMOVED_IN, REMOVED_WHEN
     assert REMOVED_WHEN[("search", "neck_in_drawing")] == REMOVED_WHEN[("drawing", "lane_walls")] == "M6 of 2026-11-18"
-    assert ("search", "drawing_feedback") in SETTINGS_BY_KEY
     for nid, lw in ((True, "hard"), (False, "price")):
         (tmp_path / "topor.toml").write_text(
             f"version = 1\n[search]\nneck_in_drawing = {str(nid).lower()}\n[drawing]\nlane_walls = \"{lw}\"\n")

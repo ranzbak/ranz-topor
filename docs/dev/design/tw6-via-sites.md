@@ -1,5 +1,8 @@
 # tw6-via-sites: "no via site" as a graded price, site and branch moves in the loop, room for crossers between via pairs
 
+> **Removed (FF-1c, 2026-12-03, user decision D2 "clean slate").** Part E (`site_move`, `branch_move`, `site_move_detour`); part B (`via_site_social`) stays was off by default and is deleted from the
+> engine; old `topor.toml` keys get a "removed" message. This note is kept as design history.
+
 Branch `tw6-via-sites` off main 706cf43c. Plan: ~/.claude/plans/topor-way-plan.md, row TW6 (= VS-PLAN, P6 open part,
 VS-CLASS-DETOUR) and the lead's line of 2026-11-18 on the dangling lead's via end. **Design note only. No engine code
 before the lead's reply, and none before tw4-r2 merges**, because both change the same pricing code (list below).

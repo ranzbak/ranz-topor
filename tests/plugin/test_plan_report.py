@@ -11,7 +11,7 @@ from toporlib import plandump
 
 PLAN = {
     "format": "topor-plan", "version": 1,
-    "row": {"label": "run 14 cycle 9 (gen 8)", "roles": ["shortest"], "round": 9, "seed": 7, "loop": "topor"},
+    "row": {"label": "run 14 cycle 9 (gen 8)", "roles": ["shortest"], "round": 9, "seed": 7},
     "layers": ["F.Cu", "B.Cu"], "predicted": {"via_site": 1}, "predicted_violations": 1, "foreign": 0,
     "conns": {"405": {"vias": 2, "taut_mm": 38.65, "necks": 0, "predicted": {"via_site": 1}}},
     "wires": [
@@ -71,7 +71,7 @@ def test_without_a_plan_nothing_is_written_and_a_bad_plan_is_said_not_raised(tmp
 def test_plandump_reads_selects_and_summarises(tmp_path, capsys):
     plandump.write(tmp_path, PLAN)
     p = plandump.load(tmp_path / "plan.json.gz")
-    assert plandump.row_line(p).startswith("plan of run 14 cycle 9 (gen 8) [shortest], round 9, seed 7, loop topor; 2 wires")
+    assert plandump.row_line(p).startswith("plan of run 14 cycle 9 (gen 8) [shortest], round 9, seed 7; 2 wires")
     assert [w["wire"] for w in plandump.select(p, conns=[405])] == [3]
     assert [w["wire"] for w in plandump.select(p, nets=["SD_CLK"])] == [5]
     assert len(plandump.select(p)) == 2

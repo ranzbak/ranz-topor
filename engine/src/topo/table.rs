@@ -108,16 +108,12 @@ impl<V> Clone for Committed<V> {
 }
 
 impl<V> Committed<V> {
-    /// Commit the held offers of cycle `c` (every one of them final) in run order; a mid-cycle
-    /// offer of a cycle its run never finished (cut short, ended) is dropped. Reads `pending` only
-    /// (the commit removes cycle `c` afterwards; a replayed view leaves it). O(offers x rows).
-    fn apply(&mut self, pending: &BTreeMap<(usize, usize, usize), Pending<V>>, c: usize, obj: &Objective) {
+    /// Commit the held offers of cycle `c` (every one of them final) in run order. Reads `pending`
+    /// only (the commit removes cycle `c` afterwards; a replayed view leaves it). O(offers x rows).
+    fn apply(&mut self, pending: &BTreeMap<(usize, usize), Pending<V>>, c: usize, obj: &Objective) {
         let before = ident(&self.arch, obj);
         let mut restarted = 0;
-        for (k, p) in pending.range((c, 0, 0)..(c + 1, 0, 0)) {
-            if k.2 != usize::MAX && !pending.contains_key(&(c, k.1, usize::MAX)) {
-                continue;
-            }
+        for (k, p) in pending.range((c, 0)..(c + 1, 0)) {
             restarted += usize::from(p.check >= CHECK_FREE);
             if p.check == CHECK_RESTART {
                 self.restart_at.insert((k.1, k.0));
@@ -146,11 +142,8 @@ struct Inner<V> {
     /// Per run: the last cycle it offered (`None` before its initial plan) and whether its loop ended.
     done: Vec<Option<usize>>,
     ended: Vec<bool>,
-    /// Held offers by (cycle, run, seq): a run's mid-cycle offers ([`SharedTable::offer_mid`],
-    /// seq 0, 1, ..) commit before its cycle-end offer (seq `usize::MAX`).
-    pending: BTreeMap<(usize, usize, usize), Pending<V>>,
-    /// Per run: the mid-cycle offers held for the cycle it is in.
-    mid_seq: Vec<usize>,
+    /// Held offers by (cycle, run).
+    pending: BTreeMap<(usize, usize), Pending<V>>,
     fps: BTreeMap<(usize, usize), u64>,
 }
 
@@ -180,7 +173,6 @@ impl<V> SharedTable<V> {
                 done: vec![None; n],
                 ended: vec![false; n],
                 pending: BTreeMap::new(),
-                mid_seq: vec![0; n],
                 fps: BTreeMap::new(),
             }),
             cv: Condvar::new(),
@@ -212,27 +204,11 @@ impl<V> SharedTable<V> {
             return;
         }
         g.fps.insert((cycle, run), row.fp);
-        g.pending.insert((cycle, run, usize::MAX), Pending { label, crit, row, check });
-        g.mid_seq[run] = 0;
+        g.pending.insert((cycle, run), Pending { label, crit, row, check });
         g.done[run] = Some(cycle);
         self.commit(&mut g);
         drop(g);
         self.cv.notify_all();
-    }
-
-    /// TW5: run `run` offers a state reached inside cycle `cycle` (after an escape or an in-loop
-    /// P4 round: "escapes offer their result to the table; the table keeps the bests"). Held with
-    /// the run's cycle-end offer of `cycle` and committed before it, in the order offered, so the
-    /// table stays a function of the seeds. Offers of a cycle the run never finishes (cut short)
-    /// are dropped at the commit. O(log pending).
-    pub fn offer_mid(&self, run: usize, cycle: usize, label: String, crit: Criteria, row: Row<V>) {
-        let mut g = self.lock();
-        if run >= g.done.len() || g.ended[run] || g.done[run].is_some_and(|c| c >= cycle) {
-            return;
-        }
-        let seq = g.mid_seq[run];
-        g.mid_seq[run] += 1;
-        g.pending.insert((cycle, run, seq), Pending { label, crit, row, check: CHECK_NONE });
     }
 
     /// Run `run`'s loop ended (also: it never began, or its thread unwinds): it holds no cycle back
@@ -257,12 +233,12 @@ impl<V> SharedTable<V> {
     fn commit(&self, g: &mut Inner<V>) {
         let h = Self::horizon(g);
         let lim = if h == usize::MAX { usize::MAX } else { h.saturating_sub(self.lag) };
-        while let Some((c, _, _)) = g.pending.keys().next().copied() {
+        while let Some((c, _)) = g.pending.keys().next().copied() {
             if c >= lim {
                 break;
             }
             g.st.apply(&g.pending, c, &self.obj);
-            let keys: Vec<(usize, usize, usize)> = g.pending.range((c, 0, 0)..(c + 1, 0, 0)).map(|(k, _)| *k).collect();
+            let keys: Vec<(usize, usize)> = g.pending.range((c, 0)..(c + 1, 0)).map(|(k, _)| *k).collect();
             for k in keys {
                 g.pending.remove(&k);
             }
@@ -307,7 +283,7 @@ impl<V> SharedTable<V> {
         // (all final: every run in its loop passed `need`) replayed on a copy.
         let replay = g.st.committed.map_or(0, |c| c + 1);
         let cycles: Vec<usize> = {
-            let mut v: Vec<usize> = g.pending.range((replay, 0, 0)..(need + 1, 0, 0)).map(|(k, _)| k.0).collect();
+            let mut v: Vec<usize> = g.pending.range((replay, 0)..(need + 1, 0)).map(|(k, _)| k.0).collect();
             v.dedup();
             v
         };
@@ -399,8 +375,8 @@ impl<V> SharedTable<V> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    /// A toy offer: (run, cycle, mid-cycle offer, criteria, check).
-    type ToyOffer = (usize, usize, bool, Criteria, u8);
+    /// A toy offer: (run, cycle, criteria, check).
+    type ToyOffer = (usize, usize, Criteria, u8);
 
     fn c(errors: usize, vias: usize, length_mm: f64) -> Criteria {
         Criteria { errors, violations: errors, vias, length_mm, ..Criteria::default() }
@@ -532,77 +508,33 @@ mod tests {
         assert!(!t.summary().2);
     }
 
-    /// TW5: a state reached inside a cycle ([`SharedTable::offer_mid`]) commits with its run's
-    /// cycle, before that cycle's own offer, whatever order the runs arrive in; one of a cycle its
-    /// run never finished (it ended first) is dropped, not counted.
-    #[test]
-    fn mid_cycle_offers_commit_with_their_cycle_and_drop_when_unfinished() {
-        let obj = Objective::from_options("length_vias", 25.0, "best");
-        let r0 = |t: &SharedTable<usize>| {
-            t.offer(0, 0, "r0c0".into(), c(2, 5, 100.0), row(0, 0), CHECK_NONE);
-            t.offer_mid(0, 1, "r0c1 mid".into(), c(0, 1, 90.0), row(0, 1));
-            t.offer(0, 1, "r0c1".into(), c(1, 4, 95.0), row(0, 1), CHECK_NONE);
-            t.offer_mid(0, 2, "r0c2 mid unfinished".into(), c(0, 0, 10.0), row(0, 2));
-            t.end(0);
-        };
-        let r1 = |t: &SharedTable<usize>| {
-            t.offer(1, 0, "r1c0".into(), c(2, 5, 101.0), row(1, 0), CHECK_NONE);
-            t.offer(1, 1, "r1c1".into(), c(1, 3, 96.0), row(1, 1), CHECK_NONE);
-            t.end(1);
-        };
-        let run_table = |first0: bool| {
-            let t: SharedTable<usize> = SharedTable::new(2, 8, obj, 4);
-            if first0 {
-                r0(&t);
-                r1(&t);
-            } else {
-                r1(&t);
-                r0(&t);
-            }
-            let (rows, n, _) = t.summary();
-            (rows.iter().map(|x| x.label.clone()).collect::<Vec<_>>(), n)
-        };
-        let a = run_table(true);
-        assert_eq!(a, run_table(false), "the arrival order of the runs does not matter");
-        assert!(a.0.iter().any(|l| l == "r0c1 mid"), "the mid-cycle state (best on every criterion) is in the table: {:?}", a.0);
-        assert!(!a.0.iter().any(|l| l.contains("unfinished")), "the unfinished cycle's state is dropped: {:?}", a.0);
-        assert_eq!(a.1, 5, "four cycle offers and the finished cycle's mid offer committed");
-    }
-
     type ViewKey = (Vec<(String, Criteria)>, Vec<usize>, Vec<(usize, u64)>, bool);
 
     fn key(v: &View<usize>) -> ViewKey {
         (v.rows.iter().map(|r| (r.0.clone(), r.1)).collect(), v.mine_accepted.clone(), v.fps_before.clone(), v.stable)
     }
 
-    /// The toy offer stream of `runs` runs over cycles 0..=`last`: every cycle's end offer, plus a
-    /// mid-cycle offer in some cycles; `check` marks a restart now and then (the stable series).
+    /// The toy offer stream of `runs` runs over cycles 0..=`last`: every cycle's end offer; `check`
+    /// marks a restart now and then (the stable series).
     fn toy_offers(runs: usize, last: usize) -> Vec<ToyOffer> {
         let mut v = Vec::new();
         for r in 0..runs {
             for cy in 0..=last {
-                if cy > 0 && (r + cy) % 3 == 0 {
-                    v.push((r, cy, true, c((5 * r + 3 * cy) % 4, (7 * r + cy) % 6, 50.0 + ((11 * r + 5 * cy) % 13) as f64), CHECK_NONE));
-                }
                 let check = if cy > 0 && (r + 2 * cy) % 4 == 0 { CHECK_RESTART } else { CHECK_NONE };
-                v.push((r, cy, false, c((7 * r + 3 * cy) % 5, (11 * r + 5 * cy) % 9, 100.0 + ((13 * r + 7 * cy) % 17) as f64), check));
+                v.push((r, cy, c((7 * r + 3 * cy) % 5, (11 * r + 5 * cy) % 9, 100.0 + ((13 * r + 7 * cy) % 17) as f64), check));
             }
         }
         v
     }
 
-    fn put(t: &SharedTable<usize>, o: &(usize, usize, bool, Criteria, u8)) {
-        let &(r, cy, mid, cr, check) = o;
-        if mid {
-            t.offer_mid(r, cy, format!("r{r}c{cy}m"), cr, Row { var: Arc::new(r * 1000 + cy + 500), run: r, cycle: cy, gen: cy, fp: (r * 1000 + cy + 500) as u64, compat: 0 });
-        } else {
-            t.offer(r, cy, format!("r{r}c{cy}"), cr, row(r, cy), check);
-        }
+    fn put(t: &SharedTable<usize>, o: &ToyOffer) {
+        let &(r, cy, cr, check) = o;
+        t.offer(r, cy, format!("r{r}c{cy}"), cr, row(r, cy), check);
     }
 
     /// T(need) as the lock-step table (lag 0) gives it: every run offered every cycle through `need`,
     /// read by `run` at cycle need + 1.
-    fn reference(offers: &[(usize, usize, bool, Criteria, u8)], runs: usize, run: usize, need: usize) -> ViewKey {
+    fn reference(offers: &[ToyOffer], runs: usize, run: usize, need: usize) -> ViewKey {
         let obj = Objective::from_options("length_vias", 25.0, "best");
         let t: SharedTable<usize> = SharedTable::new(runs, 3, obj, 2);
         for o in offers.iter().filter(|o| o.1 <= need) {
@@ -637,7 +569,7 @@ mod tests {
                     let r = live[0];
                     let o = per[r].remove(0);
                     put(&t, &o);
-                    if o.2 || o.1 == last || rng.gen_range(0..3) != 0 {
+                    if o.1 == last || rng.gen_range(0..3) != 0 {
                         continue;
                     }
                     let cycle = o.1 + 1;

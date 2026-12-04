@@ -311,32 +311,6 @@ fn omega_formula() {
     assert_eq!(Omega { a_w: 1.0, a_t: 0.5, w_def: 0.0 }.of_width(1.0e6), 1.0);
 }
 
-/// S3 (M2.3, `[vias] pair_one_side` with `[vias] pair_hold`, lead 2026-11-23): the one-side move
-/// holds P's run on its end layer through the layering that follows the move, as a graded release
-/// price per event off that layer (not a lock). Round 2 (no hold): the layering after the move was
-/// free and wove P again at once, so the move changed nothing. Measured on the layering right
-/// after each one-side move (metrics `pair_move_kinds.one_side.left_changes`, P's layer changes
-/// summed over the tries): a strong hold (10 via prices per event) leaves none, no hold leaves
-/// the weave. The board's evaluation still decides: here (ω off, static via sites) the held
-/// result has more vias (5 against the weave's 3, LOOPDBG "eval 173.268 -> 223.268") and is
-/// rightly not kept; the expected 1-via answer needs F3 / F4 to change their topology (jog over
-/// B1), not a layer move.
-#[test]
-fn thick_dive_grouping_one_side_move() {
-    let m = thick_dive_grouping();
-    let left = |hold: f64| {
-        let r = route(&m, &[main_cap(), ("via_priority_weight", serde_json::json!([0.0, 0.0])), ("via_pair_one_side", serde_json::json!(true)), ("via_pair_hold", serde_json::json!(hold))]);
-        let pm = r.warnings.iter().find(|w| w.starts_with("plan metrics:")).expect("plan metrics");
-        let v: serde_json::Value = serde_json::from_str(pm.trim_start_matches("plan metrics:").trim()).expect("json");
-        let os = &v["loop"]["pair_move_kinds"]["one_side"];
-        (os["tried"].as_u64().unwrap_or(0), os["left_changes"].as_u64().unwrap_or(0))
-    };
-    let (free, held) = (left(0.0), left(10.0));
-    assert!(free.0 > 0 && held.0 > 0, "one-side moves tried: free {free:?} held {held:?}");
-    assert!(free.1 > 0, "no hold: the layering weaves P again: {free:?}");
-    assert_eq!(held.1, 0, "hold: P stays on its side in the move's layering: {held:?}");
-}
-
 /// M3 end sites (`site_planned` on, `site_lanes` off, `site_slack` 0) and ω off: only the end site (via 3, between F4 and B2
 /// in one traversal) is measured on the taut tracks; it has no room there (predicted), so the
 /// TopoR loop reroutes P (its via 3 moves above the crossers' ends of room): 1 drawn clearance
@@ -583,27 +557,6 @@ fn four_layer_wide_keeps_its_layer() {
     assert_eq!((off[&1].0, thin(&off)), (1, 0), "ω 1: P pays the via: {off:?}");
     assert_eq!(on[&1].0, 0, "ω: P keeps its layer: {on:?}");
     assert!(thin(&on) > 0, "ω: a thin signal dives: {on:?}");
-}
-
-/// r5 F3, the one-side hold in the N-layer layering (`Costs::unary`): P crossing two thin signals
-/// on each of the 4 layers, `pair_one_side` on. Metrics `pair_move_kinds.one_side.left_changes`
-/// (P's layer changes in the layering right after each one-side move): without a hold the
-/// layering weaves P again, with a strong hold none is left (as `thick_dive_grouping_one_side_move`
-/// on 2 layers).
-#[test]
-fn four_layer_one_side_hold() {
-    let m = four_layer(&[("F1", 3.0, 0), ("I1", 4.0, 4), ("I2", 5.0, 6), ("B1", 6.0, 2), ("F2", 8.0, 0), ("I3", 9.0, 4), ("I4", 10.0, 6), ("B2", 11.0, 2)]);
-    let left = |hold: f64| {
-        let r = route(&m, &[("via_priority_weight", serde_json::json!([0.0, 0.0])), ("via_pair_one_side", serde_json::json!(true)), ("via_pair_hold", serde_json::json!(hold))]);
-        let pm = r.warnings.iter().find(|w| w.starts_with("plan metrics:")).expect("plan metrics");
-        let v: serde_json::Value = serde_json::from_str(pm.trim_start_matches("plan metrics:").trim()).expect("json");
-        let os = &v["loop"]["pair_move_kinds"]["one_side"];
-        (os["tried"].as_u64().unwrap_or(0), os["left_changes"].as_u64().unwrap_or(0))
-    };
-    let (free, held) = (left(0.0), left(10.0));
-    assert!(free.0 > 0 && held.0 > 0, "one-side moves tried: free {free:?} held {held:?}");
-    assert!(free.1 > 0, "no hold: the layering weaves P again: {free:?}");
-    assert_eq!(held.1, 0, "hold: P stays on its side in the move's layering: {held:?}");
 }
 
 /// r5 L3: `site_lanes` is documented "with site_planned": on its own it changes nothing (the plan

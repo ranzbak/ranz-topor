@@ -38,13 +38,6 @@ def _taut(values: dict) -> bool:
     return values[("search", "length")] == "taut"
 
 
-def _cycles(values: dict) -> bool:
-    """[search] drawing_feedback = "auto": on with [optimize] loop = "cycles" (its whole-route cycles feed the drawing
-    back into the next plan, the behaviour before M0), off with the TopoR loop, which draws the picked topology once
-    (Polubasov 2010, introduction: the wire shapes are computed on the metric stage, from the topology)."""
-    return values[("optimize", "loop")] == "cycles"
-
-
 def _site_graded(values: dict) -> bool:
     """[capacity] via_disc_height = "auto": on with [vias] site_price = "graded" (TW6 r4, lead 2026-11-19: the graded
     site price reads a via's room at its real point; the plan's packing and the drawing's must measure it the same way,
@@ -53,7 +46,7 @@ def _site_graded(values: dict) -> bool:
 
 
 # engine_field of an auto / on / off setting -> what "auto" means for the current values (the engine gets a bool)
-_ENGINE_AUTO = {"via_relocate": _taut, "via_between": _taut, "drawing_feedback": _cycles, "via_disc_height": _site_graded}
+_ENGINE_AUTO = {"via_relocate": _taut, "via_between": _taut, "via_disc_height": _site_graded}
 
 # ---------------------------------------------------------------- value handling
 

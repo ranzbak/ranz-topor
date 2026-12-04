@@ -62,7 +62,7 @@ fn board() -> BoardModel {
 /// ERBS run with the limit reached at "loop ended" and a nap of `nap_ms` before ERBS works.
 fn erbs_run(grace: f64, cap: f64, nap_ms: u64) -> RouteResult {
     let o = Options::from_json(&format!(
-        r#"{{"timeout_scope": "all", "wall_clock_s": 86400.0, "timeout_overrun_s": {cap}, "opt_loop": "topor", "initial": "once", "runs": 1, "topo_rounds": 1, "drawing_grace_s": {grace}, "via_reduce": false, "realise": "erbs"}}"#
+        r#"{{"timeout_scope": "all", "wall_clock_s": 86400.0, "timeout_overrun_s": {cap}, "runs": 1, "topo_rounds": 1, "drawing_grace_s": {grace}, "via_reduce": false, "realise": "erbs"}}"#
     ))
     .expect("options parse");
     let mut ctl = RunControl::new();

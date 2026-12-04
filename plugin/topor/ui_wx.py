@@ -2351,7 +2351,7 @@ class WxUi:
         self._timeout_s = float(Config.defaults().get("run", "timeout_s"))
         self._timeout_clock = str(Config.defaults().get("run", "timeout_clock"))
         self._iter_cap = int(Config.defaults().get("optimize", "rounds"))
-        self._stable_window = int(Config.defaults().get("optimize", "stable_window"))
+        self._stable_window = int(Config.defaults().get("optimize", "loop_stable_window"))
         self._last_progress: Progress | None = None
         self._limit_editable = False  # True once the pre-flight was answered with Route (the routing run)
         self._splash: SplashWindow | None = None
@@ -2443,7 +2443,7 @@ class WxUi:
         if available(pv) or unreleased_allowed():  # since-loud: a later release's setting keeps its default here
             self._preview_mode = str(eff("run", "progress_preview"))
             self._preview_interval = float(eff("run", "progress_preview_interval_s"))
-        self._stable_window = int(eff("optimize", "stable_window"))
+        self._stable_window = int(eff("optimize", "loop_stable_window"))
         return d
 
     def progress(self, p: Progress) -> bool:

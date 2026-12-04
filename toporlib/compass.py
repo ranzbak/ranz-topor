@@ -172,7 +172,7 @@ def build(route: dict, drc_new=None, unconnected_new: int | None = None, *, reac
     conns = route.get("connections") or []
     viols = route.get("violations") or []
     width = {c.get("id"): c.get("width") or 0 for c in conns}
-    out = {"available": cp is not None, "model": (cp or {}).get("model"), "loop": (cp or {}).get("opt_loop"),
+    out = {"available": cp is not None, "model": (cp or {}).get("model"),
            "round": (cp or {}).get("round"), "notes": list((cp or {}).get("notes") or [])}
     items = list((cp or {}).get("items") or [])
     by_conn = defaultdict(list)
@@ -384,7 +384,7 @@ def table_md(cp: dict, *, max_conns: int = 15) -> list:
     if not cp or not cp.get("rows"):
         return ["Compass: not available (this engine result carries no plan; the topological core writes it)."]
     j = cp.get("join") or {"radius_mm": JOIN_MM, "nets": True}
-    lines = [f"Plan model `{cp.get('model')}`, loop `{cp.get('loop')}`, cycle {cp.get('round')}. Predicted = what the "
+    lines = [f"Plan model `{cp.get('model')}`, cycle {cp.get('round')}. Predicted = what the "
              "plan handed to the drawing predicts (items: cuts, edges, vias, crossings; conns = connections in them; "
              "[n bottlenecks] = items of one physical bottleneck counted once); drawn clean = predicted bottlenecks no "
              "drawn violation lies within reach of; drawn = rule violations of the written copper by our checker, "

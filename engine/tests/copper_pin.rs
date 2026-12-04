@@ -86,7 +86,7 @@ fn neck() -> BoardModel {
 
 fn opts(threads: usize) -> Options {
     Options::from_json(&format!(
-        r#"{{"wall_clock_s": 86400.0, "opt_loop": "topor", "topo_rounds": 1, "runs": 1, "seed": 0, "threads": {threads}}}"#
+        r#"{{"wall_clock_s": 86400.0, "topo_rounds": 1, "runs": 1, "seed": 0, "threads": {threads}}}"#
     ))
     .unwrap()
 }

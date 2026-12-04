@@ -11,12 +11,11 @@ fn eprom() -> BoardModel {
     BoardModel::from_json(include_str!("fixtures/eprom-to-kernal-ripped.json")).expect("fixture parses")
 }
 
-/// Never stable (a huge stable window) and no stop at stable: only the limit or Cancel ends it.
-/// The whole-route cycles (`opt_loop = "cycles"`, the default before M0): they iterate until the
-/// limit; TopoR's loop (the default since M0) ends by itself when its plan is stable.
+/// Never stable (`stable_gain_pct` 0) and no stop at stable (the dialog's settings, so the TopoR
+/// loop has no cycle cap): only the limit or Cancel ends it.
 fn opts(limit_s: f64) -> Options {
     Options::from_json(&format!(
-        r#"{{"runs": 1, "wall_clock_s": {limit_s}, "stop_when_stable": false, "finish_when_stable": false, "topo_rounds": 100000, "stable_window": 100000, "threads": 2, "opt_loop": "cycles"}}"#
+        r#"{{"runs": 1, "wall_clock_s": {limit_s}, "stop_when_stable": false, "finish_when_stable": false, "topo_rounds": 100000, "stable_gain_pct": 0.0, "threads": 2}}"#
     ))
     .expect("options parse")
 }

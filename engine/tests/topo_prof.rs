@@ -17,7 +17,7 @@ const FIXTURES: [&str; 3] = ["eprom-to-kernal-ripped.json", "qmtech-usb-crop.jso
 
 #[test]
 fn counters_do_not_touch_the_copper_and_add_up() {
-    let o = Options::from_json(r#"{"wall_clock_s": 86400.0, "opt_loop": "topor", "initial": "once", "search_length": "taut", "topo_rounds": 2, "runs": 1, "refine_lanes": 1}"#).expect("options");
+    let o = Options::from_json(r#"{"wall_clock_s": 86400.0, "search_length": "taut", "topo_rounds": 2, "runs": 1, "refine_lanes": 1}"#).expect("options");
     let key = |r: &RouteResult| format!("{}\n{}", serde_json::to_string(&r.items).unwrap(), serde_json::to_string(&r.connections).unwrap());
     for f in FIXTURES {
         let path = format!("{}/tests/fixtures/{f}", env!("CARGO_MANIFEST_DIR"));
@@ -54,11 +54,11 @@ fn counters_do_not_touch_the_copper_and_add_up() {
         assert!(lp["keys"]["cycle"][0].as_u64().unwrap() as usize >= cycles.len(), "one Sp::cycle call per cycle row");
         assert!(lp["keys"]["reroute"][0].as_u64().unwrap() > 0, "{f}: re-lays were counted");
         // the cycle laps partition the cycle: together they never exceed the loop window
-        let laps: f64 = ["topo_setup", "st_sweep", "st_uncross_reopt", "st_viarose", "st_float", "st_cross", "st_pairrelay", "st_pairmove"].iter().map(|k| lp["keys"][*k][1].as_f64().unwrap_or(0.0)).sum();
+        let laps: f64 = ["topo_setup", "st_sweep", "st_uncross_reopt", "st_viarose", "st_float", "st_cross", "st_pairmove"].iter().map(|k| lp["keys"][*k][1].as_f64().unwrap_or(0.0)).sum();
         let loop_s = lp["wall_s"].as_f64().unwrap();
         // every lap runs once per cycle that reaches the end of cycle_body (early returns skip the later laps)
         let calls = |k: &str| lp["keys"][k][0].as_u64().unwrap_or(0);
-        for k in ["topo_setup", "st_sweep", "st_uncross_reopt", "st_viarose", "st_float", "st_cross", "st_pairrelay", "st_pairmove"] {
+        for k in ["topo_setup", "st_sweep", "st_uncross_reopt", "st_viarose", "st_float", "st_cross", "st_pairmove"] {
             assert!(calls(k) > 0 && calls(k) <= calls("cycle"), "{f}: lap {k} has {} calls for {} cycles", calls(k), calls("cycle"));
         }
         // the loop-local judge (the default) is counted as a layering: the judge line's per-cycle

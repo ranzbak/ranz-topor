@@ -61,7 +61,7 @@ fn board() -> BoardModel {
 
 fn opts(grace: f64, reduce: bool, realise: &str) -> Options {
     Options::from_json(&format!(
-        r#"{{"timeout_scope": "all", "wall_clock_s": 86400.0, "timeout_overrun_s": "none", "opt_loop": "topor", "initial": "once", "runs": 1, "topo_rounds": 1, "drawing_grace_s": {grace}, "via_reduce": {reduce}, "realise": "{realise}"}}"#
+        r#"{{"timeout_scope": "all", "wall_clock_s": 86400.0, "timeout_overrun_s": "none", "runs": 1, "topo_rounds": 1, "drawing_grace_s": {grace}, "via_reduce": {reduce}, "realise": "{realise}"}}"#
     ))
     .expect("options parse")
 }
@@ -171,7 +171,7 @@ fn erbs_stretches_past_the_bound_are_drawn_the_sequential_way() {
 #[test]
 fn an_overrun_cap_that_fires_during_erbs_stops_it() {
     let o = Options::from_json(
-        r#"{"timeout_scope": "all", "wall_clock_s": 86400.0, "timeout_overrun_s": 1.5, "opt_loop": "topor", "initial": "once", "runs": 1, "topo_rounds": 1, "drawing_grace_s": -1.0, "via_reduce": false, "realise": "erbs"}"#,
+        r#"{"timeout_scope": "all", "wall_clock_s": 86400.0, "timeout_overrun_s": 1.5, "runs": 1, "topo_rounds": 1, "drawing_grace_s": -1.0, "via_reduce": false, "realise": "erbs"}"#,
     )
     .expect("options parse");
     let mut ctl = RunControl::new();
@@ -195,7 +195,7 @@ fn an_overrun_cap_that_fires_during_erbs_stops_it() {
 /// bounded at the run's start + `timeout_s` + `drawing_grace_s`; options with a 1 ms limit that the drawing always passes.
 fn off_clock(grace: f64) -> Options {
     Options::from_json(&format!(
-        r#"{{"wall_clock_s": 0.001, "timeout_overrun_s": "none", "opt_loop": "topor", "initial": "once", "runs": 1, "topo_rounds": 1, "drawing_grace_s": {grace}, "via_reduce": true, "realise": "sequential"}}"#
+        r#"{{"wall_clock_s": 0.001, "timeout_overrun_s": "none", "runs": 1, "topo_rounds": 1, "drawing_grace_s": {grace}, "via_reduce": true, "realise": "sequential"}}"#
     ))
     .expect("options parse")
 }
@@ -230,7 +230,7 @@ fn an_off_clock_drawing_past_its_bound_warns_names_the_passes_and_still_draws_ev
 #[test]
 fn a_drawing_bound_is_reported_although_the_optimizing_never_reached_the_limit() {
     let o = Options::from_json(
-        r#"{"wall_clock_s": 1.5, "timeout_overrun_s": "none", "opt_loop": "topor", "initial": "once", "runs": 1, "topo_rounds": 1, "drawing_grace_s": 0.0, "via_reduce": true, "realise": "sequential"}"#,
+        r#"{"wall_clock_s": 1.5, "timeout_overrun_s": "none", "runs": 1, "topo_rounds": 1, "drawing_grace_s": 0.0, "via_reduce": true, "realise": "sequential"}"#,
     )
     .expect("options parse");
     let mut ctl = RunControl::new();

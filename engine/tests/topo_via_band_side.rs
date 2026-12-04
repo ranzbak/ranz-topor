@@ -176,7 +176,8 @@ fn vias_of_wires_the_limit_cuts_before_drawing_are_released() {
     val["via_site_price"] = serde_json::json!("graded");
     val["via_disc_height"] = serde_json::json!(true);
     val["timeout_mode"] = serde_json::json!("hard");
-    val["opt_loop"] = serde_json::json!("cycles");
+    // the limit counts the final drawing too (the default "optimizing" keeps it off the clock)
+    val["timeout_scope"] = serde_json::json!("all");
     val["topo_rounds"] = serde_json::json!(1);
     val["runs"] = serde_json::json!(1);
     let o: Options = serde_json::from_value(val).unwrap();
@@ -216,7 +217,7 @@ fn kept_vias_of_a_wire_never_drawn_are_released() {
 
 /// D (verifier r1 mutant D2): the limit passes before never drop reaches the failed wire: its
 /// kept vias are released all the same (no via without its wire), and the line counts it. r7: in
-/// this setup (the whole-route cycles) a later wire's drawing fails beside A's kept via, so the
+/// this setup a later wire's drawing fails beside A's kept via, so the
 /// via steps aside for it and gives its room up (counted as such) before the cut.
 #[test]
 fn kept_vias_are_released_when_never_drop_is_cut() {
@@ -226,9 +227,9 @@ fn kept_vias_are_released_when_never_drop_is_cut() {
     val["via_site_price"] = serde_json::json!("graded");
     val["via_disc_height"] = serde_json::json!(true);
     val["timeout_mode"] = serde_json::json!("hard");
-    // as topo_m2_draw_once's cut test: the whole-route cycles, one round (the TopoR loop draws its
-    // kept plan through a limit that passed before the drawing)
-    val["opt_loop"] = serde_json::json!("cycles");
+    // as topo_m2_draw_once's cut test: the limit counts the final drawing too (the default
+    // "optimizing" keeps it off the clock), one loop cycle
+    val["timeout_scope"] = serde_json::json!("all");
     val["topo_rounds"] = serde_json::json!(1);
     val["runs"] = serde_json::json!(1);
     let o: Options = serde_json::from_value(val).unwrap();

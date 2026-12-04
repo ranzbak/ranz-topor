@@ -2999,7 +2999,7 @@ impl Around<'_> {
                     break;
                 }
                 *evals += 1;
-                let (keep, delta) = try_move_delta(self.st, cm, evl, &mv, self.bottom, self.trans, self.unary, self.add_vias, false);
+                let (keep, delta) = try_move_delta(self.st, cm, evl, &mv, self.bottom, self.trans, self.unary, self.add_vias);
                 stats.evals += 1;
                 stats.stream = stream_fold(stats.stream, &mv, delta, keep);
                 if keep {
@@ -3013,9 +3013,7 @@ impl Around<'_> {
     }
 }
 
-/// Apply `mv` (label changes) and keep it when the total price drops, else undo. `strict`: also
-/// refuse it when any touched edge-layer gets more over-full (the drawing's capacity test; the P4
-/// label moves). O(touched edges).
+/// Apply `mv` (label changes) and keep it when the total price drops, else undo. O(touched edges).
 #[allow(clippy::too_many_arguments)]
 pub fn try_move(
     st: &State,
@@ -3026,9 +3024,8 @@ pub fn try_move(
     trans: &dyn Fn(WireId, usize, usize) -> f64,
     unary: &dyn Fn(WireId, usize, usize) -> f64,
     add_vias: bool,
-    strict: bool,
 ) -> bool {
-    try_move_delta(st, cm, evl, mv, _bottom, trans, unary, add_vias, strict).0
+    try_move_delta(st, cm, evl, mv, _bottom, trans, unary, add_vias).0
 }
 
 /// [`try_move`], also returning the candidate's price change (the keep test's left side).
@@ -3042,10 +3039,9 @@ pub(crate) fn try_move_delta(
     trans: &dyn Fn(WireId, usize, usize) -> f64,
     unary: &dyn Fn(WireId, usize, usize) -> f64,
     add_vias: bool,
-    strict: bool,
 ) -> (bool, f64) {
     let t0 = std::time::Instant::now();
-    let r = try_move_in(st, cm, evl, mv, trans, unary, add_vias, strict);
+    let r = try_move_in(st, cm, evl, mv, trans, unary, add_vias);
     meter::add(&meter::MOVE_NS, &meter::MOVES, t0);
     r
 }
@@ -3059,7 +3055,6 @@ fn try_move_in(
     trans: &dyn Fn(WireId, usize, usize) -> f64,
     unary: &dyn Fn(WireId, usize, usize) -> f64,
     add_vias: bool,
-    strict: bool,
 ) -> (bool, f64) {
     let mut wires: Vec<WireId> = mv.iter().map(|x| x.0 .0).collect();
     wires.sort_unstable();
@@ -3121,13 +3116,8 @@ fn try_move_in(
         _ => 0.0,
     };
     let d_oc: f64 = before.iter().map(|(&i, &(c, q))| ew * (cm.cost[i] - c) + (cm.sq[i] - q)).sum::<f64>() + cm.fx.price * (new_ns as f64 - old_ns as f64) + d_cut;
-    let worse_edge = match cm.cut.as_ref() {
-        Some(c) => c.worse_somewhere(),
-        None => before.iter().any(|(&i, &(c, _))| cm.cost[i] > c + EPS),
-    };
-    let worse_somewhere = strict && (new_ns > old_ns || worse_edge);
     let delta = (new_wc - old_wc) + d_oc;
-    if keep_rule(new_wc, old_wc, d_oc, add_vias) && !worse_somewhere {
+    if keep_rule(new_wc, old_wc, d_oc, add_vias) {
         if let Some(c) = cm.cut.as_mut() {
             c.commit();
         }

@@ -283,9 +283,9 @@ pub struct TreeEnd {
 /// A chord `(a, b, net, wire, held, allowed)` of a traversal of a triangle: `held` = the layers
 /// that wire's stretch is held to there ([`State::stretch_layers`]), `allowed` = the layers the
 /// triangle allows it.
-/// (b1, b2, net, wire, held, allowed, crossing price multiplier [`State::cross_k`], the crossed
-/// wire's site amount there [`State::site_k_at`]).
-type Chord = (f64, f64, i32, WireId, u64, u64, f64, f64);
+/// (b1, b2, net, wire, held, allowed, the crossed wire's site amount there
+/// [`State::site_k_at`]).
+type Chord = (f64, f64, i32, WireId, u64, u64, f64);
 
 /// What crossing another net's stretch does to a wire's layers ([`cross_pin`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -463,9 +463,8 @@ impl Search<'_, '_> {
             let net = st.wires[o].net;
             let held = self.held.entry(o).or_insert_with(|| st.held_layers(o))[ok];
             let oall = st.proj.allowed(t, net).map_or(0, |m| m.0);
-            let f = st.cross_k.get(o).copied().unwrap_or(1.0);
             let a = if self.wt.site_mm > 0.0 && net != self.c.net { st.site_k_at(o, ok) } else { 0.0 };
-            v.extend(st.chords(o, ok).into_iter().map(|(b1, b2)| (b1, b2, net, o, held, oall, f, a)));
+            v.extend(st.chords(o, ok).into_iter().map(|(b1, b2)| (b1, b2, net, o, held, oall, a)));
         }
         if self.wt.site_mm > 0.0 {
             self.own_site[t] = st.site_own(t, self.c.net, self.c.s);
@@ -480,7 +479,7 @@ impl Search<'_, '_> {
     #[allow(clippy::too_many_arguments)]
     fn arc_chords(tc: &[Chord], wt: &InitWeights, net: i32, xb: f64, yb: f64, pin: u64, mine: u64, skip: &[Option<WireId>], vias: bool, own_site: f64, free_mul: f64) -> (f64, u64) {
         let (mut cross, mut pg) = (0.0, pin);
-        for &(b1, b2, onet, o, held, oall, f, osite) in tc {
+        for &(b1, b2, onet, o, held, oall, osite) in tc {
             if skip.contains(&Some(o)) || !interleave(xb, yb, b1, b2) {
                 continue;
             }
@@ -496,7 +495,7 @@ impl Search<'_, '_> {
             // `free_mul` of the crossing price (graded by its pin state, no cutoff).
             // With `crossing_vias = "crossing"` `k` is always Free: the crossing's own layers decide.
             let fm = if free_mul < 1.0 && cross_pin_full(pin, mine, held, oall).0 == CrossLayer::Free { free_mul } else { 1.0 };
-            cross += wt.cross_mm * f * fm
+            cross += wt.cross_mm * fm
                 + match k {
                     CrossLayer::Free => 0.0,
                     CrossLayer::Via => wt.forced_layer_mm,
@@ -841,21 +840,6 @@ impl<'p> State<'p> {
     /// stretches lie in different layers"; the reroute then lays a wire into that layering).
     /// Without `layers_now` for `w` (or for a wire placed since) the held layers alone. O(passes ·
     /// layers).
-    /// TW5 (4): [`State::cross_k`] and [`State::free_now`] of the layering `events` while
-    /// `free_wire_a` < 1 (a + (1 - a) k/(1 + k) with k a wire's events: its crossings and forced
-    /// layers; free = no event), else both cleared. O(wires).
-    pub fn mark_free_wires(&mut self, events: &[Vec<(usize, f64, i32)>]) {
-        self.cross_k.clear();
-        self.free_now.clear();
-        if self.free_wire_a >= 1.0 {
-            return;
-        }
-        let a = self.free_wire_a.max(0.0);
-        let k = |w: usize| events.get(w).map_or(0, |e| e.len());
-        self.cross_k = (0..self.wires.len()).map(|w| a + (1.0 - a) * k(w) as f64 / (1.0 + k(w) as f64)).collect();
-        self.free_now = (0..self.wires.len()).map(|w| self.wires[w].alive && k(w) == 0).collect();
-    }
-
     /// TW6 part B search: the graded site amount of a via of `net` (clearance `s`) in triangle
     /// `t` ([`super::pack::Packer::site_amount`] of [`super::pack::Packer::site_room`]); 0 without
     /// [`State::site_rooms`]. O(1) cached.
@@ -880,14 +864,12 @@ impl<'p> State<'p> {
 
     /// The loop's layering as the search reads it, all parts from the same `events` (`bottom` =
     /// the layer of a wire without events): [`State::layers_now`]
-    /// ([`super::optimise::layers_now`]), the free wires ([`State::mark_free_wires`]) and the B
-    /// search term's via intervals ([`State::mark_site_k`], cleared without
+    /// ([`super::optimise::layers_now`]) and the B search term's via intervals ([`State::mark_site_k`], cleared without
     /// [`State::site_rooms`]). TW6 r4: one call at every layering change, so no part can stay
     /// behind (r3 mutant M13: dropping the site_k refresh alone left the copper of every fixture
     /// tried unchanged, so only this state-level test sees it). O(traversals + events).
     pub fn apply_layering(&mut self, events: &[Vec<(usize, f64, i32)>], bottom: i32) {
         self.layers_now = super::optimise::layers_now(self, events, bottom);
-        self.mark_free_wires(events);
         self.mark_site_k(events);
     }
 
@@ -924,9 +906,6 @@ impl<'p> State<'p> {
 
     pub fn held_layers(&self, w: WireId) -> Vec<u64> {
         let held = self.stretch_layers(w);
-        if self.free_now.get(w).copied().unwrap_or(false) {
-            return held;
-        }
         match self.layers_now.get(w).filter(|now| now.len() == held.len()) {
             Some(now) => held.iter().zip(now).map(|(&h, &n)| if h & n != 0 { h & n } else { h }).collect(),
             None => held,

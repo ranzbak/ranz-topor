@@ -22,7 +22,7 @@ def seg(a, b):
 
 def route(viols, items, conns, predicted, notes=()):
     return {"connections": conns, "violations": viols,
-            "compass": {"model": "cuts", "opt_loop": "topor", "round": 1, "predicted": predicted,
+            "compass": {"model": "cuts", "round": 1, "predicted": predicted,
                         "predicted_violations": sum(v for k, v in predicted.items() if k in compass.VIOLATION_CLASSES),
                         "loop_predicted": None, "drawn_shrinkages": 0, "items": items, "notes": list(notes),
                         "conns": [{"conn": c["id"], "vias": 0, "taut_nm": 9 * MM, "necks": 0} for c in conns]}}

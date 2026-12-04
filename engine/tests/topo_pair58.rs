@@ -93,7 +93,7 @@ fn pair_move_board() -> BoardModel {
 }
 
 fn opts58(steiner: bool, capacity: &str, pair_move: bool, seed: u64) -> Options {
-    Options { opt_loop: "topor".into(), search_length: "taut".into(), steiner, capacity_model: capacity.into(), via_pair_move: pair_move, seed, ..Options::default() }
+    Options { search_length: "taut".into(), steiner, capacity_model: capacity.into(), via_pair_move: pair_move, seed, ..Options::default() }
 }
 
 /// Drawn length (mm) of net `net`'s straight segments.
@@ -168,14 +168,4 @@ fn pair_stretch_price_is_graded() {
     }
     assert!((pair_len_price(20.0 * MM, scale, via) - 4.0 * via).abs() < 1e-9);
     assert!(pair_len_price(5.0 * MM, 0.0, via).is_finite());
-}
-
-/// `loop = "cycles"` (the default before M0; M0 made `"topor"` the default, so it is set here): the
-/// move does not run, the setting changes nothing.
-#[test]
-fn pair_move_is_topor_loop_only() {
-    let m = pair_move_board();
-    let a = route_with(&m, &Options { search_length: "taut".into(), opt_loop: "cycles".into(), via_pair_move: true, ..Options::default() }, &RunControl::new());
-    let b = route_with(&m, &Options { search_length: "taut".into(), opt_loop: "cycles".into(), via_pair_move: false, ..Options::default() }, &RunControl::new());
-    assert_eq!(format!("{:?}", a.items), format!("{:?}", b.items));
 }

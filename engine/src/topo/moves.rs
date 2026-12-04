@@ -27,16 +27,9 @@
 //! one event along its wire, and segment lifting (a stretch between two layer changes onto
 //! another layer). They are kept when the price (`via` per layer change plus the over-full price:
 //! `overflow` per over-full edge-layer, or with `[capacity] model = "cuts"` the change of the
-//! graded over-full price of the per-layer cuts, [`super::cutmodel::CutPrice`]) drops
-//! ([`Labels::strict`] false); with `[capacity] cut_vias` they may add vias when that removes
-//! more over-full price than the via costs (cut model, and per-edge model with `edges_test =
-//! "price"`, M0; the per-edge P3 refinement still only relabels, as before M0).
-//!
-//! `[capacity] model = "edges"` with `edges_test = "refuse"` (the behaviour before M0, kept as an
-//! option): the hard tests. A topological move whose new path has more unsafe or over-room passes
-//! than the old one is refused whatever its price (`over_mm = None`); a label move is kept only
-//! when the via count does not rise and no edge-layer it touches gets more over-full (the
-//! drawing's capacity test, [`pack`](super::pack)) and the price drops.
+//! graded over-full price of the per-layer cuts, [`super::cutmodel::CutPrice`]) drops; with
+//! `[capacity] cut_vias` they may add vias when that removes more over-full price than the via
+//! costs (the per-edge P3 refinement still only relabels, as before M0).
 //!
 //! Deterministic: candidates in wire, event and edge order; Vec + index ids.
 //!
@@ -129,11 +122,9 @@ pub struct Topo {
     /// Edges that are over-full on some layer under the current labelling (the drawing's packer):
     /// a move may not add passes through them (empty = no such test).
     pub tight: Vec<bool>,
-    /// The price of one over-room or unsafe pass (the `overflow` weight); a move is then kept on
-    /// its price alone, these passes priced in (cut model, and since M0 the per-edge model).
-    /// `None`: the hard test of `[capacity] edges_test = "refuse"` (a move with more such passes
-    /// is refused whatever its price).
-    pub over_mm: Option<f64>,
+    /// The price of one over-room or unsafe pass (the `overflow` weight); a move is kept on its
+    /// price alone, these passes priced in.
+    pub over_mm: f64,
     pub tally: Tally,
 }
 
@@ -243,19 +234,17 @@ impl Topo {
     }
 
     /// Whether a change from price `oc` with `oo` over-room / unsafe passes to `nc` with `no`
-    /// (plus `extra`, the `reroute` price) is kept: cheaper and not over more passes (hard
-    /// test), or with [`Topo::over_mm`] cheaper with those passes priced in.
+    /// (plus `extra`, the `reroute` price) is kept: cheaper with those passes priced in
+    /// ([`Topo::over_mm`]).
     fn keeps(&self, nc: f64, no: usize, oc: f64, oo: usize, extra: f64) -> bool {
-        match self.over_mm {
-            None => no <= oo && nc + extra < oc - EPS,
-            Some(p) => nc + p * no as f64 + extra < oc + p * oo as f64 - EPS,
-        }
+        let p = self.over_mm;
+        nc + p * no as f64 + extra < oc + p * oo as f64 - EPS
     }
 
-    /// The price of a candidate path for the choice among several: its price, plus its
-    /// over-room passes when they are priced.
+    /// The price of a candidate path for the choice among several: its price plus its priced
+    /// over-room passes.
     fn rank_of(&self, cost: f64, over: usize) -> f64 {
-        cost + self.over_mm.map_or(0.0, |p| p * over as f64)
+        cost + self.over_mm * over as f64
     }
 
     /// Route `w` again on the current state; kept when its price drops by more than the
@@ -353,8 +342,7 @@ impl Topo {
             self.conns[ci] = c;
             let Some((path, tris)) = found else { continue };
             let (cost, over) = self.path_cost(st, &Self::wire_of(&nc), &path, &tris, ci);
-            let ok = self.over_mm.is_some() || over <= oo;
-            if ok && best.as_ref().is_none_or(|b| self.rank_of(cost, over) < self.rank_of(b.0, b.3) - EPS) {
+            if best.as_ref().is_none_or(|b| self.rank_of(cost, over) < self.rank_of(b.0, b.3) - EPS) {
                 best = Some((cost, nc, (path, tris), over));
             }
         }
@@ -567,12 +555,8 @@ pub struct Labels<'a> {
     pub n_signal: usize,
     pub evals: usize,
     pub max_evals: usize,
-    /// The hard test of `[capacity] edges_test = "refuse"` (per-edge model, before M0): a move
-    /// that makes a touched edge-layer more over-full is refused, and no move may add a via.
-    /// false (cut model; per-edge model since M0): a move is kept on its price alone (over-full
-    /// price change + via price), and `add_vias` says whether it may add vias
-    /// (`[capacity] cut_vias`).
-    pub strict: bool,
+    /// A move is kept on its price alone (over-full price change + via price); whether it may
+    /// add vias (`[capacity] cut_vias`).
     pub add_vias: bool,
     pub tally: Tally,
 }
@@ -595,7 +579,7 @@ impl<'a> Labels<'a> {
         self.evals += 1;
         self.tally.tried[kind as usize] += 1;
         let (via, om, st) = (self.via_mm, self.omega, self.st);
-        let ok = try_move(self.st, &mut self.cm, &mut self.evl, mv, self.bottom, &|w, a, b| if a == b { 0.0 } else { via * om.of(st, w) }, &|_, _, _| 0.0, self.add_vias, self.strict);
+        let ok = try_move(self.st, &mut self.cm, &mut self.evl, mv, self.bottom, &|w, a, b| if a == b { 0.0 } else { via * om.of(st, w) }, &|_, _, _| 0.0, self.add_vias);
         if ok {
             self.tally.applied[kind as usize] += 1;
         }
@@ -669,53 +653,6 @@ impl<'a> Labels<'a> {
         n
     }
 
-    /// 5.4 local via-pair minimisation (Luzin, Popov & Popov 2013 p. 2, steps 1-10, for one
-    /// pair of adjacent vias `v`, `u` joined by a stretch shorter than `max_len` nm): the stretch
-    /// between the two layer changes is copied onto the layer `T` of the wire on both sides of it
-    /// (`Lv = Lu = {T}`), and every wire crossing the stretch on `T` (the paper's `Lcross ∩ Lv`,
-    /// step 8.1) is moved off `T` at that crossing (onto the stretch's old layer), so both vias
-    /// go (steps 9-10). One move, kept by the label moves' own price (vias, capacity) when it is
-    /// cheaper; a fixed event (an SMD pad's layer) or a crossing wire that may not take the old
-    /// layer rules the pair out (step 3/5). `len(w, i, j)` is the stretch length of events
-    /// `i..=j`. Returns the pairs removed.
-    pub fn pair_lifts(&mut self, w: WireId, max_len: f64, len: &dyn Fn(WireId, usize, usize) -> f64) -> usize {
-        let mut n = 0;
-        let mut i = 1;
-        while i < self.evl[w].len() {
-            let l = self.evl[w][i].2;
-            let mut j = i;
-            while j + 1 < self.evl[w].len() && self.evl[w][j + 1].2 == l {
-                j += 1;
-            }
-            let (t, after) = (self.evl[w][i - 1].2, self.evl[w].get(j + 1).map(|e| e.2));
-            if after == Some(t) && t != l && (t as usize) < self.n_signal && (l as usize) < self.n_signal && len(w, i, j) <= max_len {
-                let mut mv: Vec<((WireId, usize), i32)> = Vec::new();
-                let mut ok = true;
-                for k in i..=j {
-                    if (self.mask[w][k] >> t) & 1 == 0 {
-                        ok = false;
-                        break;
-                    }
-                    mv.push(((w, k), t));
-                    if let Some((w2, i2)) = self.partner[w][k] {
-                        if self.evl[w2][i2].2 == t {
-                            if (self.mask[w2][i2] >> l) & 1 == 0 || !self.signal_only(w2) {
-                                ok = false;
-                                break;
-                            }
-                            mv.push(((w2, i2), l));
-                        }
-                    }
-                }
-                if ok && self.apply(&mv, Kind::Lift) {
-                    n += 1;
-                }
-            }
-            i = j + 1;
-        }
-        n
-    }
-
     /// Wires with a layer change on signal layers only, in id order.
     pub fn candidates(&self) -> Vec<WireId> {
         (0..self.evl.len()).filter(|&w| self.st.wires[w].alive && self.signal_only(w) && self.evl[w].windows(2).any(|x| x[0].2 != x[1].2)).collect()
@@ -726,7 +663,7 @@ impl<'a> Labels<'a> {
 mod tests {
     use super::*;
 
-    fn topo(over_mm: Option<f64>) -> Topo {
+    fn topo(over_mm: f64) -> Topo {
         Topo {
             reg: Registry::standard(),
             conns: Vec::new(),
@@ -747,16 +684,13 @@ mod tests {
 
     #[test]
     fn the_capacity_test_of_a_move_is_a_price_with_the_cut_model() {
-        // 10 mm cheaper with one more over-room pass: refused by the hard test, kept when a pass
-        // costs 5, refused when it costs 20; one pass fewer at 3 mm dearer: refused by the hard
-        // test's price rule, kept when a pass costs 5.
-        let (hard, cheap, dear) = (topo(None), topo(Some(5.0)), topo(Some(20.0)));
-        assert!(!hard.keeps(90.0, 2, 100.0, 1, 0.0));
+        // 10 mm cheaper with one more over-room pass: kept when a pass costs 5, refused when it
+        // costs 20; one pass fewer at 3 mm dearer: kept when a pass costs 5.
+        let (cheap, dear) = (topo(5.0), topo(20.0));
         assert!(cheap.keeps(90.0, 2, 100.0, 1, 0.0));
         assert!(!dear.keeps(90.0, 2, 100.0, 1, 0.0));
-        assert!(!hard.keeps(103.0, 0, 100.0, 1, 0.0));
         assert!(cheap.keeps(103.0, 0, 100.0, 1, 0.0));
-        // The reroute price counts in both.
-        assert!(!cheap.keeps(99.0, 1, 100.0, 1, 2.0) && !hard.keeps(99.0, 1, 100.0, 1, 2.0));
+        // The reroute price counts.
+        assert!(!cheap.keeps(99.0, 1, 100.0, 1, 2.0));
     }
 }

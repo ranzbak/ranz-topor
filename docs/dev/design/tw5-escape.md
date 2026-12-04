@@ -1,5 +1,8 @@
 # tw5-escape: TW5 ESCAPE (P4-ESCAPE) design note
 
+> **Removed (FF-1c, 2026-12-03, user decision D2 "clean slate").** The TW5 escape family (`escape`, `escape_*`, `oscillation`, `relay_count_fade`, `loop_history`, `float_wire`, `loop_p4`, `preloop_p4`, `free_wire_cross`) was off by default and is deleted from the
+> engine; old `topor.toml` keys get a "removed" message. This note is kept as design history.
+
 Branch `tw5-escape` off main dcf4c0ef (TW3 table and TW4 eval merged in when they land). Stage TW5 of
 ~/.claude/plans/topor-way-plan.md (row TW5, steps T2, T4, T5, Appendix F points 2, 3, 4, 7, decision D8, D9).
 Evidence: reports/loop-diversity-20261118 (causes 3, 4), route-improve-plan-20261118 (capacity class 14).

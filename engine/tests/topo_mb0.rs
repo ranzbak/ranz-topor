@@ -1,5 +1,5 @@
-//! M-B0 tests (iterations like TopoR): whole-route cycles until "Routes stable", the user's OK
-//! after stable, and the best of N seeded runs (eprom-to-kernal, routed with its tracks ripped).
+//! M-B0 tests (iterations like TopoR): the TopoR loop until "Routes stable", the dialog's
+//! patience, and the best of N seeded runs (eprom-to-kernal, routed with its tracks ripped).
 
 use topor_engine::control::RunControl;
 use topor_engine::model::{BoardModel, Options};
@@ -14,24 +14,7 @@ fn opts(json: &str) -> Options {
 }
 
 fn cycles_line(r: &RouteResult) -> &str {
-    r.warnings.iter().find(|w| w.contains("cycles (fluctuation schedule")).map(|s| s.as_str()).expect("cycle line")
-}
-
-/// A headless run iterates until its routes are stable (no fixed round count) and says so; the
-/// stable test needs `stable_window + 1` cycles (TopoR: not before level 5-10). The whole-route
-/// cycles' schedule (`opt_loop = "cycles"`, the default before M0; TopoR's loop, the default since
-/// M0, is one cycle per run with its own stable test, `loop_stable_window`).
-#[test]
-fn a_run_iterates_until_stable() {
-    let r = route(&eprom(), &opts(r#"{"runs": 1, "wall_clock_s": 120.0, "stable_window": 3, "opt_loop": "cycles"}"#));
-    assert_eq!(r.stop_reason, "stable", "{:?}", r.warnings);
-    assert!(!r.timed_out);
-    let line = cycles_line(&r);
-    assert!(line.contains("stable after cycle"), "{line}");
-    let n: usize = line.split(": ").nth(1).and_then(|s| s.split(' ').next()).and_then(|s| s.parse().ok()).expect("cycle count");
-    assert!(n >= 4, "stable needs a full window after the first cycle: {line}");
-    assert!(line.contains("1: w 0.000"), "the first cycle of the first run uses the plain weights: {line}");
-    assert!(line.contains("2: w 0.200"), "then the schedule starts wide: {line}");
+    r.warnings.iter().find(|w| w.contains("cycles (the TopoR loop's round")).map(|s| s.as_str()).expect("cycle line")
 }
 
 /// Best of N: reproducible, and never worse than its first run (the run with the configured
@@ -49,45 +32,6 @@ fn best_of_runs_is_reproducible_and_not_worse_than_one_run() {
     let best = a.warnings.iter().find(|w| w.starts_with("best of 3 seeded runs")).expect("best-of line");
     assert!(best.contains("run 1 (seed 1)") && best.contains("run 3 ("), "{best}");
     assert_eq!(a.stop_reason, "stable");
-}
-
-/// With the dialog (`stop_when_stable` false) the run keeps going after "Routes stable"; OK
-/// (= Cancel) then returns exactly the best result the progress showed, as "stable" and without
-/// the time-budget warning. The whole-route cycles (`opt_loop = "cycles"`): TopoR's loop (the
-/// default since M0) ends each run after its one loop, so nothing goes on after stable there.
-#[test]
-fn ok_after_stable_returns_the_best_so_far() {
-    let m = eprom();
-    let o = opts(r#"{"runs": 2, "wall_clock_s": 300.0, "stop_when_stable": false, "finish_when_stable": false, "topo_rounds": 1000, "opt_loop": "cycles"}"#);
-    let ctl = RunControl::new();
-    let c2 = ctl.clone();
-    let h = std::thread::spawn(move || route_with(&m, &o, &c2));
-    let t = std::time::Instant::now();
-    let shown = loop {
-        let p = ctl.snapshot();
-        if p.stable {
-            break p;
-        }
-        assert!(t.elapsed().as_secs() < 240, "never stable: {p:?}");
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    };
-    assert_eq!(shown.runs, 2);
-    assert!(shown.best_total > 0 && shown.best_run >= 1);
-    // The runs go on after stable (the user may wait for marginal gains) ...
-    std::thread::sleep(std::time::Duration::from_millis(300));
-    assert!(!h.is_finished(), "a run with the dialog does not stop at stable by itself");
-    // ... until OK: the progress's best at that moment is the board.
-    let before = ctl.snapshot();
-    ctl.request_cancel();
-    let r = h.join().expect("run thread");
-    assert_eq!(r.stop_reason, "stable");
-    assert!(!r.timed_out);
-    assert!(!r.warnings.iter().any(|w| w.starts_with("time budget hit")), "{:?}", r.warnings);
-    // The best only improves, and a cycle that OK interrupts is not offered: the board is the
-    // best the progress shows when the run ends.
-    let after = ctl.snapshot();
-    assert!(r.routed >= before.best_routed && before.best_routed >= shown.best_routed);
-    assert_eq!(r.routed, after.best_routed);
 }
 
 /// The TopoR loop's report line: (cycles, stable_at, "ended by" word).
@@ -208,10 +152,10 @@ fn a_dialog_run_finishes_by_itself_after_stable() {
 
 /// The score display (user 2026-11-11: "see the current score, and the best score in the UI"):
 /// every round of every run ends with a line and its criteria in the progress, and the progress's
-/// best at the end is the board the call returns; in the cycles mode and in the TopoR loop.
+/// best at the end is the board the call returns.
 #[test]
 fn progress_scores_every_round_and_its_best_is_the_result() {
-    for (mode, extra) in [("cycles", ""), ("topor", r#", "opt_loop": "topor", "topo_rounds": 3"#)] {
+    for (mode, extra) in [("topor", r#", "topo_rounds": 3"#)] {
         let m = eprom();
         let o = opts(&format!(r#"{{"runs": 2, "wall_clock_s": 120.0{extra}}}"#));
         let ctl = RunControl::new();
@@ -222,9 +166,7 @@ fn progress_scores_every_round_and_its_best_is_the_result() {
         for run in 1..=2 {
             let n = p.round_lines.iter().filter(|l| l.starts_with(&format!("run {run}, round "))).count();
             assert!(n >= 1, "{mode}: run {run} has round lines: {:?}", p.round_lines);
-            if mode == "topor" {
-                assert_eq!(n, 1, "{mode}: one round per run: {:?}", p.round_lines);
-            }
+            assert_eq!(n, 1, "{mode}: one round per run: {:?}", p.round_lines);
         }
         // M2 (draw once): a run whose loop pick another run draws ends first with "not judged"; the
         // first judged round is the first result

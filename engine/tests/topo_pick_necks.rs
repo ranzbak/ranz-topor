@@ -73,7 +73,7 @@ fn drawn(m: &BoardModel) -> serde_json::Value {
 }
 
 fn drawn_with(m: &BoardModel, extra: &str) -> serde_json::Value {
-    let o = Options::from_json(&format!(r#"{{"runs": 1, "wall_clock_s": 60.0, "opt_loop": "topor", "topo_rounds": 2{extra}}}"#)).unwrap();
+    let o = Options::from_json(&format!(r#"{{"runs": 1, "wall_clock_s": 60.0, "topo_rounds": 2{extra}}}"#)).unwrap();
     let r = route(m, &o);
     eprintln!("{} vias {} bests {}", r.routed, r.vias, serde_json::to_string(&r.bests).unwrap());
     let b = r.bests.iter().find(|b| b["applied"] == true).expect("an applied best");

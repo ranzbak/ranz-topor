@@ -890,8 +890,7 @@ pub struct Options {
     pub wall_clock_s: f64,
     /// M2.TL (`[run] timeout_mode`, user 2026-11-13): what the time limit does in the
     /// topological core. `"soft"` (default): when the limit is reached the step that runs (the
-    /// initial routing P2-P4, a TopoR loop cycle, a whole-route cycle with `opt_loop = "cycles"`, or
-    /// the drawing) finishes, its plan is kept as a variant, no new step starts and the best kept
+    /// initial routing P2-P4, a TopoR loop cycle, or the drawing) finishes, its plan is kept as a variant, no new step starts and the best kept
     /// variant is drawn; the time past the limit is reported (`RouteResult::limit`). Cancel / OK
     /// stops at once. `"hard"`: every step stops at the limit; a step cut there leaves the
     /// connections it had not reached unrouted, a TopoR loop cycle cut there is not kept (close to
@@ -905,7 +904,7 @@ pub struct Options {
     /// `timeout_overrun_s` does not act there; `drawing_grace_s` bounds only its optional passes, at
     /// the run's start + the limit + the grace, draw-bound 2026-12-02). `"all"`: the limit also counts
     /// the final drawing, as before 2026-11-22 (the hard limit, the overrun cap and
-    /// `drawing_grace_s` act there). With `opt_loop = "cycles"` every cycle draws, so all counts.
+    /// `drawing_grace_s` act there).
     pub timeout_scope: String,
     /// F3 `[run] timeout_overrun_s` (user 2026-11-13): seconds past `wall_clock_s` after which the
     /// soft limit acts as the hard one (the step that runs is cut, the kept plan is drawn in full,
@@ -984,15 +983,6 @@ pub struct Options {
     /// width (down to the effective minimum track width) when the full width does not fit out of
     /// the pad ("necking"); the rest of the connection keeps the net width.
     pub neck_to_pad: bool,
-    /// Topological core (S2c, `topor.toml [search] drawing_feedback`): a wire the drawing cannot
-    /// fit is drawn before the wires that block its sleeve, which are redrawn around it (at most
-    /// one round per wire) instead of being reported failed at once; with `opt_loop = "cycles"`
-    /// the rooms the drawing found too narrow also feed into the next cycle's plan. Default false
-    /// (M0: the TopoR method computes the copper once from the topology, Polubasov 2010 intro;
-    /// the plugin's `"auto"` is on with `opt_loop = "cycles"`, off with `"topor"`). M6 (6b,
-    /// 2026-11-18): only `opt_loop = "cycles"` reads it; with `"topor"` true is ignored with the
-    /// warning `topo::core::FEEDBACK_IGNORED`.
-    pub drawing_feedback: bool,
     /// Topological core (S2c, `topor.toml [vias] offset_sites`): besides the sample points of the
     /// via interval's triangles, also try the via's offset corners of nearby pads and copper.
     pub via_offset_sites: bool,
@@ -1003,55 +993,19 @@ pub struct Options {
     /// false (user 2026-11-17) until the plan's via-site room check (VS-PLAN) is fixed: measured on
     /// qmtech, the price re-picks in-class sites board-wide (+26 DRC seq).
     pub via_reach_price: bool,
-    /// Topological core (S2c, `topor.toml [search] feedback_max_rip`): work cap, most drawn
-    /// wires one feedback round may rip up and redraw. Whether a rejected wire's blockers are
-    /// ripped at all is a graded price (M-B2: their reroute price against the violation the
-    /// rejected wire would otherwise be drawn with), not this count.
-    pub feedback_max_rip: usize,
-    /// M-B2 (`[optimize] history_fade`): what a cycle carries over to the next one (the edge
-    /// history of over-full passages, the history on the violating stretches, soft cuts) is
-    /// multiplied by this before the cycle's own findings are added (Dr. CU §IV-C: history fades).
-    /// 1 = never fades (before M-B2), 0 = no memory between cycles.
-    pub history_fade: f64,
-    /// M-B2 (`[optimize] soft_cuts`): the lowered rooms the drawing asked for (cuts, Haas 2026
-    /// §VI-E) turn into a soft price on their passage when a cycle comes out worse than the best
-    /// so far; false = they stay hard for the whole run (before M-B2).
-    pub soft_cuts: bool,
     /// M-B2 (`[optimize] crossing_rules`): the planner looks for the crossing patterns that force
     /// vias and over-full passages (a trace wrapped around another net's terminal = ordinary
     /// clinch / half-loop, a crossing that cannot be layered, a pair crossing twice) and re-plans
     /// the two traces locally in the other order (Luzin & Popov 2012; Polubasov 2010), kept when
     /// the plan gets better.
     pub crossing_rules: bool,
-    /// TW7 part B (`[optimize] pattern_moves`, docs/dev/design/tw7-moves.md): the pattern kinds
-    /// that, in every cycle of the TopoR loop, become one targeted move each instead of the batch
-    /// crossing pass: per found pattern its wires are laid again in the rule's order and the move
-    /// is kept when the board's evaluation drops (Luzin 2015 p. 7: "identifying a specific
-    /// topological situation ... takes far less time than finding all possible wire routes").
-    /// Entries: "clinch", "double", "unlayerable", "u_clinch", "evasion". Empty (default) = the
-    /// batch pass as before.
-    pub pattern_moves: Vec<String>,
-    /// TW7 B (`[optimize] pattern_share`, docs/dev/design/tw7-moves.md §11): the share of the
-    /// loop's work the pattern moves may take (a graded budget in work units, never the clock:
-    /// [`crate::topo::escape::Share`]); found patterns run the most excess length first while the
-    /// budget lasts, the rest wait for a later cycle. 1 = no budget (every pattern, up to the loop's
-    /// rip-up limit). Default 0.25 (round-3 equal-time A/B, docs/dev/design/tw7-moves.md §11:
-    /// the loop keeps its cycle rate and the fewest detours > 1.5).
-    pub pattern_share: f64,
-    /// TW7 B (`[optimize] pattern_stuck`, docs/dev/design/tw7-moves.md §12): the weight of a
-    /// pattern's fruitless tries in the moves' order: a pattern runs by its excess length times
-    /// `1 / (1 + pattern_stuck x stuck)`, `stuck` = the tries of its two connections' pattern since
-    /// it was last kept (graded, no cutoff: a pattern that keeps failing moves down, never out).
-    /// 0 = the excess length alone (round 3). Default 1.
-    pub pattern_stuck: f64,
     /// TW7 part D (`[factors] detour`): per connection, the length coefficient of its next re-lay
     /// in the TopoR loop is raised by `1 + detour * (r - 1)^2`, `r` = its projected length over
     /// the straight distance at the cycle's start (Polubasov 2010 «Перекладка»: per-wire
     /// coefficients from the quality of its path; graded, no threshold). 0 (default) = off.
     pub detour_k: f64,
     /// Topological core (S3, `topor.toml [search] reroute_rounds`): most rounds of negotiated
-    /// rip-up-and-reroute after the first layer assignment (0 = off). With `opt_loop = "topor"`
-    /// only when `preloop_p4` is true (the default; TW5 (e) false: the loop does their work).
+    /// rip-up-and-reroute after the first layer assignment (0 = off).
     pub reroute_rounds: usize,
     /// Topological core (S4, `topor.toml [vias] reduce_after_drawing`): after drawing, try every
     /// via-carrying wire with a layer run moved onto the layer of its neighbour run (dropping the
@@ -1174,21 +1128,11 @@ pub struct Options {
     /// before M0) = between evenly spaced points on each crossed edge, a poor estimate on long
     /// edges (the projection without the Steiner grid).
     pub search_length: String,
-    /// Topological core (shopping list 5.1, `topor.toml [optimize] loop`): how a run iterates.
-    /// `"cycles"` (the default before M0) = whole-route cycles, each planned and drawn, the drawing
-    /// feeding back into the next plan (before 5.1). `"topor"` (default since M0) = TopoR's loop (Polubasov 2010 «Оптимизация
-    /// разводки»): the initial routing once, then cycles on the topology
-    /// only: single-wire rip-up and reroute with per-wire oscillating coefficients, the layer
-    /// re-optimisation with a random choice among equal layerings, the wires whose vias rose laid
-    /// again, floating up (the label moves) and the crossing rules; every cycle's plan is judged by
-    /// its predicted criteria (violations, vias, length, shrinkages) and kept in an archive of
-    /// topological variants, with restarts from the archive; the picked variant is drawn once.
-    pub opt_loop: String,
-    /// `[optimize] loop_restart` (5.5, `loop = "topor"`): cycles without a gain of the picked
+    /// `[optimize] loop_restart` (5.5): cycles without a gain of the picked
     /// variant after which the loop goes on from a variant of the archive drawn at random (seeded;
     /// Polubasov 2010 «Многовариантная оптимизация»); 0 = never.
     pub loop_restart: usize,
-    /// TW3 `[optimize] restart` (`loop = "topor"`, docs/dev/design/tw3-table.md, D7): `"periodic"`
+    /// TW3 `[optimize] restart` (docs/dev/design/tw3-table.md, D7): `"periodic"`
     /// (default) = at every period boundary a run reads the call's one variant table and, when its
     /// descent is free (made no new table row since the last boundary, or its state equals a lower
     /// run's), goes on from a row drawn at random (seeded; worse ones too, never its own state); a
@@ -1215,16 +1159,16 @@ pub struct Options {
     /// TW3 `[optimize] best_penalty` (D5): add the graded violation price to the overall best's
     /// value (`pick = "best"`); off (default) = fewest errors, then length + mm_per_via x vias.
     pub best_penalty: bool,
-    /// `[optimize] loop_stable_window` (`loop = "topor"`): the loop's plan is stable when its pick
+    /// `[optimize] loop_stable_window`: the loop's plan is stable when its pick
     /// gained less than `stable_gain_pct` % over this many loop cycles (a loop cycle costs no
-    /// drawing, so the window is longer than the drawn cycles' `stable_window`).
+    /// drawing).
     pub loop_stable_window: usize,
-    /// `[optimize] loop_via_start` / `loop_via_end` (5.3, `loop = "topor"`): the weight of the
+    /// `[optimize] loop_via_start` / `loop_via_end` (5.3): the weight of the
     /// via-standing factors (via, crossing) at the start and the end of every cycle's reroute sweep,
     /// graded in between (Luzin & Polubasov 2006 p. 75: length first, vias later in each cycle).
     pub loop_via_start: f64,
     pub loop_via_end: f64,
-    /// `[optimize] loop_time_share` (`loop = "topor"`): the share of the time left when the loop
+    /// `[optimize] loop_time_share`: the share of the time left when the loop
     /// began that the loop may use at most, an extra stop before the time limit. Default 1.0 = no
     /// extra stop: the loop runs to the time limit (time-limit-fix r2: the final drawing is not
     /// counted, so it needs no share kept for it). Below 1 the loop ends earlier, stop reason
@@ -1238,8 +1182,7 @@ pub struct Options {
     pub threads: usize,
     /// `[optimize] refine_lanes` (par-refine, docs/design/47-parallel-refine.md): how many lanes
     /// evaluate the layer refinement's candidate moves at once. JSON `"auto"` (default; 0 in Rust)
-    /// = one plus the engine's spare compute slots at that moment (TopoR loop; the whole-route
-    /// cycles get one), a number = that many lanes. Every count keeps the same moves in the same
+    /// = one plus the engine's spare compute slots at that moment, a number = that many lanes. Every count keeps the same moves in the same
     /// order (the plans and copper do not depend on it); only the time does.
     #[serde(with = "lanes_opt")]
     pub refine_lanes: usize,
@@ -1258,97 +1201,12 @@ pub struct Options {
     /// board is layered once per cycle (stage 2). `"global"` = every re-lay layers the whole board
     /// (the behaviour before loop-local). The cut capacity model always judges globally.
     pub loop_judge: String,
-    /// `[optimize] loop_shadow` (diagnostic, loop-local): every k-th locally judged re-lay is also
-    /// judged by the whole board, and the two are compared (keep decision, graded violations, vias,
-    /// unlayerable crossings) in the loop's report; the local judgement is kept. 0 = off (default,
-    /// no cost).
-    pub loop_shadow: usize,
     /// `[optimize] local_depth` (loop-local): the rings of crossing partners round the moved wires
     /// laid again with them (1 = the wires they cross; 2 = also the wires those cross).
     pub local_depth: usize,
-    /// TW5 (a) `[optimize] oscillation` (docs/dev/design/tw5-escape.md): `"bounded"` =
-    /// the TopoR loop's coefficients oscillate with a per-wire amplitude in
-    /// [`osc_amp_min`, `osc_amp_max`] graded by the wire's detour, the loop history on its passes
-    /// and its fruitless tries, the same in every cycle, the violation price of a re-lay
-    /// included (Polubasov 2010 «Перекладка проводников»); `"cooling"` (default) = the width narrows by
-    /// `fluctuation_narrowing` per cycle and reheats (before TW5). Every TW5 option is off by
-    /// default until qmtech is analysed per connection (16 cycles: DRC 356 -> 557).
-    pub oscillation: String,
-    pub osc_amp_min: f64,
-    pub osc_amp_max: f64,
-    /// TW5 (b) `[optimize] escape`: `"layering"` = the layering escape: a random
-    /// via-optimal layering (plateau walk, `escape_walk` tries per domain) inside the sweep, as
-    /// often as `escape_share` of the loop's work allows, the wires whose vias rose laid again
-    /// first (Polubasov 2010 «Оптимизация расслоения»); `"ties"` (default) = one re-optimisation per cycle
-    /// with random ties (before TW5).
-    pub escape: String,
-    pub escape_walk: usize,
-    pub escape_share: f64,
-    /// Work units of a global layering per alive wire against a re-lay's units per wire its local
-    /// judge layers (deterministic, never the clock). 0.07 = the time of one whole-board layering
-    /// escape per alive wire against the time of a re-lay per wire its local judge lays, measured on
-    /// eprom 0.062, wiccon 0.069, qmtech 0.069, esp 0.123 (tw5r1, 1 thread, ccx43; a re-lay's path
-    /// search dominates its time, so a global layering is cheap per wire).
-    pub escape_kappa: f64,
-    /// site-price-cost `[optimize] escape_budget` (docs/dev/design/site-price-cost.md): the
-    /// currency of the escape budget (`escape_share`, the layering escapes and the in-loop P4
-    /// rounds). `"cost"` = the loop's deterministic cost counter, counts weighted to follow time
-    /// ([`crate::topo::escape::cost`]): an escape's work is measured over the escape itself (holds
-    /// the share on esp and qmtech within 0.05; opt-in: leaving one board out of its fit, qmtech and
-    /// wiccon fall outside 0.8-1.25); `"units"` (default) = wire counts with `escape_kappa` x alive
-    /// wires per escape (before; escapes took 0.41-0.68 of the sweep at share 0.35 on qmtech/esp).
-    /// Never the clock.
-    pub escape_budget: String,
-    /// TW5 `[optimize] escape_take`: `"always"` = the whole-board moves (layering
-    /// escape, floating up, crossing passes) are taken as they come, the variant table keeps the
-    /// bests (Appendix F 2-4); `"not_worse"` (default) = each is undone when the board's evaluation rises
-    /// (before TW5).
-    pub escape_take: String,
-    /// TW5 `[optimize] relay_count_fade`: the re-lay counter's price (the `reroute` factor) per
-    /// connection fades by this per cycle (fig. 11: damps an oscillation without freezing a wire
-    /// for the rest of the run); 1 (default) = it never fades (before TW5); 0.8 with TW5.
-    pub relay_count_fade: f64,
-    /// TW5 (c) `[optimize] loop_history`: edges that stay over-full get a fading history price
-    /// inside the loop (PathFinder, McMurchie & Ebeling 1995 eq. 1), fading by
-    /// `loop_history_fade` per update. Default false (before TW5).
-    pub loop_history: bool,
-    pub loop_history_fade: f64,
-    /// TW5 (d) `[optimize] float_wire`: floating up per wire in the sweep (Polubasov 2010
-    /// «Процедура всплытия»). Default false (before TW5).
-    pub float_wire: bool,
-    /// TW5 (e) `[optimize] preloop_p4`: with `loop = "topor"`, run the negotiated rip-up rounds
-    /// (`[search] reroute_rounds`) before the loop (true, default, before TW5) or leave their work
-    /// to the loop's history and escapes (false, with TW5).
-    pub preloop_p4: bool,
-    /// TW5 (f) `[optimize] loop_p4` (`loop = "topor"`): one negotiated P4 rip-up round per cycle
-    /// inside the loop, after the sweep (docs/dev/design/tw5-escape.md (f)): the wires of the
-    /// over-full cuts, vias without a site and over-full via cuts ripped together and placed again
-    /// at the cycle's coefficients, taken as `escape_take` says ("not_worse": undone when the
-    /// evaluation rises), undone when a wire finds no path; throttled by its own work budget
-    /// (`escape_share`); turns the loop history (c) on. Default false (before TW5 (f)).
-    pub loop_p4: bool,
-    /// TW5 `[optimize] escape_offer` (`loop = "topor"`): the state after a taken layering escape
-    /// (b) or in-loop P4 round (f) is offered to the run's archive and the shared variant table
-    /// (before the cycle's own state), so a best reached there is kept even when the cycle's
-    /// sweep leaves it. Acts only with those parts on. Default true; false = before (offers at the
-    /// cycle's end only).
-    pub escape_offer: bool,
-    /// TW5 (4) `[optimize] free_wire_cross` (`loop = "topor"`): the crossing price of the loop's
-    /// reroutes for crossing a wire with no crossing of its own, graded by the crossed wire's
-    /// crossings k: share a + (1 - a) k/(1 + k) of the crossing factor's loop share (k = 0: a;
-    /// many: 1). With a < 1 such a wire is also seen on every layer its own stretch allows instead
-    /// of the bottom layer it is drawn on while nothing crosses it. A layering separates a
-    /// crossing with a free wire without a via, so TopoR's objective (length, vias) does not
-    /// count it (Polubasov 2010 «Оптимизация разводки», fig. 4: only a crossing of a stretch with a
-    /// via is penalised). 1 (default) = every crossing at the full loop share, a crossing-free
-    /// wire held to the bottom layer (before TW5 (4)).
-    pub free_wire_cross: f64,
     /// Tests (engine only): every refinement epoch evaluates at least this many candidates, also
     /// past a kept one ([`crate::topo::refine_par::lanes::with_window`]); 0 = off.
     pub refine_test_window: usize,
-    /// Tests (engine only): every in-loop P4 round (TW5 (f), `loop_p4`) treats its second
-    /// victim's placing as failed (no path), so the round's restore is exercised; false = off.
-    pub loop_p4_test_fail: bool,
     /// `[drawing] draw_lanes` (par-draw, docs/dev/design/par-draw.md): how many lanes compute the
     /// drawing's order-free units at once (the extended rubber band of every stretch, the cut
     /// measurement of every layer; [`crate::topo::par`]). JSON `"auto"` (default; 0 in Rust) = one
@@ -1364,7 +1222,7 @@ pub struct Options {
     /// run gets is drawn in a draw-only round (TW3), so that path is compared with the in-round
     /// drawing of the same row.
     pub draw_test_drawonly: bool,
-    /// `[optimize] loop_crossing` (5.2, `loop = "topor"`): the share of the `crossing` factor's
+    /// `[optimize] loop_crossing` (5.2): the share of the `crossing` factor's
     /// weight the loop's layer-aware reroute keeps for a crossing itself. The loop prices the via
     /// a crossing implies against the crossed stretch's present layer as a via (Polubasov 2010
     /// «Оптимизация разводки»: before the optimisation every stretch gets a layer; a crossing of a
@@ -1420,7 +1278,7 @@ pub struct Options {
     /// check that undo the moves nearest the new cut-off pieces and stitch again, before every
     /// move is undone. Default 2.
     pub fuse_pour_rounds: usize,
-    /// Topological core (S3, `topor.toml [optimize] rounds`): most whole-route cycles per run (the
+    /// Topological core (S3, `topor.toml [optimize] rounds`): most TopoR loop cycles per run (the
     /// first included). Since M-B0 a safety cap: a run ends at "Routes stable" (`stable_*`) or at
     /// the user's OK; the cap ends a run that never settles. A work cap, not a time cap: the same
     /// board and settings give the same result on any machine and with any thread count.
@@ -1497,7 +1355,7 @@ pub struct Options {
     /// descent per whole route (each label sweep has the same cap). A work cap.
     pub max_moves: usize,
     /// Topological core (S3 / M-B0, `topor.toml [optimize] fluctuation`): start width of the
-    /// fluctuation schedule (`topo::schedule`): the factor weights of a whole-route cycle are
+    /// fluctuation schedule (`topo::schedule`): the factor weights of a run (and of the TopoR loop's cycles) are
     /// multiplied by seeded factors in `[1 - width, 1 + width]` (search, rip-up-and-reroute, descent);
     /// the first cycle of the first run uses the plain weights (0 = fixed weights throughout).
     pub fluctuation: f64,
@@ -1508,9 +1366,7 @@ pub struct Options {
     pub fluctuation_stuck: usize,
     /// M-B0 (`[optimize] fluctuation_reheat`): width after a reheat (then it narrows again).
     pub fluctuation_reheat: f64,
-    /// M-B0 (`[optimize] stable_window`): cycles over which the gain of the best result is measured.
-    pub stable_window: usize,
-    /// M-B0 (`[optimize] stable_gain_pct`): gain (%) over `stable_window` cycles below which the
+    /// M-B0 (`[optimize] stable_gain_pct`): gain (%) over `loop_stable_window` cycles below which the
     /// routes count as stable ("Routes stable" in the progress dialog).
     pub stable_gain_pct: f64,
     /// M-B0: a run ends by itself when its routes are stable (+ `stable_patience` cycles); the
@@ -1597,11 +1453,10 @@ pub struct Options {
     /// segments, the hand boards' style; a stretch where 45 degrees does not fit stays any-angle
     /// and pays the `any_angle` factor) or `"smooth"` (the taut any-angle drawing).
     pub draw_style: String,
-    /// TW3 (`[drawing] candidates`): with `opt_loop = "topor"` how many of the call's four bests
+    /// TW3 (`[drawing] candidates`): how many of the call's four bests
     /// (overall, fewest errors, shortest, least vias of the one variant table) are drawn; rows that
     /// hold several bests are drawn once. 4 (default) = all of them, compared at 100 % drawn; 1 =
-    /// the overall best only. After Cancel / OK only the overall best is drawn. `opt_loop =
-    /// "cycles"` draws every cycle and ignores it.
+    /// the overall best only. After Cancel / OK only the overall best is drawn.
     pub draw_candidates: usize,
     /// M-45 (`[drawing] any_angle`): `"costly"` (default: a stretch that is not at 0/45/90
     /// degrees pays the `any_angle` factor and is reported) or `"forbidden"` (such a run counts
@@ -1891,24 +1746,6 @@ pub struct Options {
     /// between them, and moves a via whose site predicts a violation only for a larger smallest
     /// gap. false (default) = as before.
     pub via_pair_room: bool,
-    /// TW6 part E (`[optimize] site_move`, docs/dev/design/tw6-via-sites.md E): in every cycle of
-    /// the TopoR loop, after the via-pair moves, a wire with a via whose interval has no site
-    /// (`topo::pack::Packer::site_room`) is laid again, and when that is not kept the wires whose
-    /// crossings bound the interval are laid again together (TopoR 6.3 manual p. 179, Shift Vias
-    /// submode 2; Luzin, Popov & Popov 2013 p. 134 step 8.1); kept by the board's evaluation.
-    /// false (default) = as before.
-    pub opt_site_move: bool,
-    /// TW6 part E (`[optimize] branch_move`): likewise, the branch arm of a junction inside such an
-    /// interval (its tee via has no site) is laid again (`tree::dependents`, the tree search), so
-    /// the junction moves. false (default) = as before.
-    pub opt_branch_move: bool,
-    /// TW6 r4 (`[optimize] site_move_detour`, docs/dev/design/tw6-via-sites.md E): the keep
-    /// judgement of the site and branch moves adds, per relaid connection, the graded detour price
-    /// `violation x ((len / straight - 1) / scale)^2` after minus before (`len` = its wires'
-    /// length, `straight` = pad to pad; `topo::escape::detour_price`, the shape of the via-pair
-    /// stretch price): a connection whose excess ratio grows to `scale` costs one violation more.
-    /// No cutoff. 0 = no detour price (round 3). Default 0.5 (excess 0.5 = the report's detour 1.5).
-    pub opt_site_move_detour: f64,
     /// tw4-r2 (1) (`[capacity] pad_exits`, docs/dev/design/tw4-r2.md (1)): with via_cuts, every
     /// wire end at a fine-pitch pad (another net's copper beside it closer than the wire could
     /// pass) holds its planned exit, read from the plan (the leaving pass, the pad side it leaves
@@ -1963,38 +1800,19 @@ pub struct Options {
     /// 5.4 (`[vias] drill_grid_mm`): with `via_size = "board_min"` the drill is rounded up to a
     /// multiple of this (nm; default 0.01 mm; a fab usually offers 0.05 mm steps). 0 = no rounding.
     pub via_drill_grid_nm: i64,
-    /// 5.4 (`[vias] pair_min`): local via-pair minimisation in the topology (Luzin, Popov & Popov
-    /// 2013 p. 2 steps 1-10, [`crate::topo::viaopt`]): a via pair whose stretch could stay on the
-    /// layer of its neighbours (by re-laying it round what it dives under, or by moving the
-    /// stretch between two adjacent vias to the other layer) is removed when that is cheaper by
-    /// the plan's price (mm + via price); a priced move, never a gate. Runs in the TopoR loop
-    /// (`loop = "topor"`, every cycle) and once before the drawing in the `cycles` loop.
-    pub via_pair_min: bool,
-    /// 5.4 (`[vias] pair_max_mm`): the via-pair minimisation `via_pair_min` looks at pairs of
-    /// vias joined by a stretch at most this long (mm; Luzin-Popov 2013 p. 2: "shorter than a
-    /// given length, e.g. 10 mm"); for `via_pair_move` (5.8) it is the length scale of a graded
-    /// stretch price, not a cutoff (`topo::viaopt::pair_len_price`: one via at this length,
+    /// 5.4 (`[vias] pair_max_mm`): for `via_pair_move` (5.8) the length scale of a graded
+    /// stretch price, not a cutoff (Luzin-Popov 2013 p. 2: "shorter than a given length, e.g.
+    /// 10 mm") (`topo::viaopt::pair_len_price`: one via at this length,
     /// growing with the square of the length).
     pub via_pair_max_mm: f64,
     /// 5.8 (`[vias] pair_move`): the obstructing-wire half of the local via-pair minimisation in
-    /// the TopoR loop (`loop = "topor"`, every cycle; Luzin, Popov & Popov 2013 p. 134 step 8.1
+    /// the TopoR loop (every cycle; Luzin, Popov & Popov 2013 p. 134 step 8.1
     /// and fig. 1; Luzin 2013 p. 104 fig. 21c): for a wire that dives to another layer and comes
     /// back over a stretch (priced by its length on the scale `via_pair_max_mm`), the wires that cross that stretch on the
     /// wire's own layer are laid again together round it (as if the stretch were on that layer),
     /// so the wire needs neither via; kept only when the archive's evaluation of the whole board
-    /// drops by more than that stretch price (a priced move, never a gate). No effect with
-    /// `loop = "cycles"`.
+    /// drops by more than that stretch price (a priced move, never a gate).
     pub via_pair_move: bool,
-    /// thick-layer S3 (`[vias] pair_one_side`): the pair move also tries, for a wire with two or
-    /// more layer changes, its whole run held to one end layer with every wire crossing it on
-    /// that layer laid again (the wide trace on one side, its crossers on the other), ordered by
-    /// gain (ω x layer changes removed); kept by the board's evaluation like every pair move.
-    pub via_pair_one_side: bool,
-    /// thick-layer S3 (`topor.toml [vias] pair_hold`): the one-side move's run stays on its layer
-    /// through the layering that follows the move, each of its events off that layer priced at
-    /// this many via prices (x the wire's ω): a graded release price, not a lock. 0 = the
-    /// layering is free (round 2).
-    pub via_pair_hold: f64,
     /// thick-layer r3 (`topor.toml [search] free_crossing`): the crossing price of a connection
     /// whose two terminal pads are drilled (it can take either layer with no via) is multiplied
     /// by this where the crossing leaves its path a free layer; 1 = the full price for every
@@ -2051,16 +1869,9 @@ impl Default for Options {
             ignore_pads: Vec::new(),
             pour_served: BTreeMap::new(),
             neck_to_pad: true,
-            drawing_feedback: false,
             via_offset_sites: true,
             via_reach_price: false,
-            feedback_max_rip: 8,
-            history_fade: 0.5,
-            soft_cuts: true,
             crossing_rules: true,
-            pattern_moves: Vec::new(),
-            pattern_share: 0.25,
-            pattern_stuck: 1.0,
             detour_k: 0.0,
             reroute_rounds: 6,
             via_reduce: true,
@@ -2085,7 +1896,6 @@ impl Default for Options {
             net_tree: "free".into(),
             steiner: false,
             search_length: "taut".into(),
-            opt_loop: "topor".into(),
             loop_restart: 2,
             restart: "hybrid".into(),
             restart_relays: 800,
@@ -2102,28 +1912,8 @@ impl Default for Options {
             refine_reference: false,
             measure_reuse: true,
             loop_judge: "local".into(),
-            loop_shadow: 0,
             local_depth: 1,
-            // TW5 off by default until qmtech is analysed per connection (lead 2026-11-19): the old values.
-            oscillation: "cooling".into(),
-            osc_amp_min: 0.1,
-            osc_amp_max: 0.4,
-            escape: "ties".into(),
-            escape_walk: 4,
-            escape_share: 0.35,
-            escape_kappa: 0.07,
-            escape_budget: "units".into(),
-            escape_take: "not_worse".into(),
-            relay_count_fade: 1.0,
-            loop_history: false,
-            loop_history_fade: 0.8,
-            float_wire: false,
-            preloop_p4: true,
-            loop_p4: false,
-            escape_offer: true,
-            free_wire_cross: 1.0,
             refine_test_window: 0,
-            loop_p4_test_fail: false,
             draw_lanes: 0,
             draw_test_reverse: false,
             draw_test_drawonly: false,
@@ -2155,7 +1945,6 @@ impl Default for Options {
             fluctuation_narrowing: 0.7,
             fluctuation_stuck: 2,
             fluctuation_reheat: 0.2,
-            stable_window: 4,
             stable_gain_pct: 0.5,
             stop_when_stable: true,
             stable_patience: 0,
@@ -2225,9 +2014,6 @@ impl Default for Options {
             via_disc_height: false,
             via_site_price: "off".into(),
             via_pair_room: false,
-            opt_site_move: false,
-            opt_branch_move: false,
-            opt_site_move_detour: 0.5,
             pad_exits: false,
             pad_exit_static: false,
             pour_cuts: false,
@@ -2238,11 +2024,8 @@ impl Default for Options {
             diffpair_via_axes: vec![0.0, 45.0, 90.0, 135.0],
             via_size: "net_class".into(),
             via_drill_grid_nm: 10_000,
-            via_pair_min: false,
             via_pair_max_mm: 10.0,
             via_pair_move: true,
-            via_pair_one_side: false,
-            via_pair_hold: 1.0,
             free_crossing: 1.0,
             via_relocate: true,
             branch_relocate: false,
@@ -2393,10 +2176,9 @@ mod tests {
     fn m0_defaults_are_the_topor_method() {
         let o = Options::default();
         assert_eq!(
-            (o.opt_loop.as_str(), o.search_length.as_str(), o.capacity_model.as_str()),
-            ("topor", "taut", "edges")
+            (o.search_length.as_str(), o.capacity_model.as_str()),
+            ("taut", "edges")
         );
-        assert!(!o.drawing_feedback);
         assert!(o.via_relocate && o.via_between);
     }
 

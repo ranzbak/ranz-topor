@@ -100,7 +100,7 @@ fn random_board(seed: u64, n_layers: usize) -> BoardModel {
 }
 
 fn opts(seed: u64) -> Options {
-    let s = format!(r#"{{"wall_clock_s": 86400.0, "opt_loop": "topor", "initial": "once", "search_length": "taut", "topo_rounds": 4, "runs": 1, "seed": {seed}, "loop_judge": "local"}}"#);
+    let s = format!(r#"{{"wall_clock_s": 86400.0, "search_length": "taut", "topo_rounds": 4, "runs": 1, "seed": {seed}, "loop_judge": "local"}}"#);
     Options::from_json(&s).unwrap()
 }
 

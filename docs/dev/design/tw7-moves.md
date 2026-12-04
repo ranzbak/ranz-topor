@@ -1,5 +1,8 @@
 # tw7-moves: pattern detectors that trigger one targeted move each; clean-up of what the loop then covers
 
+> **Removed (FF-1c, 2026-12-03, user decision D2 "clean slate").** The TW7 pattern moves (`pattern_moves`, `pattern_share`, `pattern_stuck`); the xrules detectors stay was off by default and is deleted from the
+> engine; old `topor.toml` keys get a "removed" message. This note is kept as design history.
+
 Branch `tw7-moves` off main 12699012. Plan: ~/.claude/plans/topor-way-plan.md, row TW7 (T7; replaces Q8 part,
 6b remainder, M6 phase 3; F8 P2/P4 caches). Inputs: tw4-r2.md "(3) result and TW7 input" (pour repair move);
 the repeated detour nets of the TW4 r2 and TW5 A/Bs. **Design note only. No engine code before the lead's reply.**
