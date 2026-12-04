@@ -74,3 +74,30 @@ fn the_plan_necks_a_wire_through_a_bottleneck() {
     assert!(mid.is_empty() && (na > 0) != (nb > 0), "one necked stretch from a pad end: {na} {nb} {mid:?}, widths {ws:?}");
     assert!(ws.iter().any(|&x| (x - 0.2).abs() < 1e-9) && ws.iter().any(|&x| (x - 0.4).abs() < 1e-9), "{ws:?}");
 }
+
+/// CB-4 PL-5 (verifier probe, vfy neck-one r1): the bottleneck wire of the test above with two node
+/// terminals (pa = pb = NO_OBS, a T split at each end; unheld, so the gap is 0.35 mm to make two layers 0.7 < 0.8): the plan necks back to the nearer end,
+/// no mid neck.
+#[test]
+fn a_node_node_wire_necks_back_to_its_t_split() {
+    let pads = vec![
+        ("A", 1, 3.0, 10.0, 1.0, 1.0, 0),
+        ("B", 1, 27.0, 10.0, 1.0, 1.0, 0),
+        ("WN", 2, 12.0, 4.9125, 1.0, 9.825, 99),
+        ("WS", 2, 12.0, 15.0875, 1.0, 9.825, 99),
+    ];
+    let m = board(30.0, 20.0, 2, &pads);
+    let b = tb::build(&m, &opts()).unwrap();
+    let mut st = State::new(&b.proj);
+    st.floors.insert(1, 0.2 * MM);
+    let mut c = conn(&m, &b, 1, "A", "B");
+    c.w = 0.4 * MM;
+    c.pa = topor_engine::topo::state::NO_OBS;
+    c.pb = topor_engine::topo::state::NO_OBS;
+    let w = st.route_conn(&c, &InitWeights::default(), 1.0).expect("routed").0;
+    let ws: Vec<f64> = st.wires[w].passes.iter().map(|&p| st.pass_w[p] / MM).collect();
+    let (na, nb, mid) = st.neck_runs(w);
+    assert!(ws.iter().any(|&x| (x - 0.2).abs() < 1e-9), "no neck at all: {ws:?}");
+    assert!(mid.is_empty() && (na > 0) != (nb > 0), "one necked stretch from a node end: {na} {nb} {mid:?}, widths {ws:?}");
+    assert!(na > 0, "the gap (x = 12) is nearer end a (x = 3): {na} {nb}");
+}
