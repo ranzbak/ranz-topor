@@ -344,11 +344,13 @@ pub(super) enum Nb {
 
 /// CB-2 (via-room-one, docs/dev/design/via-room-one.md): the free radius (nm) of a via centre `q`
 /// at clearance `s` (`hk`, `rv` as in [`site_room_of`]) against one static neighbour `nb`, before
-/// the margin. The one static via term: [`via_free_at`] (plan) reads it; the relocation and the
-/// drawing are to read it too. O(corners), O(holes) or O(outline).
+/// the margin: the one static via term of the plan ([`via_free_at`]), the relocation
+/// (`viaopt::gap_at`, `deficit_cost_k`) and the drawing ([`super::draw::Drawer::point_room`]).
+/// O(corners), O(holes) or O(outline).
 pub(super) fn static_free(pr: &Projection, q: Vec2, nb: Nb, s: f64, hk: f64, rv: f64) -> f64 {
     match nb {
-        Nb::Obs(o) => super::cutflow::signed_free(q, &pr.obstacles[o].poly) - pr.via_clear(q, rv, o, s),
+        // the polygon lies inside the copper by its sagitta (round shapes; the drawing's `grow`)
+        Nb::Obs(o) => super::cutflow::signed_free(q, &pr.obstacles[o].poly) - pr.obstacles[o].sag - pr.via_clear(q, rv, o, s),
         Nb::Edge => pr.edge_dist(q) - pr.edge_clear,
         Nb::Holes => super::cutflow::hole_free(pr, q, hk),
         Nb::NoVia(k) => super::cutflow::signed_free(q, &pr.no_via[k]),
