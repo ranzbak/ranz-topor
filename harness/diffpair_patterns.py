@@ -54,6 +54,7 @@ from shapely.ops import unary_union
 
 from harness.fit_patterns import EDGE, HOLE_CLEAR, RULES, Fp, Pad, Track, Via, build_board
 from harness.fixtures import write_project_file
+from harness.patkit import drc_of, plen, r4, rp
 
 # ----------------------------------------------------------------------------------------------- rule values
 CLEAR = 0.20
@@ -116,18 +117,6 @@ def lnorm(h):
 def unit(p):
     n = math.hypot(*p)
     return (p[0] / n, p[1] / n)
-
-
-def plen(pts):
-    return sum(math.dist(a, b) for a, b in zip(pts, pts[1:]))
-
-
-def r4(x):
-    return round(x, 4)
-
-
-def rp(p):
-    return [r4(p[0]), r4(p[1])]
 
 
 def offset_poly(pts, off):
@@ -2357,17 +2346,6 @@ def write_pat(view, path: Path, *, copper: bool) -> Path:
     pcbnew.SaveBoard(str(path), b)
     write_project_file(path, rules=view.rules, classes=view.classes, patterns=view.net_patterns)
     return path
-
-
-def drc_of(path: Path) -> dict:
-    from harness.kicad_env import run_drc
-    from toporlib.kicad_cli import kicad_cli
-
-    if not kicad_cli().exists():
-        return {"available": False}
-    r = run_drc(path, path.with_name("drc.json"))
-    return {"available": True, "violations": len(r.violations), "unconnected": len(r.unconnected),
-            "types": sorted({v.type for v in r.violations})}
 
 
 # ----------------------------------------------------------------------------------------------- png

@@ -34,7 +34,7 @@ pub(super) fn place_plane_stubs(model: &BoardModel, opts: &Options, ctl: &RunCon
         return PlaneStubs::default();
     }
     let Ok(b) = board::build(model, &build_opts(opts)) else { return PlaneStubs::default() };
-    let (reg, _) = Registry::from_config(standard_factors(), &opts.factors);
+    let reg = Registry::of(&opts.factors);
     let edge_ignored = model.rules.ignored_checks.iter().any(|c| c == "copper_edge_clearance");
     let relaxed;
     let check_model: &BoardModel = if edge_ignored {
@@ -75,7 +75,7 @@ pub(super) fn place_plane_stubs(model: &BoardModel, opts: &Options, ctl: &RunCon
         // under a BGA, share freely among themselves; a shared via is not re-sited into a BGA
         // area none of its pads stands in. "never": no pad shares (empty, so the re-siting and
         // merge rounds below do nothing); "always": every pad shares at the plain price.
-        let bga_fp = if opts.plane_share_vias == "outside_bga" { planes::bga_footprints(model, &opts.plane_bga_refs) } else { Vec::new() };
+        let bga_fp = if opts.plane_share_vias == ShareVias::OutsideBga { planes::bga_footprints(model, &opts.plane_bga_refs) } else { Vec::new() };
         for f in &bga_fp {
             notes.push(format!(
                 "BGA area {}: ({:.2}, {:.2})-({:.2}, {:.2}) mm, {} balls ({}); its plane balls share a via only where no own via site is within reach ([planes] share_vias = \"outside_bga\", bga_share_cost)",
@@ -89,15 +89,12 @@ pub(super) fn place_plane_stubs(model: &BoardModel, opts: &Options, ctl: &RunCon
             ));
         }
         let bga: Vec<crate::geom::Aabb> = bga_fp.iter().map(|f| f.area).collect();
-        let share_mode = opts.plane_share_vias.as_str();
-        if !matches!(share_mode, "never" | "outside_bga" | "always") {
-            notes.push(format!("[planes] share_vias = \"{share_mode}\" is not one of never, outside_bga, always: no plane via is shared"));
-        }
+        let share_mode = opts.plane_share_vias;
         let balls: BTreeSet<usize> = bga_fp.iter().flat_map(|f| f.pads.iter().copied()).collect();
         let is_ball = |rq: &planes::Req| balls.contains(&rq.pad);
         let last_resort = opts.plane_bga_share_cost.max(0.0);
         let pad_at = |rq: &planes::Req| model.pads[rq.pad].center.to_vec2();
-        let mut shared: Vec<planes::PlaneVia> = if matches!(share_mode, "outside_bga" | "always") { existing_plane_vias(model) } else { Vec::new() };
+        let mut shared: Vec<planes::PlaneVia> = if matches!(share_mode, ShareVias::OutsideBga | ShareVias::Always) { existing_plane_vias(model) } else { Vec::new() };
         let mut outs: Vec<Option<planes::Out>> = Vec::with_capacity(reqs.len());
         let mut results: Vec<Result<planes::Out, String>> = Vec::with_capacity(reqs.len());
         let mut dropped = false;
@@ -113,7 +110,7 @@ pub(super) fn place_plane_stubs(model: &BoardModel, opts: &Options, ctl: &RunCon
                 Ok(o) => {
                     if let Some(v) = o.via {
                         vias.push((v, 0.5 * o.size.d as f64));
-                        if share_mode != "never" {
+                        if share_mode != ShareVias::Never {
                             shared.push(planes::PlaneVia { at: v, size: o.size, net: rq.net, load: rq.w, owner: Some(i), users: Vec::new(), dead: false, ball: is_ball(rq) });
                         }
                     }
@@ -158,7 +155,7 @@ pub(super) fn place_plane_stubs(model: &BoardModel, opts: &Options, ctl: &RunCon
                     }
                     let old = v.at;
                     let members: Vec<Vec2> = v.owner.into_iter().chain(v.users.iter().copied()).map(|i| pad_at(&reqs[i])).collect();
-                    let site_ok = |p: Vec2| share_mode != "outside_bga" || planes::resite_ok(&bga, &members, p);
+                    let site_ok = |p: Vec2| share_mode != ShareVias::OutsideBga || planes::resite_ok(&bga, &members, p);
                     if planes::resite(&mut dr, &reqs, &mut outs, v, &cost, &vias, &site_ok) {
                         if let Some(e) = vias.iter_mut().find(|e| (e.0 - old).len() <= 1.0) {
                             e.0 = v.at;
@@ -340,7 +337,7 @@ pub(super) fn pick_far(model: &BoardModel, opts: &Options, reg: &Registry, dec: 
         }
     };
     let mut st = State::new(&b2.proj);
-    st.cross_vias = opts.crossing_vias == "via";
+    st.cross_vias = opts.crossing_vias == CrossingVias::Via;
     st.free_crossing = opts.free_crossing;
     st.taut_len = true;
     let ws0 = (model.rules.default.width + model.rules.default.clearance) as f64;

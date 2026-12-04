@@ -24,7 +24,7 @@ fn main() {
         o.wall_clock_s = t.parse().expect("--timeout S");
     }
     if let Some(v) = flag("--plane-signals") {
-        o.plane_signals = v;
+        o.plane_signals = serde_json::from_value(serde_json::Value::String(v)).expect("--plane-signals costly|forbidden");
     }
     for (i, a) in args.iter().enumerate() {
         if a == "--factor" {
@@ -33,6 +33,7 @@ fn main() {
             o.factors.weight.insert(n.to_string(), w.parse().expect("weight"));
         }
     }
+    o = Options::from_value(serde_json::to_value(&o).expect("options json")).unwrap_or_else(|e| panic!("--factor: {e}"));
     // --opt NAME=JSON: any engine option (e.g. --opt moves=false --opt fluctuation=0).
     for (i, a) in args.iter().enumerate() {
         if a == "--opt" {
@@ -40,7 +41,7 @@ fn main() {
             let (n, j) = v.split_once('=').expect("--opt NAME=JSON");
             let mut val = serde_json::to_value(&o).expect("options json");
             val[n] = serde_json::from_str(j).unwrap_or_else(|_| serde_json::Value::String(j.to_string()));
-            o = serde_json::from_value(val).expect("option value");
+            o = Options::from_value(val).expect("option value");
         }
     }
     let r = topor_engine::route::route_with(&m, &o, &RunControl::new());

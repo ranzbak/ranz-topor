@@ -24,6 +24,7 @@ from pathlib import Path
 from harness.fit_patterns import CLEAR, DEFAULT_CLASS, W_SIG, Fp, Pad, Pattern, Track, Via, write_board
 from harness.fx_survivors import clearance_report
 from harness.radii_patterns import EPS
+from harness.patkit import plen as _len
 
 STATUS = "PROPOSED (awaiting approval)"
 THT, DRILL, SMD = (1.6, 1.6), 0.8, (1.0, 0.7)
@@ -36,10 +37,6 @@ def _tht(ref, net, pos):
 
 def _smd(ref, net, pos):
     return Fp(ref, [Pad("1", net, pos, SMD)], "terminal")
-
-
-def _len(pts) -> float:
-    return sum(math.dist(a, b) for a, b in zip(pts, pts[1:]))
 
 
 # ------------------------------------------------------------------------------------------------ 1. fig. 10

@@ -23,4 +23,9 @@ pyo3 = { version = "0.23", features = ["abi3-py39", "extension-module"], optiona
 proptest = "1"
 
 [features]
+# test-hooks: the Python tests' entry points (py.rs `test_hooks`: check_items, fuzz_items, arc_center_nm,
+# grid_probe, _route_async_panicking). On by default, so every test / harness / CI / VM wheel has them;
+# tools/build.sh builds the plugin's wheel without them (--no-default-features --features python).
+default = ["test-hooks"]
 python = ["dep:pyo3"]
+test-hooks = []

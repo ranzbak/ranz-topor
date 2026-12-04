@@ -10,6 +10,17 @@ def test_version_matches_cargo(engine, root):
     assert engine.version() == cargo.split('version = "')[1].split('"')[0]
 
 
+def test_test_hooks_are_in_test_wheels_and_out_of_the_plugin_wheel(engine, root):
+    """OP-17: the Python test entry points sit behind the cargo feature test-hooks (default on: this test wheel has
+    them); tools/build.sh builds the plugin's wheel with --no-default-features, the dev venv's with them."""
+    assert all(hasattr(engine, f) for f in ("check_items", "fuzz_items", "arc_center_nm", "grid_probe", "_route_async_panicking"))
+    cargo = (root / "engine/Cargo.toml").read_text()
+    assert 'default = ["test-hooks"]' in cargo
+    lines = [l for l in (root / "tools/build.sh").read_text().splitlines() if "maturin\" build" in l]
+    assert len(lines) == 2 and "--no-default-features --features python --out target/wheels" in lines[0], lines
+    assert "--no-default-features" not in lines[1] and "target/wheels-dev" in lines[1], lines
+
+
 def test_arc_center_known_case(engine):
     assert engine.arc_center_nm(10_000_000, 10_000_000, 12_000_000, 11_000_000, 14_000_000, 10_000_000) == (
         12_000_000,
@@ -146,7 +157,8 @@ def _rust_pub_fields(root, struct):
 
     src = (root / "engine/src/model.rs").read_text()
     body = src.split(f"pub struct {struct} {{")[1].split("\n}\n")[0]
-    return re.findall(r"^\s+pub (\w+):", body, flags=re.M)
+    # a #[serde(skip)] field (Options::load_warnings) is no JSON key
+    return [n for skip, n in re.findall(r"^\s+(#\[serde\(skip\)\]\s+)?pub (\w+):", body, flags=re.M) if not skip]
 
 
 def test_default_options_lists_every_field(engine, root):

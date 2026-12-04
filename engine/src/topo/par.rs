@@ -47,7 +47,7 @@ pub static UNITS_LANED: AtomicUsize = AtomicUsize::new(0);
 pub static UNITS_SERIAL: AtomicUsize = AtomicUsize::new(0);
 
 /// Runs `f` with `mode` (`Some`: the drawing's lanes; `None`: one lane) and, for tests
-/// (`Options::draw_test_reverse`), the reverse hook on this thread; the ones before come back
+/// (`TestOpts::draw_test_reverse`), the reverse hook on this thread; the ones before come back
 /// after `f`, also when it panics. O(1) + `f`.
 pub fn with_mode<R>(mode: Option<Mode>, reverse: bool, f: impl FnOnce() -> R) -> R {
     let _r = set_mode(mode, reverse);
@@ -79,7 +79,7 @@ fn serial_debug() -> bool {
     *S.get_or_init(|| crate::dbg::on("TOPO_ERBS_TIME") || crate::dbg::on("TOPO_ERBS_SLEEVE"))
 }
 
-/// Test hook (`Options::draw_test_reverse`): in every 16th call on
+/// Test hook (`TestOpts::draw_test_reverse`): in every 16th call on
 /// this thread (the first one after the hook was set included; the octilinear DP calls [`map`]
 /// once per node), unit `i` of the first 8 waits `8 - i` ms before it starts, so with several
 /// lanes the first units finish last. Only

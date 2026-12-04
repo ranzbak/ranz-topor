@@ -191,7 +191,7 @@ pub(super) fn limit_report(ctl: &RunControl, opts: &Options, r: &mut RouteResult
     // time-limit-fix r2: once the final drawing ran off the clock, the limit's clock stood still
     // there (optimizing time); `r.runtime_s` then holds the drawing too.
     let runtime_s = if ctl.limit.in_drawing() { ctl.limit.elapsed_s() } else { ctl.limit.elapsed_s().max(r.runtime_s) };
-    let mode = if opts.timeout_mode == "hard" { "hard" } else { "soft" };
+    let mode = opts.timeout_mode.to_string();
     let reached = runtime_s >= limit_s;
     let step = if reached { ctl.snapshot().limit_step } else { String::new() };
     let overrun_s = if reached { ((runtime_s - limit_s) * 1e3).round() / 1e3 } else { 0.0 };
@@ -278,12 +278,12 @@ pub(super) fn limit_report(ctl: &RunControl, opts: &Options, r: &mut RouteResult
             draw_grace_hit,
             draw_grace_erbs,
             draw_cut: steps.contains(&CutStep::Drawing),
-            off_clock: ctl.limit.in_drawing() || opts.timeout_scope != "all",
+            off_clock: ctl.limit.in_drawing() || opts.timeout_scope != TimeoutScope::All,
             wait_s: wait_raw,
         };
         r.warnings.push(wait_line(&w));
     }
-    Some(crate::route::LimitReport { limit_s, mode: mode.into(), reached, step, overrun_s, cap_s, cap_hit, cut: cut.into(), cut_steps, grace_s, grace_hit, wait_s, cycle_dropped, draw_grace_s, draw_grace_hit, draw_grace_erbs, optimize_s: (runtime_s * 1e3).round() / 1e3, draw_s: (ctl.limit.drawing_s() * 1e3).round() / 1e3, scope: if ctl.limit.in_drawing() || opts.timeout_scope != "all" { "optimizing" } else { "all" }.into() })
+    Some(crate::route::LimitReport { limit_s, mode, reached, step, overrun_s, cap_s, cap_hit, cut: cut.into(), cut_steps, grace_s, grace_hit, wait_s, cycle_dropped, draw_grace_s, draw_grace_hit, draw_grace_erbs, optimize_s: (runtime_s * 1e3).round() / 1e3, draw_s: (ctl.limit.drawing_s() * 1e3).round() / 1e3, scope: if ctl.limit.in_drawing() || opts.timeout_scope != TimeoutScope::All { "optimizing" } else { "all" }.into() })
 }
 
 /// What the `time limit wait:` line says ([`wait_line`]).

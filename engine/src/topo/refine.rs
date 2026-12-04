@@ -38,7 +38,7 @@ pub struct RefineParams {
     /// only moves that keep or lower the layer-change price (capacity for free).
     pub add_vias: bool,
     /// The serial in-place loop of before par-refine (try, undo) instead of the lane executor
-    /// ([`super::refine_par`]); the tests' reference.
+    /// ([`super::refine_par`]); the reference the lane executor is tested against.
     pub reference: bool,
 }
 
@@ -77,10 +77,6 @@ pub(crate) fn keep_rule(new_wc: f64, old_wc: f64, d_oc: f64, add_vias: bool) -> 
     (new_wc - old_wc) + d_oc < -EPS && (add_vias || new_wc <= old_wc + EPS)
 }
 
-/// Tests (par-refine): with [`shadow::ON`] every lane refinement ([`refine`] without `reference`) also runs the serial reference loop on its own model of the same
-/// labels and panics unless labels, model arrays, end-site memo, evaluations, stream and kept
-/// moves are equal bit for bit (a refinement a stop cut is not compared). Process-wide; a test
-/// binary sets it for itself. Off = one relaxed load per refinement.
 /// CM1 check counters (tw4 T2): with [`viacheck::ON`] (or `TOPO_VIACHECK` set) every refinement
 /// with `[capacity] via_cuts` ends with [`CapModel::via_check`] and adds its result here (tests).
 #[doc(hidden)]
@@ -104,6 +100,10 @@ pub mod viacheck {
     pub static FOCUS_BAD: AtomicUsize = AtomicUsize::new(0);
 }
 
+/// Tests (par-refine): with [`ON`](shadow::ON) every lane refinement ([`refine`] without `reference`) also runs the serial reference loop on its own model of the same
+/// labels and panics unless labels, model arrays, end-site memo, evaluations, stream and kept
+/// moves are equal bit for bit (a refinement a stop cut is not compared). Process-wide; a test
+/// binary sets it for itself. Off = one relaxed load per refinement.
 pub mod shadow {
     use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize};
     pub static ON: AtomicBool = AtomicBool::new(false);
@@ -1368,9 +1368,6 @@ impl<'a> Frame<'a> {
         end_site(self.st, w, a, b, &|t, q| pr.inradius(t) >= need && !self.site_taken(m, w, t) && super::cutflow::point_free(pr, packer, q, net, s) >= 0.5 * d)
     }
 
-    /// 5.2: the end-traversal site ([`end_site`]) of via interval `i` of `w` under events `ev`
-    /// when the interval has no traversal strictly between its events (`[vias]
-    /// between_crossings`); `None` otherwise or when there is none. Cached ([`Arrays::end_sites`]).
     /// plan-dots: whether via `i` of `w` (traversals `ks`, events `ev`, `between` =
     /// `via_ranges(ev, true).1` with `[vias] between_crossings`) has no site, by the test of
     /// [`Frame::apply`]'s no-site count, read-only: an end site not in the cache is computed and
@@ -1385,6 +1382,9 @@ impl<'a> Frame<'a> {
         }
     }
 
+    /// 5.2: the end-traversal site ([`end_site`]) of via interval `i` of `w` under events `ev`
+    /// when the interval has no traversal strictly between its events (`[vias]
+    /// between_crossings`); `None` otherwise or when there is none. Cached ([`Arrays::end_sites`]).
     fn end_site_of<M: Mem + ?Sized>(&self, m: &mut M, w: WireId, ev: &[LEv], i: usize) -> Option<(usize, Vec2)> {
         let (key, a, b) = self.end_key(w, ev, i)?;
         if let Some(x) = m.end_site(&key) {

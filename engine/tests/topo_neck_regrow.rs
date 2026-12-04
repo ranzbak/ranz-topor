@@ -233,7 +233,7 @@ fn pwr_chain(p: &str, start: (f64, f64)) -> (Vec<Piece>, usize) {
     let m = BoardModel::from_json(&std::fs::read_to_string(&path).unwrap()).unwrap();
     let mut val = serde_json::to_value(Options::default()).unwrap();
     val["runs"] = serde_json::json!(1);
-    let o: Options = serde_json::from_value(val).unwrap();
+    let o = Options::from_value(val).unwrap();
     let r = topor_engine::route::route_with(&m, &o, &RunControl::new());
     let mut rest: Vec<Piece> = r
         .items
@@ -318,7 +318,7 @@ fn a_via_wire_necked_at_both_ends_is_one_neck_across_its_vias() {
     let m = via_both_ends_model();
     let mut val = serde_json::to_value(Options::default()).unwrap();
     val["runs"] = serde_json::json!(1);
-    let o: Options = serde_json::from_value(val).unwrap();
+    let o = Options::from_value(val).unwrap();
     let r = topor_engine::route::route_with(&m, &o, &RunControl::new());
     assert_eq!(r.connections_total - r.routed, 0, "{:?}", r.warnings);
     assert!(r.vias >= 1, "the wall is crossed on B.Cu: {} vias", r.vias);

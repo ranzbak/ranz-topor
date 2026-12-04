@@ -7,8 +7,7 @@
 
 use topor_engine::check::Checker;
 use topor_engine::control::RunControl;
-use topor_engine::model::{BoardModel, Item, Options};
-use topor_engine::topo::factors::FactorConfig;
+use topor_engine::model::{BoardModel, Item, ObjectiveKind, Options};
 use topor_engine::route::route_with;
 use topor_engine::geom::quant::TrackPrim;
 
@@ -94,7 +93,7 @@ fn pair_move_board() -> BoardModel {
 }
 
 fn opts58(steiner: bool, pair_move: bool, seed: u64) -> Options {
-    Options { search_length: "taut".into(), steiner, via_pair_move: pair_move, seed, ..Options::default() }
+    Options { search_length: topor_engine::model::SearchLength::Taut, steiner, via_pair_move: pair_move, seed, ..Options::default() }
 }
 
 /// Drawn length (mm) of net `net`'s straight segments.
@@ -149,7 +148,7 @@ fn pair_moves_kept(warnings: &[String]) -> usize {
 #[test]
 fn pair_move_and_reroute_keep_by_one_price() {
     let m = pair_move_board();
-    let r = route_with(&m, &Options { objective: "area".into(), ..opts58(false, true, 0) }, &RunControl::new());
+    let r = route_with(&m, &Options { objective: ObjectiveKind::Area, ..opts58(false, true, 0) }, &RunControl::new());
     assert_eq!(r.failed, 0, "{:?}", r.warnings);
     assert!(pair_moves_kept(&r.warnings) > 0, "{:?}", r.warnings.iter().find(|w| w.contains("[vias] pair_move;")));
 }

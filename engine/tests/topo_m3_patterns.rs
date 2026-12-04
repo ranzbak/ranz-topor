@@ -15,7 +15,7 @@ fn route(p: &str, realise: &str) -> Vec<(String, f64, usize)> {
     let mut val = serde_json::to_value(&o).unwrap();
     val["runs"] = serde_json::json!(1);
     val["realise"] = serde_json::json!(realise);
-    o = serde_json::from_value(val).unwrap();
+    o = Options::from_value(val).unwrap();
     let r = topor_engine::route::route_with(&m, &o, &RunControl::new());
     assert_eq!(r.routed, r.connections_total, "{p}: every connection routes");
     r.connections.iter().map(|c| (c.name.clone(), c.length_nm as f64 / 1e6, c.violations as usize)).collect()
@@ -54,7 +54,7 @@ fn viols(p: &str, hooks: &'static [&'static str]) -> usize {
     let mut val = serde_json::to_value(Options::default()).unwrap();
     val["runs"] = serde_json::json!(1);
     val["realise"] = serde_json::json!("erbs");
-    let o: Options = serde_json::from_value(val).unwrap();
+    let o = Options::from_value(val).unwrap();
     let mut ctl = RunControl::new();
     ctl.set_test_hook(move |q| hooks.contains(&q));
     topor_engine::route::route_with(&m, &o, &ctl).connections.iter().map(|c| c.violations).sum()
@@ -70,7 +70,7 @@ fn route_hooked(p: &str, extra: &[(&str, serde_json::Value)], hooks: &'static [&
     for (k, v) in extra {
         val[*k] = v.clone();
     }
-    let o: Options = serde_json::from_value(val).unwrap();
+    let o = Options::from_value(val).unwrap();
     let mut ctl = RunControl::new();
     ctl.set_test_hook(move |p| hooks.contains(&p));
     let r = topor_engine::route::route_with(&m, &o, &ctl);

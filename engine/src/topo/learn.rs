@@ -768,7 +768,7 @@ fn weights_of(reg: &Registry, names: &[String]) -> BTreeMap<String, f64> {
 
 fn registry(w: &BTreeMap<String, f64>) -> Registry {
     let cfg = FactorConfig { weight: w.clone(), ..FactorConfig::default() };
-    Registry::from_config(standard_factors(), &cfg).0
+    Registry::from_config(standard_factors(), &cfg).expect("factors")
 }
 
 /// Every engine run of one iteration, the boards in parallel threads, merged in board order.

@@ -252,33 +252,7 @@ pub struct CycleNote {
     pub restart_from: Option<(usize, usize)>,
 }
 
-/// TW3 `[optimize] restart` (D7; Polubasov 2010 «Многовариантная оптимизация»: "TopoR periodically
-/// stops working on the current variant and picks a variant from the table at random").
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Restart {
-    /// Never.
-    Off,
-    /// After `restart_after` cycles without a gain of the run's own pick (the rule before TW3).
-    Stall,
-    /// Periodic on the re-lay work clock: see [`optimise`].
-    Periodic,
-    /// TW3 hybrid (lead 2026-11-18, the default): a stall (`restart_after` cycles without a gain
-    /// of the run's own pick, main's trigger, no cycle floor) restarts through the shared table;
-    /// the periodic re-lay check stays as the backstop (with its `restart_min_cycles` floor).
-    Hybrid,
-}
-
-impl Restart {
-    /// `"off"` | `"stall"` | `"periodic"` | anything else = `"hybrid"`.
-    pub fn parse(s: &str) -> Restart {
-        match s {
-            "off" => Restart::Off,
-            "stall" => Restart::Stall,
-            "periodic" => Restart::Periodic,
-            _ => Restart::Hybrid,
-        }
-    }
-}
+pub use crate::model::Restart;
 
 /// An archived topological variant: the state, its generation (the variant it descends from plus
 /// one; TopoR's "generation number", Polubasov 2010), the cycle it came from and when (s after
@@ -1065,6 +1039,7 @@ mod tests {
         assert_eq!(cz.ranked().to_bits(), 3.0f64.to_bits());
     }
     use super::*;
+    use crate::model::{ObjectiveKind, Pick};
 
     /// A toy topology: per "wire" a length; a wire with an odd length has a via. A cycle shortens
     /// or lengthens wires at random (seeded) and keeps a change when its price (length + via weight
@@ -1446,7 +1421,7 @@ mod tests {
     /// [`shared_run`] with the table read at lag `lag` (`[optimize] table_lag`).
     #[allow(clippy::type_complexity)]
     fn shared_run_lag(runs: usize, jitter: Option<u64>, restart: Restart, relays: usize, stable: bool, lag: usize) -> (Vec<(Vec<(usize, String)>, Vec<Vec<i64>>, Vec<Vec<i64>>)>, Vec<String>, Vec<LoopReport>) {
-        let obj = Objective::from_options("length_vias", 25.0, "best");
+        let obj = Objective::from_options(ObjectiveKind::LengthVias, 25.0, Pick::Best);
         let t = super::super::table::SharedTable::new(runs, 4, obj, 3).with_lag(lag);
         let out: Vec<(Vec<(usize, String)>, Vec<Vec<i64>>, Vec<Vec<i64>>, LoopReport)> = std::thread::scope(|sc| {
             let hs: Vec<_> = (0..runs)
@@ -1522,7 +1497,7 @@ mod tests {
     #[test]
     fn a_hybrid_stall_restarts_through_the_table_without_a_floor() {
         let go = |jitter: Option<u64>| {
-            let obj = Objective::from_options("length_vias", 25.0, "best");
+            let obj = Objective::from_options(ObjectiveKind::LengthVias, 25.0, Pick::Best);
             let t = super::super::table::SharedTable::new(2, 4, obj, 3);
             std::thread::scope(|sc| {
                 let hs: Vec<_> = (0..2)
@@ -1613,7 +1588,7 @@ mod tests {
 
     #[test]
     fn a_descent_that_still_gains_is_never_cut() {
-        let obj = Objective::from_options("length_vias", 25.0, "best");
+        let obj = Objective::from_options(ObjectiveKind::LengthVias, 25.0, Pick::Best);
         let t = super::super::table::SharedTable::new(1, 4, obj, 3);
         let mut sp = Gainer { len: 1000 };
         let mut a = Archive::new(4);

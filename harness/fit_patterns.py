@@ -41,6 +41,7 @@ import harness  # noqa: F401,E402,I001  (KiCad isolated before pcbnew, also when
 import pcbnew
 
 from harness.fixtures import write_project_file
+from harness.patkit import r4 as _r
 
 MM = 1_000_000
 SQ2 = math.sqrt(2.0)
@@ -892,10 +893,6 @@ def check_hand(pat: Pattern, tol: float = 1e-4) -> None:
                 pairs.append((key, v[key]))
         for key, got in pairs:
             assert abs(h[key] - got) <= 5e-5 + tol, f"{pat.name} {c.id} {key}: hand {h[key]} computed {got:.6f}"
-
-
-def _r(x: float) -> float:
-    return round(x, 4)
 
 
 def expected_doc(pat: Pattern) -> dict:

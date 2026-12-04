@@ -24,19 +24,12 @@ from harness.dvn_patterns import DRU, FLOOR, POWER, W_POW
 from harness.fit_patterns import CLEAR, DEFAULT_CLASS, Fp, Keepout, Pad, Pattern, Track, write_board
 from harness.fx_survivors import clearance_report
 from harness.radii_patterns import EPS
+from harness.patkit import plen as _len, r4 as _r
 
 STATUS: dict[str, str] = {"neck_both_ends": "APPROVED (user 2026-11-26)", "neck_reentry": "APPROVED (user 2026-11-26)"}
 SQ2 = math.sqrt(2.0)
 W_NECK = 0.3  # the widest wire between the walls: wall gap 0.3 + 2 x (CLEAR + EPS)
 WALL_T = 0.3  # wall pad thickness (y)
-
-
-def _len(pts) -> float:
-    return sum(math.dist(a, b) for a, b in zip(pts, pts[1:]))
-
-
-def _r(x: float) -> float:
-    return round(x, 4)
 
 
 def _walls(ref: str, x0: float, x1: float, y: float) -> Fp:

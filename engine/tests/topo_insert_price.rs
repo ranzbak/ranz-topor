@@ -85,7 +85,7 @@ fn a_move_the_search_prefers_is_never_refused_by_the_keep() {
     st.floors.insert(1, 0.2 * MM);
     let c = wide(conn(&m, &b, 1, "A", "B"));
     let cfg = FactorConfig { weight: BTreeMap::from([("necking".to_string(), 0.0)]), ..FactorConfig::default() };
-    let (no_neck, _) = Registry::from_config(standard_factors(), &cfg);
+    let no_neck = Registry::from_config(standard_factors(), &cfg).expect("factors");
     let wt0 = InitWeights::from_registry(&no_neck, &Default::default());
     let w = st.route_conn(&c, &wt0, 1.0).expect("routed").0;
     assert!(through_gap(&st, w), "set-up: without a necking price the wire takes the gap");
@@ -116,7 +116,7 @@ fn relay_keeps_by_the_search_price() {
     st.floors.insert(1, 0.2 * MM);
     let c = wide(conn(&m, &b, 1, "A", "B"));
     let cfg = FactorConfig { weight: BTreeMap::from([("necking".to_string(), 0.0)]), ..FactorConfig::default() };
-    let (no_neck, _) = Registry::from_config(standard_factors(), &cfg);
+    let no_neck = Registry::from_config(standard_factors(), &cfg).expect("factors");
     let w = st.route_conn(&c, &InitWeights::from_registry(&no_neck, &Default::default()), 1.0).expect("routed").0;
     assert!(through_gap(&st, w), "set-up: without a necking price the wire takes the gap");
     let wt = InitWeights::from_registry(&Registry::standard(), &Default::default());
@@ -145,7 +145,7 @@ fn an_overflow_pass_is_priced_once() {
     let b = tb::build(&m, &opts()).unwrap();
     let mut st = State::new(&b.proj);
     let c = conn(&m, &b, 1, "A", "B");
-    let reg_of = |over: f64| Registry::from_config(standard_factors(), &FactorConfig { weight: BTreeMap::from([("overflow".to_string(), over)]), ..FactorConfig::default() }).0;
+    let reg_of = |over: f64| Registry::from_config(standard_factors(), &FactorConfig { weight: BTreeMap::from([("overflow".to_string(), over)]), ..FactorConfig::default() }).expect("factors");
     let w = st.route_conn(&c, &InitWeights::from_registry(&reg_of(1000.0), &Default::default()), 1.0).expect("routed").0;
     assert!(!through_gap(&st, w), "set-up: at a dear overflow the wire goes round the wall");
     let reg = reg_of(3.0);

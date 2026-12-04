@@ -39,7 +39,7 @@ pub fn via_sizes(rules: &Rules, net: i32, opts: &Options) -> Vec<ViaSize> {
     if let Some(p) = rules.diff_pairs.iter().find(|p| (p.p == net || p.n == net) && p.via_d > 0 && p.via_drill > 0) {
         return vec![pair_floor(rules, p, ViaSize { d: p.via_d, drill: p.via_drill })];
     }
-    if opts.via_size == "board_min" && !rules.diff_pairs.iter().any(|p| p.p == net || p.n == net) {
+    if opts.via_size == crate::model::ViaSize::BoardMin && !rules.diff_pairs.iter().any(|p| p.p == net || p.n == net) {
         return vec![net_rule_size(rules, net, carried_width(rules, net), opts.via_drill_grid_nm, &opts.allowed_drills_nm)];
     }
     sizes_for(rules, net, &opts.allowed_drills_nm)
@@ -53,7 +53,7 @@ pub const DEFAULT_RULE_NET: i32 = i32::MIN;
 /// test and via area: the net class via (`net_class`, as before 5.4) or the `board_min` rule
 /// size. O(pairs).
 pub fn plan_via_d(rules: &Rules, opts: &Options) -> f64 {
-    let sz = if opts.via_size == "board_min" {
+    let sz = if opts.via_size == crate::model::ViaSize::BoardMin {
         rule_size(rules, rules.default.width, opts.via_drill_grid_nm, &opts.allowed_drills_nm)
     } else {
         ViaSize { d: rules.default.via_d, drill: rules.default.via_drill }
@@ -326,7 +326,7 @@ mod tests {
         r.default.width = 250_000;
         let old = via_sizes(&r, 1, &Options::default());
         assert_eq!(old[0], ViaSize { d: 800_000, drill: 400_000 });
-        let o = Options { via_size: "board_min".into(), ..Options::default() };
+        let o = Options { via_size: crate::model::ViaSize::BoardMin, ..Options::default() };
         assert_eq!(via_sizes(&r, 1, &o), vec![ViaSize { d: 450_000, drill: 250_000 }]);
         // A diff pair net carries the pair width (its vias come from `diffpair::via_of`; the
         // planning model's envelope via of the P net stays in its rule).

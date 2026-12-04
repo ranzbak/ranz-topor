@@ -578,7 +578,7 @@ fn the_final_drawing_is_off_the_clock_by_default_a_hard_limit_there_cuts_nothing
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::Arc;
     let o = opts(Mode::Headless, Clock::Wall, r#", "topo_rounds": 100000, "timeout_mode": "hard""#);
-    assert_eq!(o.timeout_scope, "optimizing", "the default");
+    assert_eq!(o.timeout_scope, topor_engine::model::TimeoutScope::Optimizing, "the default");
     let mut ctl = RunControl::new();
     let (lim, c4) = (ctl.limit.clone(), ctl.clone());
     let seen = Arc::new((AtomicBool::new(false), AtomicU64::new(0)));

@@ -29,6 +29,7 @@ from pathlib import Path
 from harness.fit_patterns import CLEAR, DEFAULT_CLASS, W_SIG, Fp, Keepout, Pad, Pattern, Track, Via, write_board
 from harness.fx_survivors import clearance_report
 from harness.radii_patterns import EPS
+from harness.patkit import plen as _len, r4 as _r
 
 # User 2026-11-24 ("yes to all"): neck_in_pad_row and neck_shared_channel approved as expected (with the qmtech crops
 # dvn_crop_q2 / dvn_crop_q3, harness.abstract_crop + harness.dvn_crop_png); the via/pad small variants stay as guards
@@ -43,14 +44,6 @@ W_POW, FLOOR = 0.5, 0.2
 POWER = {"name": "POWER", "clearance": CLEAR, "track_width": W_POW, "via_diameter": 0.8, "via_drill": 0.4, "priority": 0}
 DRU = ('(version 1)\n(rule "POWER neck floor"\n  (condition "A.NetClass == \'POWER\'")\n'
        f'  (constraint track_width (min {FLOOR:g}mm)))\n')
-
-
-def _len(pts) -> float:
-    return sum(math.dist(a, b) for a, b in zip(pts, pts[1:]))
-
-
-def _r(x: float) -> float:
-    return round(x, 4)
 
 
 def _row(ref: str, nets: dict[int, str], xs: list[float], y: float, size: tuple[float, float]) -> Fp:

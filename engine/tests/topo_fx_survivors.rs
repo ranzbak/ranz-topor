@@ -26,7 +26,7 @@ fn route(p: &str) -> Run {
     let mut val = serde_json::to_value(Options::default()).unwrap();
     val["runs"] = serde_json::json!(1);
     val["realise"] = serde_json::json!("erbs");
-    let o: Options = serde_json::from_value(val).unwrap();
+    let o = Options::from_value(val).unwrap();
     let dir = std::env::temp_dir().join(format!("topor-fx-{}-{p}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();

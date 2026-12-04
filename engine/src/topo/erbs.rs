@@ -2409,29 +2409,7 @@ pub fn precedes(es: &[Erbs], sts: &[Stretch], o: &LayerOrder, before: &mut BTree
     }
 }
 
-/// TW2 (`[drawing] erbs_conflict_keep`): which bands of a conflict component are kept when the
-/// joint check finds two bands of different nets too close.
-/// - `Tier`: the most kept bands of the highest priority tier, then of the next one.
-/// - `Count`: the most kept bands over all tiers.
-///
-/// Ties go by the yield rank: route order, the user rule "priority tier, then thick to thin, then
-/// short to long". D12: in the ERBS drawing the sort only says who yields.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum KeepMode {
-    Tier,
-    Count,
-}
-
-impl KeepMode {
-    /// The option's value (`"tier"`, `"count"`); `None` for anything else.
-    pub fn parse(s: &str) -> Option<KeepMode> {
-        match s {
-            "tier" => Some(KeepMode::Tier),
-            "count" => Some(KeepMode::Count),
-            _ => None,
-        }
-    }
-}
+pub use crate::model::KeepMode;
 
 /// The selector's result ([`keep_bands`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -2565,29 +2543,7 @@ fn greedy_keep(comp: &[usize], keys: &[(u8, usize)], adj: &[BTreeSet<usize>], mo
     sel
 }
 
-/// first-draw-45 P3 (`[drawing] octi_order`): how the drawing orders the wires of the ERBS.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum OctiOrder {
-    /// The bend relation ([`precedes`]) plus the sweep relation ([`sweep_scores`]); a cycle is
-    /// broken at the wire with the fewest unmet predecessors. Fixes K5-type bundles; with P4 it
-    /// draws long-chord pin-row bundles (U6) as one parallel bundle. The default (first-draw-45
-    /// r9, lead decision on the r8 ladder).
-    #[default]
-    Sweep,
-    /// The bend relation only, a cycle broken at the earliest wire of the given order.
-    Bends,
-}
-
-impl OctiOrder {
-    /// The option's value (`"sweep"`, `"bends"`); `None` for anything else.
-    pub fn parse(s: &str) -> Option<OctiOrder> {
-        match s {
-            "sweep" => Some(OctiOrder::Sweep),
-            "bends" => Some(OctiOrder::Bends),
-            _ => None,
-        }
-    }
-}
+pub use crate::model::OctiOrder;
 
 /// first-draw-45 P3: the sweep relation of Staepelaere 1992 (UCSC-CRL-92-39), OrderSegments: a
 /// segment `a` precedes `b` when a vertical line meets `a` below `b` (PDF p. 22); the segments
@@ -3131,9 +3087,6 @@ mod tests {
         // no conflicts: everything kept, nothing solved
         let n = keep_bands(&keys, &[], KeepMode::Tier, KEEP_EXACT_CAP);
         assert_eq!((n.keep, n.exact, n.greedy), (vec![true; 6], 0, 0));
-        assert_eq!(KeepMode::parse("tier"), Some(KeepMode::Tier));
-        assert_eq!(KeepMode::parse("count"), Some(KeepMode::Count));
-        assert_eq!(KeepMode::parse("Tier"), None);
     }
 
     /// The exact selector against brute force over all subsets (random graphs of up to 12 bands,

@@ -12,7 +12,7 @@
 use topor_engine::geom::Vec2;
 use topor_engine::model::{BoardModel, Item, Options};
 use topor_engine::pourcheck::check_pour_reach;
-use topor_engine::topo::factors::{standard_factors, Registry};
+use topor_engine::topo::factors::Registry;
 use topor_engine::topo::stitch::{stitch_regions, stitch_until};
 
 fn main() {
@@ -27,7 +27,7 @@ fn main() {
             let (n, j) = v.split_once('=').expect("--opt NAME=JSON");
             let mut val = serde_json::to_value(&o).expect("options json");
             val[n] = serde_json::from_str(j).unwrap_or_else(|_| serde_json::Value::String(j.to_string()));
-            o = serde_json::from_value(val).expect("option value");
+            o = Options::from_value(val).expect("option value");
         }
     }
     let items = Item::list_from_json(&read("items.json")).expect("items.json");
@@ -44,7 +44,7 @@ fn main() {
         .collect();
     routed_pads.sort_unstable();
     routed_pads.dedup();
-    let reg = Registry::from_config(standard_factors(), &o.factors).0;
+    let reg = Registry::of(&o.factors);
     if let Some(i) = args.iter().position(|a| a == "--pads") {
         let want: Vec<&str> = args[i + 1].split(',').collect();
         let reach = check_pour_reach(&m, &items, &routed_pads);

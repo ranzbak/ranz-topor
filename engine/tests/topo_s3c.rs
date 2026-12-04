@@ -449,7 +449,7 @@ fn blocks_pad_changes_the_search_choice() {
         st.tri_trav[t].push((id, 0));
     }
     let wt = |w: f64| {
-        let reg = Registry::from_config(standard_factors(), &FactorConfig { weight: [("blocks_pad".to_string(), w)].into_iter().collect(), ..FactorConfig::default() }).0;
+        let reg = Registry::from_config(standard_factors(), &FactorConfig { weight: [("blocks_pad".to_string(), w)].into_iter().collect(), ..FactorConfig::default() }).expect("factors");
         InitWeights::from_registry(&reg, &topor_engine::topo::factors::WireCtx { net: 4, tier: 3 })
     };
     let free = st.search(c4, &wt(0.0), 1.0).unwrap().1;
