@@ -20,7 +20,7 @@ fn route(p: &str, extra: &[(&str, serde_json::Value)]) -> RouteResult {
     for (k, v) in extra {
         val[*k] = v.clone();
     }
-    let o: Options = serde_json::from_value(val).unwrap();
+    let o = Options::from_value(val).unwrap();
     topor_engine::route::route_with(&m, &o, &RunControl::new())
 }
 
@@ -225,7 +225,7 @@ fn straightening_reaches_its_fixpoint() {
     // The bends order (the default before r9): there the corner needs 3 passes; in the sweep
     // order its 2nd pass already changes nothing, which a bound of 2 would pass.
     val["octi_order"] = serde_json::json!("bends");
-    let o: Options = serde_json::from_value(val).unwrap();
+    let o = Options::from_value(val).unwrap();
     let r = topor_engine::route::route_with(&m, &o, &RunControl::new());
     let line = r.warnings.iter().find(|w| w.starts_with("octilinear straightening after drawing")).unwrap_or_else(|| panic!("no straightening line: {:?}", r.warnings));
     let passes: usize = line.split("draw order, ").nth(1).and_then(|x| x.split(' ').next()).and_then(|x| x.parse().ok()).expect("passes");
@@ -250,7 +250,7 @@ fn the_straightening_stops_at_the_drawing_bound() {
         val["wall_clock_s"] = serde_json::json!(8.0);
         val["timeout_overrun_s"] = serde_json::json!("none");
         val["drawing_grace_s"] = serde_json::json!(grace);
-        let o: Options = serde_json::from_value(val).unwrap();
+        let o = Options::from_value(val).unwrap();
         let mut ctl = RunControl::new();
         ctl.limit.init(o.wall_clock_s);
         let once = std::sync::atomic::AtomicBool::new(false);

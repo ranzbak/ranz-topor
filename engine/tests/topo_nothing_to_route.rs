@@ -65,7 +65,7 @@ fn dialog_route_with(m: &BoardModel, set: &[(&str, serde_json::Value)]) -> (Rout
     for (k, v) in [("stop_when_stable", serde_json::json!(false)), ("finish_when_stable", serde_json::json!(false)), ("finish_patience", serde_json::json!(0)), ("wall_clock_s", serde_json::json!(5.0))] {
         val[k] = v;
     }
-    let o: Options = serde_json::from_value(val).unwrap();
+    let o = Options::from_value(val).unwrap();
     let t = std::time::Instant::now();
     let r = topor_engine::route::route_with(m, &o, &RunControl::new());
     (r, t.elapsed().as_secs_f64())
@@ -89,7 +89,7 @@ fn a_board_with_one_open_connection_still_routes_it() {
     let mut val = serde_json::to_value(Options::default()).unwrap();
     val["runs"] = serde_json::json!(1);
     val["topo_rounds"] = serde_json::json!(1);
-    let o: Options = serde_json::from_value(val).unwrap();
+    let o = Options::from_value(val).unwrap();
     let r = topor_engine::route::route_with(&model(true), &o, &RunControl::new());
     assert_ne!(r.stop_reason, "nothing_to_route");
     assert_eq!((r.connections.len(), r.connections.iter().filter(|c| c.status == "routed").count()), (1, 1));

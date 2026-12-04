@@ -125,7 +125,7 @@ fn route_pattern(p: &str, oblique: f64) -> (Vec<NetShape>, Vec<(String, usize)>,
     val["runs"] = serde_json::json!(1);
     val["topo_rounds"] = serde_json::json!(1);
     val["oblique_price"] = serde_json::json!(oblique);
-    let o: Options = serde_json::from_value(val).unwrap();
+    let o = Options::from_value(val).unwrap();
     let r = topor_engine::route::route_with(&m, &o, &RunControl::new());
     let mut out = Vec::new();
     for net in m.nets.iter().map(|n| n.code) {

@@ -32,7 +32,7 @@ fn route_opt(m: &serde_json::Value, realise: &str, set: &[(&str, serde_json::Val
     for (k, v) in set {
         val[*k] = v.clone();
     }
-    let o: Options = serde_json::from_value(val).unwrap();
+    let o = Options::from_value(val).unwrap();
     topor_engine::route::route_with(&m, &o, &RunControl::new())
 }
 

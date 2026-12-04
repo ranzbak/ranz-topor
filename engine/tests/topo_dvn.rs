@@ -57,7 +57,7 @@ fn route_items(p: &str, extra: &[(&str, serde_json::Value)]) -> (BoardModel, top
     for (k, v) in extra {
         val[*k] = v.clone();
     }
-    let o: Options = serde_json::from_value(val).unwrap();
+    let o = Options::from_value(val).unwrap();
     let r = topor_engine::route::route_with(&m, &o, &RunControl::new());
     (m, r)
 }
@@ -359,7 +359,7 @@ fn crop_q3_pad_off_centre_ends_c19_at_the_centre() {
         // centre at weight 0 already: 0.000 mm, so the price has nothing to choose).
         val["exit_taut"] = serde_json::json!(false);
         val["oblique_price"] = serde_json::json!(oblique);
-        let o: Options = serde_json::from_value(val).unwrap();
+        let o = Options::from_value(val).unwrap();
         let r = topor_engine::route::route_with(&m, &o, &RunControl::new());
         let off: f64 = topor_engine::topo::tidy::pad_end_breaches(&m, &r.items).iter().filter(|h| h.hint() && h.pad == "C19.2").map(|h| h.off / MM).fold(0.0, f64::max);
         let viol: usize = r.connections.iter().map(|c| c.violations).sum();

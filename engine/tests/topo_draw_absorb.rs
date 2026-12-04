@@ -177,7 +177,7 @@ fn a_band_kept_across_a_model_gap_is_tagged_gap_kept() {
     val["runs"] = serde_json::json!(1);
     val["topo_rounds"] = serde_json::json!(1);
     val["draw_style"] = serde_json::json!("smooth");
-    let r = route(&m, &serde_json::from_value(val).unwrap());
+    let r = route(&m, &Options::from_value(val).unwrap());
     assert!(r.erbs.as_ref().is_some_and(|e| e.gap_kept > 0), "{:?}", r.erbs);
     check_counts(&r);
     let g: Vec<_> = r.violations.iter().filter_map(|v| v.prov.as_ref()).filter(|p| p.mech == "gap_kept").collect();
@@ -325,7 +325,7 @@ fn opts_with(base: &Options, kv: &[(&str, serde_json::Value)]) -> Options {
     for (k, v) in kv {
         val[*k] = v.clone();
     }
-    serde_json::from_value(val).unwrap()
+    Options::from_value(val).unwrap()
 }
 
 fn one_cycle(style: &str) -> Options {
