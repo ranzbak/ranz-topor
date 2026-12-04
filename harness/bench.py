@@ -29,7 +29,7 @@ from harness.rules import resolve_rules
 
 from toporlib import drcloop  # noqa: E402
 from toporlib.drcloop import (  # noqa: E402
-    ENGINE_WALL_CLOCK_S, MIN_RERUN_BUDGET_S, DrcJudgement, _zero_slack_names,
+    ENGINE_WALL_CLOCK_S, MIN_RERUN_BUDGET_S, DrcJudgement,
 )
 
 SUMMARY_MAX = 20
@@ -114,18 +114,11 @@ def _route_summary(report: dict | None, layers: list[dict] | None = None) -> dic
         "threads_used": report.get("threads_used"),
         "iterations": report.get("iterations"),
         "timed_out": report.get("timed_out"),
-        "clinches": report.get("clinches"),
-        "zero_slack_wires": [{"id": w.get("conn"), "net": w.get("name")}
-                             for w in (report.get("zero_slack_wires") or [])],
-        "zero_slack": report.get("zero_slack"),
-        "via_reduction": report.get("via_reduction"),
     }
 
 
 def bench_columns(report: dict | None) -> dict:
-    """The M4 bench columns of a router report: `detour` (M3-R15 reference, DRC-feasible shortest
-    path, `ref_len_nm` per connection (A7), None when the reference is off), `detour_ghost`
-    (routed / ghost length stats), `stop_reason`, `vias_per_net` (`{net name: vias}` for nets with
+    """The M4 bench columns of a router report: `detour` (routed / ghost length stats), `stop_reason`, `vias_per_net` (`{net name: vias}` for nets with
     vias, the report's own `vias_per_net` when the engine emits one)."""
     rep = report or {}
     conns = rep.get("connections")
@@ -133,8 +126,7 @@ def bench_columns(report: dict | None) -> dict:
     if vpn is None and "nets" in rep:
         vpn = {n.get("name") or str(n.get("net")): n["vias"] for n in rep["nets"] if n.get("vias")}
     return {
-        "detour": detour_stats(conns, "ref_len_nm"),
-        "detour_ghost": detour_stats(conns),
+        "detour": detour_stats(conns),
         "stop_reason": rep.get("stop_reason"),
         "vias_per_net": vpn,
     }
@@ -146,7 +138,7 @@ def _columns_line(cols: dict) -> str:
             f"med {s['median']:.2f} p90 {s['p90']:.2f} max {s['max']:.2f} >1.5 {s['count_gt_1_5']}")
     v = cols.get("vias_per_net")
     vtxt = "-" if v is None else f"{len(v)} nets, max {max(v.values(), default=0)}"
-    return (f"columns: detour {d(cols.get('detour'))} | ghost {d(cols.get('detour_ghost'))} | "
+    return (f"columns: detour {d(cols.get('detour'))} | "
             f"stop {cols.get('stop_reason') or '-'} | vias/net {vtxt}")
 
 
@@ -173,28 +165,15 @@ def _summary(board: str, result: dict, routed_drc, base_drc, out_dir: Path,
                                              for f in fl))
     rt = result.get("route")
     if rt:
-        cl = rt["clinches"]
-        reg = cl.get("regular", 0) if isinstance(cl, dict) else 0
-        reg = len(reg) if isinstance(reg, list) else reg
-        u = cl.get("u", 0) if isinstance(cl, dict) else cl
-        u = len(u) if isinstance(u, list) else u
         head.append(f"  route: routed {rt['routed']}/{rt['connections']} connections, "
                     f"{rt['nets_routed']}/{rt['nets']} nets, partial {rt['partial']}, "
                     f"failed {rt['failed']}, outside pads {rt['outside_mm']}, iters {rt['iterations']}, "
-                    f"clinches regular {reg} u {u}, vias {rt['vias']}, "
+                    f"vias {rt['vias']}, "
                     + " / ".join(f"{n} {v}" for n, v in rt['length_by_layer_mm'].items()) + " mm")
-        zs = result.get("zero_slack") or {}
-        names = [w["net"] for w in zs.get("wires") or []]
         dl_ = detour_line(result.get("detour"))
         if dl_:
-            head.append(f"  {dl_} vs DRC-feasible reference")
-        dg_ = detour_line(result.get("detour_ghost"))
-        if dg_:
-            head.append(f"  {dg_.replace('detour', 'detour_ghost', 1)}")
+            head.append(f"  {dl_}")
         head.append(f"  {_columns_line(result['columns'])}")
-        head.append(f"  via reduction: {rt.get('via_reduction')}")
-        head.append(f"  zero slack: {zs.get('status')}, {len(names)} wire(s)"
-                    + (f" ({', '.join(names)})" if names else ""))
     partial = (result.get("router_report") or {}).get("partial") or 0
     if partial > 0:
         head.append(f"  partial={partial}")
@@ -315,7 +294,7 @@ def run_bench(
     teardrops_removed = state["teardrops_removed"]
     routed_drc, created, router_report = loop.routed_drc, loop.created, loop.router_report
     rounds, pinned, spots = loop.rounds, loop.pinned, loop.spots
-    zero_slack, budget_exhausted, router_s = loop.zero_slack, loop.budget_exhausted, loop.router_s
+    budget_exhausted, router_s = loop.budget_exhausted, loop.router_s
     pre_route.unlink()
     topor_raw = render_png(cp.pcb, cp.pcb.parent / f"{board}-topor-raw.png")
 
@@ -353,15 +332,11 @@ def run_bench(
         "replaced": replaced,
         "drc_loop": {"rounds": rounds, "pinned": pinned, "spots": spots,
                      "budget_exhausted": budget_exhausted},
-        "zero_slack": zero_slack,
         "teardrops_removed": teardrops_removed,
         "router_report": router_report,
         "route": route,
-        # `detour` = routed length / DRC-feasible reference (ghost fallback flagged per
-        # connection via `ref_kind`); `detour_ghost` = against the topological ghost (M3-R11).
-        "detour": detour_stats((router_report or {}).get("connections"), field="ref_len_nm"),
-        "detour_ghost": detour_stats((router_report or {}).get("connections"),
-                                     field="ghost_len_nm"),
+        # `detour` = routed length / topological ghost (M3-R11).
+        "detour": detour_stats((router_report or {}).get("connections")),
         "columns": bench_columns(router_report),
         "floors": [{"name": f["name"], "design_mm": f["design"] / 1e6, "floor_mm": f["floor"] / 1e6}
                    for f in rules.get("floors_applied", [])],

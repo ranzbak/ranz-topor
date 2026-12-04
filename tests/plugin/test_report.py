@@ -9,8 +9,8 @@ MM = 1_000_000
 SECTIONS = ["Summary", "Connections", "Vias", "Length", "DRC", "Findings", "Settings", "Files", "Versions"]
 
 
-def _conn(i, status, name="N1", ghost=1000, length=1500, reason=None, blocking=None):
-    return {"id": i, "name": name, "status": status, "reason": reason, "blocking": blocking,
+def _conn(i, status, name="N1", ghost=1000, length=1500, reason=None):
+    return {"id": i, "name": name, "status": status, "reason": reason,
             "from": {"kind": "pad", "label": f"U1.{i}", "at": [0, 0]},
             "to": {"kind": "pad", "label": f"U2.{i}", "at": [1, 1]},
             "length_nm": length if status == "routed" else None, "ghost_len_nm": ghost}
@@ -18,13 +18,12 @@ def _conn(i, status, name="N1", ghost=1000, length=1500, reason=None, blocking=N
 
 def _result(n_routed=3):
     conns = [_conn(i, "routed") for i in range(n_routed)]
-    conns += [_conn(90, "partial", "VCC", reason="no path", blocking=[2 * MM, 3 * MM]),
+    conns += [_conn(90, "partial", "VCC", reason="no path"),
               _conn(91, "failed", "GND", reason="blocked by keepout")]
     return {"connections": conns, "connections_total": len(conns), "routed": n_routed, "partial": 1, "failed": 1,
             "nets_total": 3, "vias": 2, "length_outside_pads_nm": 12 * MM, "stop_reason": "converged",
             "iterations": 7, "threads_used": 4,
             "nets": [{"name": "N1", "vias": 2, "length_nm": 13 * MM}],
-            "zero_slack_wires": [{"conn": 1, "name": "N1"}],
             "items": [{"kind": "via", "net": 1, "at": [100, 100], "d": 600000}]}
 
 
@@ -51,37 +50,12 @@ def test_report_sections_present_and_values(tmp_path):
         assert f"## {s}\n" in md
     f = rep.facts
     assert (f["routed"], f["total"], f["vias"], f["vias_before"], f["length_before_mm"]) == (3, 5, 2, 4, 10.0)
-    assert f["partial_routes"] == ["VCC"] and f["zero_slack_wires"] == ["N1"] and f["vias_in_pads"] == ["U1.1"]
-    for needle in ("no path", "2.000, 3.000 mm", "blocked by keepout", "clearance 2", "shorting_items 5",
+    assert f["partial_routes"] == ["VCC"] and f["vias_in_pads"] == ["U1.1"]
+    for needle in ("no path", "blocked by keepout", "clearance 2", "shorting_items 5",
                    "J1.1", "timeout_s = 5.0", "W1** (warning, accepted)", "converged", "applied to the board"):
         assert needle in md, needle
     assert "Detours" in "\n".join(rep.summary_lines())
     assert (tmp_path / "result.json").is_file()
-
-
-def test_report_lists_exit_stubs_and_necks(tmp_path):
-    """A6/NX: every used exit stub, necked ones separately (pad, length x width, net width, offset, bridge)."""
-    res = _result()
-    res["stubs"] = [
-        {"pad": "U7.4", "width": 200_000, "net_width": 200_000, "length_nm": 617_500, "necked": False,
-         "offset_nm": -50_000, "bridge": None, "used": True},
-        {"pad": "U4.14", "width": 240_000, "net_width": 500_000, "length_nm": 867_500, "necked": True,
-         "offset_nm": 0, "bridge": None, "used": True},
-        {"pad": "U7.2", "width": 200_000, "net_width": 200_000, "length_nm": 775_000, "necked": False,
-         "offset_nm": 50_000, "bridge": "U7.9", "used": True},
-        {"pad": "J1.A6", "width": 300_000, "net_width": 500_000, "length_nm": 1_000_000, "necked": True,
-         "offset_nm": 0, "bridge": None, "used": False},
-    ]
-    rep = build_report(res, DRC, Config.defaults(), [], "whole board", None, None, dir=tmp_path)
-    f = rep.facts
-    assert f["exit_stubs"] == ["U7.4 0.62 mm x 0.20 mm, 0.050 mm off centre",
-                               "U4.14 0.87 mm x 0.24 mm (net 0.50 mm)",
-                               "U7.2 0.78 mm x 0.20 mm, 0.050 mm off centre, to U7.9"]
-    assert f["necked_stubs"] == ["U4.14 0.87 mm x 0.24 mm (net 0.50 mm)"]
-    md = rep.to_markdown()
-    assert "Necked stubs (narrower than the net width): U4.14 0.87 mm x 0.24 mm (net 0.50 mm)" in md
-    rep2 = build_report(_result(), DRC, Config.defaults(), [], "whole board", None, None, dir=tmp_path)
-    assert "Exit stubs: none" in rep2.to_markdown()
 
 
 def test_report_outcome_line_says_how_zones_are_refilled(tmp_path):

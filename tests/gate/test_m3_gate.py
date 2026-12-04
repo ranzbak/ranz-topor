@@ -33,8 +33,6 @@ def test_m3_gate_eprom_two_layers(engine, tmp_path):
     ra = r["routed_all"]
     assert ra["arcs"] >= 1 and all("SS" not in c["pattern"] for c in rep["connections"])
     assert r["router_s"] < 2.0 and rep["threads_used"] == 4 and not rep["timed_out"] and rep["iterations"] <= 50
-    # target: zero_slack_wires == 0 (printed; Open question 4). A kept zero-slack wire must be DRC-accepted.
-    assert not rep["zero_slack_wires"] or r["zero_slack"]["status"] == "kept"
     model_json = (tmp_path / "bench" / "eprom-to-kernal--model.json").read_text()
     runs = {t: json.loads(engine.route(model_json, json.dumps({"threads": t}))) for t in (1, 2, 4)}
     runs["again"] = json.loads(engine.route(model_json, json.dumps({"threads": 4})))
@@ -47,7 +45,7 @@ def test_m3_gate_eprom_two_layers(engine, tmp_path):
     print(f"GATE M3 eprom: routed {rep['routed']}/{rep['connections_total']} nets {rep['nets_routed']}/{rep['nets_total']} vias {rep['vias']} "
           f"layers {rep['length_by_layer_nm']} outside-pads {rep['length_outside_pads_nm']/1e6:.3f} mm "
           f"drc_new {drc['routing_new']} unconnected {drc['incomplete']['unconnected_items']} arcs {ra['arcs']} router_s {r['router_s']} "
-          f"iters {rep['iterations']} zero_slack_wires {len(rep['zero_slack_wires'])} via_reduction '{rep['via_reduction']}'")
+          f"iters {rep['iterations']}")
 
 
 @pytest.mark.gate
@@ -60,8 +58,7 @@ def test_m3_gate_wiccon(engine, tmp_path):
     sig_routed = sum(1 for c in sig if c["status"] == "routed")
     print(f"GATE M3 wiccon: routed {rep['routed']}/{rep['connections_total']} (all, incl. pour completion) "
           f"signal-only {sig_routed}/{len(sig)} vias {rep['vias']} drc_new {drc['routing_new']} "
-          f"unconnected {drc['incomplete']['unconnected_items']} router_s {r['router_s']} iters {rep['iterations']} "
-          f"zero_slack_wires {len(rep['zero_slack_wires'])}")
+          f"unconnected {drc['incomplete']['unconnected_items']} router_s {r['router_s']} iters {rep['iterations']}")
     assert rep["routed"] >= 0.9 * rep["connections_total"], (rep["routed"], rep["connections_total"])
     assert drc["routing_new"] == 0 and r["router_s"] < 10.0 and not rep["timed_out"]
     model_json = (tmp_path / "wiccon-2023--model.json").read_text()

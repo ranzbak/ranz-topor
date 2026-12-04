@@ -49,10 +49,6 @@ def detour_caption(stats: dict | None) -> str | None:
     top = ", ".join(f"{r['name']} {r['ratio']:.1f}" for r in stats["top10"][:3])
     s = (f"detours > {DETOUR_THRESHOLD}: {stats['count_gt_1_5']} "
          f"(max {stats['max']:.1f}) \N{EM DASH} {top}")
-    if stats.get("field") == "ref_len_nm":
-        s += f" vs DRC-feasible reference (ghost fallbacks {stats.get('ghost_fallbacks', 0)}"
-        short = stats.get("short_ref", 0)
-        s += f", ghost < 2 mm {short})" if short else ")"
     return s
 
 
@@ -72,13 +68,12 @@ def m3_caption(task: str, result: dict, threads: int) -> str:
     rt = result.get("route") or {}
     r = result["routed_all"]
     drc = result["routed_drc"]
-    zs = result.get("zero_slack") or {}
     by = rt.get("length_by_layer_mm") or {}
     line1 = (f"{task}: {rt.get('routed', 0)}/{rt.get('connections', 0)} connections, "
              f"{rt.get('nets_routed', 0)}/{rt.get('nets', 0)} nets, "
              f"partial {rt.get('partial', 0)}, failed {rt.get('failed', 0)}, "
              f"vias {rt.get('vias', 0)}, arcs {r['arcs']}, "
-             f"zero slack {len(zs.get('wires') or [])}, iters {rt.get('iterations')}"
+             f"iters {rt.get('iterations')}"
              f"{_sha_suffix(result)}")
     line2 = (f"DRC routing {drc['routing_new']} preexisting {drc.get('routing_preexisting', 0)}, "
              f"unconnected {drc['incomplete']['unconnected_items']}"
@@ -103,7 +98,7 @@ def _highlight_detours(raw: Path, result: dict, pcb: Path) -> Path:
         return raw
     pairs = []
     for c in (result.get("router_report") or {}).get("connections") or []:
-        g = c.get(stats.get("field") or "ghost_len_nm")
+        g = c.get("ghost_len_nm")
         ln = c.get("length_nm")
         if c.get("status") == "routed" and g and g > 0 and ln and ln / g > DETOUR_THRESHOLD:
             pairs.append((c["from"]["at"], c["to"]["at"]))

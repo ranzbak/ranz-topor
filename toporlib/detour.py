@@ -6,7 +6,6 @@ from __future__ import annotations
 MM = 1_000_000  # nm per mm
 
 
-SHORT_REF_NM = 2 * MM  # references shorter than this inflate the ratio (caption flag)
 
 
 def _mst_nm(pts: list[tuple[float, float]]) -> float:
@@ -60,25 +59,22 @@ def _tree_rows(conns: list[dict]) -> list[dict]:
     return rows
 
 
-def detour_stats(connections, field: str = "ghost_len_nm") -> dict | None:
+def detour_stats(connections) -> dict | None:
     """Detour ratio (routed length / reference length) over routed connections (M3-R11, M3-R15).
 
-    `field` names the reference: `ghost_len_nm` (topological ghost, default) or `ref_len_nm`
-    (DRC-feasible reference; `ref_kind == "ghost"` marks a per-connection ghost fallback, counted
-    in `ghost_fallbacks`). Returns None when no connection carries the field (old engine / option
-    off). Connections that are not routed, or have a null / non-positive reference, count as
-    `no_reference`. `short_ref` counts rows whose reference is < 2 mm (their ratio is noisy).
+    The reference is `ghost_len_nm` (topological ghost). Returns None when no connection carries it.
+    Connections that are not routed, or have a null / non-positive reference, count as `no_reference`.
     `trees` is a second metric beside the per-connection one: per tree net (two or more pad-to-pad
     connections of one net) its drawn tree length over the Euclidean MST of its pads
     ([`_tree_rows`]); the per-connection rows stay, so the worst branch still shows.
     """
     conns = list(connections or [])
-    if not any(field in c for c in conns):
+    if not any("ghost_len_nm" in c for c in conns):
         return None
     rows: list[dict] = []
     no_ref = 0
     for c in conns:
-        ghost = c.get(field)
+        ghost = c.get("ghost_len_nm")
         length = c.get("length_nm")
         if c.get("status") != "routed" or not ghost or ghost <= 0 or length is None:
             no_ref += 1
@@ -88,8 +84,6 @@ def detour_stats(connections, field: str = "ghost_len_nm") -> dict | None:
             "from": c.get("from"), "to": c.get("to"),
             "length_mm": round(length / MM, 3), "ghost_mm": round(ghost / MM, 3),
             "ratio": round(length / ghost, 3),
-            "ref_kind": c.get("ref_kind") if field == "ref_len_nm" else None,
-            "short_ref": ghost < SHORT_REF_NM,
         })
     ratios = sorted(r["ratio"] for r in rows)
     n = len(ratios)
@@ -107,9 +101,6 @@ def detour_stats(connections, field: str = "ghost_len_nm") -> dict | None:
         "median": pct(0.5), "p90": pct(0.9), "max": ratios[-1] if n else None,
         "count_gt_1_5": sum(1 for x in ratios if x > 1.5),
         "n": n, "no_reference": no_ref, "top10": top[:10],
-        "field": field,
-        "ghost_fallbacks": sum(1 for r in rows if r["ref_kind"] == "ghost"),
-        "short_ref": sum(1 for r in rows if r["short_ref"]),
         "trees": _tree_summary(_tree_rows(conns)),
     }
 
@@ -127,8 +118,6 @@ def detour_line(stats: dict | None) -> str | None:
         return None
     line = (f"detour median {stats['median']:.3f} p90 {stats['p90']:.3f} "
             f"max {stats['max']:.3f} >1.5: {stats['count_gt_1_5']}")
-    if stats.get("field") == "ref_len_nm":
-        line += f" (ghost fallbacks {stats.get('ghost_fallbacks', 0)})"
     tr = stats.get("trees") or {}
     if tr.get("n"):
         line += f"; tree nets (tree / MST of pads) max {tr['max']:.3f} >1.5: {tr['count_gt_1_5']} of {tr['n']}"

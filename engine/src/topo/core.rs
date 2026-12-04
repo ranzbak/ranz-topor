@@ -47,7 +47,7 @@ use crate::control::{CutStep, RunControl};
 use crate::decompose::{decompose_with, TermKind, TermRef};
 use crate::geom::Vec2;
 use crate::model::{BoardModel, Item, Options};
-use crate::route::{kicad, term_out, unrouted, ConnReport, NetRouteReport, RipReport, RouteResult};
+use crate::route::{kicad, term_out, unrouted, ConnReport, NetRouteReport, RouteResult};
 use crate::vias::via_sizes;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
@@ -8218,30 +8218,16 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         vias: tot_vias,
         length_by_layer_nm: length_by_layer,
         sites: 0,
-        vias_in_pads: Vec::new(),
-        via_reduction: "not run".into(),
-        via_relaxation: "not run".into(),
-        via_shove: "not run".into(),
-        rip_pass: "not run".into(),
-        ripup: RipReport::default(),
         iterations: 1,
         converged: !timed_out,
-        overuse_edges: 0,
-        clinches: Default::default(),
-        relax_iterations: 0,
-        self_check_rounds: 0,
-        check_candidates_visited: 0,
         timed_out,
         stop_reason: stop.into(),
         runtime_s: t0.elapsed().as_secs_f64(),
         threads_used: 1,
         warnings,
         debug_switches: BTreeMap::new(),
-        zero_slack_wires: Vec::new(),
-        zero_slack: "not run".into(),
         profile: None,
         item_conn,
-        stubs: Vec::new(),
         variants: Vec::new(),
         moves: super::moves::KINDS.iter().map(|&k| (k.name().to_string(), tally.applied_of(k))).collect(),
         violations: viol_list,

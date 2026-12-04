@@ -291,15 +291,13 @@ def explain(run_id: str, net: str) -> dict:
         ev = _factor_events(c, weights)
         d = {"from": (c.get("from") or {}).get("label"), "to": (c.get("to") or {}).get("label"),
              "status": c.get("status"), "length_mm": round((c.get("length_nm") or 0) / 1e6, 3), "vias": c.get("vias"),
-             "crossings": c.get("crossings"), "factors": ev}
+             "factors": ev}
         if c.get("status") != "routed":
             d["reason"] = c.get("reason")
-            d["blocking"] = c.get("blocking")
         conns.append(d)
     unrouted = [c for c in conns if c["status"] != "routed"]
     return {"run_id": run_id, "net": n["name"], "net_number": n["net"], "status": n.get("status"),
-            "connections": conns, "why_unrouted": [{"conn": f"{c['from']} -> {c['to']}", "reason": c["reason"],
-                                                    "blocking": c["blocking"]} for c in unrouted],
+            "connections": conns, "why_unrouted": [{"conn": f"{c['from']} -> {c['to']}", "reason": c["reason"]} for c in unrouted],
             "factor_note": "factor entries are derived from report fields (engine emits no per-wire factor costs yet); "
                            "weights are topor.toml overrides or documented defaults"}
 
@@ -311,8 +309,6 @@ def _factor_events(c: dict, weights: dict) -> list:
         ev.append(("length", mm))
     if c.get("vias"):
         ev.append(("via", c["vias"]))
-    if c.get("crossings"):
-        ev.append(("crossing", c["crossings"]))
     if c.get("neck_nm"):
         ev.append(("necking", 1))
     rows = [{"factor": f, "amount": round(a, 3), "weight": weights.get(f, 0), "cost": round(a * weights.get(f, 0), 2)}

@@ -8,7 +8,6 @@ use crate::control::RunControl;
 use crate::decompose::{decompose, TermKind, TermRef};
 use crate::geom::Vec2;
 use crate::model::{BoardModel, Item, Options};
-use crate::stubs::StubOut;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
@@ -44,29 +43,10 @@ pub struct ConnReport {
     pub length_nm: i64,
     pub length_outside_pads_nm: i64,
     pub pattern: String,
-    pub anchors: usize,
-    pub crossings: usize,
-    /// Where the connection was blocked (KiCad frame nm), when known.
-    pub blocking: Option<[i64; 2]>,
-    pub g1_angle_deg: Option<f64>,
-    /// PathFinder iteration the report comes from.
-    pub iteration: u32,
-    /// Routed by the zero-slack retry with margin 0 against its corridor (R6).
-    pub zero_slack: bool,
-    /// Face steps the geometric block probe ran for this connection (D9); `None` when it was
-    /// not probed (ghost block on an edge, routed, or timed out first). At most `PROBE_STEP_CAP`.
-    pub probe_steps: Option<usize>,
     /// Detour reference (ruling M3-R11): `est_len` of the topological ghost on the empty graph
     /// (no other connection present, same layers and via rules), nm; `null` when the connection
     /// was never searched or the ghost found no path (unreachable goal, deadline).
     pub ghost_len_nm: Option<i64>,
-    /// DRC-feasible detour reference (M3-R15, `Options::detour_reference`): `est_len` of the slot
-    /// search of this connection alone on the fixed copper (full clearance / width, same layers,
-    /// via rules and `via_cost`), nm. With `ref_kind == "ghost"` the search failed (or the budget
-    /// ran out) and this is the ghost length. `None` when the option is off or neither exists.
-    pub ref_len_nm: Option<i64>,
-    /// `"feasible"` (slot search found the reference), `"ghost"` (fallback, flagged), `"none"`.
-    pub ref_kind: String,
     /// Pad exit stubs (A6) of the routed connection: total length of its stubs, nm (counted in
     /// `length_nm` / `length_outside_pads_nm`); 0 without one.
     pub stub_nm: i64,
@@ -74,11 +54,6 @@ pub struct ConnReport {
     pub neck_nm: i64,
     /// Narrowest necked stub width, nm; `None` without a neck.
     pub neck_width_nm: Option<i64>,
-    /// A5: the connection ends in a same-net T-junction on another connection's (or kept hand)
-    /// copper instead of at its `to` terminal (`from` for a reversed path).
-    pub junction: bool,
-    /// A5: the junction's angle against the copper it joins (degrees, 0..=90).
-    pub junction_angle_deg: Option<f64>,
     /// M-B1 never drop: rule violations of the routed connection's copper (listed in
     /// [`RouteResult::violations`]); 0 for legal copper.
     pub violations: usize,
@@ -236,15 +211,6 @@ pub fn exit_pins(pads: &[(&str, &str, crate::geom::Vec2)], term: usize) -> Vec<S
     out
 }
 
-/// A connection the zero-slack retry routed with margin 0 against its corridor (R6).
-#[derive(Clone, Debug, Serialize)]
-pub struct ZeroSlackWire {
-    /// Connection id (`ConnReport::id`).
-    pub conn: usize,
-    pub net: i32,
-    pub name: String,
-}
-
 #[derive(Clone, Debug, Serialize)]
 pub struct NetRouteReport {
     pub net: i32,
@@ -284,31 +250,8 @@ pub struct RouteResult {
     pub length_by_layer_nm: BTreeMap<String, i64>,
     /// Candidate via sites of the run.
     pub sites: usize,
-    /// Routed vias whose centre lies inside an SMD pad of their own net (via-in-pad; only with
-    /// `Options.via_in_pad`), KiCad frame nm, sorted.
-    pub vias_in_pads: Vec<[i64; 2]>,
-    /// Via-reduction pass outcome (Task 10): `not run` until then.
-    pub via_reduction: String,
-    /// Via-relaxation pass outcome (A13): `off`, `not run`, `moved k of n vias, -x um` or
-    /// `skipped: timeout ...`.
-    pub via_relaxation: String,
-    /// Via-shove pass outcome: `off`, `not run`, `routed k of n pinched connections, shoved v
-    /// vias` or `skipped: timeout ...`.
-    pub via_shove: String,
-    /// Blocker rip pass outcome: `off`, `not run`, `routed k more in a of t attempts` or
-    /// `skipped: timeout ...`.
-    pub rip_pass: String,
-    /// Rip-up report of the routing loop (A16): rips per connection (as blocker), pairs that
-    /// hit the `ripup_max_per_pair` backstop, total.
-    pub ripup: RipReport,
     pub iterations: u32,
     pub converged: bool,
-    pub overuse_edges: usize,
-    pub clinches: ClinchReport,
-    pub relax_iterations: u32,
-    pub self_check_rounds: u32,
-    /// Grid candidates visited by the self-checks up to the reported iteration (scaling diagnostic).
-    pub check_candidates_visited: usize,
     pub timed_out: bool,
     /// Why the (first) routing pass ended: `converged`, `cap` (iteration cap), `no gain` (stop
     /// rule: `patience` iterations without a newly routed connection or `min_gain_pct` gain),
@@ -321,19 +264,12 @@ pub struct RouteResult {
     /// value, [`crate::dbg::set_switches`]); each also has a warning line. Absent when none is.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub debug_switches: BTreeMap<String, String>,
-    /// Zero-slack retry (R6) connections, by id.
-    pub zero_slack_wires: Vec<ZeroSlackWire>,
-    /// Outcome of the zero-slack retry: `off`, `kept`, `no candidate`, `no length gain`,
-    /// `infeasible: …`, `skipped: deadline` or `not run`.
-    pub zero_slack: String,
     /// Per-iteration timers; only with `Options::profile` (never in the default output).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub profile: Option<Vec<IterProfile>>,
     /// `connections[..].id` of every item (same order as `items`); in-process only.
     #[serde(skip)]
     pub item_conn: Vec<usize>,
-    /// Pad exit stubs (A6 / NX) planned by the routing passes, in pass and pad order.
-    pub stubs: Vec<StubOut>,
     /// Topological core: the variant table of the Pareto archive (`[optimize] objective`), the
     /// picked one marked; this result is the picked variant. Empty for other engines.
     pub variants: Vec<crate::topo::archive::VariantRow>,
@@ -587,27 +523,6 @@ pub struct IterProfile {
 }
 
 
-/// Rip-up report of a run (A16): who was ripped how often, which pairs hit the backstop.
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
-pub struct RipReport {
-    /// Per connection (index like `conns`): how many times it was ripped out as a blocker.
-    pub rips_per_connection: Vec<u32>,
-    /// `[ripper, blocker]` pairs for which a rip was refused by `ripup_max_per_pair`
-    /// (sorted, no duplicates).
-    pub pairs_at_backstop: Vec<[usize; 2]>,
-    /// Rips performed in total (sum of `rips_per_connection`).
-    pub total: u32,
-    /// Largest rip count of any single `(ripper, blocker)` pair.
-    pub max_pair: u32,
-}
-
-/// Clinches found in a routing: `(conn, edge)` pairs (edges of the layer graphs, all layers).
-#[derive(Clone, Debug, Default, Serialize)]
-pub struct ClinchReport {
-    pub regular: Vec<(usize, usize)>,
-    pub u: Vec<(usize, usize)>,
-}
-
 impl ConnReport {
     /// A report with every measure empty; the caller fills what the connection has.
     #[allow(clippy::too_many_arguments)]
@@ -628,21 +543,10 @@ impl ConnReport {
             length_nm: 0,
             length_outside_pads_nm: 0,
             pattern: String::new(),
-            anchors: 0,
-            crossings: 0,
-            blocking: None,
-            g1_angle_deg: None,
-            iteration: 0,
-            zero_slack: false,
-            probe_steps: None,
             ghost_len_nm: None,
-            ref_len_nm: None,
-            ref_kind: "none".into(),
             stub_nm: 0,
             neck_nm: 0,
             neck_width_nm: None,
-            junction: false,
-            junction_angle_deg: None,
             violations: 0,
         }
     }
@@ -711,39 +615,8 @@ fn append_ignored(r: &mut RouteResult, model: &BoardModel, removed: &[usize]) {
             .find(|n| n.code == p.net)
             .map(|n| n.name.clone())
             .unwrap_or_default();
-        r.connections.push(ConnReport {
-            id: r.connections.len(),
-            net: p.net,
-            name,
-            layer: 0,
-            width: model.rules.net_rule(p.net).width,
-            status: "ignored".into(),
-            reason: "pad outside board".into(),
-            vias: 0,
-            layers: Vec::new(),
-            via_sites: Vec::new(),
-            from: term_out(&t),
-            to: term_out(&t),
-            length_nm: 0,
-            length_outside_pads_nm: 0,
-            pattern: String::new(),
-            anchors: 0,
-            crossings: 0,
-            blocking: None,
-            g1_angle_deg: None,
-            iteration: 0,
-            zero_slack: false,
-            probe_steps: None,
-            ghost_len_nm: None,
-            ref_len_nm: None,
-            ref_kind: "none".into(),
-            stub_nm: 0,
-            neck_nm: 0,
-            neck_width_nm: None,
-            junction: false,
-            junction_angle_deg: None,
-            violations: 0,
-        });
+        let width = model.rules.net_rule(p.net).width;
+        r.connections.push(ConnReport::blank(r.connections.len(), p.net, name, 0, width, "ignored", "pad outside board", term_out(&t), term_out(&t)));
     }
 }
 
@@ -956,43 +829,9 @@ pub(crate) fn unrouted(model: &BoardModel, opts: &Options, reason: &str) -> Rout
     let reports: Vec<ConnReport> = dec
         .connections
         .iter()
-        .map(|c| ConnReport {
-            id: c.id,
-            net: c.net,
-            name: dec
-                .nets
-                .iter()
-                .find(|n| n.net == c.net)
-                .map(|n| n.name.clone())
-                .unwrap_or_default(),
-            layer: first_layer,
-            width: c.width,
-            status: "failed".into(),
-            reason: reason.into(),
-            vias: 0,
-            layers: Vec::new(),
-            via_sites: Vec::new(),
-            from: term_out(&c.from),
-            to: term_out(&c.to),
-            length_nm: 0,
-            length_outside_pads_nm: 0,
-            pattern: String::new(),
-            anchors: 0,
-            crossings: 0,
-            blocking: None,
-            g1_angle_deg: None,
-            iteration: 0,
-            zero_slack: false,
-            probe_steps: None,
-            ghost_len_nm: None,
-            ref_len_nm: None,
-            ref_kind: "none".into(),
-            stub_nm: 0,
-            neck_nm: 0,
-            neck_width_nm: None,
-            junction: false,
-            junction_angle_deg: None,
-            violations: 0,
+        .map(|c| {
+            let name = dec.nets.iter().find(|n| n.net == c.net).map(|n| n.name.clone()).unwrap_or_default();
+            ConnReport::blank(c.id, c.net, name, first_layer, c.width, "failed", reason, term_out(&c.from), term_out(&c.to))
         })
         .collect();
     let nets: Vec<NetRouteReport> = dec
@@ -1043,30 +882,16 @@ pub(crate) fn unrouted(model: &BoardModel, opts: &Options, reason: &str) -> Rout
         vias: 0,
         length_by_layer_nm: BTreeMap::new(),
         sites: 0,
-        vias_in_pads: Vec::new(),
-        via_reduction: "not run".into(),
-        via_relaxation: "not run".into(),
-        via_shove: "not run".into(),
-        rip_pass: "not run".into(),
-        ripup: RipReport::default(),
         iterations: 0,
         converged: false,
-        overuse_edges: 0,
-        clinches: ClinchReport::default(),
-        relax_iterations: 0,
-        self_check_rounds: 0,
-        check_candidates_visited: 0,
         timed_out: false,
         stop_reason: "no engine".into(),
         runtime_s: t0.elapsed().as_secs_f64(),
         threads_used: 1,
         warnings,
         debug_switches: BTreeMap::new(),
-        zero_slack_wires: Vec::new(),
-        zero_slack: "not run".into(),
         profile: None,
         item_conn: Vec::new(),
-        stubs: Vec::new(),
         variants: Vec::new(),
         moves: BTreeMap::new(),
         violations: Vec::new(),
