@@ -8,9 +8,13 @@ use std::collections::BTreeSet;
 use topor_engine::check::Checker;
 use topor_engine::model::{BoardModel, Item, Options, TrackItem};
 
-fn fixture() -> BoardModel {
+fn fixture_json() -> String {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/clearance_floor/model.json");
-    BoardModel::from_json(&std::fs::read_to_string(path).expect("fixture")).expect("model")
+    std::fs::read_to_string(path).expect("fixture")
+}
+
+fn fixture() -> BoardModel {
+    BoardModel::from_json(&fixture_json()).expect("model")
 }
 
 fn code(m: &BoardModel, name: &str) -> i32 {
@@ -18,16 +22,22 @@ fn code(m: &BoardModel, name: &str) -> i32 {
 }
 
 /// KiCad's clearance violations on the fixture, by net pair (tests/test_kicad_accepts.py re-reads
-/// them from kicad-cli): CA1/CA2 at 0.15 mm under the 0.1 mm custom rule are clean.
-const KICAD: [(&str, &str); 5] = [("CB1", "CB2"), ("DA1", "DA2"), ("DC1", "TC1"), ("TA1", "TA2"), ("TB1", "TB2")];
+/// them from kicad-cli): CA1/CA2 (tracks) and CS1/CS2 (track to copper shape) at 0.15 mm under the
+/// 0.1 mm custom rule are clean.
+const KICAD: [(&str, &str); 6] = [("CB1", "CB2"), ("DA1", "DA2"), ("DC1", "TC1"), ("DS1", "DS2"), ("TA1", "TA2"), ("TB1", "TB2")];
 
 #[test]
 fn checker_flags_the_net_pairs_kicad_flags() {
-    let mut m = fixture();
-    let items: Vec<Item> = std::mem::take(&mut m.kept)
-        .into_iter()
-        .map(|k| Item::Track(TrackItem { net: k.net, layer: k.layer, width: k.width, prim: k.prim, group: None, wire: None }))
+    // the fixture's tracks as items, in the wire frame (KiCad, Y down) check_items expects
+    let raw: serde_json::Value = serde_json::from_str(&fixture_json()).expect("json");
+    let items: Vec<Item> = raw["kept"]
+        .as_array()
+        .expect("kept")
+        .iter()
+        .map(|k| Item::Track(serde_json::from_value::<TrackItem>(k.clone()).expect("track")))
         .collect();
+    let mut m = fixture();
+    m.kept.clear();
     let c = Checker::new(&m, &Options::default());
     let rep = c.check_items(&items);
     let name = |n: i32| m.net_name(n).expect("net").to_string();
@@ -36,8 +46,11 @@ fn checker_flags_the_net_pairs_kicad_flags() {
         .iter()
         .map(|v| {
             let a = name(items_net(&items[v.item]));
-            let j: usize = v.against.strip_prefix("item:").expect("track pair").parse().expect("index");
-            let b = name(items_net(&items[j]));
+            let b = match v.against.split_once(':') {
+                Some(("item", j)) => name(items_net(&items[j.parse::<usize>().expect("index")])),
+                Some(("shape", u)) => name(m.copper_shapes.iter().find(|s| s.uuid == u).expect("shape").net),
+                _ => panic!("unexpected {}", v.against),
+            };
             if a < b { (a, b) } else { (b, a) }
         })
         .collect();
@@ -58,11 +71,14 @@ fn clearance_of_is_the_resolved_kicad_value() {
     assert_eq!(m.rules.min_clearance, 200_000);
     assert_eq!(m.rules.clearance_of(code(&m, "CA1")), 100_000, "custom rule wins below the minimum");
     assert_eq!(m.rules.clearance_of(code(&m, "TA1")), 200_000, "net class floored by the minimum");
+    // the via rules (plan reach, pack::static_free, drawing) start from the same value
+    assert_eq!(topor_engine::vias::net_clear(&m.rules, code(&m, "CA1")), 100_000.0);
 }
 
 /// Plan and drawing use the same clearance as the checker: SIG (custom 0.1 mm, below the 0.2 mm
 /// Board Setup minimum) runs straight through a 0.45 mm slot between two foreign pads (custom
-/// 0.1 mm, on both layers): 0.2 mm track + 2 x 0.1 mm fits, + 2 x 0.2 mm would not.
+/// 0.1 mm, on both layers): 0.2 mm track + 2 x 0.1 mm fits, + 2 x 0.2 mm would not. The way round
+/// the lower pad (open below it) is ~3 mm longer: a floored plan takes it.
 fn slot() -> BoardModel {
     let pad = |i: usize, net: i32, x: f64, y: f64, w: f64, h: f64| {
         let p = |v: f64| (v * 1e6).round() as i64;
@@ -76,9 +92,9 @@ fn slot() -> BoardModel {
         pad(0, 1, 1.0, 3.0, 0.6, 0.6),
         pad(1, 1, 11.0, 3.0, 0.6, 0.6),
         pad(2, 2, 6.0, 1.6375, 0.5, 2.275),
-        pad(3, 3, 6.0, 4.3625, 0.5, 2.275),
+        pad(3, 3, 6.0, 5.1125, 0.5, 3.775),
     ];
-    let c = [(0, 0), (12_000_000, 0), (12_000_000, 6_000_000), (0, 6_000_000)];
+    let c = [(0, 0), (12_000_000, 0), (12_000_000, 10_000_000), (0, 10_000_000)];
     let segs: Vec<String> = (0..4)
         .map(|i| format!(r#"{{"kind":"seg","a":[{},{}],"b":[{},{}]}}"#, c[i].0, c[i].1, c[(i + 1) % 4].0, c[(i + 1) % 4].1))
         .collect();

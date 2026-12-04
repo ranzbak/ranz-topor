@@ -1,6 +1,55 @@
 {
  "board": "clearance_floor",
- "copper_shapes": [],
+ "copper_shapes": [
+  {
+   "layer": 0,
+   "net": 6,
+   "owner_ref": null,
+   "poly": [
+    [
+     11000000,
+     15250000
+    ],
+    [
+     17000000,
+     15250000
+    ],
+    [
+     17000000,
+     15650000
+    ],
+    [
+     11000000,
+     15650000
+    ]
+   ],
+   "uuid": "94fe1945-a0a9-455b-8ccc-58e5c1bcb6c0"
+  },
+  {
+   "layer": 0,
+   "net": 13,
+   "owner_ref": null,
+   "poly": [
+    [
+     20000000,
+     15250000
+    ],
+    [
+     26000000,
+     15250000
+    ],
+    [
+     26000000,
+     15650000
+    ],
+    [
+     20000000,
+     15650000
+    ]
+   ],
+   "uuid": "524dd7a9-7313-447f-a173-279f8208e412"
+  }
+ ],
  "dangling_ends": [
   {
    "direction": [
@@ -11,9 +60,9 @@
     2000000,
     3000000
    ],
-   "item": "17a5ab49-7ded-461e-a48d-49219b405986",
+   "item": "195ff992-c70f-4b9d-b300-90255c85dff4",
    "layer": 0,
-   "net": 10,
+   "net": 14,
    "width": 200000
   },
   {
@@ -25,9 +74,9 @@
     8000000,
     3000000
    ],
-   "item": "17a5ab49-7ded-461e-a48d-49219b405986",
+   "item": "195ff992-c70f-4b9d-b300-90255c85dff4",
    "layer": 0,
-   "net": 10,
+   "net": 14,
    "width": 200000
   },
   {
@@ -39,9 +88,9 @@
     2000000,
     3350000
    ],
-   "item": "a53bf504-3951-4815-932a-c8ada66cb7ea",
+   "item": "4abadc96-be84-4f42-ae5d-23b3a0d3233b",
    "layer": 0,
-   "net": 11,
+   "net": 15,
    "width": 200000
   },
   {
@@ -53,9 +102,9 @@
     8000000,
     3350000
    ],
-   "item": "a53bf504-3951-4815-932a-c8ada66cb7ea",
+   "item": "4abadc96-be84-4f42-ae5d-23b3a0d3233b",
    "layer": 0,
-   "net": 11,
+   "net": 15,
    "width": 200000
   },
   {
@@ -67,9 +116,9 @@
     11000000,
     3000000
    ],
-   "item": "88422d36-2025-43e9-a2dd-fa430aaf864c",
+   "item": "d896321a-9714-4088-b792-ff6941252ff3",
    "layer": 0,
-   "net": 12,
+   "net": 16,
    "width": 200000
   },
   {
@@ -81,9 +130,9 @@
     17000000,
     3000000
    ],
-   "item": "88422d36-2025-43e9-a2dd-fa430aaf864c",
+   "item": "d896321a-9714-4088-b792-ff6941252ff3",
    "layer": 0,
-   "net": 12,
+   "net": 16,
    "width": 200000
   },
   {
@@ -95,9 +144,9 @@
     11000000,
     3250000
    ],
-   "item": "17bdd77d-8f86-4a95-af2a-a90d579cdf90",
+   "item": "7135c4b1-4d27-497e-83a7-076a80cb648a",
    "layer": 0,
-   "net": 13,
+   "net": 17,
    "width": 200000
   },
   {
@@ -109,9 +158,9 @@
     17000000,
     3250000
    ],
-   "item": "17bdd77d-8f86-4a95-af2a-a90d579cdf90",
+   "item": "7135c4b1-4d27-497e-83a7-076a80cb648a",
    "layer": 0,
-   "net": 13,
+   "net": 17,
    "width": 200000
   },
   {
@@ -123,7 +172,7 @@
     20000000,
     3000000
    ],
-   "item": "195ff992-c70f-4b9d-b300-90255c85dff4",
+   "item": "f8bfc90c-fdd4-46c3-8d81-308906c79b0b",
    "layer": 0,
    "net": 1,
    "width": 200000
@@ -137,7 +186,7 @@
     26000000,
     3000000
    ],
-   "item": "195ff992-c70f-4b9d-b300-90255c85dff4",
+   "item": "f8bfc90c-fdd4-46c3-8d81-308906c79b0b",
    "layer": 0,
    "net": 1,
    "width": 200000
@@ -151,7 +200,7 @@
     20000000,
     3350000
    ],
-   "item": "4abadc96-be84-4f42-ae5d-23b3a0d3233b",
+   "item": "3472eea9-d5d1-4423-86c5-cf8302f6daca",
    "layer": 0,
    "net": 2,
    "width": 200000
@@ -165,7 +214,7 @@
     26000000,
     3350000
    ],
-   "item": "4abadc96-be84-4f42-ae5d-23b3a0d3233b",
+   "item": "3472eea9-d5d1-4423-86c5-cf8302f6daca",
    "layer": 0,
    "net": 2,
    "width": 200000
@@ -179,7 +228,7 @@
     2000000,
     9000000
    ],
-   "item": "d896321a-9714-4088-b792-ff6941252ff3",
+   "item": "4cf6d0f1-db0f-4107-9578-2896cb8214e2",
    "layer": 0,
    "net": 3,
    "width": 200000
@@ -193,7 +242,7 @@
     8000000,
     9000000
    ],
-   "item": "d896321a-9714-4088-b792-ff6941252ff3",
+   "item": "4cf6d0f1-db0f-4107-9578-2896cb8214e2",
    "layer": 0,
    "net": 3,
    "width": 200000
@@ -207,7 +256,7 @@
     2000000,
     9250000
    ],
-   "item": "7135c4b1-4d27-497e-83a7-076a80cb648a",
+   "item": "075945e7-4d18-418a-888a-31234bd4ae72",
    "layer": 0,
    "net": 4,
    "width": 200000
@@ -221,7 +270,7 @@
     8000000,
     9250000
    ],
-   "item": "7135c4b1-4d27-497e-83a7-076a80cb648a",
+   "item": "075945e7-4d18-418a-888a-31234bd4ae72",
    "layer": 0,
    "net": 4,
    "width": 200000
@@ -235,9 +284,9 @@
     11000000,
     9000000
    ],
-   "item": "f8bfc90c-fdd4-46c3-8d81-308906c79b0b",
+   "item": "4c9da723-2b04-43e4-9432-b1ce1e5ea960",
    "layer": 0,
-   "net": 14,
+   "net": 18,
    "width": 200000
   },
   {
@@ -249,9 +298,9 @@
     17000000,
     9000000
    ],
-   "item": "f8bfc90c-fdd4-46c3-8d81-308906c79b0b",
+   "item": "4c9da723-2b04-43e4-9432-b1ce1e5ea960",
    "layer": 0,
-   "net": 14,
+   "net": 18,
    "width": 200000
   },
   {
@@ -263,9 +312,9 @@
     11000000,
     9350000
    ],
-   "item": "3472eea9-d5d1-4423-86c5-cf8302f6daca",
+   "item": "2426ce65-6733-4689-87a7-542a2d0ffda6",
    "layer": 0,
-   "net": 7,
+   "net": 9,
    "width": 200000
   },
   {
@@ -277,7 +326,35 @@
     17000000,
     9350000
    ],
-   "item": "3472eea9-d5d1-4423-86c5-cf8302f6daca",
+   "item": "2426ce65-6733-4689-87a7-542a2d0ffda6",
+   "layer": 0,
+   "net": 9,
+   "width": 200000
+  },
+  {
+   "direction": [
+    -1.0,
+    0.0
+   ],
+   "end": [
+    20000000,
+    9000000
+   ],
+   "item": "c43371ed-399a-4b5c-b02e-0759fc9d2d92",
+   "layer": 0,
+   "net": 7,
+   "width": 200000
+  },
+  {
+   "direction": [
+    1.0,
+    0.0
+   ],
+   "end": [
+    26000000,
+    9000000
+   ],
+   "item": "c43371ed-399a-4b5c-b02e-0759fc9d2d92",
    "layer": 0,
    "net": 7,
    "width": 200000
@@ -289,9 +366,93 @@
    ],
    "end": [
     20000000,
-    9000000
+    9350000
    ],
-   "item": "4cf6d0f1-db0f-4107-9578-2896cb8214e2",
+   "item": "d23835c0-6040-49a3-8d01-dbb90a2c5620",
+   "layer": 0,
+   "net": 8,
+   "width": 200000
+  },
+  {
+   "direction": [
+    1.0,
+    0.0
+   ],
+   "end": [
+    26000000,
+    9350000
+   ],
+   "item": "d23835c0-6040-49a3-8d01-dbb90a2c5620",
+   "layer": 0,
+   "net": 8,
+   "width": 200000
+  },
+  {
+   "direction": [
+    -1.0,
+    0.0
+   ],
+   "end": [
+    2000000,
+    15000000
+   ],
+   "item": "175920e2-7c3f-41b0-91fb-a89f87e7d2a5",
+   "layer": 0,
+   "net": 11,
+   "width": 200000
+  },
+  {
+   "direction": [
+    1.0,
+    0.0
+   ],
+   "end": [
+    8000000,
+    15000000
+   ],
+   "item": "175920e2-7c3f-41b0-91fb-a89f87e7d2a5",
+   "layer": 0,
+   "net": 11,
+   "width": 200000
+  },
+  {
+   "direction": [
+    -1.0,
+    0.0
+   ],
+   "end": [
+    2000000,
+    15450000
+   ],
+   "item": "79c33dc0-98c0-4b5a-8a66-5159dc3d63c3",
+   "layer": 0,
+   "net": 10,
+   "width": 200000
+  },
+  {
+   "direction": [
+    1.0,
+    0.0
+   ],
+   "end": [
+    8000000,
+    15450000
+   ],
+   "item": "79c33dc0-98c0-4b5a-8a66-5159dc3d63c3",
+   "layer": 0,
+   "net": 10,
+   "width": 200000
+  },
+  {
+   "direction": [
+    -1.0,
+    0.0
+   ],
+   "end": [
+    11000000,
+    15000000
+   ],
+   "item": "5e62976d-3c9e-4fe1-a9c1-fff698c0fc02",
    "layer": 0,
    "net": 5,
    "width": 200000
@@ -302,10 +463,10 @@
     0.0
    ],
    "end": [
-    26000000,
-    9000000
+    17000000,
+    15000000
    ],
-   "item": "4cf6d0f1-db0f-4107-9578-2896cb8214e2",
+   "item": "5e62976d-3c9e-4fe1-a9c1-fff698c0fc02",
    "layer": 0,
    "net": 5,
    "width": 200000
@@ -317,11 +478,11 @@
    ],
    "end": [
     20000000,
-    9350000
+    15000000
    ],
-   "item": "075945e7-4d18-418a-888a-31234bd4ae72",
+   "item": "ecfd5f1d-dca6-45c9-a7ba-11f362b76610",
    "layer": 0,
-   "net": 6,
+   "net": 12,
    "width": 200000
   },
   {
@@ -331,67 +492,11 @@
    ],
    "end": [
     26000000,
-    9350000
-   ],
-   "item": "075945e7-4d18-418a-888a-31234bd4ae72",
-   "layer": 0,
-   "net": 6,
-   "width": 200000
-  },
-  {
-   "direction": [
-    -1.0,
-    0.0
-   ],
-   "end": [
-    2000000,
     15000000
    ],
-   "item": "4c9da723-2b04-43e4-9432-b1ce1e5ea960",
+   "item": "ecfd5f1d-dca6-45c9-a7ba-11f362b76610",
    "layer": 0,
-   "net": 9,
-   "width": 200000
-  },
-  {
-   "direction": [
-    1.0,
-    0.0
-   ],
-   "end": [
-    8000000,
-    15000000
-   ],
-   "item": "4c9da723-2b04-43e4-9432-b1ce1e5ea960",
-   "layer": 0,
-   "net": 9,
-   "width": 200000
-  },
-  {
-   "direction": [
-    -1.0,
-    0.0
-   ],
-   "end": [
-    2000000,
-    15450000
-   ],
-   "item": "2426ce65-6733-4689-87a7-542a2d0ffda6",
-   "layer": 0,
-   "net": 8,
-   "width": 200000
-  },
-  {
-   "direction": [
-    1.0,
-    0.0
-   ],
-   "end": [
-    8000000,
-    15450000
-   ],
-   "item": "2426ce65-6733-4689-87a7-542a2d0ffda6",
-   "layer": 0,
-   "net": 8,
+   "net": 12,
    "width": 200000
   }
  ],
@@ -401,7 +506,7 @@
   {
    "layer": 0,
    "locked": false,
-   "net": 10,
+   "net": 14,
    "prim": {
     "a": [
      2000000,
@@ -409,78 +514,6 @@
     ],
     "b": [
      8000000,
-     3000000
-    ],
-    "kind": "seg"
-   },
-   "uuid": "17a5ab49-7ded-461e-a48d-49219b405986",
-   "width": 200000
-  },
-  {
-   "layer": 0,
-   "locked": false,
-   "net": 11,
-   "prim": {
-    "a": [
-     2000000,
-     3350000
-    ],
-    "b": [
-     8000000,
-     3350000
-    ],
-    "kind": "seg"
-   },
-   "uuid": "a53bf504-3951-4815-932a-c8ada66cb7ea",
-   "width": 200000
-  },
-  {
-   "layer": 0,
-   "locked": false,
-   "net": 12,
-   "prim": {
-    "a": [
-     11000000,
-     3000000
-    ],
-    "b": [
-     17000000,
-     3000000
-    ],
-    "kind": "seg"
-   },
-   "uuid": "88422d36-2025-43e9-a2dd-fa430aaf864c",
-   "width": 200000
-  },
-  {
-   "layer": 0,
-   "locked": false,
-   "net": 13,
-   "prim": {
-    "a": [
-     11000000,
-     3250000
-    ],
-    "b": [
-     17000000,
-     3250000
-    ],
-    "kind": "seg"
-   },
-   "uuid": "17bdd77d-8f86-4a95-af2a-a90d579cdf90",
-   "width": 200000
-  },
-  {
-   "layer": 0,
-   "locked": false,
-   "net": 1,
-   "prim": {
-    "a": [
-     20000000,
-     3000000
-    ],
-    "b": [
-     26000000,
      3000000
     ],
     "kind": "seg"
@@ -491,6 +524,78 @@
   {
    "layer": 0,
    "locked": false,
+   "net": 15,
+   "prim": {
+    "a": [
+     2000000,
+     3350000
+    ],
+    "b": [
+     8000000,
+     3350000
+    ],
+    "kind": "seg"
+   },
+   "uuid": "4abadc96-be84-4f42-ae5d-23b3a0d3233b",
+   "width": 200000
+  },
+  {
+   "layer": 0,
+   "locked": false,
+   "net": 16,
+   "prim": {
+    "a": [
+     11000000,
+     3000000
+    ],
+    "b": [
+     17000000,
+     3000000
+    ],
+    "kind": "seg"
+   },
+   "uuid": "d896321a-9714-4088-b792-ff6941252ff3",
+   "width": 200000
+  },
+  {
+   "layer": 0,
+   "locked": false,
+   "net": 17,
+   "prim": {
+    "a": [
+     11000000,
+     3250000
+    ],
+    "b": [
+     17000000,
+     3250000
+    ],
+    "kind": "seg"
+   },
+   "uuid": "7135c4b1-4d27-497e-83a7-076a80cb648a",
+   "width": 200000
+  },
+  {
+   "layer": 0,
+   "locked": false,
+   "net": 1,
+   "prim": {
+    "a": [
+     20000000,
+     3000000
+    ],
+    "b": [
+     26000000,
+     3000000
+    ],
+    "kind": "seg"
+   },
+   "uuid": "f8bfc90c-fdd4-46c3-8d81-308906c79b0b",
+   "width": 200000
+  },
+  {
+   "layer": 0,
+   "locked": false,
    "net": 2,
    "prim": {
     "a": [
@@ -503,7 +608,7 @@
     ],
     "kind": "seg"
    },
-   "uuid": "4abadc96-be84-4f42-ae5d-23b3a0d3233b",
+   "uuid": "3472eea9-d5d1-4423-86c5-cf8302f6daca",
    "width": 200000
   },
   {
@@ -521,7 +626,7 @@
     ],
     "kind": "seg"
    },
-   "uuid": "d896321a-9714-4088-b792-ff6941252ff3",
+   "uuid": "4cf6d0f1-db0f-4107-9578-2896cb8214e2",
    "width": 200000
   },
   {
@@ -539,93 +644,21 @@
     ],
     "kind": "seg"
    },
-   "uuid": "7135c4b1-4d27-497e-83a7-076a80cb648a",
-   "width": 200000
-  },
-  {
-   "layer": 0,
-   "locked": false,
-   "net": 14,
-   "prim": {
-    "a": [
-     11000000,
-     9000000
-    ],
-    "b": [
-     17000000,
-     9000000
-    ],
-    "kind": "seg"
-   },
-   "uuid": "f8bfc90c-fdd4-46c3-8d81-308906c79b0b",
-   "width": 200000
-  },
-  {
-   "layer": 0,
-   "locked": false,
-   "net": 7,
-   "prim": {
-    "a": [
-     11000000,
-     9350000
-    ],
-    "b": [
-     17000000,
-     9350000
-    ],
-    "kind": "seg"
-   },
-   "uuid": "3472eea9-d5d1-4423-86c5-cf8302f6daca",
-   "width": 200000
-  },
-  {
-   "layer": 0,
-   "locked": false,
-   "net": 5,
-   "prim": {
-    "a": [
-     20000000,
-     9000000
-    ],
-    "b": [
-     26000000,
-     9000000
-    ],
-    "kind": "seg"
-   },
-   "uuid": "4cf6d0f1-db0f-4107-9578-2896cb8214e2",
-   "width": 200000
-  },
-  {
-   "layer": 0,
-   "locked": false,
-   "net": 6,
-   "prim": {
-    "a": [
-     20000000,
-     9350000
-    ],
-    "b": [
-     26000000,
-     9350000
-    ],
-    "kind": "seg"
-   },
    "uuid": "075945e7-4d18-418a-888a-31234bd4ae72",
    "width": 200000
   },
   {
    "layer": 0,
    "locked": false,
-   "net": 9,
+   "net": 18,
    "prim": {
     "a": [
-     2000000,
-     15000000
+     11000000,
+     9000000
     ],
     "b": [
-     8000000,
-     15000000
+     17000000,
+     9000000
     ],
     "kind": "seg"
    },
@@ -635,7 +668,79 @@
   {
    "layer": 0,
    "locked": false,
+   "net": 9,
+   "prim": {
+    "a": [
+     11000000,
+     9350000
+    ],
+    "b": [
+     17000000,
+     9350000
+    ],
+    "kind": "seg"
+   },
+   "uuid": "2426ce65-6733-4689-87a7-542a2d0ffda6",
+   "width": 200000
+  },
+  {
+   "layer": 0,
+   "locked": false,
+   "net": 7,
+   "prim": {
+    "a": [
+     20000000,
+     9000000
+    ],
+    "b": [
+     26000000,
+     9000000
+    ],
+    "kind": "seg"
+   },
+   "uuid": "c43371ed-399a-4b5c-b02e-0759fc9d2d92",
+   "width": 200000
+  },
+  {
+   "layer": 0,
+   "locked": false,
    "net": 8,
+   "prim": {
+    "a": [
+     20000000,
+     9350000
+    ],
+    "b": [
+     26000000,
+     9350000
+    ],
+    "kind": "seg"
+   },
+   "uuid": "d23835c0-6040-49a3-8d01-dbb90a2c5620",
+   "width": 200000
+  },
+  {
+   "layer": 0,
+   "locked": false,
+   "net": 11,
+   "prim": {
+    "a": [
+     2000000,
+     15000000
+    ],
+    "b": [
+     8000000,
+     15000000
+    ],
+    "kind": "seg"
+   },
+   "uuid": "175920e2-7c3f-41b0-91fb-a89f87e7d2a5",
+   "width": 200000
+  },
+  {
+   "layer": 0,
+   "locked": false,
+   "net": 10,
    "prim": {
     "a": [
      2000000,
@@ -647,7 +752,43 @@
     ],
     "kind": "seg"
    },
-   "uuid": "2426ce65-6733-4689-87a7-542a2d0ffda6",
+   "uuid": "79c33dc0-98c0-4b5a-8a66-5159dc3d63c3",
+   "width": 200000
+  },
+  {
+   "layer": 0,
+   "locked": false,
+   "net": 5,
+   "prim": {
+    "a": [
+     11000000,
+     15000000
+    ],
+    "b": [
+     17000000,
+     15000000
+    ],
+    "kind": "seg"
+   },
+   "uuid": "5e62976d-3c9e-4fe1-a9c1-fff698c0fc02",
+   "width": 200000
+  },
+  {
+   "layer": 0,
+   "locked": false,
+   "net": 12,
+   "prim": {
+    "a": [
+     20000000,
+     15000000
+    ],
+    "b": [
+     26000000,
+     15000000
+    ],
+    "kind": "seg"
+   },
+   "uuid": "ecfd5f1d-dca6-45c9-a7ba-11f362b76610",
    "width": 200000
   }
  ],
@@ -686,42 +827,58 @@
   },
   {
    "code": 5,
-   "name": "DA1"
+   "name": "CS1"
   },
   {
    "code": 6,
-   "name": "DA2"
+   "name": "CS2"
   },
   {
    "code": 7,
-   "name": "DC1"
+   "name": "DA1"
   },
   {
    "code": 8,
-   "name": "DP_N"
+   "name": "DA2"
   },
   {
    "code": 9,
-   "name": "DP_P"
+   "name": "DC1"
   },
   {
    "code": 10,
-   "name": "TA1"
+   "name": "DP_N"
   },
   {
    "code": 11,
-   "name": "TA2"
+   "name": "DP_P"
   },
   {
    "code": 12,
-   "name": "TB1"
+   "name": "DS1"
   },
   {
    "code": 13,
-   "name": "TB2"
+   "name": "DS2"
   },
   {
    "code": 14,
+   "name": "TA1"
+  },
+  {
+   "code": 15,
+   "name": "TA2"
+  },
+  {
+   "code": 16,
+   "name": "TB1"
+  },
+  {
+   "code": 17,
+   "name": "TB2"
+  },
+  {
+   "code": 18,
    "name": "TC1"
   }
  ],
@@ -779,7 +936,7 @@
   "custom_regions": [],
   "custom_rules": [
    {
-    "condition": "A.NetName == 'CA1' || A.NetName == 'CA2' || A.NetName == 'CB1' || A.NetName == 'CB2'",
+    "condition": "A.NetName == 'CA1' || A.NetName == 'CA2' || A.NetName == 'CB1' || A.NetName == 'CB2' || A.NetName == 'CS1' || A.NetName == 'CS2'",
     "constraint": "clearance",
     "layer": null,
     "rule": "CUSTOM",
@@ -857,13 +1014,22 @@
    "12": {
     "clearance": 200000,
     "min_width": 0,
-    "netclass": "TIGHT,Default",
+    "netclass": "Default",
     "via_d": 600000,
     "via_drill": 300000,
     "width": 200000,
-    "width_source": "netclass"
+    "width_source": "default"
    },
    "13": {
+    "clearance": 200000,
+    "min_width": 0,
+    "netclass": "Default",
+    "via_d": 600000,
+    "via_drill": 300000,
+    "width": 200000,
+    "width_source": "default"
+   },
+   "14": {
     "clearance": 200000,
     "min_width": 0,
     "netclass": "TIGHT,Default",
@@ -872,7 +1038,34 @@
     "width": 200000,
     "width_source": "netclass"
    },
-   "14": {
+   "15": {
+    "clearance": 200000,
+    "min_width": 0,
+    "netclass": "TIGHT,Default",
+    "via_d": 600000,
+    "via_drill": 300000,
+    "width": 200000,
+    "width_source": "netclass"
+   },
+   "16": {
+    "clearance": 200000,
+    "min_width": 0,
+    "netclass": "TIGHT,Default",
+    "via_d": 600000,
+    "via_drill": 300000,
+    "width": 200000,
+    "width_source": "netclass"
+   },
+   "17": {
+    "clearance": 200000,
+    "min_width": 0,
+    "netclass": "TIGHT,Default",
+    "via_d": 600000,
+    "via_drill": 300000,
+    "width": 200000,
+    "width_source": "netclass"
+   },
+   "18": {
     "clearance": 200000,
     "min_width": 0,
     "netclass": "TIGHT,Default",
@@ -909,7 +1102,7 @@
     "width_source": "default"
    },
    "5": {
-    "clearance": 200000,
+    "clearance": 100000,
     "min_width": 0,
     "netclass": "Default",
     "via_d": 600000,
@@ -918,7 +1111,7 @@
     "width_source": "default"
    },
    "6": {
-    "clearance": 200000,
+    "clearance": 100000,
     "min_width": 0,
     "netclass": "Default",
     "via_d": 600000,
@@ -938,20 +1131,20 @@
    "8": {
     "clearance": 200000,
     "min_width": 0,
-    "netclass": "TIGHT,Default",
+    "netclass": "Default",
     "via_d": 600000,
     "via_drill": 300000,
     "width": 200000,
-    "width_source": "netclass"
+    "width_source": "default"
    },
    "9": {
     "clearance": 200000,
     "min_width": 0,
-    "netclass": "TIGHT,Default",
+    "netclass": "Default",
     "via_d": 600000,
     "via_drill": 300000,
     "width": 200000,
-    "width_source": "netclass"
+    "width_source": "default"
    }
   },
   "predefined_vias": [],
