@@ -245,6 +245,29 @@ fn a_narrow_channel_necks_the_dog_bone() {
     assert!(note.contains("0.188 mm wide"), "{note}");
 }
 
+/// CB-4 DU-10: the dog-bone necks no lower than the one neck floor (`pack::neck_floor`): with
+/// KiCad's minimum connection width 0.1 mm the floor is 0.2 mm, so the narrow channel's 0.188 mm
+/// step is refused (main used the board's minimum track width only).
+#[test]
+fn the_dog_bone_keeps_the_neck_floor() {
+    let (mut m, items) = row_fan(0.4, &[]);
+    m.rules.min_connection = 100_000;
+    let s = stitch(&m, &Options::default(), &reg(), &items, &[], None);
+    let narrow: Vec<i64> = s.items.iter().filter_map(|it| if let Item::Track(t) = it { Some(t.width) } else { None }).filter(|&w| w < 200_000).collect();
+    assert!(narrow.is_empty(), "stubs below the 0.2 mm floor {narrow:?}: {:?}", s.notes);
+}
+
+/// CB-4 DU-10: with the board's minimum track width 0.09 mm as the floor, the dog-bone necks below
+/// half the net width where the channel needs it: 0.49 mm fanouts leave room for a 0.11 mm stub,
+/// so the 0.09 mm step fits (half the net width, 0.125, does not).
+#[test]
+fn the_dog_bone_necks_below_half_the_net_width_to_the_floor() {
+    let (m, items) = row_fan(0.49, &[]);
+    let s = stitch(&m, &Options::default(), &reg(), &items, &[], None);
+    let note = dog_note(&s);
+    assert!(note.contains("0.090 mm wide"), "{note}");
+}
+
 /// An existing GND via on the axis just past the fanouts' ends: the dog-bone ends on it (shared
 /// via, no new via; a new one would sit farther out, clear of it).
 #[test]

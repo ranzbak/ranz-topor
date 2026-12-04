@@ -1,7 +1,177 @@
-//! The limit report and the time-limit wait line (`limit_report`, `WaitFacts`, `wait_line`).
-//! Moved out of `core.rs` unchanged (code-health CH-6); a child of `core`, so it sees core's private items.
+//! How a call ended, in words: the stop reason ([`StopReason`]), `timed_out` and the TIME_HIT line
+//! ([`CallEnd`], [`end_call`]: CO-7, one place since CH-14), the limit report and the time-limit wait
+//! line (`limit_report`, `WaitFacts`, `wait_line`, moved out of `core.rs` in CH-6). A child of
+//! `core`, so it sees core's private items.
 
 use super::*;
+
+/// Why a call ended (`RouteResult::stop_reason`, result.json). The topological core makes a stop
+/// reason only through [`StopReason::as_str`]; the plugin has words for each (report.STOP_WORDS,
+/// tests/plugin/test_engine_texts.py reads the arms below).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StopReason {
+    /// pour-pad-join: every connection in scope was already made.
+    NothingToRoute,
+    /// Nothing to route; only the pours' stitching added vias.
+    StitchOnly,
+    /// A stop request before stable (Accept, or the dialog's Cancel that discards).
+    Cancel,
+    /// Every run ended stable, or Accept came at Routes stable.
+    Stable,
+    /// The time limit ended a run, or cut the drawing of the plan Accept took at stable.
+    Timeout,
+    /// The TopoR loop's own time share (`[optimize] loop_time_share`), not the limit.
+    LoopTimeShare,
+    /// TW3 D2: the re-lay work cap.
+    RelayBudget,
+    /// The rounds safety cap.
+    RoundCap,
+    /// `[run] stop_after = "plan"`.
+    StopAfterPlan,
+}
+
+impl StopReason {
+    /// Its word in result.json `stop_reason` (the strings of before CH-14). O(1).
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            StopReason::NothingToRoute => "nothing_to_route",
+            StopReason::StitchOnly => "stitch_only",
+            StopReason::Cancel => "cancel",
+            StopReason::Stable => "stable",
+            StopReason::Timeout => "timeout",
+            StopReason::LoopTimeShare => "loop_time_share",
+            StopReason::RelayBudget => "re-lay budget",
+            StopReason::RoundCap => "round cap",
+            StopReason::StopAfterPlan => "stop_after plan",
+        }
+    }
+}
+
+/// How the runs of a call ended (CO-7): the facts its stop reason, `timed_out`, the TIME_HIT line
+/// and the limit report come from, read once in `route_topo` ([`end_call`]).
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct CallEnd {
+    /// A stop request came (Accept or Cancel).
+    pub(super) cancel: bool,
+    /// The first stop request was Accept at Routes stable ([`RunControl::ok_at_stable`]).
+    pub(super) ok_stop: bool,
+    /// Some run's TopoR loop ended at the time limit or at its own time share.
+    pub(super) time_hit: bool,
+    /// Every run the time ended, ended at its time share (`[optimize] loop_time_share`).
+    pub(super) share_all: bool,
+    /// When the last loop the share stopped ended (s on the limit's clock).
+    pub(super) share_end_s: f64,
+    /// verify-sl3 F1: the limit, acting as hard, cut the drawing of the picked run's plan.
+    pub(super) draw_cut: bool,
+    /// The picked run's routes were stable.
+    pub(super) drawn_stable: bool,
+    /// Every run ended because its routes were stable.
+    pub(super) stable_all: bool,
+    /// Some run ended at the re-lay budget (TW3 D2).
+    pub(super) relay_any: bool,
+    /// `[run] stop_after = "plan"`.
+    pub(super) plan_only: bool,
+}
+
+impl CallEnd {
+    /// Accept at Routes stable kept its plan: the limit did not cut its drawing. O(1).
+    pub(super) fn ok_kept(&self) -> bool {
+        self.ok_stop && !self.draw_cut
+    }
+
+    /// time-limit-fix (user 2026-11-22: "Stopped: timeout_wall ... 2357.5 s ... limit 3600 s wall"):
+    /// the runs' TopoR loops ended at their own time share and nothing else did: the time limit did
+    /// not stop the run, so the stop reason and the text say the share. O(1).
+    fn share_stop(&self) -> bool {
+        self.time_hit && !self.cancel && !self.draw_cut && self.share_all
+    }
+
+    /// The call's stop reason. O(1).
+    pub(super) fn stop_reason(&self) -> StopReason {
+        if self.plan_only {
+            StopReason::StopAfterPlan
+        } else if self.cancel {
+            if self.ok_kept() {
+                StopReason::Stable
+            } else if self.ok_stop {
+                StopReason::Timeout
+            } else {
+                StopReason::Cancel
+            }
+        } else if self.share_stop() {
+            StopReason::LoopTimeShare
+        } else if self.time_hit || self.draw_cut {
+            StopReason::Timeout
+        } else if self.stable_all {
+            StopReason::Stable
+        } else if self.relay_any {
+            // TW3 D2: a work cap like rounds, named for what ended it
+            StopReason::RelayBudget
+        } else {
+            StopReason::RoundCap
+        }
+    }
+
+    /// A time bound ended or cut the call (the result may differ between runs). O(1).
+    pub(super) fn timed_out(&self) -> bool {
+        (self.time_hit || self.draw_cut) && !(self.cancel && self.ok_kept())
+    }
+
+    /// The TIME_HIT line's reason when [`CallEnd::timed_out`]. Names the limit and its clock: the
+    /// engine's own limit is the wall clock; a caller that counts another clock (the plugin's
+    /// `[run] timeout_clock = cpu`) reaches the limit itself and gives the engine none
+    /// (`wall_clock_s` 0), so the seconds are then wall seconds at the reach. O(1).
+    fn time_hit_why(&self, ctl: &RunControl, opts: &Options) -> Option<String> {
+        if !self.timed_out() {
+            return None;
+        }
+        let limit = ctl.limit.seconds().unwrap_or(opts.wall_clock_s);
+        Some(if self.draw_cut && (self.ok_stop || self.drawn_stable && !self.cancel) {
+            format!(
+                "{}, but the time limit then cut the drawing of the stable plan: the board is drawn only in part (see the time limit line)",
+                if self.ok_stop { "Accept came at Routes stable" } else { "the routes were stable" }
+            )
+        } else if self.cancel {
+            "Accept stopped the run before its routes were stable".to_string()
+        } else if self.share_stop() {
+            let at = ctl.limit.elapsed_s(); // the limit's own clock (optimizing time), as `limit`
+            // timeout_scope = "all" only: the limit can still pass after the share, while the drawing
+            // runs (soft: it is drawn to its end); with "optimizing" the clock stops at the drawing
+            let after = if at >= limit {
+                // soft: the drawing runs to its end; past [run] drawing_grace_s only its optional passes stop
+                let what = if ctl.limit.draw_grace_hit() { "every wire was drawn, only its optional passes stopped at [run] drawing_grace_s (see the time limit wait line)" } else { "it cut nothing" };
+                format!("the time limit of {limit:.0} s (wall clock) passed only after the loop, during the drawing: {what}")
+            } else {
+                format!("the time limit of {limit:.0} s (wall clock, optimizing time) was not reached, {:.0} s of it were left", limit - at)
+            };
+            format!(
+                "the TopoR loop's own time share stopped it, not the time limit: [optimize] loop_time_share = {:.2} (below the default 1.0) lets the loop use at most that share of the time left when it began; the last loop ended at {:.0} s, the optimizing at {at:.0} s; {after}",
+                opts.loop_time_share.clamp(0.05, 1.0),
+                self.share_end_s
+            )
+        } else if ctl.limit.changed() {
+            format!("the time limit of {limit:.0} s wall clock (changed during the run; [run] timeout_s = {:.0} s at this engine job's start) stopped the run before its routes were stable", opts.wall_clock_s)
+        } else if opts.wall_clock_s <= 0.0 {
+            format!("the caller's own time limit ([run] timeout_s on its clock, e.g. [run] timeout_clock = cpu; reached {limit:.0} s into the run, wall clock) stopped the run before its routes were stable")
+        } else {
+            format!("the wall-clock limit of {limit:.0} s for this engine job ([run] timeout_s, less the time the plugin used before the job) stopped the run before its routes were stable")
+        })
+    }
+}
+
+/// CO-7: the one place that turns how a call ended into its report: the stop reason, `timed_out`
+/// and `converged`, then `finish` (the pour stitching, the caller's post, the run time), the
+/// TIME_HIT line and the limit report ([`limit_report`]). O(connections) + `finish`.
+pub(super) fn end_call(e: &CallEnd, ctl: &RunControl, opts: &Options, r: &mut RouteResult, finish: impl FnOnce(&mut RouteResult)) {
+    r.stop_reason = e.stop_reason().as_str().into();
+    r.timed_out = e.timed_out();
+    r.converged = !r.timed_out;
+    finish(r);
+    if let Some(why) = e.time_hit_why(ctl, opts) {
+        r.warnings.push(format!("{TIME_HIT} ({why})"));
+    }
+    r.limit = limit_report(ctl, opts, r);
+}
 
 /// M2.TL: the call's time limit at its end ([`crate::route::LimitReport`]): reached or not, the
 /// step that ran then and the time past it (`r.runtime_s` minus the limit), with report lines in
@@ -233,4 +403,50 @@ pub(crate) fn wait_line(w: &WaitFacts) -> String {
 /// moment after the limit has a wait that rounds to 0 but still lost the cycle). O(1).
 pub(crate) fn wait_line_due(reached: bool, wait_s: f64, cycle_dropped: bool) -> bool {
     reached && (wait_s > 0.0 || cycle_dropped)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// CO-7: the stop reason x `timed_out` x TIME_HIT table over every combination of how the runs
+    /// ended: one tree, so they agree by construction; this pins what they say.
+    #[test]
+    fn the_stop_reason_timed_out_and_time_hit_agree_for_every_end() {
+        let (ctl, opts) = (RunControl::new(), Options::default());
+        for bits in 0u32..(1 << 9) {
+            let b = |i: u32| bits & (1 << i) != 0;
+            let e = CallEnd { cancel: b(0), ok_stop: b(1), time_hit: b(2), share_all: b(3), share_end_s: 1.0, draw_cut: b(4), drawn_stable: b(5), stable_all: b(6), relay_any: b(7), plan_only: b(8) };
+            let (why, reason, t) = (e.time_hit_why(&ctl, &opts), e.stop_reason(), e.timed_out());
+            assert_eq!(why.is_some(), t, "{e:?}: TIME_HIT iff timed out");
+            assert_eq!(t, (e.time_hit || e.draw_cut) && !(e.cancel && e.ok_stop && !e.draw_cut), "{e:?}");
+            let want = match () {
+                _ if e.plan_only => StopReason::StopAfterPlan,
+                _ if e.cancel && e.ok_stop && !e.draw_cut => StopReason::Stable,
+                _ if e.cancel && e.ok_stop => StopReason::Timeout,
+                _ if e.cancel => StopReason::Cancel,
+                _ if e.time_hit && !e.draw_cut && e.share_all => StopReason::LoopTimeShare,
+                _ if e.time_hit || e.draw_cut => StopReason::Timeout,
+                _ if e.stable_all => StopReason::Stable,
+                _ if e.relay_any => StopReason::RelayBudget,
+                _ => StopReason::RoundCap,
+            };
+            assert_eq!(reason, want, "{e:?}");
+            if matches!(reason, StopReason::Timeout | StopReason::LoopTimeShare) && !e.plan_only {
+                assert!(t, "{e:?}: a time stop is timed out");
+            }
+            if reason == StopReason::Stable {
+                assert!(!t, "{e:?}: stable is not timed out");
+            }
+            let Some(w) = why else { continue };
+            assert_eq!(w.contains("cut the drawing of the stable plan"), e.draw_cut && (e.ok_stop || e.drawn_stable && !e.cancel), "{e:?}: {w}");
+            assert_eq!(w.contains("own time share stopped it"), e.share_stop() && !(e.draw_cut && (e.ok_stop || e.drawn_stable && !e.cancel)), "{e:?}: {w}");
+            if e.cancel && !e.draw_cut {
+                assert_eq!(w, "Accept stopped the run before its routes were stable", "{e:?}");
+            }
+        }
+        for r in [StopReason::NothingToRoute, StopReason::StitchOnly, StopReason::Cancel, StopReason::Stable, StopReason::Timeout, StopReason::LoopTimeShare, StopReason::RelayBudget, StopReason::RoundCap, StopReason::StopAfterPlan] {
+            assert!(!r.as_str().is_empty());
+        }
+    }
 }

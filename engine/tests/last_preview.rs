@@ -13,7 +13,8 @@ use topor_engine::control::{RunControl, Sketch};
 use topor_engine::model::{BoardModel, Options};
 use topor_engine::route::{route_with, RouteResult};
 
-/// A run's pick sketch with the Last run row's (errors, vias, length) at the same moment.
+/// A run's pick sketch with the Last run row's (open, vias, length) at the same moment (OP-7: its
+/// score row's; the row's `errors` is the ranked count, the sketch's the plain one).
 type PickAt = (Sketch, (usize, usize, f64));
 /// A last sketch with the hook point it was read at and the Last run row's numbers then.
 type MidSeen = (Sketch, String, (usize, usize, f64));
@@ -124,14 +125,15 @@ fn copper_is_the_same_with_sketches_enabled_at_every_thread_count() {
         assert_eq!(last.kind, "copper", "{threads} threads: the last sketch after the drawing");
         // the best's sketch is the best's own result (the pick of the best run)
         let best = ctl.sketches.get(true, p.best_run).expect("a best sketch");
-        assert_eq!((best.errors, best.vias, best.run), (p.best_errors, p.best_vias, p.best_run), "best sketch vs progress best");
+        assert_eq!((best.open, best.vias, best.run), (p.best_score.open, p.best_score.vias, p.best_run), "best sketch vs progress best");
+        assert!(best.errors as f64 <= p.best_score.errors + 1e-9, "the ranked count is at least the count");
         // the Last run row's sketch is that run's pick
         let rb = ctl.sketches.get(true, p.runbest_run).expect("a run sketch");
-        assert_eq!((rb.errors, rb.vias), (p.runbest_errors, p.runbest_vias), "run sketch vs progress runbest");
+        assert_eq!((rb.open, rb.vias), (p.runbest_score.open, p.runbest_score.vias), "run sketch vs progress runbest");
         assert!(last.seq <= p.sketch_seq && best.seq <= p.sketch_seq);
         // the last sketch is the copper the last round was judged by (its Last round row)
         if last.run == p.last_run {
-            assert_eq!((last.errors, last.vias, last.length_mm), (p.last_errors, p.last_vias, p.last_length_mm), "{threads} threads: last sketch vs the Last round row");
+            assert_eq!((last.open, last.vias, last.length_mm), (p.last_score.open, p.last_score.vias, p.last_score.length_mm), "{threads} threads: last sketch vs the Last round row");
         }
     }
 }
@@ -159,7 +161,7 @@ fn plan_sketches_are_in_the_kicad_frame_and_follow_the_loop() {
                 }
                 if let Some(sk) = c3.sketches.get(true, 1) {
                     let p = c3.snapshot();
-                    p2.lock().expect("picks").push(((*sk).clone(), (p.runbest_errors, p.runbest_vias, p.runbest_length_mm)));
+                    p2.lock().expect("picks").push(((*sk).clone(), (p.runbest_score.open, p.runbest_score.vias, p.runbest_score.length_mm)));
                 }
             } else {
                 c3.sketches.request();
@@ -183,7 +185,7 @@ fn plan_sketches_are_in_the_kicad_frame_and_follow_the_loop() {
     let picks = picks.lock().expect("picks");
     let (pk, row) = picks.first().expect("a pick sketch at the loop's end");
     assert_eq!(pk.kind, "plan");
-    assert_eq!((pk.errors, pk.vias, pk.length_mm), *row, "pick sketch vs the Last run row");
+    assert_eq!((pk.open, pk.vias, pk.length_mm), *row, "pick sketch vs the Last run row");
 }
 
 /// User 2026-11-19 ("the run/round displayed goes back to 1 / 1 after a while"): with the TopoR
@@ -236,7 +238,7 @@ fn the_pick_sketch_is_the_pick_at_every_hook_point() {
             c2.set_test_hook(move |_| {
                 if let Some(sk) = c3.sketches.get(true, 1) {
                     let p = c3.snapshot();
-                    s2.lock().expect("seen").push(((*sk).clone(), p.runbest_kind.clone(), (p.runbest_errors, p.runbest_vias, p.runbest_length_mm)));
+                    s2.lock().expect("seen").push(((*sk).clone(), p.runbest_kind.clone(), (p.runbest_score.open, p.runbest_score.vias, p.runbest_score.length_mm)));
                 }
                 false
             });
@@ -246,7 +248,7 @@ fn the_pick_sketch_is_the_pick_at_every_hook_point() {
         let plan: Vec<_> = seen.iter().filter(|(sk, kind, _)| sk.kind == "plan" && kind == "plan").collect();
         assert!(!plan.is_empty(), "{fixture}: no plan pick sketch seen");
         for (sk, _, row) in plan {
-            assert_eq!((sk.errors, sk.vias, sk.length_mm), *row, "{fixture}: pick sketch of cycle {} vs the Last run row", sk.cycle);
+            assert_eq!((sk.open, sk.vias, sk.length_mm), *row, "{fixture}: pick sketch of cycle {} vs the Last run row", sk.cycle);
         }
     }
 }
@@ -263,7 +265,7 @@ fn the_last_sketch_is_the_judged_copper() {
     let p = ctl.snapshot();
     let last = ctl.sketches.get(false, 0).expect("a last sketch");
     assert_eq!(last.kind, "copper", "the last sketch after the drawing");
-    assert_eq!((last.errors, last.vias, last.length_mm), (p.last_errors, p.last_vias, p.last_length_mm), "last sketch vs the Last round row");
+    assert_eq!((last.open, last.vias, last.length_mm), (p.last_score.open, p.last_score.vias, p.last_score.length_mm), "last sketch vs the Last round row");
 }
 
 /// verify-last-preview F4: the dialog's restart count (`Progress::loop_restarts`, shown in the round

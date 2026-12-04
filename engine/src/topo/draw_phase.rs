@@ -1032,7 +1032,7 @@ impl DrawCx<'_, '_, '_> {
     /// fuse, octilinear polish): the drawing bound of the final drawing off the clock only, so a
     /// drawing the limit counts (timeout_scope = "all") runs them as before
     fn off_clock_stop(&self) -> bool {
-        self.ri.ctl.limit.in_drawing() && self.ri.ctl.limit.draw_grace_over(self.t_draw_c)
+        self.ri.ctl.limit.in_drawing() && self.ri.ctl.limit.draw_grace_over(self.t_draw_c) && self.ri.ctl.limit.note_draw_grace()
     }
     /// Where each branch meets its drawn trunk: the trunk run's point nearest the junction vertex,
     /// on the layer the branch ends on.

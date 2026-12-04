@@ -300,8 +300,7 @@ A selection that yields nothing gives [`SCOPE_EMPTY`](troubleshoot.md#scope_empt
 board (KiCad DRC)*, then *Routing — &lt;stage&gt;* with the stage the topological core is in (*plane stubs*, *projection
 of the board*, *topological search*, *layer assignment, rip-up and reroute*, *drawing the traces*, *fuse and
 polish*, *pour stitching*), then *Verifying with KiCad DRC* and *Rendering the preview*. Below it: **Round** — the
-round now running; **Gain** — no value since the whole-route cycles were removed (2026-12-03; *Routes stable* is the
-TopoR loop's, `[optimize] loop_stable_window`); **Runs** — how many of the `[optimize] runs` seeded runs are stable; routed/total;
+round now running; **Runs** — how many of the `[optimize] runs` seeded runs are stable; routed/total;
 vias; **Optimizing** time and, next to it, its **CPU time** (all threads summed), against the time limit (on the clock you chose); **Optimizing ends** (the clock time the optimizing ends at the limit; *limit reached* while the step that runs finishes; *ended* once the final drawing runs); **Drawing** (the seconds of the final drawing, not counted); **Total time** since you pressed Route (the drawing, KiCad's DRC and the preview
 included); and the **score** of the **Last round** and of the **Best so far**.
 

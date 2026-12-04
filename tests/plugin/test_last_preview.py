@@ -62,16 +62,15 @@ def test_progress_preview_value_from_toml_warns_until_available(tmp_path, monkey
 
 
 def test_progress_from_json_reads_the_last_preview_fields():
-    d = {"phase": "route", "loop_run": 3, "loop_cycle": 37, "loop_restarts": 2, "loop_at_s": 12.5, "loop_errors": 4,
-         "loop_open": 1, "loop_violations": 3, "loop_vias": 50, "loop_length_mm": 1234.5, "loop_shrinkages": 2,
+    loop = {"errors": 4.0, "open": 1, "violations": 3, "vias": 50, "length_mm": 1234.5, "shrinkages": 2}
+    d = {"phase": "route", "loop_run": 3, "loop_cycle": 37, "loop_restarts": 2, "loop_at_s": 12.5, "loop_score": loop,
          "cycles_total": 140, "last_at_s": 3.0, "runbest_run": 2, "runbest_cycle": 30, "runbest_at_s": 11.0,
-         "runbest_kind": "plan", "runbest_errors": 3, "runbest_open": 0, "runbest_violations": 3, "runbest_vias": 48,
-         "runbest_length_mm": 1200.0, "runbest_shrinkages": 1, "pick_cycles": [5, 30, 12], "best_kind": "plan",
-         "sketch_seq": 9}
+         "runbest_kind": "plan", "runbest_score": {"errors": 3.0, "vias": 48}, "pick_cycles": [5, 30, 12],
+         "best_kind": "plan", "sketch_seq": 9}
     p = Progress.from_json(d)
     assert (p.loop_run, p.loop_cycle, p.loop_restarts, p.loop_at_s, p.cycles_total) == (3, 37, 2, 12.5, 140)
-    assert (p.loop_errors, p.loop_open, p.loop_vias, p.loop_length_mm, p.loop_shrinkages) == (4, 1, 50, 1234.5, 2)
-    assert (p.runbest_run, p.runbest_cycle, p.runbest_kind, p.runbest_vias) == (2, 30, "plan", 48)
+    assert p.loop_score == loop  # OP-7: the score rows are the only copy of a score
+    assert (p.runbest_run, p.runbest_cycle, p.runbest_kind, p.runbest_score["vias"]) == (2, 30, "plan", 48)
     assert (p.pick_cycles, p.best_kind, p.sketch_seq, p.last_at_s) == ([5, 30, 12], "plan", 9, 3.0)
     old = Progress.from_json({"phase": "route"})  # an engine without them
     assert (old.loop_run, old.cycles_total, old.pick_cycles, old.best_kind, old.sketch_seq) == (0, 0, [], "", 0)
@@ -202,10 +201,11 @@ def app():
 
 def _loop(**kw):
     base = dict(phase="route", total=40, routed=40, runs=5, round=1, rounds=30, stage="run 3: TopoR loop on the topology",
-                loop_run=3, loop_cycle=37, loop_restarts=2, loop_at_s=20.0, loop_errors=4, loop_open=1, loop_vias=50,
-                loop_length_mm=1234.0, cycles_total=140, runbest_run=2, runbest_cycle=30, runbest_kind="plan",
-                runbest_errors=3, runbest_vias=48, runbest_length_mm=1200.0, best_run=1, best_round=1, best_errors=2,
-                best_vias=47, best_length_mm=1190.0, best_kind="plan", pick_cycles=[12, 30, 5])
+                loop_run=3, loop_cycle=37, loop_restarts=2, loop_at_s=20.0,
+                loop_score={"errors": 4, "open": 1, "vias": 50, "length_mm": 1234.0}, cycles_total=140, runbest_run=2,
+                runbest_cycle=30, runbest_kind="plan", runbest_score={"errors": 3, "vias": 48, "length_mm": 1200.0},
+                best_run=1, best_round=1, best_score={"errors": 2, "vias": 47, "length_mm": 1190.0}, best_kind="plan",
+                pick_cycles=[12, 30, 5])
     base.update(kw)
     return Progress(**base)
 
@@ -219,7 +219,7 @@ def test_score_rows_in_the_topor_loop_say_predicted_and_the_loop_round():
     assert rows["best"]["run"] == "1" and rows["best"]["round"] == "12" and rows["best"]["source"] == "predicted"
     assert verdict == ui_wx.WORDING["progress"]["vs_predicted"]
     # the loops drew: a drawn round newer than the last loop round is shown as drawn, numbered as a drawing
-    drawn = _loop(last_run=2, last_round=1, last_at_s=25.0, last_errors=3, last_vias=49, last_length_mm=1201.0,
+    drawn = _loop(last_run=2, last_round=1, last_at_s=25.0, last_score={"errors": 3, "vias": 49, "length_mm": 1201.0},
                   last_vs_best="worse", last_decider="errors", last_delta=1.0, best_kind="copper",
                   runbest_kind="copper", runbest_cycle=1)
     rows, verdict = ui_wx.score_rows(drawn)
