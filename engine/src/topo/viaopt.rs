@@ -29,6 +29,7 @@
 //!
 //! Units nm, math frame. Deterministic (index order, B-tree maps).
 
+use super::pack::{static_free, Nb};
 use super::state::{State, WireId};
 use crate::geom::Vec2;
 use std::collections::BTreeMap;
@@ -431,9 +432,12 @@ fn gap_at(cx: &ViaCtx, tracks: &[Track], near: &Near, sites: &[Site], pair: &Pai
             pot += 1.0 / g.max(1e3) - 1.0 / POT_RANGE;
         }
     };
+    // CB-2: the static terms are the plan's ([`super::pack::static_free`]; DU-2: the via keepouts too)
     for &o in &near.obs {
-        let ob = &st.proj.obstacles[o];
-        add(super::cutflow::signed_free(p, &ob.poly) - rv - st.proj.via_clear(p, rv, o, c), st.proj.via_foreign(ob, net));
+        add(static_free(st.proj, p, Nb::Obs(o), c, 0.0, rv) - rv, st.proj.via_foreign(&st.proj.obstacles[o], net));
+    }
+    for k in 0..st.proj.no_via.len() {
+        add(static_free(st.proj, p, Nb::NoVia(k), c, 0.0, rv) - rv, true);
     }
     for &(a, b) in cx.outline {
         add(seg_point(p, a, b).0 - rv - cx.edge_clear, true);
@@ -516,12 +520,10 @@ fn deficit_cost_k(cx: &ViaCtx, tracks: &[Track], near: &Near, sites: &[Site], me
     // obstacle, the board edge, another via, the far side of a pushed wire): at such a site the
     // drawing forces the via, a short ([`short_ramp`]).
     let mut fixed = 0.0f64;
-    for &o in &near.obs {
-        let ob = &st.proj.obstacles[o];
-        if !st.proj.via_foreign(ob, net) {
-            continue;
-        }
-        let d = rv + st.proj.via_clear(p, rv, o, c) - dist_poly(p, &ob.poly);
+    // CB-2: the plan's static terms (DU-3: deeper inside a pad costs more; DU-2: via keepouts)
+    let foreign = near.obs.iter().filter(|&&o| st.proj.via_foreign(&st.proj.obstacles[o], net)).map(|&o| Nb::Obs(o));
+    for nb in foreign.chain((0..st.proj.no_via.len()).map(Nb::NoVia)) {
+        let d = rv - static_free(st.proj, p, nb, c, 0.0, rv);
         fixed = fixed.max(d);
         cost += price(d);
     }
@@ -1761,6 +1763,69 @@ mod tests {
         let c = 0.2e6;
         assert!((with.0 + 0.1e6).abs() < 1.0, "{with:?}");
         assert!((with.1 - deficit_price(0.1e6, c) - short_ramp(0.1e6, short_price(0.2e6, c))).abs() < 1e-9, "{with:?}");
+    }
+
+    /// CB-2 (via-room-one) board: two net-1 pads, a net-2 pad P 0.4 mm square at (12, 12) mm, and
+    /// a via-only keepout K (12..14 x 16..18 mm, set on the projection); the relocation's context
+    /// with a 0.2 mm reach and clearance. Returns the built board for [`one_room_gaps`].
+    fn one_room_board() -> crate::topo::board::Board {
+        use crate::model::BoardModel;
+        use crate::topo::board::{self, BuildOpts};
+        let p = |v: f64| (v * 1e6) as i64;
+        let pad = |i: usize, net: i32, x: f64, y: f64| format!(r#"{{"uuid":"p{i}","ref":"U{i}","number":"1","net":{net},"attr":"smd","center":[{x},{y}],"rotation_deg":0,"layers":[0],"shapes":{{"0":{{"kind":"rect","w":{s},"h":{s}}}}},"drill":null}}"#, x = p(x), y = p(y), s = p(0.4));
+        let c4 = [(0.0, 0.0), (24.0, 0.0), (24.0, 24.0), (0.0, 24.0)];
+        let segs: Vec<String> = (0..4).map(|i| format!(r#"{{"kind":"seg","a":[{},{}],"b":[{},{}]}}"#, p(c4[i].0), p(c4[i].1), p(c4[(i + 1) % 4].0), p(c4[(i + 1) % 4].1))).collect();
+        let js = format!(
+            r#"{{"units":"nm","board":"t","layers":[{{"id":0,"name":"F.Cu","kind":"signal"}},{{"id":2,"name":"B.Cu","kind":"signal"}}],"nets":[{{"code":1,"name":"A"}},{{"code":2,"name":"B"}}],"pads":[{},{},{}],"outline":[{}],"rules":{{"per_net":{{}}}}}}"#,
+            pad(0, 1, 2.0, 2.0),
+            pad(1, 1, 22.0, 22.0),
+            pad(2, 2, 12.0, 12.0),
+            segs.join(",")
+        );
+        let mut bd = board::build(&BoardModel::from_json(&js).unwrap(), &BuildOpts::default()).unwrap();
+        bd.proj.no_via = vec![vec![Vec2 { x: 12e6, y: -16e6 }, Vec2 { x: 14e6, y: -16e6 }, Vec2 { x: 14e6, y: -18e6 }, Vec2 { x: 12e6, y: -18e6 }]];
+        bd
+    }
+
+    /// The relocation's rule gap ([`gap_at`]) and graded price ([`deficit_cost_k`]) of a via of
+    /// net 1 at `at` on [`one_room_board`], with the net-2 pad in the near list.
+    fn one_room_gaps(bd: &crate::topo::board::Board, at: Vec2) -> (f64, f64) {
+        let st = State::new(&bd.proj);
+        let (rv, c) = (0.2e6, 0.2e6);
+        let (via_r, clear, via_via, alt_r, via_via_k) = (|_: i32| rv, |_: i32| c, |_: i32, _: i32| 0.6e6, |_: i32| Vec::new(), |_: i32, _: usize, _: i32| 0.6e6);
+        let cx = ViaCtx { st: &st, outline: &[], edge_clear: 0.0, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: false, grid: None, site_slack: 0.0, window_taut: false, graded: true, alt_r: &alt_r, via_via_k: &via_via_k, pair_net: &|_| false, via_hole: &|_, _| f64::NEG_INFINITY };
+        let po = st.proj.obstacles.iter().position(|o| o.net == Some(2)).expect("the net-2 pad");
+        let near = Near { obs: vec![po], wires: Vec::new(), holes: Vec::new(), lanes: Vec::new(), lane: Default::default() };
+        (gap_at(&cx, &[], &near, &[], &PairNeed::default(), (0, 0), 1, rv, c, 0, at).0, deficit_cost_k(&cx, &[], &near, &[], (0, 0), 1, rv, 0, c, 0, at))
+    }
+
+    /// CB-2 DU-2: the relocation keeps a via out of a via-only keepout (KiCad: a keepout with
+    /// "no vias"; the plan's site test and the checker had it, the relocation did not): a site
+    /// inside it is a predicted violation (gap < 0) and a fixed deficit (price + short ramp); one
+    /// 0.5 mm clear of it (more than the 0.2 mm reach) is free.
+    #[test]
+    fn relocation_refuses_a_no_via_keepout() {
+        let bd = one_room_board();
+        let (g, cost) = one_room_gaps(&bd, Vec2 { x: 13e6, y: -17e6 });
+        assert!(g < -0.2e6 && cost > short_price(0.2e6, 0.2e6) * 0.9, "inside the keepout: gap {g} price {cost}");
+        let (g, cost) = one_room_gaps(&bd, Vec2 { x: 13e6, y: -15.5e6 });
+        assert!((g - 0.3e6).abs() < 1.0 && cost == 0.0, "0.5 mm clear: gap {g} price {cost}");
+    }
+
+    /// CB-2 DU-3 + PL-1: the graded price grows with the depth of a site inside a foreign pad, as
+    /// the rule gap does, and is that gap's deficit ([`super::super::cutflow::signed_free`]; `dist_poly` was 0 everywhere inside, one
+    /// flat price, so the relocation could not lead a via out of a pad).
+    #[test]
+    fn the_relocation_price_grows_with_the_depth_in_a_pad() {
+        let bd = one_room_board();
+        let (g1, c1) = one_room_gaps(&bd, Vec2 { x: 12.1e6, y: -12e6 });
+        let (g2, c2) = one_room_gaps(&bd, Vec2 { x: 12e6, y: -12e6 });
+        assert!(g2 < g1 - 0.09e6, "gap deeper inside: {g1} {g2}");
+        assert!(c2 > c1, "price deeper inside: {c1} {c2}");
+        // one measure: the price is the gap's deficit (PL-1: gap_at = deficit_cost_k)
+        for (g, cost) in [(g1, c1), (g2, c2)] {
+            assert!((cost - deficit_price(-g, 0.2e6) - short_ramp(-g, short_price(0.2e6, 0.2e6))).abs() < 1e-9, "{g} {cost}");
+        }
     }
 
     #[test]
