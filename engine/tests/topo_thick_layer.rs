@@ -317,8 +317,8 @@ fn omega_formula() {
 /// TopoR loop reroutes P (its via 3 moves above the crossers' ends of room). Control arm
 /// (option off, draw-via-neck keys off): 4 items, 1 short (GE-4; before: 2 items, 2 shorts). With the option and the keys off
 /// (`on_main`): fewer items, 0 shorts. The on arm keeps the defaults and, since FF-2 (forced at
-/// full width, no draw-time shrink), draws 12 items / 4 shorts: the default-on drawing keys make
-/// this case worse than `on_main` (input for CB-2 / CB-4, see the end).
+/// full width, no draw-time shrink), draws 4 items / 0 shorts (12 / 4 before GE-4's packed-point
+/// lane walls), still more than `on_main` (input for CB-2 / CB-4, see the end).
 #[test]
 fn thick_dive_grouping_end_sites_only() {
     let m = thick_dive_grouping();
@@ -354,7 +354,11 @@ fn thick_dive_grouping_end_sites_only() {
     // draw-time shrink (A1 `forced_shrink`) that forced funnel run stays at P's 1 mm (floor 0.2 mm)
     // over B1 / B2 / B3: 12 items, 4 shorts (with A1: 2 / 2). The plan-side fixes are CB-2 (via room
     // in the plan) and CB-4 (the plan necks P where it must pass).
-    assert_eq!((on.violations.len(), shorts(&on)), (12, 4), "{:?}", on.violations);
+    // CB-5 GE-4 (fix round 2, 2026-12-04; not reached in round 1, the control arm failed first): with
+    // the lane walls at the crossers' packed points the forced run keeps out of B2 / B3's planned
+    // room and no longer crosses them: 4 clearance items (0.100 mm < 0.150 mm, 41-50 um deep, against
+    // B1's pad and track and B2's track), 0 shorts, where it had 12 items, 4 shorts.
+    assert_eq!((on.violations.len(), shorts(&on)), (4, 0), "{:?}", on.violations);
 }
 
 /// M3 slack (`[vias] site_slack`, default 1): each crosser of P's 1 mm gaps has 1 mm to its
