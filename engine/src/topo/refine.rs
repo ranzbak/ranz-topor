@@ -454,6 +454,9 @@ pub mod meter {
     /// build (hits) and those packed again (misses).
     pub static MEMO_HIT: AtomicU64 = AtomicU64::new(0);
     pub static MEMO_MISS: AtomicU64 = AtomicU64::new(0);
+    /// Measures that had the refinement's final model but for another packer address (the
+    /// loop's first measure must reuse it; a packer that moved after layering defeats the key).
+    pub static REUSE_PTR_MISS: AtomicU64 = AtomicU64::new(0);
     /// tw4 T2 cycle cost: time and calls of the via-cut pricing (CM1: `reprice_vias` and the
     /// build's via prices) and of the model builds (every `CapModel` build, the judge's included).
     pub static VIACUT_NS: AtomicU64 = AtomicU64::new(0);

@@ -482,6 +482,9 @@ impl Judge<'_, '_> {
         let Judge { opts, lay, overflow_mm, .. } = *self;
         let (packer, bottom) = (&lay.packer, lay.bottom);
         let f = lr.fin_cap.filter(|_| opts.measure_reuse)?;
+        if f.packer != packer as *const Packer as usize {
+            super::super::refine::meter::REUSE_PTR_MISS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         (f.packer == packer as *const Packer as usize && f.bottom == bottom && f.price == overflow_mm.to_bits() && f.key == super::super::refine::cap_key(st, &lr.events)).then_some((f.viol, f.depth))
     }
     fn depth_of(&self, cm: &CapModel, evl: &[Vec<(usize, f64, i32)>]) -> f64 {
