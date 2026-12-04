@@ -17,7 +17,7 @@ pub(super) fn relocate_plan_vias(model: &BoardModel, opts: &Options, st: &State,
     let first = |net: i32| crate::vias::via_sizes(&model.rules, net, opts).first().copied();
     let via_r = |net: i32| first(net).map_or(0.0, |s| crate::vias::via_reach(&model.rules, net, s));
     let margin = opts.margin_nm as f64;
-    let clear = |net: i32| model.rules.net_rule(net).clearance.max(model.rules.min_clearance) as f64 + margin;
+    let clear = |net: i32| crate::vias::net_clear(&model.rules, net) + margin;
     let via_via = |a: i32, b: i32| match (first(a), first(b)) {
         (Some(sa), Some(sb)) => crate::vias::via_via_need(&model.rules, a, sa, b, sb, margin),
         _ => 0.0,

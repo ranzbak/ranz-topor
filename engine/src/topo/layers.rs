@@ -456,8 +456,6 @@ pub struct LayerReport {
     /// term of the TopoR loop's evaluation (equal to `vias` with ω 1). `vias` stays the plain count
     /// (the variant table's criterion, TopoR 6.3 manual p. 73).
     pub vias_w: f64,
-    /// Vias whose stretch has no triangle with a free disc for a via.
-    pub vias_no_site: usize,
     pub via_pts: Vec<Vec2>,
     pub slots: Vec<ViaSlot>,
     /// Different-net crossings that both wires must take on one layer.
@@ -541,8 +539,6 @@ pub fn n_sig(n_signal: usize, n_layers: usize) -> usize {
 #[derive(Clone, Copy, Debug)]
 pub struct LayerParams {
     pub via_mm: f64,
-    /// Via pad radius + clearance (nm), for the plausible-site count.
-    pub via_site_r: f64,
     /// TW6 part B (`[vias] site_price = "graded"`): the domain graph's via edges and the N-layer
     /// transitions weigh `via_mm + cap_mm x amount` on a stretch whose best site room
     /// ([`Packer::site_room`]) falls short, amount `1 + deficit / (d + s)` (Dayan & Dai 1993 p. 13
@@ -583,7 +579,6 @@ impl Default for LayerParams {
     fn default() -> Self {
         LayerParams {
             via_mm: 25.0,
-            via_site_r: 0.5e6,
             site_price: false,
             exact_max: 16,
             restarts: 64,
@@ -666,36 +661,25 @@ fn site_amount(st: &State, pk: &Packer, w: WireId, ka: usize, kb: usize, between
     Packer::site_amount(room, d, wi.s)
 }
 
-/// The stretches, vias and vias without a site of one wire ([`stretches_and_vias`]): the pieces
-/// `(layer, points)`, per via its point and slot, and how many vias have no plausible site.
+/// The stretches and vias of one wire ([`stretches_and_vias`]): the pieces `(layer, points)` and
+/// per via its point and slot.
 #[derive(Clone, Debug)]
 struct WireStretches {
     pieces: Vec<(i32, Vec<Vec2>)>,
     vias: Vec<(Vec2, ViaSlot)>,
-    no_site: usize,
 }
 
 /// The stretches of live wire `w` from its labelled events `ev` (the body of
 /// [`stretches_and_vias`]). Reads the wire's net, triangles, turns, pass count and polyline
-/// `polys[w]`, and the static projection ([`StretchKey`]: whether an end site exists does not
-/// depend on the crossed chords [`super::refine::end_site`] ranks its candidates by).
-/// O(events + passes x cost of `free_radius`).
+/// `polys[w]`, and the projection's layer count ([`StretchKey`]). CB-2: the copper-only
+/// plausible-site count it also made (`vias_no_site`, read by no price or report) is gone; the
+/// one site measure is [`super::pack::via_free_at`]. O(events + passes).
 fn wire_stretches(st: &State, polys: &[Vec<Vec2>], w: WireId, ev: &[(usize, f64, i32)], p: &LayerParams) -> WireStretches {
     let pr = st.proj;
-    // A plausible site: a point of the stretch (pass point or triangle centroid) whose free disc
-    // against other nets' obstacles holds a via pad plus clearance (wire demand ignored).
-    let site = |k1: usize, k2: usize, w: WireId| -> bool {
-        let net = st.wires[w].net;
-        let free = |q: Vec2| pr.free_radius(q, net) >= p.via_site_r;
-        st.wires[w].tris[k1..=k2].iter().any(|&t: &TriId| {
-            let c = pr.tris[t].iter().fold(Vec2 { x: 0.0, y: 0.0 }, |a, &v| a + pr.pos[v]) * (1.0 / 3.0);
-            !pr.tri_out[t] && free(c)
-        }) || (k1 + 1..=k2).any(|k| free(polys[w][k]))
-    };
     let wi = &st.wires[w];
     let pts = &polys[w];
     let n = wi.passes.len();
-    let mut out = WireStretches { pieces: Vec::new(), vias: Vec::new(), no_site: 0 };
+    let mut out = WireStretches { pieces: Vec::new(), vias: Vec::new() };
     let Some(&(fk, fs, fl)) = ev.first() else {
         // Crosses nothing: the bottom layer (TopoR's default).
         let bottom = n_sig(p.n_signal, pr.n_layers);
@@ -726,13 +710,6 @@ fn wire_stretches(st: &State, polys: &[Vec<Vec2>], w: WireId, ev: &[(usize, f64,
         out.pieces.push((la, piece(pts, ka, sa, km, sm)));
         out.pieces.push((lb, piece(pts, km, sm, kb, sb)));
         out.vias.push((at(pts, km, sm), ViaSlot { wire: w, from: (ka, sa), to: (kb, sb), at: (km, sm) }));
-        // 5.2: without a traversal strictly between its events the via may still stand on
-        // its own side of an end event ([`super::refine::end_site`]).
-        let free = |t: TriId, q: Vec2| pr.inradius(t) >= p.via_site_r && pr.free_radius(q, wi.net) >= p.via_site_r;
-        let site_ok = if has { site(r.0, r.1, w) } else { super::refine::end_site(st, w, x[0], x[1], &free).is_some() };
-        if !site_ok {
-            out.no_site += 1;
-        }
     }
     let &(lk, ls, ll) = ev.last().expect("non-empty");
     out.pieces.push((ll, piece(pts, lk, ls, n, 1.0)));
@@ -740,8 +717,8 @@ fn wire_stretches(st: &State, polys: &[Vec<Vec2>], w: WireId, ev: &[(usize, f64,
 }
 
 /// loop-local Step A (profile F9): a per-wire cache of [`wire_stretches`], so a layering that
-/// leaves most wires as they were (every TopoR-loop move is judged by one) does not search
-/// their via sites again (`Projection::free_radius` over every obstacle). Exact: an entry is
+/// leaves most wires as they were (every TopoR-loop move is judged by one) does not cut their
+/// stretches again (it also skipped a via-site search, deleted in CB-2). Exact: an entry is
 /// used only when everything [`wire_stretches`] reads for that wire is bit-equal
 /// ([`StretchKey`]) under the same parameters and projection, so the reports are bit-identical
 /// with and without it. Shared by reference (a mutex, uncontended: one run's layerings are
@@ -756,8 +733,8 @@ type CacheEntry = Option<(StretchKey, WireStretches)>;
 
 #[derive(Default)]
 struct CacheInner {
-    /// (projection address, via_site_r bits, n_signal, via_between) the entries were made under.
-    params: Option<(usize, u64, usize, bool)>,
+    /// (projection address, n_signal, via_between) the entries were made under.
+    params: Option<(usize, usize, bool)>,
     wires: Vec<CacheEntry>,
     hits: u64,
     misses: u64,
@@ -806,7 +783,7 @@ impl StretchCache {
 fn stretches_and_vias(st: &State, polys: &[Vec<Vec2>], evl: &[Vec<(usize, f64, i32)>], p: &LayerParams, rep: &mut LayerReport, cache: Option<&StretchCache>) {
     let mut guard = cache.map(|c| c.inner.lock().unwrap_or_else(|e| e.into_inner()));
     if let Some(g) = guard.as_mut() {
-        let params = (st.proj as *const _ as usize, p.via_site_r.to_bits(), p.n_signal, p.via_between);
+        let params = (st.proj as *const _ as usize, p.n_signal, p.via_between);
         if g.params != Some(params) {
             g.params = Some(params);
             g.wires.clear();
@@ -849,7 +826,6 @@ fn stretches_and_vias(st: &State, polys: &[Vec<Vec2>], evl: &[Vec<(usize, f64, i
             rep.via_pts.push(*q);
             rep.slots.push(*slot);
         }
-        rep.vias_no_site += ws.no_site;
         rep.stretches.push(ws.pieces);
     }
 }
@@ -870,7 +846,6 @@ pub fn relabel_cached(st: &State, evl: &[Vec<(usize, f64, i32)>], p: &LayerParam
     rep.vias_w = 0.0;
     rep.via_pts.clear();
     rep.slots.clear();
-    rep.vias_no_site = 0;
     stretches_and_vias(st, &polys, evl, p, rep, cache);
 }
 
