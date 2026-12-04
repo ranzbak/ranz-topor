@@ -257,6 +257,10 @@ pub(super) struct Ent {
     pub(super) live: bool,
     /// A copper shape (footprint polygon), not a pad: vias keep their hole clearance to it.
     pub(super) shape: bool,
+    /// CB-2: the drill (nm) of a via the drawing placed (0: none): a via's drill keeps KiCad's
+    /// `hole_to_hole` from it, own net included ([`Drawer::point_room`]). The board's static drills
+    /// are [`super::state::Projection::holes`].
+    pub(super) drill: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -1697,14 +1701,14 @@ impl<'a> Drawer<'a> {
             // exist-term: a kept track's polygon is a dead entity (ids stay aligned with the
             // obstacles); its exact segments are added below.
             if b.kept_bodies.contains(&o) {
-                self.add_ent(Ent { core: Core::Poly(ob.poly.clone()), grow: 0.0, mask, net: ob.net, clear: ob.clear, fixed: true, live: false, shape: false });
+                self.add_ent(Ent { core: Core::Poly(ob.poly.clone()), grow: 0.0, mask, net: ob.net, clear: ob.clear, fixed: true, live: false, shape: false, drill: 0.0 });
                 continue;
             }
             // The polygon of a rounded shape lies inside the copper by its sagitta (`sag`; 0 for a
             // rectangle). It was 2 % of the circumradius for every shape, 57 um phantom copper
             // around a 4 x 4 mm test pad (wiccon TP13: the 3.3v wire then found no path past
             // it, D1).
-            self.add_ent(Ent { core: Core::Poly(ob.poly.clone()), grow: ob.sag, mask, net: ob.net, clear: ob.clear, fixed: ob.bare, live: true, shape: false });
+            self.add_ent(Ent { core: Core::Poly(ob.poly.clone()), grow: ob.sag, mask, net: ob.net, clear: ob.clear, fixed: ob.bare, live: true, shape: false, drill: 0.0 });
         }
         assert_eq!(self.ents.len(), b.proj.obstacles.len(), "one entity per obstacle");
         for (o, &pi) in b.pad_of.iter().enumerate().filter(|(_, &pi)| pi != usize::MAX) {
@@ -1720,30 +1724,31 @@ impl<'a> Drawer<'a> {
                     fixed: true,
                     live: true,
                     shape: false,
+                    drill: 0.0,
                 });
             }
         }
         for &(a, c) in &self.outline.clone() {
-            self.add_ent(Ent { core: Core::Seg(a, c), grow: 0.0, mask: all, net: None, clear: self.edge_clear, fixed: true, live: true, shape: false });
+            self.add_ent(Ent { core: Core::Seg(a, c), grow: 0.0, mask: all, net: None, clear: self.edge_clear, fixed: true, live: true, shape: false, drill: 0.0 });
         }
         for sh in &model.copper_shapes {
             let m = lmask(&[sh.layer]);
             if m != 0 && sh.poly.len() >= 3 {
                 let clear = model.rules.net_rule(sh.net).clearance as f64;
-                self.add_ent(Ent { core: Core::Poly(sh.poly.iter().map(|p| p.to_vec2()).collect()), grow: 0.0, mask: m, net: (sh.net > 0).then_some(sh.net), clear, fixed: false, live: true, shape: true });
+                self.add_ent(Ent { core: Core::Poly(sh.poly.iter().map(|p| p.to_vec2()).collect()), grow: 0.0, mask: m, net: (sh.net > 0).then_some(sh.net), clear, fixed: false, live: true, shape: true, drill: 0.0 });
             }
         }
         for k in &model.keepouts {
             if k.no_tracks && k.poly.len() >= 3 {
                 let m = if k.layers.is_empty() { all } else { lmask(&k.layers) };
-                self.add_ent(Ent { core: Core::Poly(k.poly.iter().map(|p| p.to_vec2()).collect()), grow: 0.0, mask: m, net: None, clear: 0.0, fixed: true, live: true, shape: false });
+                self.add_ent(Ent { core: Core::Poly(k.poly.iter().map(|p| p.to_vec2()).collect()), grow: 0.0, mask: m, net: None, clear: 0.0, fixed: true, live: true, shape: false, drill: 0.0 });
             }
         }
         // Existing copper the board keeps: vias and tracks (arcs as chords).
         for v in &model.vias {
             let m = if v.layers.is_empty() { all } else { lmask(&v.layers) | if v.layers.contains(&0) && v.layers.contains(&2) { all } else { 0 } };
             let clear = via_clear(model, v.net, v.d, v.drill);
-            self.add_ent(Ent { core: Core::Pt(v.at.to_vec2()), grow: 0.5 * v.d as f64, mask: m, net: (v.net > 0).then_some(v.net), clear, fixed: false, live: true, shape: false });
+            self.add_ent(Ent { core: Core::Pt(v.at.to_vec2()), grow: 0.5 * v.d as f64, mask: m, net: (v.net > 0).then_some(v.net), clear, fixed: false, live: true, shape: false, drill: 0.0 });
         }
         for k in &model.kept {
             let m = lmask(&[k.layer]);
@@ -1759,7 +1764,7 @@ impl<'a> Drawer<'a> {
                 },
             };
             for (a, c) in segs {
-                self.add_ent(Ent { core: Core::Seg(a, c), grow: 0.5 * k.width as f64, mask: m, net: (k.net > 0).then_some(k.net), clear, fixed: false, live: true, shape: false });
+                self.add_ent(Ent { core: Core::Seg(a, c), grow: 0.5 * k.width as f64, mask: m, net: (k.net > 0).then_some(k.net), clear, fixed: false, live: true, shape: false, drill: 0.0 });
             }
         }
         let r = &model.rules;
@@ -1799,6 +1804,7 @@ impl<'a> Drawer<'a> {
                     fixed: false,
                     live: true,
                     shape: false,
+                    drill: 0.0,
                 })
             }
             Item::Via(v) => {
@@ -1813,6 +1819,7 @@ impl<'a> Drawer<'a> {
                     fixed: false,
                     live: true,
                     shape: false,
+                    drill: v.drill as f64,
                 })
             }
         }
@@ -2279,12 +2286,13 @@ impl<'a> Drawer<'a> {
         Some((a, b))
     }
 
-    /// Free room (nm) around a via of diameter `d` at `p` in traversal `k` of wire `w`: the
-    /// least gap beyond the clearance to the copper indexed so far of other nets (pads, vias,
-    /// drawn tracks, any layer) and to the packed chords of the other nets' wires through that
-    /// triangle. O(objects nearby + traversals of the triangle).
-    pub fn via_room(&self, w: WireId, k: usize, p: Vec2, d: f64) -> f64 {
-        self.point_room(p, d, self.st.wires[w].net).min(self.chord_room(w, k, p, d, false))
+    /// Free room (nm) around a via `sz` at `p` in traversal `k` of wire `w`: the least gap past
+    /// the rules to the copper indexed so far ([`Drawer::point_room`]) and to the packed chords of
+    /// the other nets' wires through that triangle ([`Drawer::chord_room`], the via as its reach
+    /// disc). O(objects nearby + traversals of the triangle).
+    pub fn via_room(&self, w: WireId, k: usize, p: Vec2, sz: ViaSize) -> f64 {
+        let net = self.st.wires[w].net;
+        self.point_room(p, sz, net).min(self.chord_room(w, k, p, 2.0 * crate::vias::via_reach(&self.model.rules, net, sz), false))
     }
 
     /// The part of [`Drawer::via_room`] the packed chords of the other nets' wires through the
@@ -2461,18 +2469,43 @@ impl<'a> Drawer<'a> {
         pts.windows(2).any(|x| super::viaopt::seg_seg(x[0], x[1], q, p) <= 0.0)
     }
 
-    /// Free room (nm) a via of diameter `d` at `p` of `net` leaves to the nearest foreign copper
-    /// indexed so far (static board and committed items, any layer), past the clearance; the
-    /// part of [`Drawer::via_room`] that needs no wire (D6a, plane stub vias). O(objects nearby).
-    pub fn point_room(&self, p: Vec2, d: f64, net: i32) -> f64 {
-        let own = self.model.rules.net_rule(net).clearance as f64;
-        let mut room = f64::INFINITY;
-        let mut ids = self.grid.query(bbox_of(&[p]).grow(2.0e6 + d));
+    /// Free room (nm) a via `sz` of `net` at `p` leaves past every rule to the copper and drills
+    /// indexed so far (static board and committed items, any layer); the part of
+    /// [`Drawer::via_room`] that needs no wire (D6a, plane stub vias). CB-2 (via-room-one,
+    /// docs/dev/design/via-room-one.md): one measure with the plan. The via is its reach disc
+    /// ([`crate::vias::via_reach`]: copper clearance or its drill's hole clearance, whichever
+    /// reaches further); the board's obstacles, drills, edge and via keepouts are the plan's own
+    /// term ([`super::pack::static_free`]: clearance regions, the polygon's sagitta, hole_to_hole
+    /// to every drill, own net included); a via placed here keeps [`crate::vias::via_via_need`]
+    /// (hole_to_hole to an own-net via too); other copper the larger clearance.
+    /// shortcut: drawn copper reads no clearance regions (the checker does), upgrade when a
+    /// region-bound drawn-copper case shows in DRC. O(objects nearby + keepouts + holes + outline).
+    pub fn point_room(&self, p: Vec2, sz: ViaSize, net: i32) -> f64 {
+        use super::pack::{static_free, Nb};
+        let (r, pr) = (&self.model.rules, &self.b.proj);
+        let rv = crate::vias::via_reach(r, net, sz);
+        let own = r.net_rule(net).clearance as f64;
+        // the drill's hole_to_hole reach past the reach radius (the packer's `via_hole_k`)
+        let hk = crate::vias::via_hole_need(r, sz, 0.0) - rv;
+        let fixed = [Nb::Edge, Nb::Holes].into_iter().chain((0..pr.no_via.len()).map(Nb::NoVia));
+        let mut room = fixed.map(|nb| static_free(pr, p, nb, own, hk, rv) - rv).fold(f64::INFINITY, f64::min);
+        let n_obs = pr.obstacles.len();
+        let mut ids = self.grid.query(bbox_of(&[p]).grow(2.0e6 + 2.0 * rv));
         ids.sort_unstable();
         ids.dedup();
         for id in ids {
             let e = &self.ents[id];
-            if !e.live || e.net == Some(net) {
+            if !e.live {
+                continue;
+            }
+            if id < n_obs {
+                if pr.via_foreign(&pr.obstacles[id], net) {
+                    room = room.min(static_free(pr, p, Nb::Obs(id), own, hk, rv) - rv);
+                }
+                continue;
+            }
+            // the board edge is the plan's term above
+            if matches!(e.core, Core::Seg(..)) && e.net.is_none() && e.fixed {
                 continue;
             }
             let dist = match &e.core {
@@ -2480,8 +2513,17 @@ impl<'a> Drawer<'a> {
                 Core::Seg(a, b) => seg_dist(p, *a, *b),
                 Core::Pt(q) => (p - *q).len(),
             };
+            if e.drill > 0.0 {
+                // a via placed here: KiCad's via rules, hole_to_hole to an own-net one too
+                let other = ViaSize { d: (2.0 * e.grow).round() as i64, drill: e.drill.round() as i64 };
+                room = room.min(dist - crate::vias::via_via_need(r, net, sz, e.net.unwrap_or(0), other, 0.0));
+                continue;
+            }
+            if e.net == Some(net) {
+                continue;
+            }
             let need = if e.fixed { e.clear } else { e.clear.max(own) };
-            room = room.min(dist - e.grow - 0.5 * d - need);
+            room = room.min(dist - e.grow - rv - need);
         }
         room
     }
@@ -2726,7 +2768,7 @@ impl<'a> Drawer<'a> {
                     }
                 }
                 if self.check_ok(&item) && self.via_hole_ok(p, sz, net) && self.via_own_pad_ok(p, sz, net) && self.pair_via_ok(w, p, sz, net) {
-                    let room = self.via_room(w, k, p, sz.d as f64);
+                    let room = self.via_room(w, k, p, sz);
                     // The room around the via is priced the same way (short of one via
                     // diameter of free room, the `via_squeeze` measure), so a site free of the
                     // planned corridors does not win when it squeezes the via against other
@@ -3058,12 +3100,12 @@ impl<'a> Drawer<'a> {
                 }
                 let reach = if class_only { self.reach_cost(reach, 1.0) } else { 0.0 };
                 let extra = side + reach + carry_price(carry_w, sz.drill as f64, sz == sizes[0]);
-                let planned = self.opts.via_search_room.then(|| self.chord_room(w, k, p, sz.d as f64, true));
+                let planned = self.opts.via_search_room.then(|| self.chord_room(w, k, p, 2.0 * crate::vias::via_reach(&self.model.rules, net, sz), true));
                 let mut key = force_site_key(&vs, extra, self.opts.margin_nm.max(0) as f64, planned, sz.d as f64);
                 if !in_class {
                     key[0] += way_cross_short(self.way_depth(w, k, p, plan.layers[i], plan.layers[i + 1], anchors.0, anchors.1), wi.w);
                 }
-                let room = self.via_room(w, k, p, sz.d as f64);
+                let room = self.via_room(w, k, p, sz);
                 if dbg {
                     seen.push((key[2], key[0], k, p, sz.d));
                 }
@@ -7505,6 +7547,132 @@ mod tests {
         let vias = dr.place_vias(w, &plan, &mut ids).expect("never drop: a via");
         assert_eq!((vias.len(), vias[0].2.d), (1, 400_000), "{vias:?} {:?}", dr.stats);
         assert_eq!((dr.stats.via_forced, dr.stats.via_out_of_class), (1, 0), "{:?}", dr.stats);
+    }
+
+    /// CB-2 (via-room-one) board: [`fx_json`] with clearance 0.1 mm, hole clearance / hole to hole
+    /// 0.25 mm, and one static neighbour of each kind a via site sees (KiCad frame, mm): a round
+    /// net-2 SMD pad at (10, 8) (its polygon inside the copper by its sagitta), a net-2 SMD pad at
+    /// (30, 8) under a 0.3 mm clearance region, a net-2 THT pad at (10, 22) and a net-1 THT pad at
+    /// (20, 22) (1.2 mm, drill 0.6 mm, holes listed), an NPTH hole at (30, 22) (1 mm) and a via-only
+    /// keepout at (19..21, 7..9); the board edge at y = 0.
+    fn one_room_board() -> BoardModel {
+        let mut j = fx_json(&[(1, 5.0, 15.0), (1, 35.0, 15.0)], false);
+        let n = |v: f64| (v * FMM).round() as i64;
+        let pad = |r: &str, net: i32, x: f64, y: f64, shape: serde_json::Value, drill: Option<f64>| {
+            let layers = if drill.is_some() { serde_json::json!([0, 2]) } else { serde_json::json!([0]) };
+            let shapes = if drill.is_some() { serde_json::json!({"0": shape.clone(), "2": shape}) } else { serde_json::json!({"0": shape}) };
+            serde_json::json!({"uuid": r, "ref": r, "number": "1", "net": net, "attr": if drill.is_some() { "pth" } else { "smd" }, "center": [n(x), n(y)], "rotation_deg": 0.0,
+                "layers": layers, "shapes": shapes, "drill": drill.map(|d| serde_json::json!({"w": n(d), "h": n(d)})), "local_clearance": null, "net_tie_group": null, "spoke_angle_deg": 45.0})
+        };
+        let round = serde_json::json!({"kind": "circle", "d": n(1.2)});
+        let pads = j["pads"].as_array_mut().unwrap();
+        pads.push(pad("A", 2, 10.0, 8.0, round.clone(), None));
+        pads.push(pad("R", 2, 30.0, 8.0, serde_json::json!({"kind": "rect", "w": n(1.0), "h": n(1.0)}), None));
+        pads.push(pad("T", 2, 10.0, 22.0, round.clone(), Some(0.6)));
+        pads.push(pad("U", 1, 20.0, 22.0, round, Some(0.6)));
+        j["holes"] = serde_json::json!([{"at": [n(10.0), n(22.0)], "d": n(0.6), "kind": "pth"}, {"at": [n(20.0), n(22.0)], "d": n(0.6), "kind": "pth"}, {"at": [n(30.0), n(22.0)], "d": n(1.0), "kind": "npth"}]);
+        j["keepouts"] = serde_json::json!([{"name": "", "layers": [0, 2], "poly": [[n(19.0), n(7.0)], [n(21.0), n(7.0)], [n(21.0), n(9.0)], [n(19.0), n(9.0)]], "no_tracks": false, "no_vias": true, "no_pour": false, "no_pads": false, "no_footprints": false}]);
+        j["rules"]["default"]["clearance"] = serde_json::json!(100_000);
+        let cls = j["rules"]["default"].clone();
+        j["rules"]["per_net"] = serde_json::json!({"1": cls, "2": cls});
+        j["rules"]["min_clearance"] = serde_json::json!(100_000);
+        j["rules"]["clearance_regions"] = serde_json::json!([{"name": "r", "ref": "R", "poly": [[n(29.0), n(7.0)], [n(31.0), n(7.0)], [n(31.0), n(9.0)], [n(29.0), n(9.0)]], "clearance": 300_000, "enclosed": false, "layers": []}]);
+        BoardModel::from_json(&j.to_string()).unwrap()
+    }
+
+    /// CB-2 (via-room-one, docs/dev/design/via-room-one.md): one via site, one room. Round every
+    /// static neighbour of [`one_room_board`] (and along the board edge), for a hole-dominated
+    /// (0.45 / 0.3 mm: its drill's hole clearance reaches past its copper's clearance) and a
+    /// copper-dominated via (0.8 / 0.4 mm): the plan's room ([`super::super::pack::via_free_at`]
+    /// less the reach) equals the drawing's ([`Drawer::point_room`]) to 1 nm; the plan is never
+    /// optimistic against the checker (room > 1 um: the via is legal there; next to the NPTH see
+    /// [`the_plan_keeps_hole_clearance_to_a_foreign_drill`]); for the
+    /// copper-dominated via it is tight too (room < -15 um, the sagitta of a 1.2 mm round pad's
+    /// polygon included: the checker refuses it).
+    #[test]
+    fn one_site_one_room() {
+        let bad = room_mismatches(false);
+        assert!(bad.is_empty(), "{} mismatches, first: {:#?}", bad.len(), &bad[..bad.len().min(12)]);
+    }
+
+    /// CB-2 follow-up (not built, lead 2026-12-04 scope: unification only): the one static term
+    /// ([`super::super::pack::static_free`], `Nb::Holes`) keeps `hole_to_hole` drill to drill but
+    /// not KiCad's `hole_clearance` from the via's copper to a foreign drill (the checker's
+    /// `Kind::Hole`): next to [`one_room_board`]'s NPTH the plan is optimistic.
+    #[test]
+    #[ignore = "CB-2 follow-up: the plan's hole term lacks hole_clearance to a foreign drill"]
+    fn the_plan_keeps_hole_clearance_to_a_foreign_drill() {
+        let bad = room_mismatches(true);
+        assert!(bad.is_empty(), "{} mismatches, first: {:#?}", bad.len(), &bad[..bad.len().min(12)]);
+    }
+
+    /// [`one_site_one_room`]'s scan; `npth`: only the sites within the via's copper reach plus
+    /// `hole_clearance` of the NPTH's drill (else every other site).
+    fn room_mismatches(npth: bool) -> Vec<String> {
+        let m = one_room_board();
+        let opts = super::super::board::BuildOpts { keepouts: true, ..super::super::board::BuildOpts::default() };
+        let b = super::super::board::build(&m, &opts).unwrap();
+        let pr = &b.proj;
+        let o = Options::default();
+        let ck = Checker::new(&m, &o);
+        let st = State::new(&b.proj);
+        let dr = Drawer::new(&m, &o, &b, &st, &ck);
+        let r = &m.rules;
+        let s = r.net_rule(1).clearance as f64;
+        let centres = [(10.0, 8.0), (30.0, 8.0), (10.0, 22.0), (20.0, 22.0), (30.0, 22.0), (20.0, 8.0)];
+        let mut sites: Vec<Vec2> = Vec::new();
+        for &(x, y) in &centres {
+            for a in 0..12 {
+                let (dx, dy) = ((a as f64 * 30.0 + 7.0).to_radians().cos(), (a as f64 * 30.0 + 7.0).to_radians().sin());
+                sites.extend((0..120).map(|i| fp(x + dx * (0.3 + 0.02 * i as f64), y + dy * (0.3 + 0.02 * i as f64))));
+            }
+        }
+        sites.extend((0..120).map(|i| fp(20.0, 0.2 + 0.02 * i as f64)));
+        let mut bad: Vec<String> = Vec::new();
+        for sz in [ViaSize { d: 450_000, drill: 300_000 }, ViaSize { d: 800_000, drill: 400_000 }] {
+            let rv = crate::vias::via_reach(r, 1, sz);
+            let hk = crate::vias::via_hole_need(r, sz, 0.0) - rv;
+            let copper = rv <= 0.5 * sz.d as f64;
+            for &q in &sites {
+                if npth != ((q - fp(30.0, 22.0)).len() - 0.5 * FMM < 0.5 * sz.d as f64 + r.hole_clearance as f64) {
+                    continue;
+                }
+                let plan = super::super::pack::via_free_at(pr, 0.0, &[q], 1, s, hk, rv, true)[0] - rv;
+                let draw = dr.point_room(q, sz, 1);
+                let ok = dr.check_ok(&via_item(1, q, sz, None)) && dr.via_hole_ok(q, sz, 1);
+                let at = format!("d {} at ({:.2}, {:.2}): plan {:.1} um draw {:.1} um legal {ok}", sz.d, q.x / FMM, -q.y / FMM, plan / 1e3, draw / 1e3);
+                if (plan - draw).abs() > 1.0 && plan < 1.0 * FMM {
+                    bad.push(format!("plan != draw: {at}"));
+                }
+                if plan > 1_000.0 && !ok {
+                    bad.push(format!("plan optimistic: {at}"));
+                }
+                if copper && plan < -15_000.0 && ok {
+                    bad.push(format!("plan not tight: {at}"));
+                }
+            }
+        }
+        bad
+    }
+
+    /// CB-2 (DR-3.4, user 2026-11-30: hole_to_hole for own-net vias too): a via placed by the
+    /// drawing bounds the room of a later via of its own net by `hole_to_hole` (0.3 mm drills,
+    /// 0.25 mm rule: 0.55 mm centre to centre), not by its copper (the discs may touch); for
+    /// another net by the copper rule (0.6 + 0.2 = 0.8 mm).
+    #[test]
+    fn a_drawn_via_prices_own_net_hole_to_hole() {
+        let m = fx_model_with(&[(1, 5.0, 15.0), (1, 35.0, 15.0)], false);
+        let b = super::super::board::build(&m, &super::super::board::BuildOpts::default()).unwrap();
+        let o = Options::default();
+        let ck = Checker::new(&m, &o);
+        let st = State::new(&b.proj);
+        let mut dr = Drawer::new(&m, &o, &b, &st, &ck);
+        let sz = ViaSize { d: 600_000, drill: 300_000 };
+        dr.commit(&via_item(1, fp(20.0, 10.0), sz, None));
+        let own = dr.point_room(fp(20.5, 10.0), sz, 1);
+        let other = dr.point_room(fp(20.5, 10.0), sz, 2);
+        assert!((own + 0.05 * FMM).abs() < 1.0, "own net: 0.05 mm short of hole_to_hole ({own})");
+        assert!((other + 0.3 * FMM).abs() < 1.0, "another net: 0.3 mm short of the copper rule ({other})");
     }
 
     /// Math-frame point of the KiCad-frame mm coordinates.

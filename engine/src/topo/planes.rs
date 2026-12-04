@@ -426,7 +426,7 @@ pub fn place(dr: &mut Drawer, rq: &Req, cost: &SiteCost, vias: &[(Vec2, f64)], s
                 if !cost.via_ok_at(model, &zs, p, 0.5 * sz.d as f64) {
                     continue;
                 }
-                let price = cost.mm * d / 1e6 + cost.squeeze(dr.point_room(p, sz.d as f64, rq.net), sz.d as f64);
+                let price = cost.mm * d / 1e6 + cost.squeeze(dr.point_room(p, sz, rq.net), sz.d as f64);
                 if best.is_some_and(|(bc, _)| price >= bc) {
                     continue;
                 }
@@ -938,7 +938,7 @@ pub fn resite(dr: &mut Drawer, reqs: &[Req], outs: &mut [Option<Out>], v: &mut P
         }
     }
     let others: Vec<(Vec2, f64)> = vias.iter().copied().filter(|&(q, _)| (q - v.at).len() > 1.0).collect();
-    let price_at = |dr: &Drawer, p: Vec2| -> f64 { members.iter().map(|&i| cost.mm * (ctr(i) - p).len() / 1e6).sum::<f64>() + cost.squeeze(dr.point_room(p, sz.d as f64, v.net), sz.d as f64) };
+    let price_at = |dr: &Drawer, p: Vec2| -> f64 { members.iter().map(|&i| cost.mm * (ctr(i) - p).len() / 1e6).sum::<f64>() + cost.squeeze(dr.point_room(p, sz, v.net), sz.d as f64) };
     let legal = |dr: &Drawer, p: Vec2| -> bool {
         if !site_ok(p) {
             return false;
