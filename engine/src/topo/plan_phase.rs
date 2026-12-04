@@ -1163,8 +1163,9 @@ pub(super) fn p4_phase<'a>(cx: &PlanCtx<'a, '_>, p: PlanState<'a>, warnings: &mu
 
 /// One whole route's inputs, stop tests and logging, read by its phases (code-health CH-9).
 pub(super) struct RoundIn<'a, 'r> {
-    /// The alias model (D7: a coupled pair as its lead's envelope); the caller keeps the real one.
+    /// The alias model (D7: a coupled pair as its lead's envelope) and the real one.
     pub(super) model: &'a BoardModel,
+    pub(super) model_real: &'a BoardModel,
     pub(super) opts: &'a Options,
     pub(super) ctl: &'a RunControl,
     pub(super) round: usize,
@@ -1182,6 +1183,10 @@ pub(super) struct RoundIn<'a, 'r> {
     pub(super) tlog: &'r dyn Fn(&str, Instant),
     pub(super) t0: Instant,
     pub(super) nconn: usize,
+    /// The board's routable layer ids.
+    pub(super) signal: &'r [u32],
+    /// draw-bound: from the drawing on, every phase mark is also a run log line.
+    pub(super) draw_log: &'r std::cell::Cell<bool>,
 }
 
 /// The plan phase's result (code-health CH-9, RA-15): the plan's context and state after P4, the
@@ -1203,7 +1208,7 @@ pub(super) struct PlanOut<'a, 'r> {
 /// assignment) and P4 ([`p4_phase`]); the plan the TopoR loop starts from. The step scope of the
 /// plan (limit-p3p4) ends when it returns.
 pub(super) fn plan_phase<'a, 'r>(ri: &RoundIn<'a, 'r>, warnings: &mut Vec<String>) -> PlanOut<'a, 'r> {
-    let RoundIn { model, opts, ctl, round, rnd, rnds, stubs, fx, b, dec, pairs, reg, rstop, draw_row, tlog, t0, nconn } = *ri;
+    let RoundIn { model, opts, ctl, round, rnd, rnds, stubs, fx, b, dec, pairs, reg, rstop, draw_row, tlog, t0, nconn, .. } = *ri;
     let Sorted { mut out, conns, conn_of, prio_w, plane_reqs, exist_groups, exist_dang, cont_dirs, lead_alt } = sort_conns(model, opts, dec, pairs, stubs, b, fx);
     ctl.update("route", 0, 0, nconn, 0, t0.elapsed().as_secs_f64());
     ctl.stage(rnd, rnds, "topological search");
