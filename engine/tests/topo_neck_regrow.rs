@@ -116,6 +116,47 @@ fn a_looser_clearance_region_frees_a_row_pad_exit() {
     }
 }
 
+/// CB-4 DU-9, the other way: the 0.5 mm column (room at the 0.2 mm net clearance, test above)
+/// inside a STRICTER clearance region of 0.25 mm: the axis exit needs 0.125 + 0.25 = 0.375 mm to
+/// each neighbour and has 0.35: tight (the matching custom rule wins also when it is larger).
+#[test]
+fn a_stricter_clearance_region_makes_a_row_pad_exit_tight() {
+    for legacy in [false, true] {
+        let m = column(0.0);
+        let mut b = tb::build(&m, &opts()).unwrap();
+        let v = |x: f64, y: f64| topor_engine::geom::Vec2 { x: x * MM, y: -y * MM }; // projection frame: y is negated
+        b.proj.set_regions(vec![(vec![v(8.5, 7.5), v(11.5, 7.5), v(11.5, 12.5), v(8.5, 12.5)], 0.25 * MM)]);
+        let mut st = State::new(&b.proj);
+        st.exit_taut = !legacy;
+        st.floors.insert(3, 0.1 * MM);
+        let c = conn(&m, &b, 3, "R3", "T");
+        let w = st.route_conn(&c, &InitWeights::default(), 1.0).expect("routed").0;
+        let at_pad = if st.wires[w].pa == ob(&m, &b, "R3") { 0 } else { 1 };
+        assert!(st.exit_tight(w, at_pad), "legacy {legacy}: 0.35 mm to the neighbours, 0.375 needed in the region");
+    }
+}
+
+/// CB-4 DU-9: the region is looked up where the wall is, not at the obstacle's centre. The 0.5 mm
+/// column with a 0.25 mm region over the two gaps next to R3 only (it covers the facing sides of
+/// R2 and R4, not their centres): tight, as the region applies at those walls.
+#[test]
+fn a_clearance_region_counts_at_the_wall_not_the_pad_centre() {
+    for legacy in [false, true] {
+        let m = column(0.0);
+        let mut b = tb::build(&m, &opts()).unwrap();
+        let v = |x: f64, y: f64| topor_engine::geom::Vec2 { x: x * MM, y: -y * MM }; // projection frame: y is negated
+        let strip = |y0: f64, y1: f64| (vec![v(8.5, y0), v(11.5, y0), v(11.5, y1), v(8.5, y1)], 0.25 * MM);
+        b.proj.set_regions(vec![strip(9.6, 9.7), strip(10.3, 10.4)]);
+        let mut st = State::new(&b.proj);
+        st.exit_taut = !legacy;
+        st.floors.insert(3, 0.1 * MM);
+        let c = conn(&m, &b, 3, "R3", "T");
+        let w = st.route_conn(&c, &InitWeights::default(), 1.0).expect("routed").0;
+        let at_pad = if st.wires[w].pa == ob(&m, &b, "R3") { 0 } else { 1 };
+        assert!(st.exit_tight(w, at_pad), "legacy {legacy}: the region covers R2's and R4's sides facing R3");
+    }
+}
+
 /// (1) neck_reentry's P2 (a 0.4 mm square pad 0.452 mm above the upper wall, the wire runs right
 /// along the wall to its end): the even pass points come 0.33 mm near the wall and the funnel's
 /// leg cuts the wall's corner at 0.40 mm, but a 0.5 mm wire with 0.2 mm clearance has room (the
