@@ -1063,8 +1063,8 @@ mod tests {
         let rows = [deep, shallow, c(2, 0, 1.0, 0, 0)];
         let refs: Vec<&Criteria> = rows.iter().collect();
         assert_eq!(bests(&refs, &b25), [Some(0), Some(1), Some(0), Some(0)]);
-        assert_eq!(Role::of_pick(Pick::Shortest), Role::Shortest);
-        assert_eq!(Role::of_pick(Pick::ErrorsWeighted), Role::Overall);
+        let roles = [Pick::Best, Pick::Errors, Pick::Shortest, Pick::Vias, Pick::ErrorsWeighted, Pick::ErrorsViasLength].map(Role::of_pick);
+        assert_eq!(roles, [Role::Overall, Role::Errors, Role::Shortest, Role::Vias, Role::Overall, Role::Overall], "every pick's role");
     }
 
     #[test]
