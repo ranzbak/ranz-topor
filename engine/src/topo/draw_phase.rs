@@ -455,12 +455,7 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
                     ctl.test_point(&format!("erbs draw order {}", names.join(",")));
                 }
                 dr.erbs = r.runs;
-                dr.test_no_sequential = ctl.test_point("no sequential run");
-                dr.test_no_class_keep = ctl.test_point("erbs class keep off");
-                dr.test_straight_seq = ctl.test_point("straight sequential run");
-                dr.test_fail_via_wire = ctl.test_point("fail via wire");
-                dr.test_fail_via_wire_main = ctl.test_point("fail via wire in main pass");
-                dr.test_joint_conflict = ctl.test_point("joint conflict");
+                dr.test = super::draw::TestHooks::from_ctl(ctl);
                 if ctl.test_point("wind erbs") {
                     // test-only fault: every ERBS runs its path three times (a wound band of the
                     // same copper, legal and three times its band), for the length factor

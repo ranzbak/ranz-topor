@@ -19,7 +19,7 @@ from typing import Callable
 
 from toporlib.drc import DrcReport, classify, new_routing
 
-ENGINE_WALL_CLOCK_S = 60.0  # engine/src/model.rs Options::default().wall_clock_s
+ENGINE_WALL_CLOCK_S = 600.0  # engine/src/model.rs Options::default().wall_clock_s
 MIN_RERUN_BUDGET_S = 1.0  # a DRC-loop re-route needs at least this much budget left
 
 _NET_RE = re.compile(r"\[([^\]]*)\]")
