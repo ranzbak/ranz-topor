@@ -314,7 +314,7 @@ impl OctiCfg {
     /// From the engine options: `[drawing]` and the `any_angle` / `acute_bend` weights of
     /// `[factors]` (unfluctuated: the drawing's prices stay put across cycles).
     pub fn from_opts(o: &crate::model::Options) -> OctiCfg {
-        let reg = super::factors::Registry::from_config(super::factors::standard_factors(), &o.factors).0;
+        let reg = super::factors::Registry::of(&o.factors);
         OctiCfg {
             on: o.draw_style == crate::model::DrawStyle::Octilinear,
             bend_nm: o.bend_mm.max(0.0) * MM,

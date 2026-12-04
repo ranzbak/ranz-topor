@@ -2220,25 +2220,45 @@ impl Options {
     }
 
     /// The options of an options JSON (fail fast, CH-15b, user 2026-12-04 "spelling should be
-    /// corrected"): an unknown key (top level, `scope`, `test`, `factors`) or value is an error
-    /// naming the key and the closest known one; a key of [`REMOVED_KEYS`] is ignored with a
-    /// warning ([`Options::load_warnings`]). O(keys x known keys).
+    /// corrected"): see [`Options::from_value`]; value errors keep serde's line / column.
     pub fn from_json(s: &str) -> Result<Self, String> {
         if s.trim().is_empty() {
             return Ok(Options::default());
         }
         let v: serde_json::Value = serde_json::from_str(s).map_err(|e| format!("options json: {e}"))?;
-        let known = serde_json::to_value(Options::default()).map_err(|e| format!("options json: {e}"))?;
-        let mut warnings = Vec::new();
-        check_keys(&v, &known, None, &mut warnings)?;
-        for t in ["scope", "test", "factors"] {
-            check_keys(&v[t], &known[t], Some(t), &mut warnings)?;
-        }
+        let warnings = check_options_keys(&v)?;
         // parsed again from the text: serde's value errors keep their line / column
-        let mut o: Options = serde_json::from_str(s).map_err(|e| format!("options json: {e}"))?;
-        o.load_warnings = warnings;
-        Ok(o)
+        let o: Options = serde_json::from_str(s).map_err(|e| format!("options json: {e}"))?;
+        o.checked(warnings)
     }
+
+    /// The options of an options JSON value (the shared load check): an unknown key (top level,
+    /// `scope`, `test`, `factors`), value or `[factors]` factor name / value is an error naming the
+    /// key and the closest known one; a key of [`REMOVED_KEYS`] is ignored with a warning
+    /// ([`Options::load_warnings`]). O(keys x known keys).
+    pub fn from_value(v: serde_json::Value) -> Result<Self, String> {
+        let warnings = check_options_keys(&v)?;
+        let o: Options = serde_json::from_value(v).map_err(|e| format!("options json: {e}"))?;
+        o.checked(warnings)
+    }
+
+    /// `self` with the load `warnings` after the `[factors]` check (names and values).
+    fn checked(mut self, warnings: Vec<String>) -> Result<Self, String> {
+        crate::topo::factors::Registry::from_config(crate::topo::factors::standard_factors(), &self.factors).map_err(|e| format!("options json: {e}"))?;
+        self.load_warnings = warnings;
+        Ok(self)
+    }
+}
+
+/// The load warnings of the options JSON value `v`, or the error of its first unknown key.
+fn check_options_keys(v: &serde_json::Value) -> Result<Vec<String>, String> {
+    let known = serde_json::to_value(Options::default()).map_err(|e| format!("options json: {e}"))?;
+    let mut warnings = Vec::new();
+    check_keys(v, &known, None, &mut warnings)?;
+    for t in ["scope", "test", "factors"] {
+        check_keys(&v[t], &known[t], Some(t), &mut warnings)?;
+    }
+    Ok(warnings)
 }
 
 /// Options keys removed on purpose (the classic router's in the CL cleanup 2026-11-09, M6
@@ -2285,7 +2305,7 @@ fn check_keys(got: &serde_json::Value, known: &serde_json::Value, table: Option<
 }
 
 /// Levenshtein distance of two keys (bytes). O(|a| x |b|).
-fn edit_distance(a: &str, b: &str) -> usize {
+pub(crate) fn edit_distance(a: &str, b: &str) -> usize {
     let b = b.as_bytes();
     let mut row: Vec<usize> = (0..=b.len()).collect();
     for (i, ca) in a.bytes().enumerate() {

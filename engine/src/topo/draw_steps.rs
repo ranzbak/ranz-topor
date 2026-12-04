@@ -99,7 +99,7 @@ pub(super) fn fuse_pour_check(c: &PourCtx, book: &mut DrawBook, dr: &mut Drawer,
     let mut lines = Vec::new();
     use super::super::fusepour;
     let t_pc = Instant::now();
-    let (sreg, _) = Registry::from_config(standard_factors(), &opts.factors);
+    let sreg = Registry::of(&opts.factors);
     // Part of the drawing's last steps: a limit acting as hard cuts its stitching as it cuts
     // the variant table's (verify V6); a cut stitching decides nothing (the moves stay).
     rstop.cut_step.set(CutStep::Stitching);

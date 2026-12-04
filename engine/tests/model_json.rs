@@ -149,6 +149,19 @@ fn an_unknown_key_is_an_error_with_the_closest_known_key() {
     ] {
         assert_eq!(Options::from_json(json).expect_err(json), format!("options json: {want}"));
     }
+    // the same check for a JSON value (test helpers, examples: Options::from_value) ...
+    let e = Options::from_value(serde_json::json!({"rounds": 1})).expect_err("rounds");
+    assert!(e.starts_with("options json: unknown key `rounds` at the top level; did you mean"), "{e}");
+    // ... and the [factors] names and values are load errors too, never a default
+    for (json, want) in [
+        (r#"{"factors": {"weight": {"crosing": 1.0}}}"#, r#"[factors] weight: unknown factor "crosing"; did you mean "crossing"?"#),
+        (r#"{"factors": {"scope": {"via": "tier1"}}}"#, r#"[factors] scope via: "tier1" must be "all" or "tier:N""#),
+        (r#"{"factors": {"report": {"via": "loud"}}}"#, r#"[factors] report via: "loud" must be off, info or warning"#),
+        (r#"{"factors": {"weight": {"via": -2.0}}}"#, r#"[factors] weight via: -2 must be a number >= 0"#),
+    ] {
+        assert_eq!(Options::from_json(json).expect_err(json), format!("options json: {want}"));
+        assert_eq!(Options::from_value(serde_json::from_str(json).unwrap()).expect_err(json), format!("options json: {want}"));
+    }
     // a removed key (here a test switch CH-15b moved into `test`): ignored, with a warning
     let o = Options::from_json(r#"{"skip_self_check": true, "rip_pass": 3, "runs": 2, "scope": {"unrouted_only": true}}"#).expect("removed keys load");
     assert!(!o.test.skip_self_check && o.runs == 2);

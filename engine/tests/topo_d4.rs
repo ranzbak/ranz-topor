@@ -52,7 +52,7 @@ fn seg(net: i32, layer: u32, a: (i64, i64), b: (i64, i64)) -> Item {
 }
 
 fn reg() -> Registry {
-    Registry::from_config(standard_factors(), &FactorConfig::default()).0
+    Registry::from_config(standard_factors(), &FactorConfig::default()).expect("factors")
 }
 
 /// A foreign B.Cu track from edge to edge cuts the B.Cu pour; the piece left of it holds the

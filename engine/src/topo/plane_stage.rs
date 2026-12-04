@@ -34,7 +34,7 @@ pub(super) fn place_plane_stubs(model: &BoardModel, opts: &Options, ctl: &RunCon
         return PlaneStubs::default();
     }
     let Ok(b) = board::build(model, &build_opts(opts)) else { return PlaneStubs::default() };
-    let (reg, _) = Registry::from_config(standard_factors(), &opts.factors);
+    let reg = Registry::of(&opts.factors);
     let edge_ignored = model.rules.ignored_checks.iter().any(|c| c == "copper_edge_clearance");
     let relaxed;
     let check_model: &BoardModel = if edge_ignored {

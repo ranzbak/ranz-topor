@@ -93,7 +93,7 @@ impl CutOpts {
             sheet: SheetOpts { norm: Norm::for_style(o.draw_style), radius_nm: o.cut_radius_mm.max(0.0) * 1e6, via_steps: 16, prune_walk: true },
             pairwise: o.mixed_clearance == crate::model::MixedClearance::Pairwise,
             tau: 0.1, // the price's softness; the compass reads only the cut rows (slack), not the price
-            shrink_mm: super::factors::Registry::from_config(super::factors::standard_factors(), &o.factors).0.weight("shrinkage").unwrap_or(30.0),
+            shrink_mm: super::factors::Registry::of(&o.factors).weight("shrinkage").unwrap_or(30.0),
         }
     }
 }

@@ -34,7 +34,7 @@ use super::descent::{descend_labels, descend_topo};
 use super::moves::{Labels, Tally, Topo};
 use super::diffpair::{self, Pairs};
 use super::draw::{self, plan, Drawer, Plan, WireOut};
-use super::factors::{standard_factors, Event, Finding, Registry, Report, WireCtx};
+use super::factors::{Event, Finding, Registry, Report, WireCtx};
 use super::init::{Conn, InitWeights};
 use super::pack::Packer;
 use super::refine::CapModel;
@@ -727,7 +727,7 @@ fn stitch_pours(model: &BoardModel, opts: &Options, best: &mut RouteResult, stop
         return 0;
     }
     let routed_pads = super::stitch::routed_pour_pads(model, &best.connections);
-    let (reg, _) = Registry::from_config(standard_factors(), &opts.factors);
+    let reg = Registry::of(&opts.factors);
     let t = Instant::now();
     let s = super::stitch::stitch_until(model, opts, &reg, &best.items, &routed_pads, None, stop);
     if s.before == 0 {
@@ -759,7 +759,7 @@ fn stitch_regions_on(model: &BoardModel, opts: &Options, best: &mut RouteResult,
         return;
     }
     let routed_pads = super::stitch::routed_pour_pads(model, &best.connections);
-    let (reg, _) = Registry::from_config(standard_factors(), &opts.factors);
+    let reg = Registry::of(&opts.factors);
     let t = Instant::now();
     let s = super::stitch::stitch_regions(model, opts, &reg, &best.items, &routed_pads, None, stop);
     if s.notes.is_empty() {
@@ -1296,8 +1296,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
     for (net, r) in &dec.skipped {
         warnings.push(format!("net {net} skipped: {r}"));
     }
-    let (reg, problems) = Registry::from_config(standard_factors(), &opts.factors);
-    warnings.extend(problems);
+    let reg = Registry::of(&opts.factors);
     let base = match &fx.board {
         Ok(b) => b,
         Err(e) => return RoundOut::unrouted(unrouted(model, opts, &format!("projection failed: {e}"))),
@@ -1951,7 +1950,7 @@ mod tests {
         let sz = crate::vias::ViaSize { d: 600_000, drill: 300_000 };
         let mk = || Outcome { routed: true, items: vec![via(vec![])], vias: vec![(Vec2 { x: 7e6, y: -7e6 }, sz)], layers: vec![0, 2], ..Outcome::default() };
         let out = vec![mk(), mk()];
-        let (reg, _) = Registry::from_config(standard_factors(), &opts.factors);
+        let reg = Registry::of(&opts.factors);
         let a = super::assemble(&m, &dec, &out, &BTreeMap::new(), 0, &reg);
         assert_eq!(a.items.iter().filter(|it| matches!(it, Item::Via(_))).count(), 1, "one shared via");
         assert_eq!(a.tot_vias, 1, "and it counts once");

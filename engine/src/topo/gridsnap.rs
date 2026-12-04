@@ -103,7 +103,7 @@ impl Lattice {
 /// The `off_grid` price (nm per vertex fully off the grid): the factor's unfluctuated weight (the
 /// drawing's prices stay put across cycles, as [`super::octi::OctiCfg::from_opts`]).
 pub fn price_nm(o: &crate::model::Options) -> f64 {
-    let reg = super::factors::Registry::from_config(super::factors::standard_factors(), &o.factors).0;
+    let reg = super::factors::Registry::of(&o.factors);
     reg.weight("off_grid").unwrap_or(OFF_GRID_MM).max(0.0) * 1e6
 }
 

@@ -64,7 +64,7 @@ fn square(layer: u32, x0: i64, y0: i64, x1: i64, y1: i64) -> Vec<Item> {
 }
 
 fn reg() -> Registry {
-    Registry::from_config(standard_factors(), &FactorConfig::default()).0
+    Registry::from_config(standard_factors(), &FactorConfig::default()).expect("factors")
 }
 
 /// Only the region classes, nothing else changed.

@@ -177,7 +177,7 @@ fn engine_totals_and_loss_on_the_witness_board() {
         standard_factors(),
         &FactorConfig { weight: [("crossing".to_string(), 1.0)].into_iter().collect(), ..FactorConfig::default() },
     )
-    .0;
+    .expect("factors");
     let c = route_lite(&s, &cheap, &base, None, 0.0);
     assert_eq!(c.totals.amount[idx("crossing")], 1.0, "{c:?}");
     assert_eq!(c.vias, 0);
