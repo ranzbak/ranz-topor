@@ -202,13 +202,7 @@ impl<'p> Sp<'_, 'p> {
     }
     pub(super) fn via_counts(&self) -> BTreeMap<usize, usize> {
         let _pg = super::super::prof::g(super::super::prof::K::ViaCounts);
-        let mut m = BTreeMap::new();
-        for w in (0..self.st.wires.len()).filter(|&w| self.st.wires[w].alive && w < self.lr.events.len()) {
-            if let Some(&ci) = self.wire_conn.get(w).filter(|&&c| c != usize::MAX) {
-                *m.entry(ci).or_insert(0) += plan(&self.lr.events[w], self.n_sig).vias.len();
-            }
-        }
-        m
+        via_counts(self.st, self.wire_conn, &self.lr.events, self.n_sig)
     }
     /// Make `lr` the current layering: the stretches' present layers for the layer-aware
     /// reroute ([`State::layers_now`]) and its predicted violations (`p`, or measured).
@@ -373,17 +367,7 @@ impl<'p> Sp<'_, 'p> {
             let len_after: f64 = neww.iter().map(|&x| self.st.wire_len(x) / MM).sum();
             let keys: BTreeSet<&str> = by_old.keys().chain(m.keys()).copied().collect();
             let diff: Vec<String> = keys.iter().map(|k| format!("{k} {:.2}->{:.2}", by_old.get(k).copied().unwrap_or(0.0), m.get(k).copied().unwrap_or(0.0))).collect();
-            let vc_after = {
-                let mut m = BTreeMap::new();
-                if let Some((lr2, _)) = pending.as_ref() {
-                    for x in (0..self.st.wires.len()).filter(|&x| self.st.wires[x].alive && x < lr2.events.len()) {
-                        if let Some(&c) = self.wire_conn.get(x).filter(|&&c| c != usize::MAX) {
-                            *m.entry(c).or_insert(0usize) += plan(&lr2.events[x], self.n_sig).vias.len();
-                        }
-                    }
-                }
-                m
-            };
+            let vc_after = pending.as_ref().map_or_else(BTreeMap::new, |(lr2, _)| via_counts(self.st, self.wire_conn, &lr2.events, self.n_sig));
             let ks: BTreeSet<usize> = vc_before.keys().chain(vc_after.keys()).copied().collect();
             let dv: Vec<String> = ks.into_iter().filter(|c| vc_before.get(c) != vc_after.get(c)).map(|c| format!("c{c}:{}->{}", vc_before.get(&c).copied().unwrap_or(0), vc_after.get(&c).copied().unwrap_or(0))).collect();
             eprintln!("LOOPDBG[{}] kept wire {w} conn {ci} (net {}): len {len_before:.3}->{len_after:.3} board vias {vias_before}->{} (per conn {}) factors {}", self.dbg_tag, self.conns[ci].net, pending.as_ref().map_or(0, |p| p.0.vias), dv.join(" "), diff.join(", "));
@@ -408,6 +392,18 @@ impl<'p> Sp<'_, 'p> {
         out.kept
     }
 }
+/// RA-13: per connection the planned vias of its live wires under the layering `events` (the
+/// loop's via-rose test and the debug line's count). O(wires x events).
+fn via_counts(st: &State, wire_conn: &[usize], events: &[Vec<(usize, f64, i32)>], n_sig: usize) -> BTreeMap<usize, usize> {
+    let mut m = BTreeMap::new();
+    for w in (0..st.wires.len()).filter(|&w| st.wires[w].alive && w < events.len()) {
+        if let Some(&ci) = wire_conn.get(w).filter(|&&c| c != usize::MAX) {
+            *m.entry(ci).or_insert(0) += plan(&events[w], n_sig).vias.len();
+        }
+    }
+    m
+}
+
 impl<'p> Sp<'_, 'p> {
     /// TW7 D: per connection its detour amount `(r - 1)^2` now, `r` = the projected length
     /// of its wires ([`State::wire_len`], taut with `[search] length = "taut"`) over the straight

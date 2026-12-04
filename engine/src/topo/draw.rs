@@ -32,7 +32,7 @@ use crate::geom::prim::Aabb;
 use crate::geom::quant::{IVec2, TrackPrim};
 use crate::geom::{Grid, Vec2};
 use crate::model::{BoardModel, Item, Options, TrackItem, ViaItem};
-use crate::vias::{via_sizes, ViaSize};
+use crate::vias::{carrying_sizes, via_sizes, ViaSize};
 use std::collections::BTreeMap;
 use std::ops::ControlFlow;
 
@@ -188,12 +188,7 @@ pub(super) fn proper_crossings(poly: &[Vec2], a: Vec2, b: Vec2) -> usize {
     poly.windows(2).filter(|x| seg_cross_sos(x[0], x[1], a, b)).count()
 }
 
-pub(super) fn seg_dist(p: Vec2, a: Vec2, b: Vec2) -> f64 {
-    let d = b - a;
-    let l2 = d.len2();
-    let t = if l2 > 0.0 { ((p - a).dot(d) / l2).clamp(0.0, 1.0) } else { 0.0 };
-    (p - (a + d * t)).len()
-}
+pub(super) use crate::geom::dist::seg_dist;
 
 /// Distance from `p` to the convex polygon `poly` (0 inside).
 pub(super) fn poly_dist(p: Vec2, poly: &[Vec2]) -> f64 {
@@ -3774,13 +3769,6 @@ pub fn graded(x: f64) -> f64 {
 pub fn via_shrink_price(k: f64, room: f64, d_class: f64, d: f64) -> f64 {
     let x = ((d_class - d) / d_class.max(1.0)).max(0.0);
     k * room * d_class * graded(x)
-}
-
-/// draw-loss-shorts r5 (power via rule, memory "power via rules"): of the via sizes (net class
-/// first), the class via and every smaller one whose drill carries a trace of width `w` nm,
-/// `pi x drill >= w` (as [`crate::vias::lead_via_sizes`]). O(sizes).
-pub fn carrying_sizes(sizes: &[ViaSize], w: f64) -> Vec<ViaSize> {
-    sizes.iter().enumerate().filter(|&(i, z)| i == 0 || std::f64::consts::PI * z.drill as f64 >= w).map(|(_, z)| *z).collect()
 }
 
 /// draw-loss-shorts r8 (lead 2026-11-28, power via rule as a price in never drop): the price, in

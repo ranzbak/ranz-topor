@@ -16,6 +16,7 @@ pub fn point_circle(p: Vec2, c: &Circle) -> f64 {
 }
 
 /// Distance from `p` to the closed segment.
+#[inline]
 pub fn point_seg(p: Vec2, s: &Seg) -> f64 {
     let d = s.b - s.a;
     let l2 = d.len2();
@@ -24,6 +25,26 @@ pub fn point_seg(p: Vec2, s: &Seg) -> f64 {
     }
     let t = ((p - s.a).dot(d) / l2).clamp(0.0, 1.0);
     (p - (s.a + d * t)).len()
+}
+
+/// [`point_seg`] of the segment `a b` (the end-point form the topo modules use). O(1).
+#[inline]
+pub fn seg_dist(p: Vec2, a: Vec2, b: Vec2) -> f64 {
+    point_seg(p, &Seg { a, b })
+}
+
+/// Even-odd point in polygon `poly` (any shape, either orientation; a point on an edge counts
+/// either way). O(corners).
+pub fn point_in_poly(p: Vec2, poly: &[Vec2]) -> bool {
+    let n = poly.len();
+    let mut inside = false;
+    for i in 0..n {
+        let (a, b) = (poly[i], poly[(i + 1) % n]);
+        if (a.y > p.y) != (b.y > p.y) && p.x < a.x + (p.y - a.y) / (b.y - a.y) * (b.x - a.x) {
+            inside = !inside;
+        }
+    }
+    inside
 }
 
 /// The point of segment `a b` nearest to `p` (the foot of the perpendicular, clamped to the

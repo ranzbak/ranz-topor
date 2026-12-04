@@ -3,7 +3,7 @@
 
   python3 tools/prof_compare.py <base-dir> <tip-dir> [--boards a,b] [--md out.md] [--json out.json] [--labels base,tip]
 
-Each dir holds one prof_run.sh output dir per board (`<dir>/<board>/run/*--metrics.json`, as tools/prof_job.sh writes
+Each dir holds one prof_run.sh output dir per board (`<dir>/<board>/run/*--metrics.json`, as tools/prof_run.sh writes
 them). Prints, per board, the stage seconds of both runs and the delta, the loop split, cycles and re-lays per 600 s of
 loop time; `--json` gives {"<board>": {"base": sidecar, "tip": sidecar}} (the sidecar metrics of tools/prof_table.py).
 Seconds from two revs are comparable only when both ran on the same exclusive VM with the same threads and seeds.

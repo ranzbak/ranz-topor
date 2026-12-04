@@ -23,6 +23,7 @@ use super::state::ObsId;
 use crate::check::point_in_poly;
 use crate::geom::prim::Aabb;
 use crate::geom::Vec2;
+use crate::geom::dist::seg_dist;
 use crate::model::{BoardModel, Item};
 use super::factors::{Event, Registry, WireCtx};
 use crate::vias::{via_sizes, ViaSize};
@@ -149,14 +150,6 @@ impl SiteCost<'_> {
     pub fn track_ok_at(&self, _model: &BoardModel, zs: &[usize], layer: u32, p: Vec2, r: f64) -> bool {
         zs.iter().any(|&k| self.fills.in_fill_on(k, Some(layer), p, r) && self.connected(k, layer, p))
     }
-}
-
-/// Distance from `p` to the segment `a`-`b`.
-fn seg_dist(p: Vec2, a: Vec2, b: Vec2) -> f64 {
-    let ab = b - a;
-    let l2 = ab.dot(ab);
-    let t = if l2 > 0.0 { ((p - a).dot(ab) / l2).clamp(0.0, 1.0) } else { 0.0 };
-    (a + ab * t - p).len()
 }
 
 /// Whether a disc of radius `r` at `p` lies inside the filled copper of `pour` (some fill of it,
