@@ -3421,7 +3421,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
                 }
                 if r.timed_out > 0 {
                     let by = match r.stopped {
-                        Some(ErbsStop::Cancel) => "the run was cancelled",
+                        Some(ErbsStop::Cancel) => "Accept stopped the run",
                         Some(ErbsStop::Bound) => "[run] drawing_grace_s passed past the time limit",
                         _ if ctl.limit.hard_mode() => "the time limit passed ([run] timeout_mode = hard)",
                         _ => "the overrun cap passed ([run] timeout_overrun_s, or the plugin's CPU-clock cap; the soft limit then acts as the hard one)",

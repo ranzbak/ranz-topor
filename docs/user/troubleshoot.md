@@ -464,7 +464,7 @@ bug](../dev/debug.md#filing-a-bug). `[output] plan_report = false` stops writing
 
 *Severity: warning.*
 
-**Cause.** [drawing] realise = "erbs" ran out of time: before every trace had its extended rubber band the run's time limit passed (timeout_mode = hard), or with the soft limit run.drawing_grace_s past it (default 300 s) or the overrun cap run.timeout_overrun_s, or you pressed Cancel; the rest were drawn the sequential way. The bands cost time on large boards (several seconds to minutes per layer).
+**Cause.** [drawing] realise = "erbs" ran out of time: before every trace had its extended rubber band the run's time limit passed (timeout_mode = hard), or with the soft limit run.drawing_grace_s past it (default 300 s) or the overrun cap run.timeout_overrun_s, or you pressed Accept; the rest were drawn the sequential way. The bands cost time on large boards (several seconds to minutes per layer).
 
 **Fix.** Raise run.drawing_grace_s (soft limit; negative = no bound) or run.timeout_s and route again, or use drawing.realise = "sequential" (topor.toml [drawing] realise) on large boards.
 
@@ -808,7 +808,7 @@ bug](../dev/debug.md#filing-a-bug). `[output] plan_report = false` stops writing
 
 *Severity: warning.*
 
-**Cause.** The soft time limit (run.timeout_mode = soft) let the step that ran go on past run.timeout_s, until the overrun cap run.timeout_overrun_s (on the same clock); then the run acted as with the hard limit: the step that ran was cut and the kept plan (the best variant so far, or the initial plan) was drawn in full; when the drawing itself was the step that ran, the drawing was cut there (TIME_DRAWING_CUT). A cut initial routing or drawing leaves connections unrouted, a cut TopoR loop cycle is not kept; a cap that passed only after those steps had ended cut nothing. The warning says which. By default the cap is equal to run.timeout_s in headless runs (harness, MCP, scripts and direct engine calls: about twice the limit plus the drawing of one plan, plus the time a step takes to see the stop, measurements outside the limit and more drawings with runs > 1; operate.md) and off in the KiCad dialog, where Cancel stops a run.
+**Cause.** The soft time limit (run.timeout_mode = soft) let the step that ran go on past run.timeout_s, until the overrun cap run.timeout_overrun_s (on the same clock); then the run acted as with the hard limit: the step that ran was cut and the kept plan (the best variant so far, or the initial plan) was drawn in full; when the drawing itself was the step that ran, the drawing was cut there (TIME_DRAWING_CUT). A cut initial routing or drawing leaves connections unrouted, a cut TopoR loop cycle is not kept; a cap that passed only after those steps had ended cut nothing. The warning says which. By default the cap is equal to run.timeout_s in headless runs (harness, MCP, scripts and direct engine calls: about twice the limit plus the drawing of one plan, plus the time a step takes to see the stop, measurements outside the limit and more drawings with runs > 1; operate.md) and off in the KiCad dialog, where Accept stops a run.
 
 **Fix.** Raise run.timeout_overrun_s (seconds past the limit; 0 or "none" = no cap) or run.timeout_s and route again, or lower [optimize] runs; in the KiCad dialog leave the cap off (auto) and press Accept when the overrun is too long.
 
