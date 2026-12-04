@@ -45,7 +45,7 @@ pub(super) struct Assembled {
 /// Assemble the result parts of `out`; `term_over` replaces the terminals of a connection the
 /// attachment move connected to another pad pair. O(connections + items).
 pub(super) fn assemble(model: &BoardModel, dec: &crate::decompose::Decomposition, out: &[Outcome], term_over: &BTreeMap<usize, (TermRef, TermRef)>, first_layer: u32, reg: &Registry) -> Assembled {
-    let name_of = |net: i32| model.nets.iter().find(|n| n.code == net).map_or(String::new(), |n| n.name.clone());
+    let name_of = |net: i32| model.net_name(net).map_or(String::new(), String::from);
     let layer_name = |id: u32| model.layers.iter().find(|l| l.id == id).map_or(id.to_string(), |l| l.name.clone());
     let nconn = dec.connections.len();
     let mut items: Vec<Item> = Vec::new();

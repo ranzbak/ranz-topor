@@ -100,7 +100,7 @@ fn kicad_mm(p: Vec2) -> String {
 }
 
 fn cut_text(model: &BoardModel, c: &Cut) -> String {
-    let name = model.nets.iter().find(|n| n.code == c.net).map_or("?", |n| n.name.as_str());
+    let name = model.net_name(c.net).unwrap_or("?");
     let pads: Vec<String> = c.pads.iter().take(4).map(|&p| format!("{}.{}", model.pads[p].ref_, model.pads[p].number)).collect();
     let at = c
         .pads
@@ -1564,7 +1564,7 @@ fn dog_legs(c: Vec2, u: Vec2, d: Vec2, g: Vec2) -> Option<(f64, f64)> {
 /// The nets of the copper a checker report says a candidate hit, by name. O(violations).
 fn blocker_nets(cx: &Ctx, rep: &crate::check::CheckReport, out: &mut std::collections::BTreeSet<String>) {
     let model = cx.model;
-    let name = |net: i32| model.nets.iter().find(|n| n.code == net).map(|n| n.name.clone());
+    let name = |net: i32| model.net_name(net).map(String::from);
     for v in &rep.violations {
         let a = v.against.as_str();
         let net = if let Some(rest) = a.strip_prefix("pad:") {
@@ -2033,7 +2033,7 @@ pub fn stitch_regions(model: &BoardModel, opts: &Options, reg: &Registry, items:
     let mut cx = Ctx::new(model, opts, reg, items);
     let pitch = cx.pitch;
     let small = 0.25 * pitch * pitch;
-    let net_name = |net: i32| model.nets.iter().find(|n| n.code == net).map_or("?".to_string(), |n| n.name.clone());
+    let net_name = |net: i32| model.net_name(net).map_or("?".to_string(), String::from);
     let layer_name = |l: u32| model.layers.iter().find(|x| x.id == l).map_or(format!("L{l}"), |x| x.name.clone());
     // Class 2: dropped islands.
     if opts.stitch_dropped && !expired() {

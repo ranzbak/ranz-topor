@@ -134,7 +134,7 @@ pub(super) fn fuse_pour_check(c: &PourCtx, out: &mut Vec<Outcome>, drawn: &mut B
     let mut live = vec![true; mv.len()];
     let mut rounds = 0usize;
     let mut undone_nets: BTreeSet<String> = BTreeSet::new();
-    let net_name = |w: WireId| model.nets.iter().find(|n| n.code == st.wires[w].net).map_or_else(|| st.wires[w].net.to_string(), |n| n.name.clone());
+    let net_name = |w: WireId| model.net_name(st.wires[w].net).map_or_else(|| st.wires[w].net.to_string(), String::from);
     // Undo the moves of `set` that are still kept, latest first: each wire ends at the state
     // its earliest undone move replaced (drawn wire with the drawing's index, outcome, necked
     // stretches). Returns how many it undid.

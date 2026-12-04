@@ -1032,6 +1032,13 @@ pub struct WireOut {
     pub lead_nm: f64,
 }
 
+impl WireOut {
+    /// The wire's copper as a [`super::netconn::Piece`] of half width `half_w` (nm; vias by their radius).
+    pub fn piece(&self, half_w: f64) -> super::netconn::Piece<'_> {
+        super::netconn::Piece { runs: &self.runs, vias: self.vias.iter().map(|&(p, sz)| (p, sz.d as f64 / 2.0)).collect(), half_w }
+    }
+}
+
 /// One violation per object and layer (a via: per object, over all its layers): the stretches of a run's segments below
 /// the rule against the same object are one violation, as deep as the deepest, as long as their
 /// sum, at the deepest place (a run drawn as more segments is not more violations). Order kept.
@@ -3534,7 +3541,7 @@ pub fn viols_measured(model: &BoardModel, _opts: &Options, checker: &Checker, id
                 Some((net, via)) => format!(
                     "{} of {} ({against})",
                     if via { "via" } else { "track" },
-                    model.nets.iter().find(|n| n.code == net).map_or(net.to_string(), |n| n.name.clone())
+                    model.net_name(net).map_or(net.to_string(), String::from)
                 ),
                 None => against.to_string(),
             }
@@ -4028,9 +4035,7 @@ impl<'a> Drawer<'a> {
                 let d = crate::geom::dist::dist_prim_skeleton(&prim, &sk);
                 d - 0.5 * t.width as f64 >= tol || d <= 0.0
             }) && vias.iter().all(|&(c, r)| {
-                let ab = b - a;
-                let u = ((c - a).dot(ab) / ab.len2().max(1.0)).clamp(0.0, 1.0);
-                let d = (a + ab * u - c).len() - r;
+                let d = (crate::geom::dist::seg_foot(c, a, b) - c).len() - r;
                 d - 0.5 * t.width as f64 >= tol || d <= 0.0
             })
         })
@@ -4061,11 +4066,7 @@ impl<'a> Drawer<'a> {
             let sk = self.model.skeleton(pad, t.layer);
             crate::geom::dist::dist_prim_skeleton(&root, &sk) <= 0.0 || off(crate::geom::dist::dist_prim_skeleton(&prim, &sk))
         })
-            && vias.iter().all(|&(c, r)| {
-                let ab = b - a;
-                let u = ((c - a).dot(ab) / ab.len2().max(1.0)).clamp(0.0, 1.0);
-                ok((a + ab * u - c).len() - r)
-            })
+            && vias.iter().all(|&(c, r)| ok((crate::geom::dist::seg_foot(c, a, b) - c).len() - r))
     }
 
     /// Index `item` as accepted copper; its handle (for [`Drawer::uncommit`]).
@@ -4386,7 +4387,7 @@ impl<'a> Drawer<'a> {
                     adopt = Some(x.handles);
                 }
                 if pneck.is_some() && !full.violations.is_empty() && crate::dbg::on("TOPO_NECKDBG") {
-                    let nm = self.model.nets.iter().find(|n| n.code == wi.net).map_or("?", |n| n.name.as_str());
+                    let nm = self.model.net_name(wi.net).unwrap_or("?");
                     let vs: Vec<String> = full.violations.iter().map(|v| {
                         let it = &items[v.item.min(items.len().saturating_sub(1))];
                         format!("{}@L{} gap {} req {} item {} {:?}", v.against, v.layer, v.gap, v.required, v.item, it)
@@ -5387,7 +5388,7 @@ impl<'a> Drawer<'a> {
         let wi = &st.wires[w];
         let (na, nb, mid) = st.neck_runs(w);
         if crate::dbg::on("TOPO_NECKDBG") {
-            let nm = self.model.nets.iter().find(|n| n.code == wi.net).map_or("?", |n| n.name.as_str());
+            let nm = self.model.net_name(wi.net).unwrap_or("?");
             eprintln!("PLANNECK wire {w} net {nm} a ({:.3},{:.3}) b ({:.3},{:.3}) n {} na {na} nb {nb} mid {mid:?} widths {:?}", self.b.proj.pos[wi.a].x / 1e6, -self.b.proj.pos[wi.a].y / 1e6, self.b.proj.pos[wi.b].x / 1e6, -self.b.proj.pos[wi.b].y / 1e6, wi.passes.len(), wi.passes.iter().map(|&p| st.pass_w[p]).collect::<Vec<_>>());
         }
         if na == 0 && nb == 0 && mid.is_empty() {

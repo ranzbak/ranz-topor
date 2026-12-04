@@ -704,6 +704,11 @@ pub fn via_layers(listed: &[u32], all: &[u32]) -> Vec<u32> {
 }
 
 impl BoardModel {
+    /// The name of net `code` (None: the model has no such net). O(nets).
+    pub fn net_name(&self, code: i32) -> Option<&str> {
+        self.nets.iter().find(|n| n.code == code).map(|n| n.name.as_str())
+    }
+
     /// Every layer id the model mentions, sorted.
     pub fn all_layer_ids(&self) -> Vec<u32> {
         let mut set: std::collections::BTreeSet<u32> = self.layers.iter().map(|l| l.id).collect();

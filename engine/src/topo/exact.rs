@@ -2671,8 +2671,7 @@ mod tests {
                 let (mut d, mut s) = (f64::INFINITY, 0.0);
                 for x in path.windows(2) {
                     let ab = x[1] - x[0];
-                    let t = ((c - x[0]).dot(ab) / ab.len2().max(1.0)).clamp(0.0, 1.0);
-                    let dd = (c - (x[0] + ab * t)).len();
+                    let dd = (c - crate::geom::dist::seg_foot(c, x[0], x[1])).len();
                     if dd < d {
                         (d, s) = (dd, ab.cross(c - x[0]).signum());
                     }

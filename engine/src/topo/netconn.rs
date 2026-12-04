@@ -41,9 +41,7 @@ pub struct Term<'a> {
 const TOL: f64 = 1_000.0;
 
 fn seg_dist(p: Vec2, a: Vec2, b: Vec2) -> f64 {
-    let ab = b - a;
-    let t = ((p - a).dot(ab) / ab.len2().max(1.0)).clamp(0.0, 1.0);
-    (a + ab * t - p).len()
+    (crate::geom::dist::seg_foot(p, a, b) - p).len()
 }
 
 fn cross(o: Vec2, a: Vec2, b: Vec2) -> f64 {

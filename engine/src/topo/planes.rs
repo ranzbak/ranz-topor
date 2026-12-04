@@ -1029,7 +1029,7 @@ pub fn islands(model: &BoardModel, b: &Board, vias: &[(usize, Vec2)], reqs: &[Re
                 pad.number,
                 at.x / 1e6,
                 -at.y / 1e6,
-                model.nets.iter().find(|n| n.code == rq.net).map_or("?", |n| n.name.as_str())
+                model.net_name(rq.net).unwrap_or("?")
             ));
         }
     }

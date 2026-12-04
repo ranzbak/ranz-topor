@@ -26,6 +26,14 @@ pub fn point_seg(p: Vec2, s: &Seg) -> f64 {
     (p - (s.a + d * t)).len()
 }
 
+/// The point of segment `a b` nearest to `p` (the foot of the perpendicular, clamped to the
+/// segment; a segment shorter than 1 nm counts as 1 nm long). O(1).
+pub fn seg_foot(p: Vec2, a: Vec2, b: Vec2) -> Vec2 {
+    let ab = b - a;
+    let u = ((p - a).dot(ab) / ab.len2().max(1.0)).clamp(0.0, 1.0);
+    a + ab * u
+}
+
 /// Distance between two closed segments.
 pub fn seg_seg(a: &Seg, b: &Seg) -> f64 {
     // Proper crossing (also covers T-junctions via the point candidates below).
