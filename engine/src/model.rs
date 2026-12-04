@@ -943,7 +943,7 @@ pub struct Options {
     pub drc_spots: Vec<DrcSpot>,
     /// Router (A14, `topor.toml [search] dangling_ends`): what a connection that starts at the free
     /// end of a hand-started track does. `"continue"` (default): the new copper leaves the end
-    /// along the hand direction (G1, `g1_angle_deg <= 1`); `"fixed"`: M3 behaviour, the end is
+    /// along the hand direction (G1); `"fixed"`: M3 behaviour, the end is
     /// a fixed point and the new copper may leave at any angle; `"drop"`: the plugin rips the
     /// dangling stubs of the nets in scope before the run (the engine then sees none and routes
     /// from the pads; for the engine it behaves like `"fixed"`).
