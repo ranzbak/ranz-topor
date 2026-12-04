@@ -1243,27 +1243,12 @@ impl State<'_> {
         (swaps, took_part)
     }
 
-    /// Price of the wire `w` as placed (4.3c, to compare two lays of one connection): its length
-    /// (taut when `taut_len`) at the `length` price, and per crossing the `crossing` price (the
-    /// same-net one for a crossing of its own net).
-    pub fn lay_price(&self, w: WireId, wt: &InitWeights, scale: f64) -> f64 {
-        let net = self.wires[w].net;
-        let (mut same, mut diff) = (0usize, 0usize);
-        for x in self.crossings(w) {
-            if self.wires[x.other].net == net {
-                same += 1;
-            } else {
-                diff += 1;
-            }
-        }
-        scale * wt.length_mm * self.wire_len(w) / MM + wt.cross_mm * diff as f64 + wt.same_net_cross_mm * same as f64
-    }
-
     /// Lay the wires `ws` anew (Polubasov 2010, «Начальная трассировка»: "все проводники,
     /// участвовавшие в преобразованиях, перекладываются заново, поскольку существует большая
     /// вероятность найти для них более короткие пути"): each in turn is taken out and searched
     /// again with `conn_of(w)` (its connection, prices and length scale), and the new lay is kept
-    /// only when its [`State::lay_price`] is lower, else the old one goes back (same wire id).
+    /// only when the search's cost of it is lower than its [`State::path_cost`] of the old path
+    /// (CB-3: one price), else the old one goes back (same wire id).
     /// A wire with a junction end or turns is left alone. Returns `(old id, new id)` of the wires
     /// that were replaced (a kept lay is a new wire; the old one is dead). At most `max` wires.
     pub fn relay(&mut self, ws: &[WireId], max: usize, conn_of: &dyn Fn(WireId) -> Option<(Conn, InitWeights, f64)>) -> Vec<(WireId, WireId)> {
@@ -1275,19 +1260,16 @@ impl State<'_> {
                 continue;
             }
             let Some((c, wt, scale)) = conn_of(w) else { continue };
-            let old_price = self.lay_price(w, &wt, scale);
             let old_path = self.detach(w);
-            let Some((path, tris)) = self.search(&c, &wt, scale) else {
-                self.reattach(w, &old_path);
-                continue;
-            };
-            let wire = Wire { net: c.net, w: c.w, s: c.s, a: c.a, b: c.b, pa: c.pa, pb: c.pb, turns: Vec::new(), passes: Vec::new(), tris: Vec::new(), alive: true };
-            let n = self.insert(wire, &path, tris);
-            if self.lay_price(n, &wt, scale) < old_price - 1e-9 {
-                replaced.push((w, n));
-            } else {
-                self.remove(n);
-                self.reattach(w, &old_path);
+            let ends = (TreeEnd::plain(c.a, c.pa), TreeEnd::plain(c.b, c.pb));
+            // A path the search cannot walk again (none seen) is replaced by any path found.
+            let old_price = self.path_cost(&c, &ends.0, &ends.1, &old_path, &self.wires[w].tris, &wt, scale).unwrap_or(f64::INFINITY);
+            match self.search_priced(&c, &wt, scale) {
+                Some(((path, tris), cost)) if cost < old_price - 1e-9 => {
+                    let wire = Wire { net: c.net, w: c.w, s: c.s, a: c.a, b: c.b, pa: c.pa, pb: c.pb, turns: Vec::new(), passes: Vec::new(), tris: Vec::new(), alive: true };
+                    replaced.push((w, self.insert(wire, &path, tris)));
+                }
+                _ => self.reattach(w, &old_path),
             }
         }
         replaced

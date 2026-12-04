@@ -103,3 +103,27 @@ fn a_move_the_search_prefers_is_never_refused_by_the_keep() {
     assert!(!through_gap(&st, nw), "the new wire goes round the wall");
     assert_eq!(PRICE_MISS.load(Ordering::Relaxed), miss, "both paths priced by the search");
 }
+
+/// S2b: the relay ([`State::relay`], Polubasov's re-lay of the wires a move touched) keeps a new
+/// lay by the search's price, not by length and crossings alone. Net 1 lies necked through the
+/// gap; at the standard weights the search goes round the wall, and the relay takes it. On S2a
+/// `lay_price` saw only the 7.5 mm longer path and kept the neck.
+#[test]
+fn relay_keeps_by_the_search_price() {
+    let m = bottleneck();
+    let b = tb::build(&m, &opts()).unwrap();
+    let mut st = State::new(&b.proj);
+    st.floors.insert(1, 0.2 * MM);
+    let c = wide(conn(&m, &b, 1, "A", "B"));
+    let cfg = FactorConfig { weight: BTreeMap::from([("necking".to_string(), 0.0)]), ..FactorConfig::default() };
+    let (no_neck, _) = Registry::from_config(standard_factors(), &cfg);
+    let w = st.route_conn(&c, &InitWeights::from_registry(&no_neck, &Default::default()), 1.0).expect("routed").0;
+    assert!(through_gap(&st, w), "set-up: without a necking price the wire takes the gap");
+    let wt = InitWeights::from_registry(&Registry::standard(), &Default::default());
+    let replaced = st.relay(&[w], 1, &|_| Some((c, wt, 1.0)));
+    let [(old, new)] = replaced[..] else { panic!("the relay keeps the search's path: {replaced:?}") };
+    assert_eq!(old, w);
+    assert!(!through_gap(&st, new), "the new lay goes round the wall");
+    // Laid again at the same weights, the path the search found is not replaced by itself.
+    assert!(st.relay(&[new], 1, &|_| Some((c, wt, 1.0))).is_empty());
+}
