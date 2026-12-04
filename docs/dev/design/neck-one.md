@@ -81,3 +81,18 @@ block CB-4. CB-4 leaves the seam `pass_w = width(cut) at extent(neck_span)`: AN1
 AN2/AN3 read the same pass widths, AN5 lands in the pinch test. From neck-plan take #2 (nwn priced extent) and #4 (pad
 width first); its deficit share is superseded by AN1. Literature: TopoR 6.3 manual p. 56, pp. 72-73 (shrinkages as a
 criterion); Maley 1987 thesis pp. 32-33, 40; Su & Dai 1997 ICCAD pp. 4-5 (shares, for AN1).
+
+## Phase 2 status (2026-12-04, lead decisions: fallback waits for the user; power-from-source own unit; PL-6 by A/B)
+
+- S1 (86e678ee, 8845e9e1) and S1b (0a7425f7: PL-5 node-node to the nearer end, DU-9 regions in exit_tight, DU-10 dogbone
+  floor) are copper-identical to main at det s0 on qm, esp and bh26 (the boards' wires have no node-node neck, no
+  tight exit inside a region, no dogbone below the new floor); each new rule has a test that fails without it.
+- First A/B, `search.exit_taut = true` = today's plan-side taut pinch test at the exits (det s0, local): drc_new
+  qm 97 -> 115, esp 17 -> 38, bh26 65 -> 132 (vias 235 -> 264). It removes most FF-2 targets it reaches (qm ADV_SDA
+  6 -> 1, MAX_I2S0 5 -> 0, MAX_SCLK 5 -> 0, VIN5V U6.18, ADV_HPD, JS_MISO; esp +3V3 5 -> 3; bh26 ADV_SDA, JS2_9, JS1_9,
+  GND U9.25), but the necked passes free cut room that P2/the loop then fill, and the drawing loses it: new gap_kept
+  and via-site violations (qm ADV_DDCSDA 1 -> 15, forced_via via_site 7 -> 11; bh26 forced_run foreign_copper 10 -> 25,
+  JS_SCK 0 -> 7, VIN5V F3.2 4 -> 8). PL-6: via-site regression present, so `exit_taut = false` stays until CB-2.
+- Consequence for the pinch test: a plan neck is only as good as the drawing's realisation of the room it frees; a
+  whole-wire pinch test would add more such necks. Not built; proposed after CB-2 (via room in the cut share), with the
+  fallback question still open for the user.
