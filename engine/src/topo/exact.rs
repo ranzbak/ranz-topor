@@ -2520,6 +2520,29 @@ mod tests {
         assert!(cases > 5 && limit_checked > 0 && some > 0, "{cases} runs, limit checked {limit_checked}, DP forms {some}");
     }
 
+    /// GE-4: the lane walls and the P2 gates read one planned crossing ([`Drawer::planned_x`]), the
+    /// packed point of a pass where it has no ERBS: lane neighbours keep their packed order on the
+    /// edge, the later one strictly after the earlier. The taut crossing alone puts every wire that
+    /// wraps a vertex on that vertex (zero width), so a neighbour's crossing equalled the wire's own
+    /// and the walls lost the order (design note late-decisions.md).
+    #[test]
+    fn lane_neighbours_keep_their_packed_order() {
+        let (mut pairs, mut same) = (0usize, 0usize);
+        with_octi_fields(&mut |dr, _g| {
+            for l in dr.pass_layer.iter_mut() {
+                *l = 0;
+            }
+            dr.compute_intervals();
+            let dr: &Drawer = dr;
+            for pid in 0..dr.st.passes.len() {
+                let (Some(own), Some(next)) = (dr.planned_x(pid, 0), dr.neighbour_x(pid, true)) else { continue };
+                pairs += 1;
+                same += usize::from(next <= own + 1.0);
+            }
+        });
+        assert!(pairs > 20 && same == 0, "{same} of {pairs} lane neighbours not after the pass on the edge");
+    }
+
     /// Three nets, each a pad pair from the row A (x = 4) to the row B (x = 20), all wires routed
     /// and on layer 0, packed (`compute_intervals`), none drawn: the middle wire has an undrawn
     /// lane neighbour on both sides of its passes.
