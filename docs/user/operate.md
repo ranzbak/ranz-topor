@@ -166,7 +166,9 @@ type, default, unit, range and the KiCad place that influences it.
 | `[expert]` | router constants — leave them alone unless you know the router |
 
 Keys marked *since 0.5.0* in the reference are written commented-out: they are accepted, but the engine
-feature behind them arrives in 0.5.0. Unknown keys give [`CFG_UNKNOWN_KEY`](troubleshoot.md#cfg_unknown_key);
+feature behind them arrives in 0.5.0. An unknown key (a typo) is an error, [`CFG_UNKNOWN_KEY`](troubleshoot.md#cfg_unknown_key),
+named with the closest known key: the run stops before routing; a key removed on purpose only gives
+[`CFG_REMOVED_KEY`](troubleshoot.md#cfg_removed_key) and is ignored;
 a wrong value gives [`CFG_VALUE`](troubleshoot.md#cfg_value) and the default is used. The file is read on
 every run; edit it with any text editor (comments are kept when topor writes to it).
 
