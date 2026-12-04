@@ -890,8 +890,9 @@ pub struct Options {
     /// Extra distance on top of every clearance during search and drawing (nm); 0 (default) =
     /// exactly the design rule, which KiCad's DRC accepts.
     pub margin_nm: i64,
-    /// Wall-clock budget of the run in seconds; `0.0` disables the timeout (the stop rule and
-    /// the iteration cap still end the run).
+    /// Wall-clock budget of the run in seconds (engine default 300 s, user 2026-12-04; the plugin
+    /// sends its own `[run] timeout_s`, default 600); `0.0` disables the timeout (the stop rule
+    /// and the iteration cap still end the run).
     pub wall_clock_s: f64,
     /// M2.TL (`[run] timeout_mode`, user 2026-11-13): what the time limit does in the
     /// topological core. `"soft"` (default): when the limit is reached the step that runs (the
@@ -1808,7 +1809,7 @@ impl Default for Options {
     fn default() -> Self {
         Options {
             margin_nm: 0,
-            wall_clock_s: 60.0,
+            wall_clock_s: 300.0,
             timeout_mode: "soft".into(),
             timeout_scope: "optimizing".into(),
             timeout_overrun_s: OVERRUN_AUTO,

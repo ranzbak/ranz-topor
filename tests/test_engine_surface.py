@@ -153,7 +153,7 @@ def test_default_options_lists_every_field(engine, root):
     d = json.loads(engine.default_options())
     top = _rust_pub_fields(root, "Options")
     assert top and set(top) == set(d), set(top) ^ set(d)
-    assert d["wall_clock_s"] == 60.0 and d["detour_factor"] == 2.0 and d["margin_nm"] == 0
+    assert d["wall_clock_s"] == 300.0 and d["detour_factor"] == 2.0 and d["margin_nm"] == 0
     assert d["steiner"] is False  # 4.2: the Steiner grid of the projection, default off
     # every key parses back as options (round trip)
     m = _model_routable()
