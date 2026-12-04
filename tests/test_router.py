@@ -324,10 +324,9 @@ def test_progress_options_and_names_are_pure_helpers():
     assert progress.progress_png_name("D", "m4", "A0") == "D-m4-A0.png"
 
 
-@pytest.mark.xfail(strict=False, reason="PT1 parked: routes 2/4; the topo core planner has no dangling-track-end continuation")
 def test_bench_dangling_fixture_g1(engine, tmp_path):
-    """A14: the hand-started SIG track of the fixture ends in the open; the router continues it with the
-    same width and layer, leaving the end within 1 degree of the hand direction, and keeps the hand copper."""
+    """A14: the hand-started SIG track of the fixture ends in the open; the router routes a connection from
+    that free end and keeps the hand copper (the G1 angle field went with the classic router, CH-3)."""
     pcb = make_fixture_board(tmp_path / "dg" / "fixture.kicad_pcb", dangling_trace=True, locked_track=False,
                              arc=False, zone=False)
     pro = write_project_file(pcb, rules={}, classes=[])

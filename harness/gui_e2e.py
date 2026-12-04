@@ -488,13 +488,24 @@ class E2E:
         txt_shot = self.shots / f"{self.n:02d}-drc-{tag}.png"
         shutil.copy(img, txt_shot)
         crop = self.shots / f"drc-{tag}-tabs.png"
-        # only the two count labels (not the focus frame around the first tab): "Violations (N)", "Unconnected Items (N)"
+        # only the two count labels (the threshold drops the light-grey dotted focus frame that only the later runs show): "Violations (N)", "Unconnected Items (N)"
         subprocess.run(["convert", "(", str(img), "-crop", "88x14+32+60", "+repage", ")", "(", str(img), "-crop",
-                        "150x14+145+60", "+repage", ")", "+append", str(crop)])
+                        "150x14+145+60", "+repage", ")", "+append", "-colorspace", "Gray", "-threshold", "45%", str(crop)])
         self.click_abs(dx + 225, dy + 473)  # Delete All Markers: they would change the canvas pixels
         time.sleep(1)
+        # a board with DRC exclusions: KiCad asks "Delete exclusions too?" (modal, three buttons: Errors, Warnings and
+        # Exclusions | Cancel | Errors and Warnings Only); take the last: the exclusions stay, so the
+        # second DRC run (after the refill) judges the same board (deleting them made it show 4 more violations)
+        box = self.find("Delete All Markers")
+        if box:
+            self.log("answering KiCad's 'Delete exclusions too?' with 'Errors and Warnings Only'")
+            self.click_rel(box[1], -110, -16)
+            if not self.wait_gone("Delete All Markers", 5):
+                raise RuntimeError("the 'Delete exclusions too?' box is still open: markers not cleared")
+            time.sleep(1)
         self.click_abs(dx + 528, dy + 473)  # Close
-        self.wait_gone("Design Rules Checker", 10)
+        if not self.wait_gone("Design Rules Checker", 10):
+            raise RuntimeError("the DRC dialog did not close: a modal dialog is still open")
         return crop
 
     def _dlg_text(self, img: Path) -> str:

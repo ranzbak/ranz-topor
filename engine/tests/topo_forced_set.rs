@@ -49,3 +49,15 @@ fn a_connection_laid_again_legally_before_the_loop_is_no_longer_forced() {
         assert!(!r.warnings.iter().any(|w| w.contains("had no legal topological path")), "{stage}: nothing is forced at the end: {:#?}", r.warnings);
     }
 }
+
+/// vfy proposal: a connection the legal searches never lay again stays forced (the esp USB crop:
+/// some connections keep only their fallback wire), so a fix that forgets the set passes no test.
+#[test]
+fn a_connection_never_laid_again_legally_stays_forced() {
+    let m = BoardModel::from_json(include_str!("fixtures/esp-rust-board-usb-crop.json")).expect("fixture parses");
+    let o = Options::from_json(r#"{"runs": 1, "topo_rounds": 1, "stop_when_stable": true, "reroute_rounds": 2, "crossing_rules": false}"#).expect("options");
+    let mut ctl = RunControl::new();
+    ctl.set_test_hook(|pt| pt == "P2 search cap 1");
+    let r = route_with(&m, &o, &ctl);
+    assert!(r.warnings.iter().any(|w| w.contains("had no legal topological path")), "some connections stay forced: {:#?}", r.warnings);
+}
