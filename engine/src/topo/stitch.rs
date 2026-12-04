@@ -1650,8 +1650,10 @@ fn dogbone(cx: &mut Ctx, reach: &PourReach, net: i32, pi: usize, sz: crate::vias
         let half = |u: Vec2| support_of(&sk, c0, u);
         let minor = 2.0 * half(e[0]).min(half(e[1]));
         let wn = model.rules.net_rule(net).width.max(1) as f64;
-        // The neck floor: the board's minimum track width (half the net width when the board sets none).
-        let min_w = if model.rules.min_track_width > 0 { model.rules.min_track_width as f64 } else { 0.5 * wn };
+        // CB-4 DU-10: the one neck floor (`pack::neck_floor`: minimum track width, the net's custom
+        // min_width, 2 x min_connection); half the net width when the board sets none of them.
+        let f = super::pack::neck_floor(&model.rules, net, wn);
+        let min_w = if f > 0.0 { f } else { 0.5 * wn };
         let w0 = wn.min(minor).max(min_w);
         let mut widths: Vec<f64> = vec![w0];
         for f in [0.75, 0.5] {

@@ -712,7 +712,7 @@ impl<'a> Packer<'a> {
         p.dp_pair = model.rules.diff_pairs.iter().filter(|r| r.p != r.n).flat_map(|r| [(r.p, r.n), (r.n, r.p)]).collect();
         p.pad_exits = opts.pad_exits && opts.via_cuts;
         p.pad_exit_static = opts.pad_exit_static;
-        let floor = |net: i32| model.rules.min_track_width.max(model.rules.net_rule(net).min_width).max(2 * model.rules.min_connection) as f64;
+        let floor = |net: i32| neck_floor(&model.rules, net, f64::INFINITY);
         p.exit_floor0 = floor(0);
         p.exit_floor = model.nets.iter().map(|n| (n.code, floor(n.code))).collect();
         p.octi = opts.draw_style == crate::model::DrawStyle::Octilinear && opts.octi_room;
