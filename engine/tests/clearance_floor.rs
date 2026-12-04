@@ -6,7 +6,10 @@
 use std::collections::BTreeSet;
 
 use topor_engine::check::Checker;
+use topor_engine::control::RunControl;
+use topor_engine::geom::TrackPrim;
 use topor_engine::model::{BoardModel, Item, Options, TrackItem};
+use topor_engine::route::route_with;
 
 fn fixture_json() -> String {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/clearance_floor/model.json");
@@ -78,8 +81,9 @@ fn clearance_of_is_the_resolved_kicad_value() {
 /// Plan and drawing use the same clearance as the checker: SIG (custom 0.1 mm, below the 0.2 mm
 /// Board Setup minimum) runs straight through a 0.45 mm slot between two foreign pads (custom
 /// 0.1 mm, on both layers): 0.2 mm track + 2 x 0.1 mm fits, + 2 x 0.2 mm would not. The way round
-/// the lower pad (open below it) is ~3 mm longer: a floored plan takes it.
-fn slot() -> BoardModel {
+/// the lower pad (open below it) is ~3 mm longer: a floored plan takes it. `kept`: the lower wall
+/// is existing copper of W2 (a 0.5 mm track on both layers) instead of a pad.
+fn slot(kept: bool) -> BoardModel {
     let pad = |i: usize, net: i32, x: f64, y: f64, w: f64, h: f64| {
         let p = |v: f64| (v * 1e6).round() as i64;
         format!(
@@ -88,12 +92,17 @@ fn slot() -> BoardModel {
             p(x), p(y), w = p(w), h = p(h)
         )
     };
-    let pads = [
-        pad(0, 1, 1.0, 3.0, 0.6, 0.6),
-        pad(1, 1, 11.0, 3.0, 0.6, 0.6),
-        pad(2, 2, 6.0, 1.6375, 0.5, 2.275),
-        pad(3, 3, 6.0, 5.1125, 0.5, 3.775),
-    ];
+    let mut pads = vec![pad(0, 1, 1.0, 3.0, 0.6, 0.6), pad(1, 1, 11.0, 3.0, 0.6, 0.6), pad(2, 2, 6.0, 1.6375, 0.5, 2.275)];
+    let mut kept_items = Vec::new();
+    if kept {
+        for l in [0, 2] {
+            kept_items.push(format!(
+                r#"{{"uuid":"k{l}","net":3,"layer":{l},"width":500000,"prim":{{"kind":"seg","a":[6000000,3475000],"b":[6000000,6750000]}}}}"#
+            ));
+        }
+    } else {
+        pads.push(pad(3, 3, 6.0, 5.1125, 0.5, 3.775));
+    }
     let c = [(0, 0), (12_000_000, 0), (12_000_000, 10_000_000), (0, 10_000_000)];
     let segs: Vec<String> = (0..4)
         .map(|i| format!(r#"{{"kind":"seg","a":[{},{}],"b":[{},{}]}}"#, c[i].0, c[i].1, c[(i + 1) % 4].0, c[(i + 1) % 4].1))
@@ -102,12 +111,13 @@ fn slot() -> BoardModel {
     let s = format!(
         r#"{{"units":"nm","board":"slot","layers":[{{"id":0,"name":"F.Cu","kind":"signal"}},{{"id":2,"name":"B.Cu","kind":"signal"}}],
             "nets":[{{"code":1,"name":"SIG"}},{{"code":2,"name":"W1"}},{{"code":3,"name":"W2"}}],
-            "pads":[{}],"keepouts":[],"outline":[{}],
+            "pads":[{}],"kept":[{}],"keepouts":[],"outline":[{}],
             "rules":{{"min_clearance":200000,"min_track_width":200000,"min_via_diameter":600000,"min_via_drill":300000,
                      "min_annular":50000,"hole_clearance":250000,"hole_to_hole":250000,"edge_clearance":500000,
                      "default":{{"clearance":200000,"width":200000,"via_d":600000,"via_drill":300000}},
                      "per_net":{{"1":{nr},"2":{nr},"3":{nr}}}}}}}"#,
         pads.join(","),
+        kept_items.join(","),
         segs.join(",")
     );
     BoardModel::from_json(&s).expect("model")
@@ -115,23 +125,30 @@ fn slot() -> BoardModel {
 
 #[test]
 fn a_custom_clearance_below_the_minimum_routes_through_its_slot() {
-    use topor_engine::control::RunControl;
-    use topor_engine::route::route_with;
-    let m = slot();
-    let r = route_with(&m, &Options::default(), &RunControl::new());
-    assert_eq!(r.failed, 0, "{:?}", r.warnings);
-    let rep = Checker::new(&m, &Options::default()).check_items(&r.items);
-    assert!(rep.violations.is_empty(), "{:?}", rep.violations);
-    let len: f64 = r
-        .items
-        .iter()
-        .filter_map(|i| match i {
-            Item::Track(t) => match t.prim {
-                topor_engine::geom::TrackPrim::Seg { a, b } => Some((f64::from(b.x - a.x)).hypot(f64::from(b.y - a.y))),
-                _ => None,
-            },
-            Item::Via(_) => None,
-        })
-        .sum();
-    assert!(len < 10.2e6, "straight through the slot: {len}");
+    for kept in [false, true] {
+        let m = slot(kept);
+        let r = route_with(&m, &Options::default(), &RunControl::new());
+        assert_eq!(r.failed, 0, "kept {kept}: {:?}", r.warnings);
+        let rep = Checker::new(&m, &Options::default()).check_items(&r.items);
+        assert!(rep.violations.is_empty(), "kept {kept}: {:?}", rep.violations);
+        let mut len = 0.0;
+        for i in &r.items {
+            match i {
+                Item::Track(t) => {
+                    if let TrackPrim::Seg { a, b } = t.prim {
+                        len += f64::from(b.x - a.x).hypot(f64::from(b.y - a.y));
+                    }
+                }
+                Item::Via(_) => panic!("kept {kept}: no via needed: {:?}", r.items),
+            }
+        }
+        assert!(len < 10.2e6, "kept {kept}: straight through the slot: {len}");
+    }
+}
+
+/// The classic engine's / tidy's pad clearance is the same value (no floor).
+#[test]
+fn required_clearance_of_a_pad_is_the_pair_of_net_values() {
+    let m = slot(false);
+    assert_eq!(m.required_clearance(1, &m.pads[2]), 100_000.0);
 }
