@@ -1930,4 +1930,36 @@ mod tests {
         let b = build_full(&floor_model(FLOOR_TRACK), &BuildOpts { kept_tracks: true, ..BuildOpts::default() }, &[], &x).expect("build");
         assert_eq!(b.proj.obstacles[b.kept_ends[0].obs].clear, 100_000.0);
     }
+
+    /// CB-6 fix round 3: the plane/pour extras (`Extra::Via`, `Track`, `Terminal`) and the exit stub keep the net clearance.
+    #[test]
+    fn the_extras_keep_the_net_clearance() {
+        let mut m = floor_model("");
+        m.rules.hole_clearance = 50_000; // below the net's, or the hole term wins
+        let one = |x: Extra| {
+            let b = build_full(&m, &BuildOpts::default(), &[], &[x]).expect("build");
+            let o: Vec<_> = b.proj.obstacles.iter().filter(|o| o.net == Some(1)).collect();
+            assert_eq!(o.len(), 1);
+            o[0].clear
+        };
+        assert_eq!(one(Extra::Via { net: 1, at: v(5e6, -5e6), d: 600_000.0, ring: 0.0 }), 100_000.0, "via");
+        assert_eq!(one(Extra::Track { net: 1, layer: 0, a: v(2e6, -5e6), b: v(5e6, -5e6), width: 250_000.0 }), 100_000.0, "track");
+        assert_eq!(one(Extra::Terminal { net: 1, at: v(5e6, -5e6), layers: vec![0], size: 400_000.0 }), 100_000.0, "terminal");
+    }
+
+    #[test]
+    fn an_exit_stub_keeps_the_net_clearance() {
+        let pads = r#"[{"uuid":"a","ref":"R1","number":"1","net":1,"attr":"smd","center":[5000000,5000000],"rotation_deg":0.0,"layers":[0],"shapes":{"0":{"kind":"rect","w":1600000,"h":400000}}},
+                       {"uuid":"b","ref":"R2","number":"1","net":2,"attr":"smd","center":[5000000,5600000],"rotation_deg":0.0,"layers":[0],"shapes":{"0":{"kind":"rect","w":1600000,"h":400000}}}]"#;
+        let s = format!(
+            r#"{{"units":"nm","board":"t","layers":[{{"id":0,"name":"F.Cu","kind":"signal"}},{{"id":2,"name":"B.Cu","kind":"signal"}}],
+            "nets":[{{"code":1,"name":"A"}},{{"code":2,"name":"B"}}],"pads":{pads},"kept":[],
+            "outline":[],"rules":{{"min_clearance":200000,"default":{{"clearance":100000,"width":250000}},"min_connection":127000,"max_error":5000,"per_net":{{}}}}}}"#
+        );
+        let m = BoardModel::from_json(&s).expect("model");
+        let x = [Extra::Exit { pad: 0, toward: v(10e6, -5e6), w: 250_000.0, s: 100_000.0 }];
+        let b = build_full(&m, &BuildOpts::default(), &[], &x).expect("build");
+        assert_eq!(b.exit_stubs.len(), 1);
+        assert_eq!(b.proj.obstacles[b.exit_stubs[0].0].clear, 100_000.0);
+    }
 }
