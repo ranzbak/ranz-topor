@@ -503,23 +503,26 @@ impl Topo {
     }
 }
 
-/// CB-3 misses of [`insert_price`]: paths the search could not walk, priced by their events
-/// instead (tests read it; 0 expected).
+/// CB-3 misses of [`insert_price`]: paths the search could not walk (tests read it; 0 expected).
 pub static PRICE_MISS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// The one price (mm) of a wire insertion: `wire` (connection `c`, ends `ends` as its search took
 /// them) along `path` / `tris` of `st` without it, the search's own cost at the weights of `reg`
-/// for the wire context `ctx` ([`State::path_cost`]).
-/// shortcut: a path the search cannot walk (none seen) falls back to the sum of its event prices
-/// and counts in [`PRICE_MISS`]; make it an error once no test or board shows one.
+/// for the wire context `ctx` ([`State::path_cost`]). A path the search cannot walk (its ends not
+/// in its first / last triangle, a broken triangle chain: a bug, counted in [`PRICE_MISS`] and
+/// reported once) has no path price: it is priced as its connection left open
+/// ([`Event::Open`], the `violation` factor's never-drop price: pitch over the straight pad
+/// distance), so a move that replaces it is kept and one that makes it is not. A registry with
+/// the board factors at 0 ([`Registry::local`]) leaves that to the board's measure.
 #[allow(clippy::too_many_arguments)]
 pub fn insert_price(st: &State, c: &Conn, ends: &[TreeEnd; 2], wire: &Wire, path: &[(EdgeId, usize)], tris: &[TriId], reg: &Registry, ctx: &WireCtx, scale: f64) -> f64 {
     let wt = InitWeights { max_expansions: usize::MAX, ..InitWeights::from_registry(reg, ctx) };
     st.path_cost(c, &ends[0], &ends[1], path, tris, &wt, scale).unwrap_or_else(|| {
         if PRICE_MISS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0 {
-            eprintln!("topor: insert_price: a path of net {} the search cannot walk, priced by its events (first miss)", c.net);
+            eprintln!("topor: insert_price: a path of net {} the search cannot walk, priced as the connection open (first miss)", c.net);
         }
-        super::factors::events(st, &Move::Insert { wire, path, tris, scale }).iter().map(|e| reg.price(e, ctx)).sum()
+        let (a, b) = (st.proj.pos[ends[0].v], st.proj.pos[ends[1].v]);
+        reg.price(&Event::Open { pitch_nm: wire.w + wire.s, len_nm: (b - a).len(), cause: "a path the search cannot walk".into() }, ctx)
     })
 }
 

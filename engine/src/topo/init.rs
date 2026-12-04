@@ -535,8 +535,17 @@ impl Search<'_, '_> {
         self.off[e] + 2 * g + usize::from(self.st.proj.edge_tris[e][0] != Some(into))
     }
 
+    /// The best-node slot of `n`: its gap and side; CB-3 corridor: its pass of the given path (a path
+    /// may cross one gap twice, round a pad: bh26 net 106), after the gap slots.
+    fn node_slot(&self, n: &Node) -> usize {
+        match self.corridor {
+            Some((p, _)) => self.best.len() - p.len() + self.next_k(n.parent),
+            None => self.slot(n.e, n.g, n.into),
+        }
+    }
+
     fn push(&mut self, n: Node) {
-        let slot = self.slot(n.e, n.g, n.into);
+        let slot = self.node_slot(&n);
         if self.best[slot] != u32::MAX {
             // The node there wins unless the new one is cheaper, or keeps more layers open
             // (a superset of the pin) for less than the via that saves.
@@ -1048,7 +1057,7 @@ impl<'p> State<'p> {
             wt: *wt,
             scale,
             nodes: Vec::new(),
-            best: vec![u32::MAX; off.last().copied().unwrap_or(0)],
+            best: vec![u32::MAX; off.last().copied().unwrap_or(0) + corridor.map_or(0, |(p, _)| p.len())],
             off: off[..off.len() - 1].to_vec(),
             tc: vec![None; pr.tris.len()],
             own_site: if wt.site_mm > 0.0 { vec![0.0; pr.tris.len()] } else { Vec::new() },
@@ -1081,7 +1090,7 @@ impl<'p> State<'p> {
                 break;
             }
             let n = &s.nodes[i];
-            if s.best[s.slot(n.e, n.g, n.into)] != i as u32 {
+            if s.best[s.node_slot(n)] != i as u32 {
                 continue;
             }
             expansions += 1;
