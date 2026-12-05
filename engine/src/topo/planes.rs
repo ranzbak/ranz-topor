@@ -69,6 +69,9 @@ pub struct Out {
     /// pour-pads: how deep the chosen via or stub reaches into a signal pad's exit rectangle
     /// (0 = clear, 1 = a full via + clearance width; [`exit_depth`]).
     pub exit: f64,
+    /// pour-pads: the stub length of the pad's own via site found by [`place`] (None: none), the
+    /// base of [`SiteCost::share_excess`] when its via is shared or re-sited.
+    pub own_nm: Option<f64>,
 }
 
 /// Own-net copper on a plane that a plane pad's stub may end on (4.4, planes as terminals, user
@@ -92,6 +95,9 @@ pub struct PlaneVia {
     /// Serves a ball of a ball-grid footprint (its owner or a user is one, [`bga_footprints`]):
     /// one more stub on it pays the last-resort price ([`place`]).
     pub ball: bool,
+    /// pour-pads: the pad centres (projection frame) of its owner and users, where [`resite`] moves
+    /// it ([`weber`]); empty for an existing via (it does not move).
+    pub pts: Vec<Vec2>,
 }
 
 /// Graded price of one more stub of width `w` on via `v` (4.4): 0 while pi * drill covers the
@@ -123,6 +129,8 @@ pub struct SiteCost<'r> {
     /// `[planes] fanout_exit_cost` (via prices) and `[planes] fanout_side_mm` (mm of stub).
     pub exit_cost: f64,
     pub side_mm: f64,
+    /// `[planes] fanout_share_excess` (via prices per mm; [`SiteCost::share_excess`]).
+    pub share_excess: f64,
     /// pour-pads: the pads of 2-pad footprints (R/C/L; index into `model.pads`), whose via goes
     /// off the pad's long side ([`SiteCost::fanout_price`]).
     pub two_pad: std::collections::BTreeSet<usize>,
@@ -167,6 +175,16 @@ impl SiteCost<'_> {
         }
         let own = &model.pads[rq.pad].layers;
         zs.iter().any(|&k| model.pours[k].fills.iter().any(|f| !own.contains(&f.layer) && self.fills.in_fill_on(k, Some(f.layer), p, r) && self.connected(k, f.layer, p)))
+    }
+    /// pour-pads: the price of a fan-out pad's stub of length `len` to a shared via beyond `own`, the
+    /// stub length of its own via site (None: no own site, the share is its only via): `share_excess`
+    /// via prices per mm, graded, no cutoff (user 2026-12-05: "via close to the pad, short stub";
+    /// qm f9da2934: 2-2.5 mm Weber shares took signal room). 0 for other requests.
+    pub fn share_excess(&self, rq: &Req, len: f64, own: Option<f64>) -> f64 {
+        match own {
+            Some(o) if rq.fanout => self.share_excess * self.via() * (len - o).max(0.0) / 1e6,
+            _ => 0.0,
+        }
     }
     /// pour-pads: the graded fan-out terms of a stub of `rq` from its pad to `p` with a via of radius
     /// `r` there (0: no via): `(price, exit depth)`. Exit: the deepest reach of the stub or via
@@ -537,13 +555,18 @@ pub fn place(dr: &mut Drawer, rq: &Req, cost: &SiteCost, vias: &[(Vec2, f64)], s
     }
     // 4.4: own-net copper already on the plane within the same reach. The stub ends on that via's
     // centre (no sliver); it pays its length and the via's load, not a via.
+    let own_nm = best_via.map(|(_, p, _)| (p - c).len());
     let mut best_share: Option<(f64, usize)> = None;
     for (k, v) in shared.iter().enumerate() {
         let len = (v.at - c).len();
         if v.dead || v.net != rq.net || len > rpad + 3.0e6 || !cost.via_ok_for(model, &zs, rq, v.at, 0.5 * v.size.d as f64) {
             continue;
         }
-        let price = cost.mm * len / 1e6 + load_price(v, rq.w, via_price) + if ball || v.ball { last_resort * via_price } else { 0.0 } + cost.fanout_price(b, rq, v.at, 0.5 * v.size.d as f64).0;
+        // pour-pads: the excess is priced at the stub this pad keeps once the re-site moves the via
+        // to its members' Weber point (plane_via_3r: 3 pads 1.5 mm round a centre share one via),
+        // not at the owner's site where it stands now.
+        let moved = if v.pts.is_empty() { len } else { (weber(&[v.pts.as_slice(), &[c]].concat()) - c).len() };
+        let price = cost.mm * len / 1e6 + load_price(v, rq.w, via_price) + if ball || v.ball { last_resort * via_price } else { 0.0 } + cost.fanout_price(b, rq, v.at, 0.5 * v.size.d as f64).0 + cost.share_excess(rq, moved, own_nm);
         if best_share.is_some_and(|(bc, _)| price >= bc) {
             continue;
         }
@@ -587,13 +610,13 @@ pub fn place(dr: &mut Drawer, rq: &Req, cost: &SiteCost, vias: &[(Vec2, f64)], s
             let stub = track_item(rq.net, tl, rq.w, c, p, None);
             let h = dr.commit(&stub);
             let exit = cost.fanout_price(b, rq, p, 0.0).1;
-            return Ok(Out { items: vec![stub], via: None, size: sizes.first().copied().unwrap_or(ViaSize { d: 0, drill: 0 }), end: p, layer: tl, stub_nm: (p - c).len(), shared: None, handles: vec![h], dec, exit });
+            return Ok(Out { items: vec![stub], via: None, size: sizes.first().copied().unwrap_or(ViaSize { d: 0, drill: 0 }), end: p, layer: tl, stub_nm: (p - c).len(), shared: None, handles: vec![h], dec, exit, own_nm });
         }
         (_, Some((_, p, sz))) if share_wins => {
             let stub = track_item(rq.net, lid, rq.w, c, p, None);
             let h = dr.commit(&stub);
             let exit = cost.fanout_price(b, rq, p, 0.5 * sz.d as f64).1;
-            return Ok(Out { items: vec![stub], via: None, size: sz, end: p, layer: lid, stub_nm: (p - c).len(), shared: best_share.map(|(_, k)| k), handles: vec![h], dec, exit });
+            return Ok(Out { items: vec![stub], via: None, size: sz, end: p, layer: lid, stub_nm: (p - c).len(), shared: best_share.map(|(_, k)| k), handles: vec![h], dec, exit, own_nm });
         }
         (_, Some((_, p, sz))) => {
             let vi = via_item(rq.net, p, sz, None);
@@ -601,7 +624,7 @@ pub fn place(dr: &mut Drawer, rq: &Req, cost: &SiteCost, vias: &[(Vec2, f64)], s
             let hv = dr.commit(&vi);
             let hs = dr.commit(&stub);
             let exit = cost.fanout_price(b, rq, p, 0.5 * sz.d as f64).1;
-            return Ok(Out { items: vec![stub, vi], via: Some(p), size: sz, end: p, layer: lid, stub_nm: (p - c).len(), shared: None, handles: vec![hs, hv], dec, exit });
+            return Ok(Out { items: vec![stub, vi], via: Some(p), size: sz, end: p, layer: lid, stub_nm: (p - c).len(), shared: None, handles: vec![hs, hv], dec, exit, own_nm });
         }
         _ => {}
     }
@@ -1036,7 +1059,8 @@ pub fn resite(dr: &mut Drawer, reqs: &[Req], outs: &mut [Option<Out>], v: &mut P
         }
     }
     let others: Vec<(Vec2, f64)> = vias.iter().copied().filter(|&(q, _)| (q - v.at).len() > 1.0).collect();
-    let price_at = |dr: &Drawer, p: Vec2| -> f64 { members.iter().map(|&i| cost.mm * (ctr(i) - p).len() / 1e6 + cost.fanout_price(b, &reqs[i], p, r).0).sum::<f64>() + cost.squeeze(dr.point_room(p, sz, v.net), sz.d as f64) };
+    let own: Vec<Option<f64>> = members.iter().map(|&i| outs[i].as_ref().and_then(|o| o.own_nm)).collect();
+    let price_at = |dr: &Drawer, p: Vec2| -> f64 { members.iter().zip(&own).map(|(&i, &o)| { let len = (ctr(i) - p).len(); cost.mm * len / 1e6 + cost.fanout_price(b, &reqs[i], p, r).0 + cost.share_excess(&reqs[i], len, o) }).sum::<f64>() + cost.squeeze(dr.point_room(p, sz, v.net), sz.d as f64) };
     let legal = |dr: &Drawer, p: Vec2| -> bool {
         if !site_ok(p) {
             return false;
@@ -1405,7 +1429,7 @@ mod tests {
         let b = super::super::board::build(&m, &super::super::board::BuildOpts::default()).expect("board");
         let opts = crate::model::Options::default();
         let reg = Registry::of(&opts.factors);
-        let mut cost = SiteCost { mm: 1.0, reg: &reg, live: None, fills: FillIndex::new(&m), exits: Vec::new(), exit_cost: 100.0, side_mm: 0.5, two_pad: [0usize, 1, 2].into_iter().collect() };
+        let mut cost = SiteCost { mm: 1.0, reg: &reg, live: None, fills: FillIndex::new(&m), exits: Vec::new(), exit_cost: 100.0, side_mm: 0.5, share_excess: 1.0, two_pad: [0usize, 1, 2].into_iter().collect() };
         let obs = |pi: usize| (0..b.proj.obstacles.len()).find(|&o| b.pad_of[o] == pi).expect("pad obstacle");
         let rq = |pi: usize| Req { conn: 0, pad: pi, obs: obs(pi), net: 1, w: 250_000.0, pour: 0, fanout: true };
         let c = b.proj.obstacles[obs(0)].center;
@@ -1428,6 +1452,15 @@ mod tests {
         assert_eq!(clear, (0.0, 0.0), "clear of the exit");
         cost.exits = vec![(1, sq(-3.5), 200_000.0)];
         assert_eq!(at(&cost, 0, -3.0, 0.0), (0.0, 0.0), "its own net's exit");
+        // share excess: 1 via price per mm beyond the own site's stub, graded; none for a plain
+        // plane request or without an own site.
+        let v = cost.via();
+        assert!(v > 0.0);
+        assert_eq!(cost.share_excess(&rq(0), 0.6e6, Some(0.8e6)), 0.0, "shorter than its own site");
+        assert!((cost.share_excess(&rq(0), 2.8e6, Some(0.8e6)) - 2.0 * v).abs() < 1e-9, "2 mm beyond: 2 vias");
+        assert!((cost.share_excess(&rq(0), 1.3e6, Some(0.8e6)) - 0.5 * v).abs() < 1e-9, "0.5 mm beyond: half a via");
+        assert_eq!(cost.share_excess(&rq(0), 2.8e6, None), 0.0, "no own site");
+        assert_eq!(cost.share_excess(&Req { fanout: false, ..rq(0) }, 2.8e6, Some(0.8e6)), 0.0, "not a fan-out pad");
     }
 
     #[test]
@@ -1442,7 +1475,7 @@ mod tests {
 
     #[test]
     fn load_price_is_zero_within_pi_drill_and_grows_past_it() {
-        let v = PlaneVia { at: Vec2::default(), size: ViaSize { d: 600_000, drill: 300_000 }, net: 1, load: 500_000.0, owner: Some(0), users: vec![], dead: false, ball: false };
+        let v = PlaneVia { at: Vec2::default(), size: ViaSize { d: 600_000, drill: 300_000 }, net: 1, load: 500_000.0, owner: Some(0), users: vec![], dead: false, ball: false, pts: vec![] };
         // pi * 0.3 mm = 0.942 mm >= 0.5 + 0.25 mm.
         assert_eq!(load_price(&v, 250_000.0, 25.0), 0.0);
         let full = PlaneVia { load: 942_477.8, ..v.clone() };

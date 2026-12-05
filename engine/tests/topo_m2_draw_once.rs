@@ -564,6 +564,8 @@ fn a_cancel_is_no_limit_cut_and_leaves_its_own_reason() {
 /// GND pads U1.1 (SMD, B.Cu, (4, 19)) and U3.1 (THT, (20, 19)); SIG (net 2) from J1.1 (7, 1.5) to
 /// J2.1 (7, 36.5), both SMD on B.Cu: its straight trace cuts the B.Cu pour from edge to edge, so
 /// U1.1's piece needs a stitch via (as tests/topo_d4.rs, here drawn by the router).
+/// pour-pads (2026-12-05): its tests run with `plane_fanout = never` (with `all` U1.1 gets its own via and
+/// no piece is cut off; they are about the stitching).
 fn pour_cut_board() -> BoardModel {
     const MM: i64 = 1_000_000;
     let pad = |r: &str, net: i32, x: i64, y: i64, layers: &str, attr: &str| {
@@ -603,10 +605,10 @@ fn a_hard_limit_before_the_drawing_does_not_cut_the_pour_stitching() {
     // The limit acted as hard before the drawing began: the kept plan is drawn in full, its pour
     // stitching too (it carries the drawing's decision, verify-m2c 5): the piece is joined.
     let m = pour_cut_board();
-    let free = run(&m, &topor(r#", "runs": 1"#));
+    let free = run(&m, &topor(r#", "plane_fanout": "never", "runs": 1"#));
     assert_eq!(free.routed, free.connections_total, "{:?}", free.warnings);
     assert_eq!(stitching(&free), "pour stitching: 1 pour pieces cut off by the routed copper before, 0 after", "the board needs its stitch via");
-    let o = topor(r#", "runs": 1, "timeout_mode": "hard""#);
+    let o = topor(r#", "plane_fanout": "never", "runs": 1, "timeout_mode": "hard""#);
     let ctl = RunControl::new();
     ctl.limit.init(1e-6);
     let r = route_with(&m, &o, &ctl);
@@ -628,7 +630,7 @@ fn the_pour_stitching_after_a_drawing_the_limit_cut_is_cut_too() {
     // The board's drawing takes milliseconds: a loaded machine may not let this thread see it, so
     // a run whose limit came too late (not while the drawing or its post passes ran) is tried again.
     let m = pour_cut_board();
-    let o = topor(r#", "runs": 1, "timeout_mode": "hard""#);
+    let o = topor(r#", "plane_fanout": "never", "runs": 1, "timeout_mode": "hard""#);
     let in_time = std::sync::atomic::AtomicBool::new(false);
     let r = (0..40)
         .find_map(|_| {

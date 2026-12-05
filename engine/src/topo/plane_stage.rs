@@ -39,8 +39,9 @@ pub(super) fn place_plane_stubs(model: &BoardModel, opts: &Options, ctl: &RunCon
         return PlaneStubs::default();
     }
     // pour-pads ("never block signal fan-out", user 2026-12-05): the signal connections' pad exits
-    // ([`exit_requests`], the geometry of `[search] pad_exit_stubs`) are in the stage's board, so a
-    // stub via or stub reaching into one pays `[planes] fanout_exit_cost` ([`planes::SiteCost::fanout_price`]).
+    // ([`exit_requests`], the geometry of `[search] pad_exit_stubs`), so a stub via or stub reaching
+    // into one pays `[planes] fanout_exit_cost` ([`planes::SiteCost::fanout_price`]). Taken from a
+    // board of their own: in the stage's board they would be copper, a keep-out (lead D2: priced).
     let exits = if opts.plane_fanout == crate::model::Fanout::Never {
         Vec::new()
     } else {
@@ -48,7 +49,12 @@ pub(super) fn place_plane_stubs(model: &BoardModel, opts: &Options, ctl: &RunCon
         d0.connections.retain(|c| !matches!(c.from.kind, TermKind::Pour(_)) && !matches!(c.to.kind, TermKind::Pour(_)));
         exit_requests(model, &d0)
     };
-    let Ok(b) = board::build_full(model, &build_opts(opts), &[], &exits) else { return PlaneStubs::default() };
+    let exit_polys: Vec<(i32, Vec<Vec2>, f64)> = if exits.is_empty() {
+        Vec::new()
+    } else {
+        board::build_full(model, &build_opts(opts), &[], &exits).map(|be| be.exit_stubs.iter().map(|&(o, pad)| (model.pads[pad].net, be.proj.obstacles[o].poly.clone(), be.proj.obstacles[o].clear)).collect()).unwrap_or_default()
+    };
+    let Ok(b) = board::build(model, &build_opts(opts)) else { return PlaneStubs::default() };
     let reg = Registry::of(&opts.factors);
     let edge_ignored = model.rules.ignored_checks.iter().any(|c| c == "copper_edge_clearance");
     let relaxed;
@@ -75,9 +81,10 @@ pub(super) fn place_plane_stubs(model: &BoardModel, opts: &Options, ctl: &RunCon
         reg: &reg,
         live: live.as_ref(),
         fills: planes::FillIndex::new(model),
-        exits: b.exit_stubs.iter().map(|&(o, pad)| (model.pads[pad].net, b.proj.obstacles[o].poly.clone(), b.proj.obstacles[o].clear)).collect(),
+        exits: exit_polys,
         exit_cost: opts.plane_fanout_exit_cost.max(0.0),
         side_mm: opts.plane_fanout_side_mm.max(0.0),
+        share_excess: opts.plane_fanout_share_excess.max(0.0),
         two_pad: by_ref.values().filter(|v| v.len() == 2).flatten().copied().collect(),
     };
     // A pad whose stub finds no via site inside the pour's fill is joined by a signal connection
@@ -140,12 +147,13 @@ pub(super) fn place_plane_stubs(model: &BoardModel, opts: &Options, ctl: &RunCon
                     if let Some(v) = o.via {
                         vias.push((v, 0.5 * o.size.d as f64));
                         if share_mode != ShareVias::Never {
-                            shared.push(planes::PlaneVia { at: v, size: o.size, net: rq.net, load: rq.w, owner: Some(i), users: Vec::new(), dead: false, ball: is_ball(rq) });
+                            shared.push(planes::PlaneVia { at: v, size: o.size, net: rq.net, load: rq.w, owner: Some(i), users: Vec::new(), dead: false, ball: is_ball(rq), pts: vec![dr.b.proj.obstacles[rq.obs].center] });
                         }
                     }
                     if let Some(k) = o.shared {
                         shared[k].load += rq.w;
                         shared[k].users.push(i);
+                        shared[k].pts.push(dr.b.proj.obstacles[rq.obs].center);
                         shared[k].ball |= is_ball(rq);
                     }
                 }
@@ -212,6 +220,7 @@ pub(super) fn place_plane_stubs(model: &BoardModel, opts: &Options, ctl: &RunCon
                             let j = o.shared.expect("shared");
                             shared[j].load += reqs[i].w;
                             shared[j].users.push(i);
+                            shared[j].pts.push(dr.b.proj.obstacles[reqs[i].obs].center);
                             shared[j].ball |= is_ball(&reqs[i]);
                             vias = others;
                             outs[i] = Some(o);
@@ -437,6 +446,6 @@ pub(super) fn existing_plane_vias(model: &BoardModel) -> Vec<planes::PlaneVia> {
         .iter()
         .filter(|v| v.net > 0 && (v.layers.is_empty() || crate::model::via_layers(&v.layers, &all).len() == all.len()))
         .filter(|v| model.pours.iter().any(|z| z.net == v.net && planes::in_fill(z, v.at.to_vec2(), 0.5 * v.d as f64)))
-        .map(|v| planes::PlaneVia { at: v.at.to_vec2(), size: crate::vias::ViaSize { d: v.d, drill: v.drill }, net: v.net, load: 0.0, owner: None, users: Vec::new(), dead: false, ball: false })
+        .map(|v| planes::PlaneVia { at: v.at.to_vec2(), size: crate::vias::ViaSize { d: v.d, drill: v.drill }, net: v.net, load: 0.0, owner: None, users: Vec::new(), dead: false, ball: false, pts: Vec::new() })
         .collect()
 }

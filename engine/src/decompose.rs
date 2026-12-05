@@ -281,8 +281,9 @@ pub fn decompose(model: &BoardModel, opts: &Options, layers: &[u32]) -> Decompos
 /// connection (a fan-out stub + via) although the fill of its net's pour joins it. Only a pad with
 /// a fill of a same-net pour below it, on a layer the pad has no copper on and covering the pad's
 /// centre, so the via lands in it; `at_risk` also needs a foreign-net pad
-/// of its footprint closer than one via diameter + 2 clearances (a pin row). O(pours x fill
-/// vertices), plus O(footprint pads) for `at_risk`.
+/// of its footprint closer than one via diameter + 2 clearances (a pin row). A pad flanked by the
+/// two pins of one diff pair (P and N on opposite sides, within that reach) gets none (lead
+/// 2026-12-05). O(pours x fill vertices + pads).
 pub fn fanout_pad(model: &BoardModel, opts: &Options, pi: usize) -> bool {
     use crate::model::Fanout;
     let p = &model.pads[pi];
@@ -291,15 +292,25 @@ pub fn fanout_pad(model: &BoardModel, opts: &Options, pi: usize) -> bool {
     }
     let c = p.center.to_vec2();
     let below = model.pours.iter().filter(|z| z.net == p.net).any(|z| z.fills.iter().any(|f| !p.layers.contains(&f.layer) && crate::topo::planes::in_fill_on(z, Some(f.layer), c, 0.0)));
-    if !below || opts.plane_fanout == Fanout::All {
-        return below;
+    if !below {
+        return false;
     }
     let d = crate::vias::via_sizes(&model.rules, p.net, opts).first().map_or(0, |s| s.d) as f64;
     let reach = d + 2.0 * model.rules.clearance_of(p.net) as f64;
-    !p.ref_.is_empty()
-        && model.pads.iter().any(|q| {
-            q.net != p.net && q.ref_ == p.ref_ && p.layers.iter().any(|&l| q.layers.contains(&l) && skeleton_gap(&model.skeleton(p, l), &model.skeleton(q, l)) <= reach)
-        })
+    // foreign pads of its footprint within one via + 2 clearances (a pin row)
+    let near: Vec<&Pad> = if p.ref_.is_empty() {
+        Vec::new()
+    } else {
+        model.pads.iter().filter(|q| q.net != p.net && q.ref_ == p.ref_ && p.layers.iter().any(|&l| q.layers.contains(&l) && skeleton_gap(&model.skeleton(p, l), &model.skeleton(q, l)) <= reach)).collect()
+    };
+    // Flanked by the two pins of one diff pair (on opposite sides): no fan-out. The pair passes on
+    // both sides, its via would block it (qm U3); the user's rule for this place (2026-11-11: the
+    // smallest Board Setup via, its own, at the inner tip) waits for the diff-pair work.
+    let side = |q: &Pad| q.center.to_vec2() - c;
+    let flanked = model.rules.diff_pairs.iter().any(|dp| {
+        near.iter().filter(|q| q.net == dp.p).any(|a| near.iter().filter(|q| q.net == dp.n).any(|b| side(a).dot(side(b)) < 0.0))
+    });
+    !flanked && (opts.plane_fanout == Fanout::All || !near.is_empty())
 }
 
 /// [`decompose`] where the pads in `signal_pads` (model pad indices) do not join their net's pour

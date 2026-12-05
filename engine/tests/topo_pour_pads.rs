@@ -41,10 +41,11 @@ fn board(w: f64, h: f64, pads: &[PadSpec], pours: &[PourSpec]) -> BoardModel {
                 p(ph)
             )
         })
-        .chain(std::iter::once(format!(
-            r#"{{"uuid":"J1-1","ref":"J1","number":"1","net":1,"attr":"pth","center":[1500000,1500000],"rotation_deg":0.0,
-                "layers":[0,2],"shapes":{{"0":{{"kind":"circle","d":1000000}},"2":{{"kind":"circle","d":1000000}}}},"drill":{{"w":500000,"h":500000}}}}"#
-        )))
+        .chain(std::iter::once(
+            r#"{"uuid":"J1-1","ref":"J1","number":"1","net":1,"attr":"pth","center":[1500000,1500000],"rotation_deg":0.0,
+                "layers":[0,2],"shapes":{"0":{"kind":"circle","d":1000000},"2":{"kind":"circle","d":1000000}},"drill":{"w":500000,"h":500000}}"#
+                .to_string(),
+        ))
         .collect();
     let zj: Vec<String> = pours
         .iter()
@@ -160,4 +161,54 @@ fn a_two_pad_part_gets_its_via_off_the_outer_long_side() {
     let v = vias(&r.items);
     assert_eq!(v.len(), 1, "{:?}", r.warnings);
     assert!(v[0].0 < 9.05 - 0.5 && (v[0].1 - 10.0).abs() < 0.3, "via {v:?} off the outer long side of C1.1");
+}
+
+/// The via lands in the pour below the pad: the B.Cu GND pour covers only x < 10.2 mm (C1.1 at
+/// x = 10 stands over its edge), the F.Cu one the whole board; the via goes left, over B.Cu, not
+/// up, down or right where only part of it (or none) stands in the B.Cu fill.
+#[test]
+fn the_fanout_via_lands_in_the_pour_below() {
+    let m = board(20.0, 20.0, &[("C1", "1", 1, 10.0, 10.0, 1.0, 1.0)], &[(1, 0, 0.5, 0.5, 19.5, 19.5, &["C1.1"]), (1, 2, 0.5, 0.5, 10.2, 19.5, &[])]);
+    let r = route_with(&m, &opts(Fanout::All), &RunControl::new());
+    let v = vias(&r.items);
+    assert_eq!(v.len(), 1, "{:?}", r.warnings);
+    assert!(v[0].0 < 10.0 - 0.05, "via {v:?} over the B.Cu pour");
+}
+
+/// A 0.55 mm pin row U1 (A, GND, B; pads 0.3 x 1.2 mm) whose signals leave upwards (KiCad frame,
+/// to TP pads 4 mm up): U1.2's fan-out via stays out of their exit rectangles (no intrusion counted).
+/// No control: the exits (`pad_exit_stubs`, 0.45 mm here) run in line with their pads, and a via
+/// keeps 0.75 mm off any pad (crowd + clearance), so no legal site reaches them; the via found
+/// lies just past them, on A's and B's straight course (report pour-pads: follow-up). The price
+/// itself: `planes::tests::fanout_price_grades_the_side_and_the_exit_terms`.
+#[test]
+fn the_fanout_via_keeps_out_of_the_signal_exits() {
+    let pads = [
+        ("U1", "1", 2, 9.45, 10.0, 0.3, 1.2),
+        ("U1", "2", 1, 10.0, 10.0, 0.3, 1.2),
+        ("U1", "3", 3, 10.55, 10.0, 0.3, 1.2),
+        ("TA", "1", 2, 9.45, 6.0, 0.6, 0.6),
+        ("TB", "1", 3, 10.55, 6.0, 0.6, 0.6),
+    ];
+    let m = board(20.0, 20.0, &pads, &[(1, 0, 0.5, 0.5, 19.5, 19.5, &["U1.2"]), (1, 2, 0.5, 0.5, 19.5, 19.5, &[])]);
+    let gnd = |o: &Options| {
+        let r = route_with(&m, o, &RunControl::new());
+        let v = vias(&r.items);
+        assert_eq!(v.len(), 1, "{:?}", r.warnings);
+        (v[0], r.counters.as_ref().expect("counters").plane_stubs.exit_intrusions)
+    };
+    let (v, n) = gnd(&opts(Fanout::All));
+    assert_eq!(n, 0, "via {v:?} out of the exits");
+    assert!((v.1 - 10.0).abs() > 0.6 + 0.3, "via {v:?} clear of the row");
+}
+
+/// A GND pin flanked by the two pins of one diff pair (A = P left, B = N right; lead 2026-12-05,
+/// qm U3's TMDS pins): no fan-out, the pair passes on both sides. Without the pair rule it gets one.
+#[test]
+fn a_pad_flanked_by_a_diff_pair_gets_no_fanout() {
+    let pads = [("U1", "1", 2, 9.5, 10.0, 0.3, 1.2), ("U1", "2", 1, 10.0, 10.0, 0.3, 1.2), ("U1", "3", 3, 10.5, 10.0, 0.3, 1.2)];
+    let mut m = board(20.0, 20.0, &pads, &[(1, 0, 0.5, 0.5, 19.5, 19.5, &["U1.2"]), (1, 2, 0.5, 0.5, 19.5, 19.5, &[])]);
+    assert_eq!(pour_conns(&m, &opts(Fanout::All)), BTreeSet::from(["U1.2".to_string()]), "control: no pair");
+    m.rules.diff_pairs = vec![serde_json::from_value(serde_json::json!({"p": 2, "n": 3, "p_name": "A", "n_name": "B"})).expect("pair rule")];
+    assert!(pour_conns(&m, &opts(Fanout::All)).is_empty());
 }

@@ -24,6 +24,11 @@ same-net pour below (THT pads, 1V8's F.Cu-only pour on qm, pads beside but not o
   cluster, so the existing "pour completion" (`:569-590`) gives it a Pad→Pour connection. `at_risk`: only fan-out pads
   with a foreign-net pad of their footprint closer than one via diameter + 2 clearances to their edge (pin rows, tight
   passive pairs). `never` = today. Diff-pair nets (`fixed.rs:210`): unchanged.
+- **Diff-pair flank (lead 2026-12-05, after qm f9da2934):** a pour pad flanked by the P and N pins of one diff pair
+  (both of its footprint, within the `at_risk` reach, on opposite sides) gets no fan-out: today's spokes, an open one
+  listed and counted. Why: on qm U3 (HDMI ESD, TMDS pairs straddling GND pins) the GND pins of both rows shared a via in the
+  channel middle, on the pairs' straight course: drc_new 79 → 622, 432 of them at U3. Follow-up (b), not built: the
+  user's 2026-11-11 rule, an own smallest Board Setup via at the pad's inner tip, no share across the channel.
 - The plane stage (`plane_stage.rs`, `planes::place`) sites stub + via exactly as for 3V3 today (via / share / track
   rungs, resite of shared vias, BGA last resort); for a fan-out request the via must stand in live fill on a layer the
   pad lacks. The stubs are copper of the projection (`planes::extras`): the planner routes round them, the drawing
@@ -37,14 +42,25 @@ distance: the via as near the pad as clearance / hole rules allow, not on it) + 
 price; a share pays length + `load_price`, a ball share `bga_share_cost`. Via in pad only with `via_in_pad`; net-class
 via first, predefined smaller ones as fallback (`vias::sizes_for`; the Board Setup minimum stays diff-pair-only); 2-layer:
 `via_ok_at` with the live main component. Stub width = net width. Two new graded terms:
-- **Exit rectangles** ("never block fan-out"): the stage builds its board with the signal connections' pad exits
-  (`fixed::exit_requests` → `board.exit_stubs`, the geometry `[search] pad_exit_stubs` uses, here for the stage only).
+- **Exit rectangles** ("never block fan-out"): the signal connections' pad exits (`fixed::exit_requests` →
+  `board.exit_stubs`, the geometry `[search] pad_exit_stubs` uses) of a board built for them alone; the stage's own
+  board stays as on main (in it they would be copper, a keep-out: f9da2934 had that bug, exit intrusions 0 on qm).
   A via or stub of another net reaching into one pays `[planes] fanout_exit_cost` (default 100) × `via` price × depth
   fraction (intrusion depth incl. clearance / (via diameter + 2 clearances), 0..1). Survivors: one warning each + counter.
+  Limit (measured on the pin-row test): the exits are short (0.45 mm on a 0.55 mm row) and in line with their pads,
+  and a via keeps 0.75 mm off any pad anyway, so the price rarely binds; the via then lands just past the exits, on the
+  pins' straight course. Pricing a via by the straight courses it blocks is the follow-up (with action 9).
 - **Long side of 2-pad parts** (R/C/L: 2 copper pads in the footprint): a via site pays `[planes] fanout_side_mm`
   (default 0.5) × `length` price × (1 − |cos θ|) × e, θ = angle between the stub direction and the normal of the pad's
   long edge, e = elongation of the pad (0 square .. 1 long, from the pad polygon's second moments). No cutoff. The
   inner long edge faces the other pad and rarely fits, so in practice the via goes off the outer long edge.
+- **Share stub length** (lead 2026-12-05, after qm f9da2934: 11 new DRC items at 4 shares whose vias the resite moved
+  to the Weber point, 2-2.5 mm stubs): a fan-out pad's stub to a shared via pays `[planes] fanout_share_excess`
+  (default 1) × `via` price per mm beyond the stub to its own via site (0 when it has none), in the share choice and in
+  every member's term of the resite price. In the share choice the length is the one the pad keeps once the resite
+  moves the via to the Weber point of its members plus this pad (else the first pad's own site, where the via stands
+  at that moment, would stop every share: plane_via_3r, 3 pads 1.5 mm round a centre, still shares one via).
+  Graded, no cutoff: a share up to ~1 mm further out than the own site still wins.
 
 **Reading of (1) + (2).** Rungs for a fill-joined fan-out pad: own via → shared via → track into its own-layer fill
 (the existing `best_track` fallback = a reserved spoke the plan cannot cut) → none. Track and none = "via found no

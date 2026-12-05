@@ -1307,6 +1307,9 @@ pub struct Options {
     /// pour-pads (`topor.toml [planes] fanout_side_mm`, default 0.5): price, in mm of stub, of a via
     /// off a 2-pad part's pad along its long axis instead of off its long side (graded by angle).
     pub plane_fanout_side_mm: f64,
+    /// pour-pads (`topor.toml [planes] fanout_share_excess`, default 1): price, in `via` prices per
+    /// mm, of a fan-out pad's stub to a shared via beyond the length of its own via site's stub.
+    pub plane_fanout_share_excess: f64,
     /// `topor.toml [output] cleanup_safe`: the written copper is made stable under KiCad's Edit ->
     /// Cleanup Tracks & Vias ([`crate::topo::tidy`]): no null, duplicate or in-pad segments, T
     /// junctions as exact vertices, collinear segments merged.
@@ -2036,6 +2039,7 @@ impl Default for Options {
             plane_fanout: Fanout::default(),
             plane_fanout_exit_cost: 100.0,
             plane_fanout_side_mm: 0.5,
+            plane_fanout_share_excess: 1.0,
             cleanup_safe: true,
             net_tree: NetTree::default(),
             steiner: false,

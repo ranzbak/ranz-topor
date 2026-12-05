@@ -162,6 +162,10 @@ fn stop_reason_headless_cpu_clock() {
 /// GND pads U1.1 (SMD, B.Cu, (4, 19)) and U3.1 (THT, (20, 19)); SIG (net 2) from J1.1 (7, 1.5) to
 /// J2.1 (7, 36.5), both SMD on B.Cu: its straight trace cuts the B.Cu pour from edge to edge, so
 /// U1.1's piece needs a stitch via (as tests/topo_d4.rs, here drawn by the router).
+/// pour-pads (2026-12-05): with `[planes] fanout = all` U1.1 (B.Cu, under the F.Cu fill) gets its own
+/// via and no piece is cut off; these tests are about the stitching, so the pour board runs as before.
+const NO_FANOUT: &str = r#", "plane_fanout": "never""#;
+
 fn pour_cut_board() -> BoardModel {
     const MM: i64 = 1_000_000;
     let pad = |r: &str, net: i32, x: i64, y: i64, layers: &str, attr: &str| {
@@ -204,14 +208,14 @@ fn stitching(r: &RouteResult) -> Option<(usize, usize)> {
 #[test]
 fn accept_draws_the_plan_and_its_pour_stitching_in_full_cancel_takes_nothing() {
     // Accept while the dialog's loop runs
-    let (ok, running) = run_on(pour_cut_board(), &opts(Mode::Dialog, Clock::Wall, NEVER_STABLE), Act::AcceptInLoop, Clock::Wall);
+    let (ok, running) = run_on(pour_cut_board(), &opts(Mode::Dialog, Clock::Wall, &format!("{NEVER_STABLE}{NO_FANOUT}")), Act::AcceptInLoop, Clock::Wall);
     assert!(running && ok.stop_reason == "cancel", "{:?}", ok.warnings);
     let (before, after) = stitching(&ok).expect("the routed SIG trace cuts off U1's pour piece (premise)");
     assert!(before > 0 && after < before, "Accept in the loop: the stitching ran to its end: {before} -> {after}");
     assert_eq!(ok.routed, ok.connections_total, "drawn in full");
     // Accept / Cancel during the final drawing (the hook at its first drawn wire)
     for discard in [false, true] {
-        let o = opts(Mode::Headless, Clock::Wall, r#", "topo_rounds": 100000"#);
+        let o = opts(Mode::Headless, Clock::Wall, &format!(r#", "topo_rounds": 100000{NO_FANOUT}"#));
         let mut ctl = RunControl::new();
         let press = ctl.clone();
         let once = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -278,7 +282,8 @@ fn accept_then_a_hard_limit_cuts_the_drawing_is_a_timeout() {
     use std::sync::Arc;
     for mode in [Mode::Dialog, Mode::Headless] {
         for (board, m) in [("eprom", eprom()), ("pour", pour_cut_board())] {
-            let o = opts(mode, Clock::Wall, r#", "topo_rounds": 100000, "timeout_mode": "hard", "timeout_scope": "all""#);
+            let fan = if board == "pour" { NO_FANOUT } else { "" };
+            let o = opts(mode, Clock::Wall, &format!(r#", "topo_rounds": 100000, "timeout_mode": "hard", "timeout_scope": "all"{fan}"#));
             let mut ctl = RunControl::new();
             let (lim, c4) = (ctl.limit.clone(), ctl.clone());
             let fired = Arc::new(AtomicUsize::new(0));
