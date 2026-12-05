@@ -249,8 +249,34 @@ impl Src {
 /// the tidy (`usize::MAX`: none), and whether the tidy or the edge trim changed it.
 #[derive(Clone, Debug, Default)]
 pub struct After {
+    /// Kept (hand) tracks the tidy merged into a new item (the new item takes the kept track's far
+    /// end; the kept track is removed): named on the item that holds them.
+    pub replaced: Vec<crate::model::KeptItem>,
     pub tidy_changed: Vec<bool>,
     pub edge_trim: Vec<bool>,
+}
+
+/// The uuid of the kept track in `replaced` that lies on track item `it` (same net and layer, both
+/// its ends within the item's half width of its centre line). O(replaced).
+fn replaced_on<'a>(replaced: &'a [crate::model::KeptItem], it: &Item) -> Option<&'a str> {
+    let Item::Track(t) = it else { return None };
+    let raw = |p: crate::geom::quant::IVec2| Vec2 { x: f64::from(p.x), y: f64::from(p.y) };
+    let ends = |p: &TrackPrim| match *p {
+        TrackPrim::Seg { a, b } => (raw(a), raw(b)),
+        TrackPrim::Arc { start, end, .. } => (raw(start), raw(end)),
+    };
+    let (a, b) = ends(&t.prim);
+    let tol = 0.5 * t.width as f64 + 1_000.0;
+    // kept tracks come in y-up, output items in KiCad's y-down (as tidy's `kseg` flips them)
+    let flip = |v: Vec2| Vec2 { x: v.x, y: -v.y };
+    replaced
+        .iter()
+        .find(|k| k.net == t.net && k.layer == t.layer && {
+            let (p, q) = ends(&k.prim);
+            let (p, q) = (flip(p), flip(q));
+            seg_dist(p, a, b) <= tol && seg_dist(q, a, b) <= tol
+        })
+        .map(|k| k.uuid.as_str())
 }
 
 fn seg_dist(p: Vec2, a: Vec2, b: Vec2) -> f64 {
@@ -335,9 +361,16 @@ pub fn origin(src: &Src, by_conn: &BTreeMap<usize, Vec<WireId>>, it: &Item, conn
             let best = t.wire.filter(|w| src.wires.get(w).is_some_and(|s| s.conn == conn)).map(|w| (src.wires[&w].segs.iter().filter(|x| x.0 == t.layer).map(|x| on(&x.1)).fold(f64::INFINITY, f64::min), w)).or(best.filter(|b| b.0 <= (0.5 * t.width as f64).max(5_000.0)));
             // its run: the one on that layer nearest to the middle
             let run_of = |w: WireId| src.wires[&w].runs.iter().enumerate().filter(|(_, x)| x.0 == t.layer).map(|(r, x)| (on(&x.1), r)).min_by(|a, b| a.0.total_cmp(&b.0)).map(|x| x.1);
-            if let Some((d, w, r)) = best.and_then(|(d, w)| run_of(w).map(|r| (d, w, r))) {
+            if let Some((d, w)) = best {
                 let s = &src.wires[&w];
                 let ev = src.hist.ev.get(&w).map_or(&[][..], |v| v.as_slice());
+                let Some(r) = run_of(w) else {
+                    // the wire's copper on a layer none of its runs is on: the lead of a continued
+                    // dangling end (exist-term, `Drawer::finish_wire`) from the hand-started track
+                    // to the wire's start or its lead via
+                    let pass = ev.first().and_then(|e| e["pass"].as_str()).unwrap_or("draw_main");
+                    return Some(json!({"source": "wire lead", "conn": conn, "wire": w, "pass": pass, "w_mm": mm(t.width as f64), "how": "the lead of a continued dangling end (exist-term): it joins the hand-started track along its direction, up to the wire's start or its lead via"}));
+                };
                 let mut o = json!({"source": "wire run", "conn": conn, "wire": w, "run": r, "run_src": s.runs[r].2, "w_mm": mm(t.width as f64), "nominal_w_mm": mm(s.w), "pass": last_pass(ev, r, false), "off_run_mm": mm(d)});
                 if (t.width as f64) < s.w - 500.0 {
                     o["necked"] = json!(true);
@@ -375,6 +408,9 @@ pub fn json(src: &Src, items: &[Item], item_conn: &[usize], after: &After) -> Va
             });
             if after.tidy_changed.get(i).copied().unwrap_or(false) {
                 o["tidy"] = json!("changed by the tidy (merged, split or joined; [output] cleanup_safe)");
+                if let Some(k) = replaced_on(&after.replaced, it) {
+                    o["replaced_kept"] = json!(k);
+                }
             }
             if after.edge_trim.get(i).copied().unwrap_or(false) {
                 o["edge_trim"] = json!("end moved off the pad centre for the board-edge clearance");
@@ -465,5 +501,22 @@ mod tests {
         assert_eq!(ev[1]["vias_moved"][0]["d_mm"], 0.5);
         assert_eq!(ev[1]["notes"][0]["fused_onto_wire"], 7);
         assert_eq!(last_pass(ev, 0, true).as_deref(), Some("fuse"));
+    }
+
+    /// A track the pairs' realisation redrew (0.16 mm, labelled with the plan's 0.55 mm band wire)
+    /// is a diff pair origin with the band's width and the pair decision, never a neck of the band.
+    #[test]
+    fn a_realised_pair_track_is_a_diff_pair_origin_not_a_neck_of_its_band() {
+        let run = vec![Vec2 { x: 0.0, y: 0.0 }, Vec2 { x: 0.0, y: -10e6 }];
+        let ws = WireSrc { conn: 3, net: 1, w: 550_000.0, runs: vec![(0, run.clone(), "erbs octilinear".into())], necks: vec![], segs: vec![(0, run)], vias: vec![], trigger: json!({}) };
+        let mut src = Src { wires: BTreeMap::from([(5, ws)]), ..Src::default() };
+        let it = Item::Track(crate::model::TrackItem { net: 1, layer: 0, width: 160_000, prim: TrackPrim::Seg { a: crate::geom::quant::IVec2 { x: 0, y: 0 }, b: crate::geom::quant::IVec2 { x: 0, y: 10_000_000 } }, group: None, wire: Some(5) });
+        let one = |src: &Src| json(src, std::slice::from_ref(&it), &[3], &After::default())["items"][0].clone();
+        assert_eq!(one(&src)["necked"], true, "without the pair: a neck of the wire");
+        src.pairs.insert(3);
+        src.pair_why.insert(3, "P: coupled".into());
+        let o = one(&src);
+        assert_eq!((o["source"].as_str(), o["band_w_mm"].as_f64(), o["pair"].as_str()), (Some("diff pair"), Some(0.55), Some("P: coupled")), "{o}");
+        assert!(o.get("necked").is_none() && o.get("nominal_w_mm").is_none(), "{o}");
     }
 }

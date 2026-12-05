@@ -163,6 +163,7 @@ type, default, unit, range and the KiCad place that influences it.
 | `[capacity]` | topological core: the per-layer cut test (`mixed_clearance`, `cut_radius_mm`) and its debug report (`cut_report`: a folder that gets the cut test of every routing cycle, for `harness/cutclass.py`), a measurement only; the per-edge room is the capacity price, its over-full edge-layers priced (`cut_vias`: the rip-up rounds' label moves may add vias); `model = "cuts"` was removed on 2026-12-04 |
 | `[factors]` | topological core: weight, scope and report level of each social factor (via, crossing, squeeze, blocks_pad, reroute, …; see the factor table in configuration.md) |
 | `[output]` | arcs or straight segments; report folder |
+| `[debug]` | `stage_snapshots`: one picture per engine stage in the report folder's `stages/` (off by default; see troubleshoot.md, "Which step made this track or via?") |
 | `[expert]` | router constants — leave them alone unless you know the router |
 
 Keys marked *since 0.5.0* in the reference are written commented-out: they are accepted, but the engine

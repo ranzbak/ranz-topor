@@ -121,7 +121,8 @@ def explain(trace: dict, result: dict | None, plan: dict | None, ri: int, d_nm: 
          + (f"diameter {w / 1e6:.3f} mm at {_mm(pts[0])}" if kind == "via" else
             f"width {w / 1e6:.3f} mm, {_mm(pts[0])} -> {_mm(pts[-1])}")
          + (f" (nearest copper, {d_nm / 1e6:.3f} mm away)" if d_nm > 0 else "") + (f", uuid {uuid}" if uuid else "")]
-    how = o.get("run_src") or (o.get("how") or {}).get("rung") or ""
+    h = o.get("how")
+    how = o.get("run_src") or (h if isinstance(h, str) else (h or {}).get("rung")) or ""
     L.append(f"2. origin: {o.get('source')}" + (f", connection {o['conn']}" if o.get("conn") is not None else "")
              + (f" ({c['from']} -> {c['to']})" if c else "") + (f", wire {o['wire']}" if "wire" in o else "")
              + (f", run {o['run']}" if "run" in o else "") + (f", via {o['via']}" if "via" in o else "")
@@ -131,6 +132,8 @@ def explain(trace: dict, result: dict | None, plan: dict | None, ri: int, d_nm: 
              + ("; NECKED: narrower than the wire's width "
                 f"{o['nominal_w_mm']:.3f} mm" if o.get("necked") else "")
              + (f"; {o['tidy']}" if o.get("tidy") else "") + (f"; {o['edge_trim']}" if o.get("edge_trim") else ""))
+    if o.get("replaced_kept"):
+        L.append(f"   replaces the hand track {o['replaced_kept']} (the tidy merged it into this item, KiCad's cleanup would)")
     if o.get("why"):
         L.append(f"   placed by: {o['why']}")
     if o.get("pair"):
@@ -165,7 +168,7 @@ def explain(trace: dict, result: dict | None, plan: dict | None, ri: int, d_nm: 
     else:
         L.append("   (no plan.json.gz in the folder, or no connection)")
     L.append("5. decisions:")
-    if "how" in o:
+    if isinstance(o.get("how"), dict):
         L.append(f"   this via: {json.dumps(o['how'], separators=(',', ':'))}")
     if o.get("decision") is not None:
         L.append(f"   plane stub: {json.dumps(o['decision'], separators=(',', ':'))}")

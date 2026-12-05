@@ -1223,8 +1223,7 @@ class _RunFlow:
         try:
             if trace:
                 debugout.write_trace(rdir, trace, debugout.out_rows(items, index))
-                c = re.search(r'"cost_s":([0-9.eE+-]+)', trace)
-                self.log.line(f"copper trace: {debugout.TRACE_FILE} (recording took {float(c.group(1)) if c else 0.0:.3f} s)")
+                self.log.line(f"copper trace: {debugout.TRACE_FILE} (recording took {res.get('trace_s') or 0.0:.3f} s)")
             if stages:
                 n = debugout.write_stages(rdir, stages, m)
                 # repeatable: a run the time limit did not end gives the same pictures again (fixed seed)

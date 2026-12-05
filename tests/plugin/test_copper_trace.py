@@ -77,6 +77,16 @@ def test_lookup_by_uuid_names_origin_history_plan_gap_decision_and_violation(tmp
     assert "diff pair decision: TX+: two singles" in "\n".join(trace_tool.explain(trace, result, plan, ri, 0.0, 0.5))
 
 
+def test_lookup_names_a_wire_lead_and_the_hand_track_it_replaced(tmp_path):
+    trace, result, plan = trace_tool.load(_folder(tmp_path))
+    trace["items"][1] = {"source": "wire lead", "conn": 7, "wire": 2, "pass": "draw_main", "w_mm": 0.25,
+                         "how": "the lead of a continued dangling end (exist-term)", "tidy": "changed by the tidy",
+                         "replaced_kept": "t1"}
+    text = "\n".join(trace_tool.explain(trace, result, plan, 1, 0.0, 0.5))
+    assert "origin: wire lead, connection 7" in text and "the lead of a continued dangling end" in text
+    assert "replaces the hand track t1" in text and "this via:" not in text
+
+
 def test_lookup_names_the_stitch_step_and_prefers_the_via_a_track_ends_in(tmp_path):
     trace, result, plan = trace_tool.load(_folder(tmp_path))
     ri, d = trace_tool.find(trace, "5,2")  # the via and the track ending in it both hold the point

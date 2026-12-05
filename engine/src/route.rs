@@ -309,6 +309,10 @@ pub struct RouteResult {
     /// `stages/` in the report folder. `None` with the switch off.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stages: Option<String>,
+    /// copper-trace: the time (s) recording the trace took (history marks, sources, copies, the
+    /// JSON). A per-run timing like `runtime_s`, so it is kept out of the deterministic `trace`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trace_s: Option<f64>,
     /// copper-trace: what the drawing kept for the trace, turned into `trace` after the tidy.
     #[serde(skip)]
     pub trace_src: Option<std::sync::Arc<crate::topo::trace::Src>>,
@@ -819,6 +823,8 @@ fn finish_copper(model: &BoardModel, opts: &Options, r: &mut RouteResult) {
             after.edge_trim = lab.iter().map(|&i| pe[i] != pre[i]).collect();
         }
         cost += t_tr.elapsed();
+        // copper-trace: the kept (hand) tracks the tidy merged into new copper, to name on its item
+        after.replaced = model.kept.iter().filter(|k| st.replaced_kept.contains(&k.uuid)).cloned().collect();
         r.remove_uuids.extend(st.replaced_kept.iter().cloned());
         if st.changed() {
             r.warnings.push(st.line());
@@ -842,11 +848,11 @@ fn finish_copper(model: &BoardModel, opts: &Options, r: &mut RouteResult) {
     // (a result without a drawing, e.g. nothing to route: only stitches and stubs can be there)
     let t_tr = std::time::Instant::now();
     let src = r.trace_src.take().unwrap_or_default();
-    let mut t = crate::topo::trace::json(&src, &r.items, &r.item_conn, &after);
+    let t = crate::topo::trace::json(&src, &r.items, &r.item_conn, &after);
     debug_assert!(t["unknown"].as_array().is_some_and(|u| u.is_empty()), "copper-trace: output items without an origin: {}", t["unknown"]);
     // the recording's own time (history marks, sources, the before/after copies, this JSON); the
     // drawer's via notes are not in it (a few JSON values per via)
-    t["cost_s"] = serde_json::json!(src.hist.cost_s + (cost + t_tr.elapsed()).as_secs_f64());
+    r.trace_s = Some(src.hist.cost_s + (cost + t_tr.elapsed()).as_secs_f64());
     r.trace = Some(t.to_string());
 }
 
@@ -963,6 +969,7 @@ pub(crate) fn unrouted(model: &BoardModel, opts: &Options, reason: &str) -> Rout
         plan: None,
         trace: None,
         stages: None,
+        trace_s: None,
         trace_src: None,
         limit: None,
         bests: Vec::new(),

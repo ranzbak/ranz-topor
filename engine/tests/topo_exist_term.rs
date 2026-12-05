@@ -447,6 +447,16 @@ fn a_via_at_a_cut_lead_keeps_its_clearance() {
             if r.routed != 1 || !r.violations.is_empty() {
                 bad.push(format!("{tag}: {}", summary(&r)));
             }
+            // copper-trace: the lead continuing the hand track has an origin (a wire lead) and the
+            // item the tidy merged the hand track into names it
+            let t: serde_json::Value = serde_json::from_str(r.trace.as_deref().unwrap_or("{}")).unwrap_or_default();
+            let items = t["items"].as_array().cloned().unwrap_or_default();
+            if t["unknown"].as_array().is_none_or(|u| !u.is_empty()) || items.len() != r.items.len() {
+                bad.push(format!("{tag}: items without an origin: {}", t["unknown"]));
+            }
+            if r.remove_uuids.iter().any(|u| u == "t1") && !items.iter().any(|o| o["replaced_kept"] == "t1" && o["source"] == "wire lead") {
+                bad.push(format!("{tag}: the hand track t1 replaced, no wire lead names it: {items:?}"));
+            }
         }
     }
     assert!(bad.is_empty(), "{bad:#?}");

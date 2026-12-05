@@ -2227,6 +2227,28 @@ fn off_grid_site_cost(cost: f64, off_grid_nm: f64, amount: f64) -> f64 {
 mod tests {
     use super::*;
 
+    /// copper-trace: each stitch item carries the report line of its step: the line pushed before
+    /// it (island vias, pad stubs) or, for the region stitching, the piece's line pushed after it.
+    #[test]
+    fn stitch_items_carry_the_line_of_their_step() {
+        let v = |x: i64| super::super::draw::track_item(1, 0, 1e5, Vec2 { x: x as f64 * 1e6, y: 0.0 }, Vec2 { x: x as f64 * 1e6 + 1e5, y: 0.0 }, None);
+        let mut s = StitchOut::default();
+        s.note("piece A".into());
+        s.items.push(v(1));
+        s.items.push(v(2));
+        s.note("piece B".into());
+        s.items.push(v(3));
+        s.sync();
+        assert_eq!(s.why, ["piece A", "piece A", "piece B"]);
+        let mut r = RegionOut::default();
+        r.items.push(v(1));
+        r.note("dropped island 1".into());
+        r.items.push(v(2));
+        r.items.push(v(3));
+        r.note("thin neck 2".into());
+        assert_eq!(r.why, ["dropped island 1", "thin neck 2", "thin neck 2"]);
+    }
+
     #[test]
     fn off_grid_site_ranks_behind_a_grid_site_of_the_same_price_and_by_distance() {
         let price = 2.0e6;

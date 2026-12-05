@@ -1035,6 +1035,7 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
         plan: plan_dump,
         trace: None,
         stages: None,
+        trace_s: None,
         trace_src: Some(std::sync::Arc::new(tsrc)),
     };
     RoundOut { result, crit: crit_main, lp: loop_end, skipped: None, nothing: None, draw_exempt: rstop.draw_exempt.get(), drew: drew_row, extra: extra_rows, loop_counts }
