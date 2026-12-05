@@ -79,7 +79,7 @@ segment against the wiring already transformed:
 
 ## Not in this branch (findings, ranked)
 
-1. **The any-angle ERBS breaks static rules** (pads by up to 0.16 mm, relocated vias). This is the source of every
+1. **The any-angle ERBS breaks static rules** (pad clearance short by up to 0.16 mm, some overlapping pad copper; relocated vias). This is the source of every
    octi rescue. Via part: H4. Pad part: the ERBS grown feature vs `realise` (needs its own RCA).
 2. **ERBS spikes**: 42 of 414 qm stretches (40 of 419 bh26) have back-turns > 150°, up to 0.68 mm (qm JS_MOSI).
    The funnel goes out to a spoke tip of a long pin-row cut (erbs.rs:1268 tip radius, :1297 `Detour::From`) and comes
