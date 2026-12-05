@@ -2345,8 +2345,7 @@ class WxUi:
         self._preview_interval = float(plugin_value(Config.defaults(), "run", "progress_preview_interval_s"))
         self._board_model: dict | None = None
 
-    #: M-B0: the progress dialog lets the user end the run (Accept, or Cancel); the run flow then does not stop the
-    #: engine at "Routes stable" by itself.
+    #: M-B0: only the user ends a dialog run (Accept, or Cancel) or its limit; the engine never stops at stable.
     waits_for_ok = True
 
     def set_context(self, board: str | None = None, report_dir=None, log_path=None, versions=None) -> None:

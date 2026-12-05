@@ -364,8 +364,8 @@ its overrun cap) can cut a drawing; Accept never does. The summary then says *St
 stop by the user); an Accept that comes only after the engine already ended at the cap leaves *Stopped: round cap*. The
 dialog run never ends by itself (user 2026-11-16: "don't stop on stable"): it keeps going for marginal gains until
 Accept, Cancel, the safety cap `[optimize] rounds` or the time limit (the TopoR way); the dialog shows no stable
-state. The old keys `[optimize] finish_when_stable` and `finish_patience` are deprecated and ignored (warning
-`CFG_DEPRECATED_KEY` with their line; the pre-flight dialog offers *Use the current default* to comment the line out).
+state. The old keys `[optimize] finish_when_stable` and `finish_patience` are removed and ignored (warning
+`CFG_REMOVED_KEY` with their line).
 The loops judge their variants on the topology and draw only the one picked, so until that drawing *Best so far*
 shows the loops' predicted pick (its connections, vias and length as planned); the drawn board then replaces it. With
 fewer engine threads than runs (a small CPU, or `[run] threads` set low), a run whose loop is stable (the best result

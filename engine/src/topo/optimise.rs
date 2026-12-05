@@ -415,9 +415,8 @@ pub struct LoopReport {
 /// a running cycle early (M2.TL: Cancel only with the soft limit); a cycle it cut short is not
 /// offered (Cancel keeps the best variant archived so far). The caller restores the pick.
 /// `on_pick(cycle, pick, stable)` is called after the initial plan (cycle 0) and after every
-/// finished cycle with the archive's pick and whether the loop has recorded stable (user
-/// 2026-11-17 "Report stable live": the dialog shows the pick as Best so far and "Routes stable"
-/// while the loop still runs, so OK ends it there).
+/// finished cycle with the archive's pick and whether the loop has recorded stable: the pick is the
+/// dialog's Best so far; stable only lets a run give its compute slot to a run not yet begun.
 ///
 /// TW3 (`restart = "periodic"` with a shared table, docs/dev/design/tw3-table.md): every state is
 /// also offered to the call's one table; at every period boundary (`restart_relays` re-lays and at

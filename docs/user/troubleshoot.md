@@ -252,9 +252,9 @@ not repeat exactly (the report's notes say whether it was repeatable).
 
 *Severity: warning.*
 
-**Cause.** topor.toml sets a key that is deprecated (e.g. optimize.finish_when_stable since 2026-11-17: with the progress dialog nothing ends the run at Routes stable any more, only Accept or Cancel does); the key is ignored.
+**Cause.** topor.toml sets a key that is deprecated; the key is ignored.
 
-**Fix.** In the pre-flight dialog select the finding and tick Use the current default: Route then comments the line out. Or delete the line the finding names by hand; runs without the dialog keep their stop at stable (optimize.stable_patience). docs/user/configuration.md, section Deprecated keys, says why.
+**Fix.** In the pre-flight dialog select the finding and tick Use the current default: Route then comments the line out. Or delete the line the finding names by hand. docs/user/configuration.md, section Deprecated keys, says why and which key takes its place (e.g. optimize.stable_patience).
 
 ### CFG_NOT_YET_AVAILABLE
 

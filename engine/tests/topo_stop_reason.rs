@@ -244,10 +244,15 @@ fn accept_draws_the_plan_and_its_pour_stitching_in_full_cancel_takes_nothing() {
 #[test]
 fn a_stable_run_gives_its_slot_with_fewer_threads_than_runs() {
     let o = Options::from_json(r#"{"runs": 3, "wall_clock_s": 120, "stop_when_stable": false, "topo_rounds": 100000}"#).expect("options");
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
     let mut ctl = RunControl::new();
     let press = ctl.clone();
+    let given = Arc::new(AtomicBool::new(false));
+    let g2 = given.clone();
     ctl.set_test_hook(move |p| {
         if p == "stable slot given" {
+            g2.store(true, Ordering::SeqCst);
             press.request_stop();
         }
         false
@@ -256,8 +261,9 @@ fn a_stable_run_gives_its_slot_with_fewer_threads_than_runs() {
         let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().expect("pool");
         pool.install(|| route_with(&eprom(), &o, &ctl))
     };
+    // the yield line lives in the yielding run's result, which Accept may not pick: check the hook itself
+    assert!(given.load(Ordering::SeqCst), "no run gave its slot: {:?}", r.warnings);
     assert_eq!(r.stop_reason, "cancel", "Accept at the first slot given, not the limit: {:?}", r.warnings);
-    assert!(r.warnings.iter().any(|w| w.contains("gave its compute slot")), "{:?}", r.warnings);
 }
 
 /// verify-sl3 F1 (probe P2c): Accept (dialog), or the stop at stable (headless), then a hard time

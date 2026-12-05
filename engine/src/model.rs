@@ -1536,7 +1536,7 @@ pub struct Options {
     /// M-B0 (`[optimize] fluctuation_reheat`): width after a reheat (then it narrows again).
     pub fluctuation_reheat: f64,
     /// M-B0 (`[optimize] stable_gain_pct`): gain (%) over `loop_stable_window` cycles below which the
-    /// routes count as stable ("Routes stable" in the progress dialog).
+    /// routes count as stable (runs without the progress dialog end there; the dialog's runs never do).
     pub stable_gain_pct: f64,
     /// M-B0: a run ends by itself when its routes are stable (+ `stable_patience` cycles); the
     /// KiCad plugin's dialog sets it false (Accept / Cancel / the time limit end the run). Not in topor.toml.

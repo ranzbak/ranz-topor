@@ -1505,16 +1505,16 @@ _PINNED_FINISH = ("version = 1\n[run]\nexisting_copper = \"rip\"\ntimeout_s = 60
 def test_a_pinned_finish_when_stable_no_longer_ends_a_dialog_run(app, eprom, tmp_path, reports):
     """User 2026-11-17 (a real run in the plugin stopped at "Routes stable" after 119 s of 600 because topor.toml
     pinned finish_when_stable = true from 15 Nov): with the progress dialog nothing ends the run at stable. The key is
-    deprecated: the pre-flight lists CFG_DEPRECATED_KEY with its line, the engine never gets it, and the run keeps
-    iterating until the Accept (the TopoR loop ended by Accept)."""
+    removed (2026-12-05): the pre-flight lists CFG_REMOVED_KEY with its line, the engine never gets it, and the run
+    keeps iterating until the Accept (the TopoR loop ended by Accept)."""
     board = _project_with_toml(eprom, tmp_path, _PINNED_FINISH)
     eng = _RealCancelEngine()
     ui = _CancelWhen(lambda p: p.best_total > 0, accept=True)
     out = run_mod.run(board, ui, None, eng, tmp_root=tmp_path / "work")
     _ok(out)
     pre = next(c[1][0] for c in ui.calls if c[0] == "preflight")
-    dep = [f for f in pre if f.code == "CFG_DEPRECATED_KEY"]
-    assert len(dep) == 1 and "topor.toml (line 7) sets optimize.finish_when_stable = true" in dep[0].message, pre
+    dep = [f for f in pre if f.code == "CFG_REMOVED_KEY"]
+    assert len(dep) == 1 and "'optimize.finish_when_stable' in topor.toml (line 7) is ignored" in dep[0].message, pre
     assert "finish_when_stable" not in eng.options[0] and "finish_patience" not in eng.options[0]
     assert out.stop_reason == "cancel" and out.routed == 27
     loops = [w for w in _engine_warnings(out) if w.startswith("TopoR loop (")]
@@ -1527,19 +1527,21 @@ def test_use_the_current_default_comments_the_pinned_line_out(app, eprom, tmp_pa
     a pinned old default) comments the line out in topor.toml when Route is pressed, the run uses the current default
     and the report notes CFG_DEFAULT_RESTORED; an unticked pinned line stays as it is."""
     from topor import schema
+    monkeypatch.setitem(schema.DEPRECATED, ("optimize", "old_knob"), ("2026-01-03", "a test key"))
     monkeypatch.setattr(schema, "PAST_DEFAULTS", {("run", "timeout_clock"): (("cpu", "2026-01-01"),),
                                                   ("run", "respect_locked"): ((not schema.SETTINGS_BY_KEY[("run", "respect_locked")].default, "2026-01-02"),)})
     old_locked = str(not schema.SETTINGS_BY_KEY[("run", "respect_locked")].default).lower()
     toml = _PINNED_FINISH.replace("timeout_s = 60.0\n", f"timeout_s = 60.0\ntimeout_clock = \"cpu\"\nrespect_locked = {old_locked}\n")
+    toml = toml.replace("finish_when_stable = true\n", "old_knob = true\n")
     board = _project_with_toml(eprom, tmp_path, toml)
-    chosen = ("optimize.finish_when_stable", "run.timeout_clock")
+    chosen = ("optimize.old_knob", "run.timeout_clock")
     ui = ScriptedUi(decisions=Decision(True, use_defaults=chosen), accept=False)
     out = run_mod.run(board, ui, None, topor_engine, tmp_root=tmp_path / "work")
     _ok(out)
     pre = next(c[1][0] for c in ui.calls if c[0] == "preflight")
     assert {f.code for f in pre} >= {"CFG_DEPRECATED_KEY", "CFG_PINNED_OLD_DEFAULT"}
     got = (board.project_dir() / "topor.toml").read_text()
-    assert "\n# finish_when_stable = true\n" in got and '\n# timeout_clock = "cpu"\n' in got
+    assert "\n# old_knob = true\n" in got and '\n# timeout_clock = "cpu"\n' in got
     assert f"\nrespect_locked = {old_locked}\n" in got, "an unticked pinned line is kept"
     assert out.time_limit["clock"] == "wall", "the run used the current default of run.timeout_clock"
     notes = [f for f in out.findings if f.code == "CFG_DEFAULT_RESTORED"]

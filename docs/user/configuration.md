@@ -350,8 +350,7 @@ which names its line, and the pre-flight dialog offers *Use the current default*
 
 | Key | Deprecated | Why |
 |---|---|---|
-| `optimize.finish_when_stable` | 2026-11-17 | with the progress dialog nothing ends the run at "Routes stable" any more: the run keeps iterating, like TopoR, until you press Accept or Cancel (or the safety cap rounds / run.timeout_s); runs without the dialog stop at stable plus stable_patience |
-| `optimize.finish_patience` | 2026-11-17 | it only counted with finish_when_stable = true, which is deprecated: with the progress dialog only Accept or Cancel ends the run after "Routes stable"; runs without the dialog use stable_patience |
+| (none at present) | | |
 
 Known limitation: an existing `topor.toml` never gets options that were added in a later version; they use
 their default until you add them (copy the commented block from a freshly generated file).
@@ -455,4 +454,6 @@ Removed in the CL cleanup of 2026-11-09 (the topological core never read them) o
 | `drawing.keep_failed_vias` | the FF-2 cleanup of 2026-12-04 | a trace whose drawing fails no longer keeps its vias for a second drawing: never drop ([optimize] allow_violations) places its vias and draws it once by force, without trial drawings |
 | `drawing.forced_shrink` | the FF-2 cleanup of 2026-12-04 | the drawing no longer narrows a trace the plan did not narrow: a trace drawn with violations (never drop) or two bands kept across a gap keep the plan's width and the violation is reported (it narrowed 7 forced traces and 9 bands on qmtech, 3 and 1 on esp-rust-board, det seed 0); the plan's own necks stay |
 | `vias.reduce_after_drawing` | the FF-2 cleanup of 2026-12-04 | the via reduction after the drawing is gone: the drawing changes no layer and removes no via, the vias are the plan's (it removed 2 vias on qmtech, 0 on esp-rust-board, det seed 0) |
+| `optimize.finish_when_stable` | the accept-finish cleanup of 2026-12-05 | with the progress dialog nothing ends the run at stable: it keeps iterating, like TopoR, until you press Accept (the best plan so far, drawn completely) or Cancel, or the time limit; runs without the dialog stop at stable plus stable_patience |
+| `optimize.finish_patience` | the accept-finish cleanup of 2026-12-05 | it only counted with finish_when_stable = true, which is removed: with the progress dialog only Accept or Cancel ends the run; runs without the dialog use stable_patience |
 | `optimize.mm_per_via` | the CB-3 cleanup of 2026-12-04 | one via price everywhere: the [factors] weight.via (default 25 mm) times the via priority weight of the wire ([vias] priority_weight) prices a via in the search, the layering, every keep, the loop and the final pick; set weight.via instead |

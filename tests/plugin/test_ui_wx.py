@@ -1006,18 +1006,20 @@ def test_use_the_current_default_also_reaches_the_progress_dialog(app, monkeypat
     ui._close_progress()
 
 
-def test_the_cause_pane_never_reads_full_stop_colon(app):
+def test_the_cause_pane_never_reads_full_stop_colon(app, monkeypatch):
     """verify-sl3 F4 (seen in the real dialog): a message that ends its sentence with "." goes on with its items
-    (CFG_DEPRECATED_KEY: "...stable_patience: optimize.finish_when_stable", not "stable_patience.:"); an
-    ellipsis stays."""
+    (CFG_DEPRECATED_KEY: "...stable_patience: optimize.old_knob", not "stable_patience.:"); an ellipsis stays.
+    No key is deprecated at present (2026-12-05): a test key of its own."""
+    from topor import schema
     from topor.config import _deprecated
-    dep = _deprecated("optimize", "finish_when_stable", True, 263)
-    assert dep.message.endswith(".") and dep.items == ("optimize.finish_when_stable",)
+    monkeypatch.setitem(schema.DEPRECATED, ("optimize", "old_knob"), ("2026-01-03", "runs use stable_patience"))
+    dep = _deprecated("optimize", "old_knob", True, 263)
+    assert dep.message.endswith(".") and dep.items == ("optimize.old_knob",)
     ell = Finding("VIA_NOT_SET_UP", "warning", "no via set up...", "Board Setup", ("a",))
     p = ui_wx.PreflightDialog([dep, ell], SUMMARY, Config.defaults())
     try:
         txt = p.cause_text(dep)
-        assert ".:" not in txt and "stable_patience: optimize.finish_when_stable" in txt, txt
+        assert ".:" not in txt and "stable_patience: optimize.old_knob" in txt, txt
         assert "no via set up...: a" in p.cause_text(ell)
     finally:
         p.Destroy()

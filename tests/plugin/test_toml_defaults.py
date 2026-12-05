@@ -21,7 +21,7 @@ def test_defaults_are_commented_with_help_kept():
         assert re.search(rf"^# {re.escape(s.key)} = ", text, re.M), s.key
         assert not re.search(rf"^{re.escape(s.key)} = ", text, re.M), s.key
     assert "stable_patience" in text and "# optimize" not in text.split("[optimize]")[0]
-    assert "finish_when_stable" not in text and "finish_patience" not in text  # deprecated 2026-11-17
+    assert "finish_when_stable" not in text and "finish_patience" not in text  # removed 2026-12-05
     d = _active(text)
     assert d == {"version": 1, **{sec: {} for sec in d if sec != "version"}}  # nothing active
 
@@ -100,19 +100,18 @@ def test_no_warning_for_current_other_or_commented(past, tmp_path, body):
 
 @pytest.mark.parametrize("key,raw", [("finish_when_stable", "true"), ("finish_when_stable", "false"),
                                      ("finish_patience", "3")])
-def test_deprecated_finish_keys_are_ignored_and_warned_with_their_line(tmp_path, key, raw):
-    """User 2026-11-17 ("the button should change from 'Cancel' to 'Ok' and the optimizer should keep running like it
-    does for TopoR"): [optimize] finish_when_stable / finish_patience are deprecated. A topor.toml that still sets
-    one (a file from 15 Nov pinned finish_when_stable = true) keeps loading, the key is ignored (not in the Config,
-    nothing reaches the engine) and the warning names the line; the file is untouched."""
+def test_removed_finish_keys_are_ignored_and_warned_with_their_line(tmp_path, key, raw):
+    """User 2026-11-17 ("the optimizer should keep running like it does for TopoR"), removed 2026-12-05 (lead, like
+    the engine): [optimize] finish_when_stable / finish_patience. A topor.toml that still sets one (a file from 15 Nov
+    pinned finish_when_stable = true) keeps loading, the key is ignored (not in the Config, nothing reaches the engine)
+    and the warning names the line; the file is untouched."""
     body = f"version = 1\n[run]\ntimeout_s = 60\n[optimize]\nrounds = 20\n{key} = {raw}\n"
     (tmp_path / "topor.toml").write_text(body)
     cfg, findings = load_config(tmp_path)
-    f = [x for x in findings if x.code == "CFG_DEPRECATED_KEY"]
+    f = [x for x in findings if x.code == "CFG_REMOVED_KEY"]
     assert len(f) == 1 and f[0].severity == "warning" and f[0].items == (f"optimize.{key}",), findings
-    assert f"topor.toml (line 6) sets optimize.{key} = {raw}" in f[0].message and "ignored" in f[0].message
-    assert "deprecated since 2026-11-17" in f[0].message and "#deprecated-keys" in f[0].fix
-    assert [x.code for x in findings] == ["CFG_DEPRECATED_KEY"]
+    assert f"'optimize.{key}' in topor.toml (line 6) is ignored: removed in the accept-finish cleanup of 2026-12-05" in f[0].message
+    assert [x.code for x in findings] == ["CFG_REMOVED_KEY"]
     assert ("optimize", key) not in cfg.values and cfg.get("optimize", "rounds") == 20
     assert (tmp_path / "topor.toml").read_text() == body  # never edited by loading
 
@@ -146,8 +145,10 @@ def test_real_history_is_consistent():
 def test_docs_gen_lists_history_and_limitation():
     md = render_reference_md(schema.SETTINGS)
     assert "## Pinned defaults" in md and "Use the current default" in md
-    assert "## Deprecated keys" in md and "`optimize.finish_when_stable` | 2026-11-17 |" in md
-    assert "`optimize.finish_patience` | 2026-11-17 |" in md
+    dep = md.split("## Deprecated keys", 1)[1].split("## Removed keys", 1)[0]
+    assert "| (none at present) | | |" in dep and "finish_when_stable" not in dep
+    assert "`optimize.finish_when_stable` | the accept-finish cleanup of 2026-12-05 |" in md
+    assert "`optimize.finish_patience` | the accept-finish cleanup of 2026-12-05 |" in md
     assert "Known limitation" in md and "never gets options that were added in a later version" in md
     changed = dict(schema.PAST_DEFAULTS)
     schema_hist = {**changed, ("run", "timeout_s"): ((1, "2026-03-03"),)}
