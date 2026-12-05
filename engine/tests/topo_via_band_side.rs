@@ -16,8 +16,21 @@ use topor_engine::model::{BoardModel, Item, Options};
 use topor_engine::route::RouteResult;
 
 fn route(extra: &[(&str, serde_json::Value)], hooks: &'static [&'static str]) -> RouteResult {
+    route_on(&model(false), extra, hooks)
+}
+
+/// The pattern's model; `small`: with a 0.4/0.2 mm Board Setup via besides the 0.6/0.3 class via.
+fn model(small: bool) -> BoardModel {
     let path = format!("{}/tests/fixtures/drcpat/model-via_band_side.json", env!("CARGO_MANIFEST_DIR"));
-    let m = BoardModel::from_json(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let mut j: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    if small {
+        j["rules"]["predefined_vias"] = serde_json::json!([[400_000, 200_000]]);
+        j["rules"]["min_via_drill"] = serde_json::json!(200_000);
+    }
+    BoardModel::from_json(&j.to_string()).unwrap()
+}
+
+fn route_on(m: &BoardModel, extra: &[(&str, serde_json::Value)], hooks: &'static [&'static str]) -> RouteResult {
     let mut val = serde_json::to_value(Options::default()).unwrap();
     val["via_site_price"] = serde_json::json!("graded");
     val["via_disc_height"] = serde_json::json!(true); // the plugin's "auto" with site_price = "graded"
@@ -27,7 +40,7 @@ fn route(extra: &[(&str, serde_json::Value)], hooks: &'static [&'static str]) ->
     let o = Options::from_value(val).unwrap();
     let mut ctl = RunControl::new();
     ctl.set_test_hook(move |pt| hooks.contains(&pt));
-    topor_engine::route::route_with(&m, &o, &ctl)
+    topor_engine::route::route_with(m, &o, &ctl)
 }
 
 /// The vias as (x, y) in mm.
@@ -76,18 +89,22 @@ fn a_failed_wire_is_drawn_once_by_never_drop() {
     no_orphan_vias(&r);
 }
 
-/// keep-legal-vias (root-causes 2026-12-05 action 8, qm MAX_SCLK: a legal via site was found, the
-/// wire's drawing failed, the wires drawn next took the room and never drop forced the via against
-/// ADV7511 pins 15/17): A's drawing fails in the main pass (hook) after its via was placed legally;
-/// S and Q are drawn beside that via, never drop draws A on it. No forced via, A's via where the
-/// clean route has it, no violation.
+/// keep-legal-vias (root-causes 2026-12-05 action 8; the qm ADV_CEC via of the det s0 run, the class of
+/// ho-via-point's MAX_SCLK: phase 1 placed the via legally at the plan's site, the wire's drawing failed,
+/// and never drop placed it afresh after the other wires were drawn, at another site with violations).
+/// With a 0.4/0.2 mm via besides the class via, phase 1 puts A's via at the plan's site in the small
+/// size; A's drawing fails in the main pass (hook). Never drop draws A on that via: no forced or
+/// searched via, A's via where the clean route has it, no violation. Main: never drop's search moved
+/// the via to (6.64, 3.98) and A was drawn with 2 violations.
 #[test]
 fn a_failed_wire_keeps_its_legal_via() {
-    let clean = route(&[], &[]);
-    let r = route(&[], &["fail via wire in main pass"]);
+    let m = model(true);
+    let clean = route_on(&m, &[], &[]);
+    assert_eq!((vias(&clean).len(), violations(&clean)), (1, 0), "{}", summary(&clean));
+    let r = route_on(&m, &[], &["fail via wire in main pass"]);
     let c = r.counters.as_ref().expect("topological core fills counters").vias.clone();
-    assert!(forced_line(&r).is_some(), "A went through never drop: {}", summary(&r));
-    assert_eq!(c.forced, 0, "{c:?} {}", summary(&r));
+    assert!(forced_line(&r).is_some_and(|l| l.contains("A (")), "A went through never drop: {}", summary(&r));
+    assert_eq!((c.forced, c.searched), (0, 0), "{c:?} {}", summary(&r));
     assert_eq!(vias(&r), vias(&clean), "{}", summary(&r));
     assert_eq!(violations(&r), 0, "{}", summary(&r));
     no_orphan_vias(&r);
@@ -176,13 +193,4 @@ fn a_failed_wire_stays_unrouted_when_never_drop_is_cut() {
     no_orphan_vias(&r);
 }
 
-#[test]
-#[ignore]
-fn diag_keep() {
-    const COMBOS: [&[&str]; 4] = [&["fail via wire in main pass", "joint conflict"], &["joint conflict"], &["fail via wire in main pass", "fail erbs sleeve"], &["fail via wire in main pass", "reverse draw order"]];
-    for hs in COMBOS {
-        let r = route(&[], hs);
-        let fl = forced_line(&r).cloned();
-        eprintln!("DIAG {hs:?} counters {:?} viol {} vias {:?} conns {:?} forced {fl:?}", r.counters.as_ref().map(|c| c.vias.clone()), violations(&r), vias(&r), r.connections.iter().map(|c| format!("{} {} {}", c.net, c.status, c.violations)).collect::<Vec<_>>());
-    }
-}
+
