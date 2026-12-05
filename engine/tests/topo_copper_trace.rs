@@ -4,7 +4,8 @@
 //! - every output item has an origin (the invariant: copper that appears from nowhere fails it),
 //!   and the trace's item list is the result's item list, one origin per item;
 //! - every drawn wire's origin names a run or via and the pass that last changed it, every pass's
-//!   history event names a known pass;
+//!   history event names a known pass; a stitching item names the stitch step that placed it, a
+//!   diff pair's item its coupled-or-singles decision;
 //! - `[debug] stage_snapshots` off: no stage is built; on: the stages come in the engine's order,
 //!   each with a picture, and the copper is the same as with it off.
 
@@ -29,6 +30,7 @@ const PASSES: [&str; 8] = ["place_vias", "draw_main", "never_drop", "join_juncti
 fn check_trace(name: &str, r: &RouteResult) {
     let t: serde_json::Value = serde_json::from_str(r.trace.as_deref().unwrap_or_else(|| panic!("{name}: no trace"))).expect("trace json");
     assert_eq!(t["format"], "topor-trace");
+    assert!(t["cost_s"].as_f64().is_some_and(|c| c >= 0.0), "{name}: the trace reports its own cost");
     let items = t["items"].as_array().expect("items");
     assert_eq!(items.len(), r.items.len(), "{name}: one origin per output item");
     let unknown: Vec<String> = t["unknown"].as_array().expect("unknown").iter().map(|i| {
@@ -43,6 +45,13 @@ fn check_trace(name: &str, r: &RouteResult) {
         if src == "wire run" || src == "wire via" {
             assert!(o.get("wire").is_some() && (o.get("run").is_some() || o.get("via").is_some()), "{name}: item {i}: {o}");
             assert!(PASSES.contains(&o["pass"].as_str().unwrap_or("")), "{name}: item {i} names no drawing pass: {o}");
+        }
+        // the decision behind the copper the drawing did not make
+        if src == "pour stitching" {
+            assert!(o["why"].as_str().is_some_and(|w| !w.is_empty()), "{name}: stitching item {i} without the step that placed it: {o}");
+        }
+        if src == "diff pair" {
+            assert!(o["pair"].as_str().is_some(), "{name}: diff pair item {i} without its coupled-or-singles decision: {o}");
         }
         if let Some(c) = o["conn"].as_u64() {
             assert!(r.connections.iter().any(|x| x.id as u64 == c), "{name}: item {i} names connection {c}, not in the result");
@@ -62,7 +71,13 @@ fn snaps_case(name: &str) {
     assert!(off.stages.is_none(), "{name}: stage_snapshots off built stages");
     let on = run(&m, true);
     assert_eq!(serde_json::to_string(&on.items).expect("items"), serde_json::to_string(&off.items).expect("items"), "{name}: stage snapshots changed the copper");
-    assert_eq!(on.trace, off.trace, "{name}: the trace depends on the stage snapshots");
+    // the same trace apart from its measured cost
+    let strip = |r: &RouteResult| {
+        let mut t: serde_json::Value = serde_json::from_str(r.trace.as_deref().expect("trace")).expect("trace json");
+        t.as_object_mut().expect("object").remove("cost_s");
+        t
+    };
+    assert_eq!(strip(&on), strip(&off), "{name}: the trace depends on the stage snapshots");
     let st: Vec<serde_json::Value> = serde_json::from_str(on.stages.as_deref().expect("stages")).expect("stages json");
     let names: Vec<&str> = st.iter().map(|s| s["stage"].as_str().unwrap_or("")).collect();
     // the engine's order: plan stages, the plan handed to the drawing, the drawing passes, the end

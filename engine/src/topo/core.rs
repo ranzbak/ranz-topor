@@ -755,6 +755,7 @@ fn stitch_pours(model: &BoardModel, opts: &Options, best: &mut RouteResult, stop
         t.elapsed().as_secs_f64()
     ));
     best.warnings.extend(s.notes);
+    std::sync::Arc::make_mut(best.trace_src.get_or_insert_with(Default::default)).add_stitch(&s.items, &s.why);
     for it in s.items {
         best.items.push(it);
         best.item_conn.push(usize::MAX);
@@ -778,6 +779,7 @@ fn stitch_regions_on(model: &BoardModel, opts: &Options, best: &mut RouteResult,
     }
     best.warnings.push(format!("{} ({:.2} s)", s.notes[0], t.elapsed().as_secs_f64()));
     best.warnings.extend(s.notes.into_iter().skip(1));
+    std::sync::Arc::make_mut(best.trace_src.get_or_insert_with(Default::default)).add_stitch(&s.items, &s.why);
     for it in s.items {
         best.items.push(it);
         best.item_conn.push(usize::MAX);

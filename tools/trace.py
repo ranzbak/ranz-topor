@@ -8,7 +8,8 @@ the one with that KiCad uuid, or the copper nearest to (x, y) mm (KiCad frame; i
 `layer` = F.Cu / B.Cu / In1.Cu ... or the KiCad layer id). Printed in this order:
   1. what is there (kind, layer, net, width, ends);
   2. its origin: connection, wire, run or via, how it came about (erbs / sequential / forced, the via rung), the pass
-     that last changed it;
+     that last changed it; a stitching item: the stitch step's report line; a diff pair: coupled or two singles, and
+     the prices compared;
   3. the wire's history, newest first: one event per drawing pass that created, changed or removed it, with the
      size of the change and its trigger (violations and what they hit, necks and their zone centre, the fuse trunk);
   4. the plan intent (plan.json.gz) and the gap to what was drawn: planned vias and sites vs drawn ones, width, necks;
@@ -95,7 +96,8 @@ def find(trace: dict, key: str) -> tuple:
         if lay is not None and r[2] != "via" and r[3] != lay:
             continue
         d = dist(r, p)
-        if best is None or d < best[1]:
+        # a via wins a tie with the tracks that end in it (all hold the point)
+        if best is None or (d, r[2] != "via") < (best[1], rows[best[0]][2] != "via"):
             best = (i, d)
     if best is None:
         raise LookupError("no written copper on that layer")
@@ -126,6 +128,10 @@ def explain(trace: dict, result: dict | None, plan: dict | None, ri: int, d_nm: 
              + ("; NECKED: narrower than the wire's width "
                 f"{o['nominal_w_mm']:.3f} mm" if o.get("necked") else "")
              + (f"; {o['tidy']}" if o.get("tidy") else "") + (f"; {o['edge_trim']}" if o.get("edge_trim") else ""))
+    if o.get("why"):
+        L.append(f"   placed by: {o['why']}")
+    if o.get("pair"):
+        L.append(f"   diff pair decision: {o['pair']}")
     wire = (trace.get("wires") or {}).get(str(o.get("wire"))) if "wire" in o else None
     L.append("3. history (newest first):")
     for e in reversed((wire or {}).get("history") or []):
@@ -150,7 +156,9 @@ def explain(trace: dict, result: dict | None, plan: dict | None, ri: int, d_nm: 
             for i, v in enumerate(drawn):
                 h = v.get("how") or {}
                 L.append(f"   via {i} drawn at {v['at']} by rung {h.get('rung')}; planned site {h.get('planned_site')}"
-                         + (f", {h['off_planned_mm']:.3f} mm off it" if h.get("off_planned_mm") is not None else ""))
+                         + (f", {h['off_planned_mm']:.3f} mm off it" if h.get("off_planned_mm") is not None else "")
+                         + (f"; planned site refused: {h['planned_refused']}" if h.get("planned_refused") else "")
+                         + (f"; forced onto {len(h['forced_viol'])} violation(s)" if h.get("forced_viol") else ""))
     else:
         L.append("   (no plan.json.gz in the folder, or no connection)")
     L.append("5. decisions:")

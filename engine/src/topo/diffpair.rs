@@ -94,6 +94,8 @@ pub struct Pairs {
     /// ([`PIN_BETWEEN`], [`singles_cheaper`]).
     pub single: Vec<(usize, usize, usize, &'static str)>,
     pub notes: Vec<String>,
+    /// copper-trace: per connection of a pair (P and N), the coupled-or-singles decision and its terms.
+    pub why: BTreeMap<usize, String>,
 }
 
 /// Why a connection pair is routed as two singles ([`Pairs::single`]).
@@ -176,11 +178,15 @@ pub fn plan(model: &BoardModel, dec: &mut Decomposition) -> Pairs {
                     // two tracks must cross, which needs vias KiCad never places for a pair. Such a
                     // connection pair is routed as two single tracks (its N pads stay N in the plan).
                     let at = |q: usize| model.pads[q].center.to_vec2();
-                    let why = if swaps(at(a), at(b), at(na), at(nb)) {
-                        Some(SWAP)
+                    let (why, terms) = if swaps(at(a), at(b), at(na), at(nb)) {
+                        (Some(SWAP), String::new())
                     } else {
-                        singles_cheaper(model, r, [(a, na), (b, nb)]).then_some(PIN_BETWEEN)
+                        let (cheaper, terms) = singles_terms(model, r, [(a, na), (b, nb)]);
+                        (cheaper.then_some(PIN_BETWEEN), terms)
                     };
+                    let what = format!("{}: {}{terms}", r.p_name, why.map_or("coupled".to_string(), |w| format!("two singles, {w}")));
+                    out.why.insert(ip, what.clone());
+                    out.why.insert(jn, what);
                     if let Some(why) = why {
                         crossed.push((ip, jn, why));
                         keep.insert(na);
@@ -438,6 +444,11 @@ pub fn pin_between(model: &BoardModel, a: usize, b: usize) -> bool {
 /// shortcut: factor weights at their defaults (dp_uncoupled and length 1 per mm), upgrade if a board
 /// sets them.
 pub fn singles_cheaper(model: &BoardModel, r: &DiffPairRule, ends: [(usize, usize); 2]) -> bool {
+    singles_terms(model, r, ends).0
+}
+
+/// [`singles_cheaper`] and its terms as text (empty without a pin between: no price compared).
+pub fn singles_terms(model: &BoardModel, r: &DiffPairRule, ends: [(usize, usize); 2]) -> (bool, String) {
     use super::factors::{Event, Factor, Uncoupled};
     let p = (r.width + r.gap) as f64;
     let at = |q: usize| model.pads[q].center.to_vec2();
@@ -454,7 +465,20 @@ pub fn singles_cheaper(model: &BoardModel, r: &DiffPairRule, ends: [(usize, usiz
         }
     }
     let u = |nm: f64| Uncoupled.amount(&Event::DpUncoupled { mm: nm / MM, max_mm: r.max_uncoupled as f64 / MM });
-    split && u(l) <= u(f.min(l)) + x / MM
+    let cheaper = split && u(l) <= u(f.min(l)) + x / MM;
+    let terms = if split {
+        format!(
+            " (pin between the partners; singles price u(L) {:.3} vs coupled u(min(F, L)) + X {:.3}: L {:.3} mm pad-pair midpoints, F {:.3} mm fan-out, X {:.3} mm convergence legs)",
+            u(l),
+            u(f.min(l)) + x / MM,
+            l / MM,
+            f / MM,
+            x / MM
+        )
+    } else {
+        String::new()
+    };
+    (cheaper, terms)
 }
 
 // ------------------------------------------------------------------ geometry

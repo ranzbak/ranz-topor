@@ -92,6 +92,8 @@ pub struct History {
     notes: BTreeMap<WireId, Vec<Value>>,
     /// The passes marked, in order.
     pub passes: Vec<String>,
+    /// Time spent recording the trace so far (s): measured, so its cost is checked on every run.
+    pub cost_s: f64,
 }
 
 impl History {
@@ -103,6 +105,7 @@ impl History {
     /// Pass `pass` ended with the drawn wires `drawn`: an event for each wire it created, changed
     /// or removed. O(drawn wires x points).
     pub fn mark(&mut self, pass: &str, drawn: &BTreeMap<WireId, WireOut>) {
+        let t0 = std::time::Instant::now();
         self.passes.push(pass.to_string());
         for (&w, wo) in drawn {
             let f = fp(wo);
@@ -158,6 +161,7 @@ impl History {
             self.ev.entry(w).or_default().push(e);
         }
         self.notes.clear();
+        self.cost_s += t0.elapsed().as_secs_f64();
     }
 }
 
@@ -202,6 +206,41 @@ pub struct Src {
     pub stubs: BTreeMap<usize, Value>,
     /// Connections drawn as diff pairs (two coupled tracks, D7).
     pub pairs: BTreeSet<usize>,
+    /// Per connection of a diff pair: the coupled-or-singles decision with its terms.
+    pub pair_why: BTreeMap<usize, String>,
+    /// The pour stitching's items (KiCad frame) with the report line of the step that placed each.
+    pub stitch: Vec<(Item, String)>,
+}
+
+impl Src {
+    /// Record stitching `items` with their report lines (`why`, same order). O(items).
+    pub fn add_stitch(&mut self, items: &[Item], why: &[String]) {
+        let t0 = std::time::Instant::now();
+        self.stitch.extend(items.iter().cloned().zip(why.iter().cloned().chain(std::iter::repeat(String::new()))));
+        self.hist.cost_s += t0.elapsed().as_secs_f64();
+    }
+
+    /// The report line of the stitching item at `it` (a via at its centre, a track whose middle
+    /// lies on a stitched track: the tidy may have merged it). O(stitch items).
+    fn stitch_why(&self, it: &Item) -> Option<&str> {
+        let raw = |x: i64, y: i64| Vec2 { x: x as f64, y: y as f64 };
+        let ends = |t: &crate::model::TrackItem| match t.prim {
+            TrackPrim::Seg { a, b } => (raw(a.x.into(), a.y.into()), raw(b.x.into(), b.y.into())),
+            TrackPrim::Arc { start, end, .. } => (raw(start.x.into(), start.y.into()), raw(end.x.into(), end.y.into())),
+        };
+        self.stitch
+            .iter()
+            .find(|(s, _)| match (it, s) {
+                (Item::Via(a), Item::Via(b)) => (raw(a.at.x, a.at.y) - raw(b.at.x, b.at.y)).len() < 1_000.0,
+                (Item::Track(a), Item::Track(b)) if a.layer == b.layer => {
+                    let (p, q) = ends(a);
+                    let (u, v) = ends(b);
+                    seg_dist((p + q) * 0.5, u, v) <= (0.5 * b.width as f64).max(5_000.0)
+                }
+                _ => false,
+            })
+            .map(|x| x.1.as_str())
+    }
 }
 
 /// Per output item, how the steps after the drawing changed it: index of its source item before
@@ -244,7 +283,11 @@ fn last_pass(ev: &[Value], r: usize, via: bool) -> Option<String> {
 /// found (the invariant test fails on it).
 pub fn origin(src: &Src, by_conn: &BTreeMap<usize, Vec<WireId>>, it: &Item, conn: usize) -> Option<Value> {
     if conn == usize::MAX {
-        return Some(json!({"source": "pour stitching", "pass": "stitch", "kind": if matches!(it, Item::Via(_)) { "via" } else { "track" }}));
+        let mut o = json!({"source": "pour stitching", "pass": "stitch", "kind": if matches!(it, Item::Via(_)) { "via" } else { "track" }});
+        if let Some(w) = src.stitch_why(it) {
+            o["why"] = json!(w);
+        }
+        return Some(o);
     }
     let ws = by_conn.get(&conn).map_or(&[][..], |v| v.as_slice());
     match it {
@@ -333,6 +376,10 @@ pub fn json(src: &Src, items: &[Item], item_conn: &[usize], after: &After) -> Va
             }
             if after.edge_trim.get(i).copied().unwrap_or(false) {
                 o["edge_trim"] = json!("end moved off the pad centre for the board-edge clearance");
+            }
+            // a diff pair's connection (coupled, or two singles): the decision and its prices
+            if let Some(p) = src.pair_why.get(&c) {
+                o["pair"] = json!(p);
             }
             o
         })

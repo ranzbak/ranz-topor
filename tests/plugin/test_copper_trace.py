@@ -28,7 +28,7 @@ TRACE = {
                  "planned_refused": "clearance: pad:U3:19 at gap 0.100 mm < 0.200 mm",
                  "best_rejected": {"price_mm": 0.9, "at": [4.5, -2.0]}}},
         {"source": "wire run", "conn": 7, "wire": 2, "run": 0, "run_src": "erbs octilinear", "pass": "draw_main",
-         "w_mm": 0.25, "nominal_w_mm": 0.25},
+         "w_mm": 0.25, "nominal_w_mm": 0.25, "pair": "TX+: two singles, a pin between the partners (prices)"},
         {"source": "plane stub", "conn": 9, "pass": "plane_stubs",
          "decision": {"chosen": "own_via", "track": None, "own_via": {"option": "own via", "price_mm": 1.2}}},
     ],
@@ -70,6 +70,18 @@ def test_lookup_by_uuid_names_origin_history_plan_gap_decision_and_violation(tmp
     assert text.index("draw_main: changed") < text.index("place_vias: created")  # newest first
     assert "planned_refused" in text and "pad:U3:19" in text and "best_rejected" in text
     assert "clearance F.Cu" in text and "forced_via" in text
+    ri, _ = trace_tool.find(trace, "u-seg")
+    assert "diff pair decision: TX+: two singles" in "\n".join(trace_tool.explain(trace, result, plan, ri, 0.0, 0.5))
+
+
+def test_lookup_names_the_stitch_step_and_prefers_the_via_a_track_ends_in(tmp_path):
+    trace, result, plan = trace_tool.load(_folder(tmp_path))
+    ri, d = trace_tool.find(trace, "5,2")  # the via and the track ending in it both hold the point
+    assert trace["out"][ri][2] == "via" and d == 0.0
+    trace["items"][0] = {"source": "pour stitching", "pass": "stitch", "kind": "via",
+                         "why": "stitch (dropped island): GND on F.Cu 12.13 mm2: 2 of 2 via(s)"}
+    text = "\n".join(trace_tool.explain(trace, result, plan, ri, 0.0, 0.5))
+    assert "origin: pour stitching" in text and "placed by: stitch (dropped island)" in text
 
 
 def test_lookup_by_position_takes_the_nearest_copper_on_the_layer(tmp_path):

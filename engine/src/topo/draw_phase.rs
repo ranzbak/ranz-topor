@@ -807,16 +807,23 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
         let _ = std::fs::write(format!("{path}.r{round}"), format!("[{}]", rows.join(",\n")));
     }
     let (mut out, mut necking, drawn, hist) = book.finish();
+    let t_tr = Instant::now();
     let mut tsrc = trace_src(ri, &st, &wire_conn, conn_of, &drawn, &dr, hist);
+    tsrc.hist.cost_s += t_tr.elapsed().as_secs_f64();
     drop(dr);
     // ---- D7: the pairs' wires become two coupled tracks each ----
     if !pairs.coupled.is_empty() || !pairs.single.is_empty() {
         let t_dp = Instant::now();
         let real_checker = Checker::new(model_real, opts);
+        let t_tr = Instant::now();
         let before: Vec<Vec<Item>> = out.iter().map(|o| o.items.clone()).collect();
+        tsrc.hist.cost_s += t_tr.elapsed().as_secs_f64();
         warnings.extend(realise_pairs(model_real, opts, pairs, &mut out, &mut necking, octi_on, &real_checker, dec));
         // copper-trace: the connections the pairs' realisation redrew
+        let t_tr = Instant::now();
         tsrc.pairs = (0..out.len()).filter(|&c| out[c].items != before[c]).collect();
+        tsrc.pair_why = pairs.why.clone();
+        tsrc.hist.cost_s += t_tr.elapsed().as_secs_f64();
         tlog("diff pairs", t_dp);
         ctl.stage_snap(opts.stage_snapshots, "diff_pairs", || outcome_snap(&out, &[]));
     }
@@ -2037,5 +2044,5 @@ fn trace_src(ri: &RoundIn, st: &State, wire_conn: &[usize], conn_of: &[usize], d
         })
         .collect();
     let stubs = ri.stubs.res.iter().filter_map(|(c, r)| r.as_ref().ok().map(|o| (*c, o.dec.clone()))).collect();
-    Src { row: serde_json::json!({"round": ri.round, "seed": ri.opts.seed, "run": ri.ctl.run}), wires, hist, stubs, pairs: BTreeSet::new() }
+    Src { row: serde_json::json!({"round": ri.round, "seed": ri.opts.seed, "run": ri.ctl.run}), wires, hist, stubs, pairs: BTreeSet::new(), ..Default::default() }
 }

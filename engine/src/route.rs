@@ -766,7 +766,9 @@ fn route_in_pool(model: &BoardModel, opts: &Options, ctl: &RunControl) -> RouteR
 /// edge clearance, and (`cleanup_safe`) the tidy that keeps KiCad's Cleanup from changing the copper.
 fn finish_copper(model: &BoardModel, opts: &Options, r: &mut RouteResult) {
     // copper-trace: the items as the core handed them back, to tell what the steps below changed
+    let t_tr = std::time::Instant::now();
     let pre_edge = r.trace_src.is_some().then(|| r.items.clone());
+    let mut cost = t_tr.elapsed();
     // track ends in pads that sit within the board-edge clearance: off the pad centre, so the
     // track keeps the clearance KiCad's DRC measures for it
     let trims = crate::topo::tidy::pad_ends_off_edge(model, &mut r.items);
@@ -794,7 +796,9 @@ fn finish_copper(model: &BoardModel, opts: &Options, r: &mut RouteResult) {
     }
     let mut after = crate::topo::trace::After::default();
     if let (false, Some(pe)) = (opts.cleanup_safe, pre_edge.as_ref()) {
+        let t_tr = std::time::Instant::now();
         after.edge_trim = pe.iter().zip(&r.items).map(|(a, b)| a != b).collect();
+        cost += t_tr.elapsed();
     }
     if opts.cleanup_safe {
         // the copper as written must survive KiCad's Cleanup Tracks & Vias unchanged
@@ -803,14 +807,18 @@ fn finish_copper(model: &BoardModel, opts: &Options, r: &mut RouteResult) {
         }
         // the tidy carries each item's label along (opaque to it): here its index before the tidy,
         // so the connection and the trace's source item follow every merge and split
+        let t_tr = std::time::Instant::now();
         let pre = r.trace_src.is_some().then(|| r.items.clone());
+        cost += t_tr.elapsed();
         let mut lab: Vec<usize> = (0..r.items.len()).collect();
         let st = crate::topo::tidy::tidy(model, &mut r.items, &mut lab);
         r.item_conn = lab.iter().map(|&i| r.item_conn[i]).collect();
+        let t_tr = std::time::Instant::now();
         if let (Some(pre), Some(pe)) = (pre, pre_edge.as_ref()) {
             after.tidy_changed = lab.iter().zip(&r.items).map(|(&i, it)| pre[i] != *it).collect();
             after.edge_trim = lab.iter().map(|&i| pe[i] != pre[i]).collect();
         }
+        cost += t_tr.elapsed();
         r.remove_uuids.extend(st.replaced_kept.iter().cloned());
         if st.changed() {
             r.warnings.push(st.line());
@@ -832,9 +840,13 @@ fn finish_copper(model: &BoardModel, opts: &Options, r: &mut RouteResult) {
     crate::topo::compass::absorb_meter(r);
     // copper-trace: every output item's origin, after the last step that changes the copper
     // (a result without a drawing, e.g. nothing to route: only stitches and stubs can be there)
+    let t_tr = std::time::Instant::now();
     let src = r.trace_src.take().unwrap_or_default();
-    let t = crate::topo::trace::json(&src, &r.items, &r.item_conn, &after);
+    let mut t = crate::topo::trace::json(&src, &r.items, &r.item_conn, &after);
     debug_assert!(t["unknown"].as_array().is_some_and(|u| u.is_empty()), "copper-trace: output items without an origin: {}", t["unknown"]);
+    // the recording's own time (history marks, sources, the before/after copies, this JSON); the
+    // drawer's via notes are not in it (a few JSON values per via)
+    t["cost_s"] = serde_json::json!(src.hist.cost_s + (cost + t_tr.elapsed()).as_secs_f64());
     r.trace = Some(t.to_string());
 }
 
