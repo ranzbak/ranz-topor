@@ -150,7 +150,6 @@ pub struct ObstacleSet {
     empty: LayerObstacles,
     margin: f64,
     cell: f64,
-    min_clearance: f64,
     hole_clearance: f64,
     edge_clearance: f64,
     default_clearance: f64,
@@ -319,19 +318,18 @@ impl ObstacleSet {
         let margin = opts.margin_nm as f64;
         let clearances: HashMap<i32, f64> = r
             .per_net
-            .iter()
-            .map(|(k, v)| (*k, v.clearance as f64))
+            .keys()
+            .map(|&k| (k, r.clearance_of(k) as f64))
             .collect();
         let mut max_clr = r
             .default
             .clearance
-            .max(r.min_clearance)
             .max(r.hole_clearance)
             .max(r.edge_clear());
         max_clr = r
             .per_net
-            .values()
-            .map(|n| n.clearance)
+            .keys()
+            .map(|&k| r.clearance_of(k))
             .fold(max_clr, i64::max);
         max_clr = model
             .pads
@@ -355,7 +353,6 @@ impl ObstacleSet {
             empty: LayerObstacles::new(Vec::new(), Vec::new(), cell),
             margin,
             cell,
-            min_clearance: r.min_clearance as f64,
             hole_clearance: r.hole_clearance as f64,
             edge_clearance: r.edge_clear() as f64,
             default_clearance: r.default.clearance as f64,
@@ -595,7 +592,7 @@ impl ObstacleSet {
             ObsKind::Hole => self.hole_clearance,
             ObsKind::Edge => self.edge_clearance,
             ObsKind::Keepout => 0.0,
-            _ => self.clr(net).max(own_clr).max(self.min_clearance),
+            _ => self.clr(net).max(own_clr),
         }
     }
 
@@ -610,5 +607,21 @@ impl ObstacleSet {
     pub fn rho_wall(&self, layer: u32, idx: usize, net: i32, width: f64) -> f64 {
         let w = &self.layer(layer).walls[idx];
         w.r_core + self.clearance(net, w.kind, w.net, w.own_clr) + 0.5 * width + self.margin
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// CB-6 fix round (DoD 1): net 1's clearance 0.1 mm under a 0.2 mm Board Setup minimum is what a copper
+    /// obstacle asks of a wire of that net; the minimum is the checker's term, not this set's.
+    #[test]
+    fn a_net_clearance_below_the_board_minimum_is_kept() {
+        let s = r#"{"units":"nm","board":"t","layers":[{"id":0,"name":"F.Cu","kind":"signal"}],"nets":[{"code":1,"name":"A"}],"pads":[],"outline":[],
+            "rules":{"min_clearance":200000,"default":{"clearance":200000,"width":250000},"min_connection":127000,"max_error":5000,"per_net":{"1":{"clearance":100000,"width":250000}}}}"#;
+        let m = BoardModel::from_json(s).expect("model");
+        let set = ObstacleSet::build(&m, &Options::default(), &HashSet::new(), &[]);
+        assert_eq!(set.clearance(1, ObsKind::Pad, 0, 0.0), 100_000.0);
     }
 }

@@ -442,6 +442,8 @@ def resolve_rules_from_project(
         return int(RULE_FALLBACK[field]["value"])
 
     def base_clearance(net_name: str) -> int:
+        # KiCad 10.0.8 DRC (fixture tests/fixtures/kicad_accepts/clearance_floor): a class clearance below the Board
+        # Setup minimum is floored to it, a matching custom rule is not (below). The engine adds no floor of its own.
         return max(eff(netclass_of.get(net_name, "Default"), "clearance"), floors["min_clearance"])
 
     def net_rule(net_name: str) -> dict:

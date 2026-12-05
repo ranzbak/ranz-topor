@@ -254,7 +254,7 @@ pub fn alias(model: &BoardModel, pairs: &Pairs, opts: &Options) -> BoardModel {
         // track would fit between them, a copper bridge of the P net joins their centres (as thick as
         // the pads' narrow side), so no other net is planned between them (the N stub could not cross
         // it; a USB pair on MCU pads 1.27 mm apart). Closer pads need none.
-        let other = (model.rules.min_track_width + 2 * model.rules.default.clearance.max(model.rules.min_clearance)) as f64;
+        let other = (model.rules.min_track_width + 2 * model.rules.default.clearance) as f64;
         for (&a, &b) in cp.partner.iter().filter(|(a, b)| model.pads[**a].net == p && !cp.keep.contains(*b)) {
             // Never across another net's pin (P-GND-N): the bridge would be a terminal over a foreign pad.
             if pin_between(model, a, b) {
@@ -284,10 +284,9 @@ pub fn alias(model: &BoardModel, pairs: &Pairs, opts: &Options) -> BoardModel {
                 });
             }
         }
-        let (rp, rn) = (model.rules.net_rule(p).clone(), model.rules.net_rule(n).clone());
-        let mut nr = rp.clone();
+        let mut nr = model.rules.net_rule(p).clone();
         nr.width = cp.envelope().round() as i64;
-        nr.clearance = rp.clearance.max(rn.clearance);
+        nr.clearance = model.rules.clearance_of(p).max(model.rules.clearance_of(n));
         nr.min_width = cp.rule.width;
         nr.pair_disc = true;
         let (d, drill) = via_of(model, &cp.rule, opts);

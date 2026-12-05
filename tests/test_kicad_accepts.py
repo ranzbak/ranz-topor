@@ -61,3 +61,37 @@ def test_cleanup_removes_both_wires_of_a_short_and_keeps_a_clearance_violation()
         assert i["rule"] == "shorting", i
         got[i["net"]] = got.get(i["net"], 0) + 1
     assert got == SHORT_DIALOG_REMOVED
+
+
+CF_FIX = Path(__file__).parent / "fixtures" / "kicad_accepts" / "clearance_floor.kicad_pcb"
+CF_MODEL = Path(__file__).parents[1] / "engine" / "tests" / "fixtures" / "clearance_floor" / "model.json"
+
+
+def test_the_clearance_floor_fixture_is_the_generators_project(tmp_path):
+    """CB-6: the kept project (board, net classes, custom rules) is what make_clearance_floor writes."""
+    new = kicad_accepts.make_clearance_floor(tmp_path)
+    assert kicad_accepts.tracks_by_net(new) == kicad_accepts.tracks_by_net(CF_FIX)
+    for ext in (".kicad_pro", ".kicad_dru"):
+        assert new.with_suffix(ext).read_text() == CF_FIX.with_suffix(ext).read_text(), ext
+
+
+def test_kicad_drc_floors_a_class_clearance_and_keeps_a_custom_one(tmp_path):
+    """CB-6 (DU-5, OP-9), the experiment itself: kicad-cli DRC (isolated home) on the clearance_floor project flags
+    the class pairs below the Board Setup minimum, not the custom-rule pair at 0.15 mm, and the diff pair below the
+    rule's minimum gap (CLEARANCE_FLOOR_DRC, recorded with KiCad 10.0.8). engine/tests/clearance_floor.rs holds the
+    engine checker to the same clearance set."""
+    import shutil
+    from harness.kicad_env import run_drc
+    if shutil.which("kicad-cli") is None:
+        pytest.skip("kicad-cli not installed")
+    for ext in (".kicad_pcb", ".kicad_pro", ".kicad_dru"):
+        shutil.copy(CF_FIX.with_suffix(ext), tmp_path / CF_FIX.with_suffix(ext).name)
+    run_drc(tmp_path / CF_FIX.name, tmp_path / "drc.json")
+    got = kicad_accepts.drc_pairs(tmp_path / "drc.json")
+    assert got == {k: sorted(v) for k, v in kicad_accepts.CLEARANCE_FLOOR_DRC.items()}
+
+
+def test_the_engine_fixture_is_the_projects_model():
+    """The engine test's model.json is harness.model's export of the project (board authority)."""
+    import json
+    assert json.loads(json.dumps(kicad_accepts.clearance_floor_model(CF_FIX))) == json.loads(CF_MODEL.read_text())

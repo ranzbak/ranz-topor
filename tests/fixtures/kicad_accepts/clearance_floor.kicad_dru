@@ -1,0 +1,7 @@
+(version 1)
+(rule "CUSTOM"
+  (condition "A.NetName == 'CA1' || A.NetName == 'CA2' || A.NetName == 'CB1' || A.NetName == 'CB2' || A.NetName == 'CS1' || A.NetName == 'CS2'")
+  (constraint clearance (min 0.1mm)))
+(rule "DPGAP"
+  (condition "A.inDiffPair('DP')")
+  (constraint diff_pair_gap (min 0.3mm) (max 0.4mm)))

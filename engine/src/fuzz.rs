@@ -202,10 +202,8 @@ pub fn fuzz_items(model: &BoardModel, opts: &Options, seed: u64, n: usize) -> Fu
                     acc_net[k] != net && acc_layer[k] == layer && {
                         let req = model
                             .rules
-                            .net_rule(net)
-                            .clearance
-                            .max(model.rules.net_rule(acc_net[k]).clearance)
-                            .max(model.rules.min_clearance)
+                            .clearance_of(net)
+                            .max(model.rules.clearance_of(acc_net[k]))
                             as f64
                             + margin;
                         copper_gap(&track, &accepted[k]) < req

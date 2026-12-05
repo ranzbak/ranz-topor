@@ -285,7 +285,7 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
     }
     if opts.branch_relocate && opts.search_length == SearchLength::Taut {
         let t_j = Instant::now();
-        let clear = |net: i32| model.rules.net_rule(net).clearance.max(model.rules.min_clearance) as f64;
+        let clear = |net: i32| model.rules.clearance_of(net) as f64;
         let jc = super::super::viaopt::JCtx { st: &st, clear: &clear, plans: &plans, octi: dr.octi.on };
         let mv = super::super::viaopt::relocate_junctions(&jc);
         let mut by: BTreeMap<&str, (usize, f64)> = BTreeMap::new();
