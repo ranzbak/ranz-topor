@@ -964,9 +964,10 @@ unsure about is kept. KiCad's DRC of the result stays the judge.
   the plain price too. The router finds the ball grids itself (a connected grid of at least 16 copper SMD
   pads of one footprint, pitch at most 1.5 mm) and notes each one in the run report ("BGA area REF: …");
   `[planes] bga_refs` corrects it by KiCad → footprint reference: `"U3"` makes U3 a BGA, `"-U4"` never.
-  Since 2026-12 every pad with a pour of its own net below it (on another layer, under the pad) gets its own
-  fan-out stub and via before routing, also where the fill already joins it by its spokes (`[planes] fanout =
-  "all"`; `"at_risk"` = pin-row pads only, `"never"` = the old behaviour): the via sits as near the pad as the
+  Since 2026-12, on boards with 4 or more copper layers, every pad with a pour of its own net below it (on
+  another layer, under the pad) gets its own fan-out stub and via before routing, also where the fill already
+  joins it by its spokes; on 2-layer boards only the pin-row pads at risk do (`[planes] fanout = "auto"`, the
+  default; `"all"` = every such pad, `"at_risk"` = pin-row pads only, `"never"` = the old behaviour): the via sits as near the pad as the
   rules allow, off the long side on 2-pad parts (`fanout_side_mm`), and out of the signal pins' exit paths
   (`fanout_exit_cost`, a warning per stub that still reaches into one). A pad with no via site keeps its
   spokes (a warning, not a violation), and so does a pad between the two pins of one differential pair. Only two-layer boards are benchmarked (eprom-to-kernal 27/27,

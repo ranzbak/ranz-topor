@@ -101,7 +101,7 @@ const CHOICES: &[(&str, &[&str])] = &[
     ("via_site_price", &["off", "graded"]),
     ("stop_after", &["", "plan"]),
     ("via_size", &["net_class", "board_min"]),
-    ("plane_fanout", &["all", "at_risk", "never"]),
+    ("plane_fanout", &["auto", "all", "at_risk", "never"]),
 ];
 
 #[test]

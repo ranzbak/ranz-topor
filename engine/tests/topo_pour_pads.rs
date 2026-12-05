@@ -1,6 +1,6 @@
 //! pour-pads (root-causes action 10, docs/dev/design/pour-pads.md; user 2026-12-05): a pad of a
 //! pour net with a fill of a same-net pour below it gets its own fan-out stub + via
-//! (`[planes] fanout`, default "all"), also where the fill already joins it by its spokes; without
+//! (`[planes] fanout`, default "auto": "all" with 4+ copper layers, else "at_risk"), also where the fill already joins it by its spokes; without
 //! a via site it stays joined by its spokes (a warning, no violation); a plane stub keeps out of
 //! the signal pads' exits by price; on a 2-pad part the via goes off the pad's long side.
 
@@ -121,6 +121,26 @@ fn at_risk_names_pin_row_pads_only() {
     let m = board(20.0, 20.0, &pads, &[(1, 0, 0.5, 0.5, 19.5, 19.5, &["U1.2", "C1.1"]), (1, 2, 0.5, 0.5, 19.5, 19.5, &[])]);
     assert_eq!(pour_conns(&m, &opts(Fanout::AtRisk)), BTreeSet::from(["U1.2".to_string()]));
     assert_eq!(pour_conns(&m, &opts(Fanout::All)), BTreeSet::from(["U1.2".to_string(), "C1.1".to_string()]));
+}
+
+/// "auto" (user 2026-12-06): the 2-layer board gets "at_risk" (U1.2 only), the same board with
+/// 4 copper layers gets "all" (U1.2 and C1.1).
+#[test]
+fn auto_is_at_risk_on_two_layers_and_all_on_four() {
+    let pads = [
+        ("U1", "1", 2, 9.5, 10.0, 0.3, 1.2),
+        ("U1", "2", 1, 10.0, 10.0, 0.3, 1.2),
+        ("U1", "3", 3, 10.5, 10.0, 0.3, 1.2),
+        ("C1", "1", 1, 4.0, 4.0, 1.0, 1.0),
+        ("C1", "2", 2, 7.0, 4.0, 1.0, 1.0),
+    ];
+    let mut m = board(20.0, 20.0, &pads, &[(1, 0, 0.5, 0.5, 19.5, 19.5, &["U1.2", "C1.1"]), (1, 2, 0.5, 0.5, 19.5, 19.5, &[])]);
+    assert_eq!(Options::default().plane_fanout, Fanout::Auto);
+    assert_eq!(pour_conns(&m, &Options::default()), BTreeSet::from(["U1.2".to_string()]));
+    for (id, name) in [(4, "In1.Cu"), (6, "In2.Cu")] {
+        m.layers.push(topor_engine::model::Layer { id, name: name.into(), kind: "signal".into(), routable: true });
+    }
+    assert_eq!(pour_conns(&m, &Options::default()), BTreeSet::from(["U1.2".to_string(), "C1.1".to_string()]));
 }
 
 /// The route: C1.1's own via stands next to the pad (nearest site, not in it) and lands in the

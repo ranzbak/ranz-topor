@@ -937,7 +937,7 @@ choice!(
     ShareVias { #[default] OutsideBga, Never, Always });
 choice!(
     /// `[planes] fanout` ([`Options::plane_fanout`]).
-    Fanout { #[default] All, AtRisk, Never });
+    Fanout { #[default] Auto, All, AtRisk, Never });
 choice!(
     /// `[search] net_tree` ([`Options::net_tree`]).
     NetTree { #[default] Free, Fixed });
@@ -1293,13 +1293,14 @@ pub struct Options {
     /// ball's (under `plane_share_vias = "outside_bga"`). High: a ball shares only where no own
     /// via site is within reach; each such via gets a warning.
     pub plane_bga_share_cost: f64,
-    /// pour-pads (`topor.toml [planes] fanout`, default `"all"`, user 2026-12-05): which pads of a
+    /// pour-pads (`topor.toml [planes] fanout`, default `"auto"`, user 2026-12-05/06): which pads of a
     /// pour net get their own fan-out stub + via although the fill already joins them. A *fan-out
     /// pad* has a fill of a same-net pour below it (on a layer the pad has no copper on, covering
     /// the pad's centre), so the via lands in it; pads without one keep the fill's join. `all`:
     /// every fan-out pad; `at_risk`: only those with a foreign-net pad of their footprint closer than
     /// one via diameter + 2 clearances (pin rows); `never`: none (only pads the fill does not reach
-    /// get a stub, as before).
+    /// get a stub, as before); `auto`: `all` with 4+ copper layers, else `at_risk` (on 2 layers the
+    /// vias take the bottom layer's signal room, esp 2026-12-06).
     pub plane_fanout: Fanout,
     /// pour-pads (`topor.toml [planes] fanout_exit_cost`, default 100): price, in `via` prices, of a
     /// plane stub's via or stub reaching fully into a signal pad's exit rectangle (graded by depth).
