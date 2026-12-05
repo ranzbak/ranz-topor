@@ -436,8 +436,10 @@ impl<'a> Drawer<'a> {
         // As attempt -1 does: a band whose any-angle form misses the clearance to a kept band is
         // kept in its octilinear form where that form is legal against everything kept so far
         // (best key first, so the result does not depend on the draw order). ho-bands: a band whose
-        // form already was the octilinear rescue too, from its ERBS points.
-        losers.sort_by_key(|(b, v)| (keys[v[0]], b.w, b.r));
+        // form already was the octilinear rescue too, from its ERBS points, after the any-angle
+        // losers: its ERBS broke a static rule and its form can leave its room, so a band with a
+        // sound ERBS claims its room first (bh26 det s0: JS_SCK's rescue lay on JS_MOSI's ERBS).
+        losers.sort_by_key(|(b, v)| (b.octi, keys[v[0]], b.w, b.r));
         for (b, v) in losers {
             let bi = v[0];
             if !stat[bi] {
