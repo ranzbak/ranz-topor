@@ -345,6 +345,20 @@ pub struct BlindCounters {
     pub plan_over_drawn_fits: usize,
     /// The final wire vias by how they were placed.
     pub vias: ViaPlacements,
+    /// pour-pads: the plane stubs by rung, and those reaching into a signal pad's exit.
+    pub plane_stubs: PlaneRungs,
+}
+
+/// pour-pads (`[planes] fanout`): the plane stage's pad-to-pour joins by rung. `none` = fan-out pads
+/// with no via site and no track, joined by their spokes only; `exit_intrusions` = stubs whose via
+/// or track reaches into a signal pad's exit rectangle (a subset of the others).
+#[derive(Clone, Debug, Serialize, Default, PartialEq)]
+pub struct PlaneRungs {
+    pub own_via: usize,
+    pub shared: usize,
+    pub track: usize,
+    pub none: usize,
+    pub exit_intrusions: usize,
 }
 
 /// The final wire vias of the drawn wires by placement rung (a wire drawn again counts once, with its last

@@ -274,14 +274,41 @@ type NetItems = (Vec<usize>, Vec<usize>, Vec<usize>);
 /// option lookups (`net_priority`, `exclude_nets`, `pour_served`) add O(log N + |exclude_nets|)
 /// per net.
 pub fn decompose(model: &BoardModel, opts: &Options, layers: &[u32]) -> Decomposition {
-    decompose_with(model, opts, layers, &BTreeSet::new())
+    decompose_with(model, opts, layers, &BTreeSet::new(), &BTreeSet::new())
+}
+
+/// pour-pads (`[planes] fanout`, user 2026-12-05): whether pad `pi` gets its own pad-to-pour
+/// connection (a fan-out stub + via) although the fill of its net's pour joins it. Only a pad with
+/// a fill of a same-net pour below it, on a layer the pad has no copper on and covering the pad's
+/// centre, so the via lands in it; `at_risk` also needs a foreign-net pad
+/// of its footprint closer than one via diameter + 2 clearances (a pin row). O(pours x fill
+/// vertices), plus O(footprint pads) for `at_risk`.
+pub fn fanout_pad(model: &BoardModel, opts: &Options, pi: usize) -> bool {
+    use crate::model::Fanout;
+    let p = &model.pads[pi];
+    if opts.plane_fanout == Fanout::Never {
+        return false;
+    }
+    let c = p.center.to_vec2();
+    let below = model.pours.iter().filter(|z| z.net == p.net).any(|z| z.fills.iter().any(|f| !p.layers.contains(&f.layer) && crate::topo::planes::in_fill_on(z, Some(f.layer), c, 0.0)));
+    if !below || opts.plane_fanout == Fanout::All {
+        return below;
+    }
+    let d = crate::vias::via_sizes(&model.rules, p.net, opts).first().map_or(0, |s| s.d) as f64;
+    let reach = d + 2.0 * model.rules.clearance_of(p.net) as f64;
+    !p.ref_.is_empty()
+        && model.pads.iter().any(|q| {
+            q.net != p.net && q.ref_ == p.ref_ && p.layers.iter().any(|&l| q.layers.contains(&l) && skeleton_gap(&model.skeleton(p, l), &model.skeleton(q, l)) <= reach)
+        })
 }
 
 /// [`decompose`] where the pads in `signal_pads` (model pad indices) do not join their net's pour
 /// by a plane stub: their clusters are joined to the net's other copper (the pour's pads and the
 /// other such clusters) by signal connections instead (D6b: a pad no stub via inside the pour's
-/// fill can serve, e.g. qmtech 1V8 pads outside a small local F.Cu pour).
-pub fn decompose_with(model: &BoardModel, opts: &Options, layers: &[u32], signal_pads: &BTreeSet<usize>) -> Decomposition {
+/// fill can serve, e.g. qmtech 1V8 pads outside a small local F.Cu pour). The pads in `pour_kept`
+/// join their pour by its fill although `[planes] fanout` names them (pour-pads: the plane stage
+/// found no via site and no track for them; their spokes join them, user 2026-12-05).
+pub fn decompose_with(model: &BoardModel, opts: &Options, layers: &[u32], signal_pads: &BTreeSet<usize>, pour_kept: &BTreeSet<usize>) -> Decomposition {
     let sel = Selector::new(model, opts);
     let all_layers = model.all_layer_ids();
 
@@ -443,13 +470,16 @@ pub fn decompose_with(model: &BoardModel, opts: &Options, layers: &[u32], signal
             let pn = np + nv + nk + zn;
             for s in &z.pads {
                 let Some(r) = parse_pour_pad(s) else { continue };
+                // pour-pads: a fan-out pad keeps its own connection to the pour (its stub + via)
+                let fan = |a: usize| !pour_kept.contains(&pads[a]) && fanout_pad(model, opts, pads[a]);
                 match named(&r, z).as_slice() {
                     [] => {}
+                    [a] if fan(*a) => {}
                     [a] => dsu.union(*a, pn),
                     many => {
                         let reached = joined.as_ref().and_then(|j| j.get(zi));
                         for &a in many {
-                            if reached.is_some_and(|v| v.contains(&pads[a])) {
+                            if reached.is_some_and(|v| v.contains(&pads[a])) && !fan(a) {
                                 dsu.union(a, pn);
                             }
                         }

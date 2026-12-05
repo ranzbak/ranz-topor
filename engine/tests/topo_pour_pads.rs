@@ -1,0 +1,163 @@
+//! pour-pads (root-causes action 10, docs/dev/design/pour-pads.md; user 2026-12-05): a pad of a
+//! pour net with a fill of a same-net pour below it gets its own fan-out stub + via
+//! (`[planes] fanout`, default "all"), also where the fill already joins it by its spokes; without
+//! a via site it stays joined by its spokes (a warning, no violation); a plane stub keeps out of
+//! the signal pads' exits by price; on a 2-pad part the via goes off the pad's long side.
+
+use std::collections::BTreeSet;
+use topor_engine::control::RunControl;
+use topor_engine::decompose::{decompose, decompose_with, TermKind};
+use topor_engine::model::{BoardModel, Fanout, Item, Options};
+use topor_engine::route::route_with;
+
+const MM: f64 = 1e6;
+
+/// `(ref, number, net, x, y, w, h)` SMD pads on F.Cu (mm, KiCad frame).
+type PadSpec<'a> = (&'a str, &'a str, i32, f64, f64, f64, f64);
+/// `(net, layer id, x0, y0, x1, y1, listed pads)`.
+type PourSpec<'a> = (i32, u32, f64, f64, f64, f64, &'a [&'a str]);
+
+/// Two-layer board `w` x `h` mm, nets 1 = GND, 2 = A, 3 = B, pours filled over their rectangles.
+/// A through-hole GND pad J1 at (1.5, 1.5) mm, listed by every pour, joins the GND pours that
+/// cover it (the net's main component: planes are terminals only where connected).
+fn board(w: f64, h: f64, pads: &[PadSpec], pours: &[PourSpec]) -> BoardModel {
+    let p = |v: f64| (v * MM).round() as i64;
+    let c = [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)];
+    let segs: Vec<String> = (0..4)
+        .map(|i| {
+            let (a, b) = (c[i], c[(i + 1) % 4]);
+            format!(r#"{{"kind":"seg","a":[{},{}],"b":[{},{}]}}"#, p(a.0), p(a.1), p(b.0), p(b.1))
+        })
+        .collect();
+    let pj: Vec<String> = pads
+        .iter()
+        .map(|&(r, n, net, x, y, pw, ph)| {
+            format!(
+                r#"{{"uuid":"{r}-{n}","ref":"{r}","number":"{n}","net":{net},"attr":"smd","center":[{},{}],"rotation_deg":0.0,
+                    "layers":[0],"shapes":{{"0":{{"kind":"rect","w":{},"h":{}}}}}}}"#,
+                p(x),
+                p(y),
+                p(pw),
+                p(ph)
+            )
+        })
+        .chain(std::iter::once(format!(
+            r#"{{"uuid":"J1-1","ref":"J1","number":"1","net":1,"attr":"pth","center":[1500000,1500000],"rotation_deg":0.0,
+                "layers":[0,2],"shapes":{{"0":{{"kind":"circle","d":1000000}},"2":{{"kind":"circle","d":1000000}}}},"drill":{{"w":500000,"h":500000}}}}"#
+        )))
+        .collect();
+    let zj: Vec<String> = pours
+        .iter()
+        .enumerate()
+        .map(|(i, &(net, l, x0, y0, x1, y1, listed))| {
+            let ring = format!("[[{},{}],[{},{}],[{},{}],[{},{}]]", p(x0), p(y0), p(x1), p(y0), p(x1), p(y1), p(x0), p(y1));
+            let listed: Vec<String> = listed.iter().chain(&["J1.1"]).map(|s| format!(r#""{s}""#)).collect();
+            format!(
+                r#"{{"uuid":"z{i}","net":{net},"layers":[{l}],"pads":[{}],"vias":[],"clearance":200000,"min_thickness":250000,
+                    "thermal_gap":500000,"spoke_width":500000,"pad_connection":2,"fills":[{{"layer":{l},"outer":{ring}}}]}}"#,
+                listed.join(",")
+            )
+        })
+        .collect();
+    let s = format!(
+        r#"{{"units":"nm","board":"t",
+            "layers":[{{"id":0,"name":"F.Cu","kind":"signal"}},{{"id":2,"name":"B.Cu","kind":"signal"}}],
+            "nets":[{{"code":1,"name":"GND"}},{{"code":2,"name":"A"}},{{"code":3,"name":"B"}}],
+            "pads":[{}],"pours":[{}],"outline":[{}],
+            "rules":{{"default":{{"clearance":200000,"width":250000}},"min_connection":127000,"max_error":5000,"per_net":{{}}}}}}"#,
+        pj.join(","),
+        zj.join(","),
+        segs.join(",")
+    );
+    BoardModel::from_json(&s).unwrap()
+}
+
+fn vias(items: &[Item]) -> Vec<(f64, f64)> {
+    items.iter().filter_map(|i| if let Item::Via(v) = i { Some((v.at.x as f64 / MM, v.at.y as f64 / MM)) } else { None }).collect()
+}
+
+fn opts(f: Fanout) -> Options {
+    Options { plane_fanout: f, ..Options::default() }
+}
+
+/// The pads of `m` (by "REF.NUM") with a pad-to-pour connection.
+fn pour_conns(m: &BoardModel, o: &Options) -> BTreeSet<String> {
+    let d = decompose(m, o, &[0, 2]);
+    d.connections
+        .iter()
+        .filter_map(|c| match (&c.from.kind, &c.to.kind) {
+            (TermKind::Pad(p), TermKind::Pour(_)) => Some(format!("{}.{}", m.pads[*p].ref_, m.pads[*p].number)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Both GND pads lie in the F.Cu GND fill, which joins them (listed); a B.Cu GND pour lies below
+/// C1.1 only. "all": C1.1 gets a pad-to-pour connection (its own fan-out via), C2.1 none (no pour
+/// below it, it keeps the fill's join); "never": neither (before pour-pads).
+#[test]
+fn a_fill_joined_pad_over_a_pour_gets_its_own_connection() {
+    let m = board(20.0, 20.0, &[("C1", "1", 1, 5.0, 10.0, 1.0, 1.0), ("C2", "1", 1, 15.0, 10.0, 1.0, 1.0)], &[(1, 0, 0.5, 0.5, 19.5, 19.5, &["C1.1", "C2.1"]), (1, 2, 0.5, 0.5, 9.5, 19.5, &[])]);
+    assert_eq!(pour_conns(&m, &opts(Fanout::All)), BTreeSet::from(["C1.1".to_string()]));
+    assert!(pour_conns(&m, &opts(Fanout::Never)).is_empty());
+    // pour_kept (the plane stage found no site): back to the fill's join
+    let d = decompose_with(&m, &opts(Fanout::All), &[0, 2], &BTreeSet::new(), &BTreeSet::from([0usize]));
+    assert!(d.connections.is_empty(), "{:?}", d.connections.len());
+}
+
+/// "at_risk": only a pad with a foreign pad of its footprint within one via diameter + 2
+/// clearances (U1.2 between U1.1 / U1.3 at 0.5 mm pitch); a lone 2-pad part's GND pad (C1, 3 mm
+/// apart) is not at risk, but gets its via under "all".
+#[test]
+fn at_risk_names_pin_row_pads_only() {
+    let pads = [
+        ("U1", "1", 2, 9.5, 10.0, 0.3, 1.2),
+        ("U1", "2", 1, 10.0, 10.0, 0.3, 1.2),
+        ("U1", "3", 3, 10.5, 10.0, 0.3, 1.2),
+        ("C1", "1", 1, 4.0, 4.0, 1.0, 1.0),
+        ("C1", "2", 2, 7.0, 4.0, 1.0, 1.0),
+    ];
+    let m = board(20.0, 20.0, &pads, &[(1, 0, 0.5, 0.5, 19.5, 19.5, &["U1.2", "C1.1"]), (1, 2, 0.5, 0.5, 19.5, 19.5, &[])]);
+    assert_eq!(pour_conns(&m, &opts(Fanout::AtRisk)), BTreeSet::from(["U1.2".to_string()]));
+    assert_eq!(pour_conns(&m, &opts(Fanout::All)), BTreeSet::from(["U1.2".to_string(), "C1.1".to_string()]));
+}
+
+/// The route: C1.1's own via stands next to the pad (nearest site, not in it) and lands in the
+/// B.Cu pour; the counters name the rung. "never": no via.
+#[test]
+fn the_fanout_via_sits_next_to_the_pad() {
+    let m = board(20.0, 20.0, &[("C1", "1", 1, 10.0, 10.0, 1.0, 1.0)], &[(1, 0, 0.5, 0.5, 19.5, 19.5, &["C1.1"]), (1, 2, 0.5, 0.5, 19.5, 19.5, &[])]);
+    let r = route_with(&m, &opts(Fanout::All), &RunControl::new());
+    let v = vias(&r.items);
+    assert_eq!(v.len(), 1, "{:?}", r.warnings);
+    let d = (v[0].0 - 10.0).hypot(v[0].1 - 10.0);
+    assert!(d > 0.5 && d < 1.3, "via {v:?} at {d} mm from the pad centre");
+    let c = r.counters.as_ref().expect("counters").plane_stubs.clone();
+    assert_eq!((c.own_via, c.shared, c.track, c.none, c.exit_intrusions), (1, 0, 0, 0, 0));
+    let n = route_with(&m, &opts(Fanout::Never), &RunControl::new());
+    assert!(vias(&n.items).is_empty());
+}
+
+/// No via site (the B.Cu fill below C1.1 is smaller than the pad) and no own-layer fill within
+/// 3 mm (the listed F.Cu fill lies 5 mm away): the pad stays joined by its spokes, with a warning,
+/// and gets no signal connection or far terminal.
+#[test]
+fn a_pad_with_no_via_room_stays_joined_by_its_spokes() {
+    let m = board(30.0, 20.0, &[("C1", "1", 1, 10.0, 10.0, 1.0, 1.0)], &[(1, 0, 16.0, 0.5, 29.5, 19.5, &["C1.1"]), (1, 2, 9.8, 9.8, 10.2, 10.2, &[])]);
+    let r = route_with(&m, &opts(Fanout::All), &RunControl::new());
+    assert!(vias(&r.items).is_empty(), "{:?}", r.items);
+    assert!(r.warnings.iter().any(|w| w.contains("pour pad C1.1") && w.contains("spokes only")), "{:?}", r.warnings);
+    assert!(!r.warnings.iter().any(|w| w.contains("C1.1") && (w.contains("signal connection") || w.contains("instead (planes as terminals)"))), "{:?}", r.warnings);
+    assert_eq!(r.counters.as_ref().map(|c| c.plane_stubs.none), Some(1));
+}
+
+/// A 0805-like part C1 (pads 1.0 x 1.45 mm, 1.9 mm apart: no via fits between them): the GND
+/// pad's via goes off its outer long side (user 2026-12-05).
+#[test]
+fn a_two_pad_part_gets_its_via_off_the_outer_long_side() {
+    let m = board(20.0, 20.0, &[("C1", "1", 1, 9.05, 10.0, 1.0, 1.45), ("C1", "2", 2, 10.95, 10.0, 1.0, 1.45)], &[(1, 0, 0.5, 0.5, 19.5, 19.5, &["C1.1"]), (1, 2, 0.5, 0.5, 19.5, 19.5, &[])]);
+    let r = route_with(&m, &Options::default(), &RunControl::new());
+    let v = vias(&r.items);
+    assert_eq!(v.len(), 1, "{:?}", r.warnings);
+    assert!(v[0].0 < 9.05 - 0.5 && (v[0].1 - 10.0).abs() < 0.3, "via {v:?} off the outer long side of C1.1");
+}

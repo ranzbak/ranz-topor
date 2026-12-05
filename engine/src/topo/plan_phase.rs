@@ -105,6 +105,7 @@ pub(super) fn sort_conns(model: &BoardModel, opts: &Options, dec: &crate::decomp
                     net: c.net,
                     w: c.width as f64,
                     pour: *zi,
+                    fanout: false, // read by the plane stage only
                 }),
                 None => fail(&mut out, i, "a pad has no copper on a signal layer"),
             },

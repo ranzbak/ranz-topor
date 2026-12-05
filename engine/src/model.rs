@@ -936,6 +936,9 @@ choice!(
     /// `[planes] share_vias` ([`Options::plane_share_vias`]).
     ShareVias { #[default] OutsideBga, Never, Always });
 choice!(
+    /// `[planes] fanout` ([`Options::plane_fanout`]).
+    Fanout { #[default] All, AtRisk, Never });
+choice!(
     /// `[search] net_tree` ([`Options::net_tree`]).
     NetTree { #[default] Free, Fixed });
 choice!(
@@ -1290,6 +1293,20 @@ pub struct Options {
     /// ball's (under `plane_share_vias = "outside_bga"`). High: a ball shares only where no own
     /// via site is within reach; each such via gets a warning.
     pub plane_bga_share_cost: f64,
+    /// pour-pads (`topor.toml [planes] fanout`, default `"all"`, user 2026-12-05): which pads of a
+    /// pour net get their own fan-out stub + via although the fill already joins them. A *fan-out
+    /// pad* has a fill of a same-net pour below it (on a layer the pad has no copper on, covering
+    /// the pad's centre), so the via lands in it; pads without one keep the fill's join. `all`:
+    /// every fan-out pad; `at_risk`: only those with a foreign-net pad of their footprint closer than
+    /// one via diameter + 2 clearances (pin rows); `never`: none (only pads the fill does not reach
+    /// get a stub, as before).
+    pub plane_fanout: Fanout,
+    /// pour-pads (`topor.toml [planes] fanout_exit_cost`, default 100): price, in `via` prices, of a
+    /// plane stub's via or stub reaching fully into a signal pad's exit rectangle (graded by depth).
+    pub plane_fanout_exit_cost: f64,
+    /// pour-pads (`topor.toml [planes] fanout_side_mm`, default 0.5): price, in mm of stub, of a via
+    /// off a 2-pad part's pad along its long axis instead of off its long side (graded by angle).
+    pub plane_fanout_side_mm: f64,
     /// `topor.toml [output] cleanup_safe`: the written copper is made stable under KiCad's Edit ->
     /// Cleanup Tracks & Vias ([`crate::topo::tidy`]): no null, duplicate or in-pad segments, T
     /// junctions as exact vertices, collinear segments merged.
@@ -2016,6 +2033,9 @@ impl Default for Options {
             plane_share_vias: ShareVias::default(),
             plane_bga_refs: Vec::new(),
             plane_bga_share_cost: 100.0,
+            plane_fanout: Fanout::default(),
+            plane_fanout_exit_cost: 100.0,
+            plane_fanout_side_mm: 0.5,
             cleanup_safe: true,
             net_tree: NetTree::default(),
             steiner: false,

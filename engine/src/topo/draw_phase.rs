@@ -1030,7 +1030,7 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
         bests: Vec::new(),
         erbs: erbs_runs,
         draw_absorb: None,
-        counters: Some(crate::route::BlindCounters { plan_fits_drawn_over: plan_vs_draw.0, plan_over_drawn_fits: plan_vs_draw.1, vias: via_counts }),
+        counters: Some(crate::route::BlindCounters { plan_fits_drawn_over: plan_vs_draw.0, plan_over_drawn_fits: plan_vs_draw.1, vias: via_counts, plane_stubs: plane_rungs(stubs) }),
         compass: compass_plan.map(|mut c| {
             c.drawn_shrinkages = crit_main.shrinkages;
             c
@@ -2070,4 +2070,18 @@ fn trace_src(ri: &RoundIn, st: &State, wire_conn: &[usize], conn_of: &[usize], d
         .collect();
     let stubs = ri.stubs.res.iter().filter_map(|(c, r)| r.as_ref().ok().map(|o| (*c, o.dec.clone()))).collect();
     Src { row: serde_json::json!({"round": ri.round, "seed": ri.opts.seed, "run": ri.ctl.run}), wires, hist, stubs, pairs: BTreeSet::new(), ..Default::default() }
+}
+
+/// pour-pads: the plane stubs of the route by rung ([`crate::route::PlaneRungs`]). O(stubs).
+fn plane_rungs(stubs: &PlaneStubs) -> crate::route::PlaneRungs {
+    let mut r = crate::route::PlaneRungs { none: stubs.spoke_only.len(), ..Default::default() };
+    for o in stubs.res.iter().filter_map(|(_, x)| x.as_ref().ok()) {
+        match (o.via, o.shared) {
+            (Some(_), _) => r.own_via += 1,
+            (None, Some(_)) => r.shared += 1,
+            (None, None) => r.track += 1,
+        }
+        r.exit_intrusions += usize::from(o.exit > 0.0);
+    }
+    r
 }
