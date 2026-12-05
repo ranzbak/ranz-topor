@@ -176,8 +176,8 @@ WORDING: dict[str, dict[str, str]] = {
         "cancel_hint": "Accept keeps the best result so far. Cancel takes nothing. Pause frees the CPU.",
         "cancel_hint_tip": "Accept stops the run and takes the best result so far (the best shown here is exactly the "
                            "board you get; the DRC and the preview follow, and you can still reject it there). Cancel "
-                           "stops at once and takes no result: the board stays exactly as it was. \"Routes stable\" "
-                           "does not stop the run: waiting longer may still find small gains. The time limit counts "
+                           "stops at once and takes no result: the board stays exactly as it was. The run never ends by "
+                           "itself: waiting longer may still find small gains. The time limit counts "
                            "optimizing time only and is an emergency stop: the drawing after it, KiCad's DRC and the "
                            "preview come on top. Pause stops the router within about a second so the computer is free "
                            "for other work; Resume goes on with the same run and gives the same result. Paused time "
@@ -187,9 +187,6 @@ WORDING: dict[str, dict[str, str]] = {
         # two buttons for the whole run (user 2026-11-22): Accept = stop and take the best so far, Cancel = stop at
         # once and take nothing
         "accept": "Accept",
-        # M-B0: iterations like TopoR ("Routes stable", best of N runs; the run goes on until Accept / Cancel)
-        "phase_stable": "Routes stable",
-        "title_stable": "Topor — Routing {board} — Routes stable",
         "phase_finishing": "Accept pressed: finishing the current stage{stage}… {s} s",
         # pause-button (user 2026-11-26): Pause frees the CPU; Resume goes on with the same run (same result)
         "pause": "Pause",
@@ -201,7 +198,7 @@ WORDING: dict[str, dict[str, str]] = {
         "round_value": "{round}",
         "runs_pending": "–",
         "runs_label": "Runs",
-        "runs_value": "{stable} of {runs} stable",
+        "runs_value": "{runs}",
         # the score of the last round and of the best so far (user 2026-11-11: "It would help if I can see the
         # current score, and the best score in the UI"): the columns are the pick order ([optimize] pick), the line
         # below says how the last round compares with the best and on which criterion
@@ -1354,8 +1351,8 @@ class ProgressDialog(_Base):
     TAB_ORDER = ("limit", "limit_set", "limit_add5", "limit_add15", "pause", "cancel", "accept")
     LIMIT_MAX_S = 86400.0  # schema range of run.timeout_s
 
-    def __init__(self, board: str, timeout_s: float = 0.0, iteration_cap: int | None = None, stable_window: int = 4,
-                 timeout_clock: str = "wall", limit_editable: bool = True, preview: str = "off"):
+    def __init__(self, board: str, timeout_s: float = 0.0, iteration_cap: int | None = None, timeout_clock: str = "wall",
+                 limit_editable: bool = True, preview: str = "off"):
         wide = preview in ("last", "run", "best")
         # wide layout (board image on): resizable, the image fills the right column; off keeps the narrow layout
         super().__init__(WORDING["progress"]["title"].format(board=board), resizable=wide)
@@ -1371,7 +1368,7 @@ class ProgressDialog(_Base):
         self.board = board
         self.timeout_s = float(timeout_s or 0)
         self.timeout_clock = timeout_clock
-        #: stop / pause / stable / limit state (PY-9): Accept, Cancel, Pause, "Routes stable", the limit request
+        #: stop / pause / limit state (PY-9): Accept, Cancel, Pause, the limit request
         self.state = DialogState(limit_editable=limit_editable)
         self._last: Progress | None = None  # the progress shown last
         self._spent = 0.0  # optimizing time on the run's clock at the last update (what the limit counts)
@@ -1416,7 +1413,7 @@ class ProgressDialog(_Base):
         self.draw_value = self._num("draw_now", 140, W["draw_value"].format(draw="88:88:88"))
         self.ends_value.SetToolTip(W["ends_tip"])
         self.draw_value.SetToolTip(W["ends_tip"])
-        self.runs_value = self._num("runs_now", 110, "888 of 888 stable")
+        self.runs_value = self._num("runs_now", 110, "888")
         for lab, val in (("iteration_label", self.iteration_value), ("routed_label", self.routed_value),
                          ("vias_label", self.vias_value), ("elapsed_label", self.elapsed_value),
                          ("runs_label", self.runs_value), ("total_label", self.total_value),
@@ -1430,7 +1427,6 @@ class ProgressDialog(_Base):
         if self.preview_mode != "off":
             self._build_preview()
             self.TAB_ORDER = ("preview_last", "preview_run", "preview_best") + type(self).TAB_ORDER
-        self.stable_window = stable_window
         self._build_limit_row()
         hint = self.text(self, "progress", "cancel_hint")  # one short line; the full text is its tooltip
         hint.SetToolTip(W["cancel_hint_tip"])
@@ -1802,9 +1798,6 @@ class ProgressDialog(_Base):
             key = PHASE_KEYS.get(phase)
             self._phase_label(WORDING["progress"][key] if key else phase)
             return
-        if self.state.stable and phase in ("setup", "route", "done"):  # M-B0: the user's cue that OK is fine now
-            self._phase_label(WORDING["progress"]["phase_stable"])
-            return
         if phase in ("setup", "route", "done") and stage:  # the topological core names its stage (K1)
             self._phase_label(WORDING["progress"]["phase_route_stage"].format(stage=stage))
             return
@@ -1891,12 +1884,6 @@ class ProgressDialog(_Base):
         self.cancel_button.Disable()
         self.accept_button.Disable()
 
-    def set_stable(self, stable: bool) -> None:
-        """M-B0: once the routes are stable the dialog says "Routes stable" (title and phase line). The run goes on
-        (no stop on stable; the buttons stay Accept / Cancel); stable never goes back within a run."""
-        if self.state.set_stable(stable):
-            self.SetTitle(WORDING["progress"]["title_stable"].format(board=self.board))
-
     def update(self, p: Progress) -> None:
         W = WORDING["progress"]
         # pause-button: Pause acts only while a step that can pause runs (an engine job, a kicad-cli step); when none
@@ -1905,7 +1892,6 @@ class ProgressDialog(_Base):
             self._show_pause()
         if self.pause_button.IsEnabled() != self.state.pausable:
             self.pause_button.Enable(self.state.pausable)
-        self.set_stable(p.stable)
         self.set_phase(p.phase, p.stage, p.notice if p.limit_reached else "")
         if self.state.stopped or not (p.phase == "route" and p.total > 0):
             self.gauge.Pulse()
@@ -1930,13 +1916,13 @@ class ProgressDialog(_Base):
             key = (p.loop_run, p.loop_cycle, p.cycles_total)
             if key != self._loop_key:
                 self._loop_key, self._loop_wall = key, time.time()
-        elif self._round_from_engine:  # M-B0: [optimize] rounds is only a safety cap; the run ends at "stable"
+        elif self._round_from_engine:  # M-B0: [optimize] rounds is only a safety cap
             self._total_seen = max(self._total_seen, rnd)
             self.iteration_value.SetLabel(W["round_value"].format(round=self._total_seen))
         else:
             self.iteration_value.SetLabel(W["iteration_value"].format(iteration=rnd, cap=cap) if cap else str(rnd))
         runs = p.runs
-        self.runs_value.SetLabel(W["runs_value"].format(stable=p.runs_stable, runs=runs) if runs
+        self.runs_value.SetLabel(W["runs_value"].format(runs=runs) if runs
                                  else W["runs_pending"])
         self._set_score(p)
         ctx = round_context(p, self._loop_wall) or " "
@@ -2351,7 +2337,6 @@ class WxUi:
         self._timeout_s = float(Config.defaults().get("run", "timeout_s"))
         self._timeout_clock = str(Config.defaults().get("run", "timeout_clock"))
         self._iter_cap = int(Config.defaults().get("optimize", "rounds"))
-        self._stable_window = int(Config.defaults().get("optimize", "loop_stable_window"))
         self._last_progress: Progress | None = None
         self._limit_editable = False  # True once the pre-flight was answered with Route (the routing run)
         self._splash: SplashWindow | None = None
@@ -2360,8 +2345,7 @@ class WxUi:
         self._preview_interval = float(plugin_value(Config.defaults(), "run", "progress_preview_interval_s"))
         self._board_model: dict | None = None
 
-    #: M-B0: the progress dialog lets the user end the run (Accept, or Cancel); the run flow then does not stop the
-    #: engine at "Routes stable" by itself.
+    #: M-B0: only the user ends a dialog run (Accept, or Cancel) or its limit; the engine never stops at stable.
     waits_for_ok = True
 
     def set_context(self, board: str | None = None, report_dir=None, log_path=None, versions=None) -> None:
@@ -2443,22 +2427,19 @@ class WxUi:
         if available(pv) or unreleased_allowed():  # since-loud: a later release's setting keeps its default here
             self._preview_mode = str(eff("run", "progress_preview"))
             self._preview_interval = float(eff("run", "progress_preview_interval_s"))
-        self._stable_window = int(eff("optimize", "loop_stable_window"))
         return d
 
     def progress(self, p: Progress) -> bool:
         self._last_progress = p
         if self._progress is None:
             self._close_splash()
-            self._progress = ProgressDialog(self.ctx.board, self._timeout_s, self._iter_cap, self._stable_window,
-                                           self._timeout_clock, limit_editable=self._limit_editable,
-                                           preview=self._preview_mode if self._limit_editable else "off")
+            self._progress = ProgressDialog(self.ctx.board, self._timeout_s, self._iter_cap, self._timeout_clock,
+                                           limit_editable=self._limit_editable, preview=self._preview_mode if self._limit_editable else "off")
             if self._board_model is not None and self._progress.preview_kind is not None:
                 self._progress.set_board(self._board_model)
             self._present(self._progress)
         dlg = self._progress
-        # verify-sl3 F2: a press queued while the button still read Cancel is handled against that label first;
-        # only then may this progress turn the button into OK (and the second pump paints it)
+        # a press queued before this progress is handled first (the second pump paints the update)
         self._pump()
         dlg.update(p)
         self._pump()
@@ -2484,12 +2465,6 @@ class WxUi:
     def sketch(self, kind: str, sketch: dict) -> None:
         if self._progress is not None and self._progress.preview_kind is not None:
             self._progress.set_sketch(kind, sketch)
-
-    def ok_at_press(self) -> bool | None:
-        """Whether the routes were stable when the stop button (Accept; Cancel = False) was pressed, None = not
-        pressed (or no progress dialog). The run flow sends it to the engine, which latches it. O(1)."""
-        dlg = self._progress
-        return dlg.state.ok_at_press if dlg is not None and dlg.state.stopped else None
 
     def pause_wanted(self) -> bool:
         """pause-button: the user has the run paused (Pause pressed, no Resume / Accept / Cancel since). The run flow

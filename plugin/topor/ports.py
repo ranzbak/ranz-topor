@@ -128,12 +128,9 @@ class Progress:
     draw_s: float = 0.0
     drawing: bool = False
     opt_cpu_s: float = 0.0
-    # M-B0 (iterations like TopoR): "Routes stable" (the gain of the best result over the last [optimize]
-    # loop_stable_window loop cycles is below stable_gain_pct in every run), the best of N runs and the best result so
-    # far (what Accept keeps): routed of total, its run and round; its score is best_score (OP-7: each score once).
-    stable: bool = False
+    # M-B0 (iterations like TopoR): the best of N runs and the best result so far (what Accept keeps): routed of
+    # total, its run and round; its score is best_score (OP-7: each score once).
     runs: int = 0
-    runs_stable: int = 0
     best_routed: int = 0
     best_total: int = 0
     best_run: int = 0
@@ -211,11 +208,10 @@ class Progress:
         return Progress(str(d.get("phase", "")), int(d.get("iteration", 0)), int(d.get("routed", 0)),
                         int(d.get("total", 0)), int(d.get("vias", 0)), float(d.get("elapsed_s", 0.0)),
                         str(d.get("stage", "") or ""), int(d.get("round", 0) or 0), int(d.get("rounds", 0) or 0),
-                        stable=bool(d.get("stable", False)),
                         measure_s=float(d.get("measure_s", 0.0) or 0.0),
                         optimize_s=float(d.get("optimize_s", 0.0) or 0.0),
                         draw_s=float(d.get("draw_s", 0.0) or 0.0), drawing=bool(d.get("drawing", False)),
-                        runs=int(d.get("runs", 0) or 0), runs_stable=int(d.get("runs_stable", 0) or 0),
+                        runs=int(d.get("runs", 0) or 0),
                         best_routed=int(d.get("best_routed", 0) or 0), best_total=int(d.get("best_total", 0) or 0),
                         best_run=int(d.get("best_run", 0) or 0),
                         last_vs_best=str(d.get("last_vs_best", "") or ""),
@@ -237,18 +233,14 @@ class Progress:
 
 @dataclass
 class DialogState:
-    """The progress dialog's stop / pause / stable / limit state (PY-9: was eight attributes of the dialog plus a
-    latch in WxUi), wx-free so its rules are tested without a display. The rules, one method each: Accept and Cancel
-    are the two stop requests; the first press stops the run (``stopped_at``) and ends a pause; Cancel after Accept
-    still drops the run (``discarded``); ``ok_at_press`` is what the press read (stable at Accept; False for Cancel;
-    None = no press); Pause acts only while a step that can pause runs and before a stop; stable never goes back.
-    O(1) per call."""
+    """The progress dialog's stop / pause / limit state (PY-9: was eight attributes of the dialog plus a latch in
+    WxUi), wx-free so its rules are tested without a display. The rules, one method each: Accept and Cancel are the two
+    stop requests; the first press stops the run (``stopped_at``) and ends a pause; Cancel after Accept still drops the
+    run (``discarded``); Pause acts only while a step that can pause runs and before a stop. O(1) per call."""
     limit_editable: bool = True  # the routing run's dialog: the user may change the time limit
     stopped_at: float | None = None  # monotonic time of the first press (Accept or Cancel); None = running
     accepted: bool = False  # Accept: stop and take the best so far
     discarded: bool = False  # Cancel: stop at once, take nothing (also after an Accept, which it overrides)
-    ok_at_press: bool | None = None  # verify-sl3 F2: the routes were stable at the press (latched)
-    stable: bool = False  # M-B0: "Routes stable" was seen
     pausable: bool = False  # pause-button: a step that can pause runs (an engine job, a kicad-cli step)
     paused_at: float | None = None  # monotonic time Pause was pressed; None = not paused
     limit_request: float | None = None  # a limit change the run flow has not taken yet
@@ -269,28 +261,19 @@ class DialogState:
         """Accept: True when it stopped the run (not after an earlier press)."""
         if self.stopped:
             return False
-        self.ok_at_press = self.stable  # full pour stitching in the engine for a stable end
         self.accepted = True
         self._stop(now)
         return True
 
     def cancel(self, now: float) -> bool:
         """Cancel: True when it changed anything (not after an earlier Cancel); after an Accept it keeps the Accept's
-        press time and latch."""
+        press time."""
         if self.discarded:
             return False
         if not self.stopped:
-            self.ok_at_press = False
             self._stop(now)
         self.discarded = True
         return True
-
-    def set_stable(self, stable: bool) -> bool:
-        """True when the routes turned stable now (stable never goes back within a run)."""
-        if stable and not self.stable:
-            self.stable = True
-            return True
-        return False
 
     def set_pausable(self, pausable: bool) -> bool:
         """A step that can pause runs (or not); when none runs any more the pause is over. True when that ended a
@@ -364,11 +347,6 @@ class UiPort(Protocol):
     #       change the status line."""
 
     # Optional (the interactive progress dialog only; UIs without it are judged by the progress they returned False on):
-    #   def ok_at_press(self) -> bool | None:
-    #       """Whether the routes were stable when the stop button was pressed (True = Accept at "Routes stable",
-    #       False = Accept before it, or Cancel), or None when it was not pressed. A press is handled at the next
-    #       ``progress`` call, whose progress may already say stable: this is what the user saw, and what the run flow
-    #       sends to the engine."""
     #   def stop_discards(self) -> bool:
     #       """True once the user pressed Cancel (sticky, also after an Accept): the run flow stops the engine job
     #       without waiting for it, discards whatever it returns and ends the run "cancelled" with the board untouched

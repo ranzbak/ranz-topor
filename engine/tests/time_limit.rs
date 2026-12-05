@@ -15,7 +15,7 @@ fn eprom() -> BoardModel {
 /// loop has no cycle cap): only the limit or Cancel ends it.
 fn opts(limit_s: f64) -> Options {
     Options::from_json(&format!(
-        r#"{{"runs": 1, "wall_clock_s": {limit_s}, "stop_when_stable": false, "finish_when_stable": false, "topo_rounds": 100000, "stable_gain_pct": 0.0, "threads": 2}}"#
+        r#"{{"runs": 1, "wall_clock_s": {limit_s}, "stop_when_stable": false, "topo_rounds": 100000, "stable_gain_pct": 0.0, "threads": 2}}"#
     ))
     .expect("options parse")
 }
@@ -56,7 +56,7 @@ fn no_limit_set_during_the_run_needs_cancel() {
     let h = std::thread::spawn(move || route_with(&m, &o, &c2));
     std::thread::sleep(Duration::from_millis(2500));
     assert!(!h.is_finished(), "no limit: the 1 s start limit must not fire");
-    ctl.request_cancel();
+    ctl.request_stop();
     let r = h.join().expect("run thread");
     assert_ne!(r.stop_reason, "timeout", "{:?}", r.warnings);
 }

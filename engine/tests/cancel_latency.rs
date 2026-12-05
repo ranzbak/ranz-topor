@@ -13,7 +13,7 @@ fn eprom() -> BoardModel {
 /// The dialog's run (no stop at stable) that never ends by itself: only Cancel ends it.
 fn opts(extra: &str) -> Options {
     Options::from_json(&format!(
-        r#"{{"wall_clock_s": 600.0, "stop_when_stable": false, "finish_when_stable": false, "topo_rounds": 100000, "loop_stable_window": 100000{extra}}}"#
+        r#"{{"wall_clock_s": 600.0, "stop_when_stable": false, "topo_rounds": 100000, "loop_stable_window": 100000{extra}}}"#
     ))
     .expect("options parse")
 }
@@ -51,7 +51,7 @@ fn cancel_after(o: Options, from: After, after: Duration) -> (RouteResult, f64) 
     std::thread::sleep(after);
     assert!(!h.is_finished(), "the run ended before the Cancel at {after:?}");
     let t = Instant::now();
-    ctl.request_cancel();
+    ctl.request_stop();
     let r = h.join().expect("run thread");
     (r, t.elapsed().as_secs_f64())
 }
@@ -90,7 +90,7 @@ fn cancel_during_the_projection_ends_quickly() {
     let o = opts("");
     let ctl = RunControl::new();
     ctl.limit.init(o.wall_clock_s);
-    ctl.request_cancel();
+    ctl.request_stop();
     let t = Instant::now();
     let r = route_with(&m, &o, &ctl);
     assert!(t.elapsed().as_secs_f64() < BOUND_S, "took {:.2} s", t.elapsed().as_secs_f64());
@@ -137,7 +137,7 @@ fn cancel_in_p3_p4_ends_quickly() {
         }
         std::thread::sleep(Duration::from_millis(300));
         let t = Instant::now();
-        ctl.request_cancel();
+        ctl.request_stop();
         // limit-p3p4: the stop ends the planning within a move; the plan so far is then drawn (not
         // counted here: the drawing of a kept plan runs to its end, as the TopoR loop's pick does).
         while !(h.is_finished() || ["picking", "drawing", "fuse and polish", "pour stitching"].iter().any(|k| ctl.snapshot().stage.contains(k))) {

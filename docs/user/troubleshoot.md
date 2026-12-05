@@ -252,9 +252,9 @@ not repeat exactly (the report's notes say whether it was repeatable).
 
 *Severity: warning.*
 
-**Cause.** topor.toml sets a key that is deprecated (e.g. optimize.finish_when_stable since 2026-11-17: with the progress dialog nothing ends the run at Routes stable any more, only Accept or Cancel does); the key is ignored.
+**Cause.** topor.toml sets a key that is deprecated; the key is ignored.
 
-**Fix.** In the pre-flight dialog select the finding and tick Use the current default: Route then comments the line out. Or delete the line the finding names by hand; runs without the dialog keep their stop at stable (optimize.stable_patience). docs/user/configuration.md, section Deprecated keys, says why.
+**Fix.** In the pre-flight dialog select the finding and tick Use the current default: Route then comments the line out. Or delete the line the finding names by hand. docs/user/configuration.md, section Deprecated keys, says why and which key takes its place (e.g. optimize.stable_patience).
 
 ### CFG_NOT_YET_AVAILABLE
 
@@ -814,7 +814,7 @@ not repeat exactly (the report's notes say whether it was repeatable).
 
 **Cause.** A time bound stopped the topological core before its routes were stable ([optimize] loop_stable_window / stable_gain_pct); the result is the best so far and may differ between runs and machines. The time limit counts optimizing time only (the initial routing and the TopoR loop of every run; run.timeout_scope = optimizing, the default): the final drawing after it is not counted, so the router time is the limit plus that drawing (the summary prints both). The stop reason says which bound: timeout_wall (the optimizing time limit on the wall clock), timeout_cpu (the optimizing time limit in CPU seconds summed over all threads, run.timeout_clock = cpu), or loop_time_share (the time limit was NOT reached: [optimize] loop_time_share, set below its default 1.0, ended the TopoR loop at that share of the time left when it began).
 
-**Fix.** Raise run.timeout_s (0 = no limit; Accept and Cancel always work; run.timeout_clock chooses wall or cpu seconds) and route again, or add time while the router runs (progress dialog: +5 min / +15 min or a new Time limit; the loop's share follows the new limit), or lower [optimize] runs (best of N runs share the threads); with stop reason loop_time_share raise [optimize] loop_time_share (1.0, the default, = the loop runs to the limit); wait for "Routes stable" and press Accept for a reproducible result.
+**Fix.** Raise run.timeout_s (0 = no limit; Accept and Cancel always work; run.timeout_clock chooses wall or cpu seconds) and route again, or add time while the router runs (progress dialog: +5 min / +15 min or a new Time limit; the loop's share follows the new limit), or lower [optimize] runs (best of N runs share the threads); with stop reason loop_time_share raise [optimize] loop_time_share (1.0, the default, = the loop runs to the limit).
 
 ### TIME_DRAWING_CUT
 

@@ -769,7 +769,6 @@ class RunState:
     cap_hit: bool = False  # F3: the overrun cap fired
     job_paused: bool = False  # pause-button: the engine job was paused by the dialog (the last state sent)
     limit_noted: bool = False  # the engine's "time limit reached" line is logged
-    ok_stable: bool = False  # M-B0: OK at "Routes stable" (not a cancel)
     cli_paused: bool = False  # pause-button: kicad-cli is stopped
     no_project: Finding | None = None  # DRC_WITHOUT_PROJECT: the DRC copy lost the board's project
 
@@ -1098,12 +1097,9 @@ class _RunFlow:
                 log.line(line)
             self.report.facts["grid"] = glines
         if getattr(ui, "waits_for_ok", False):
-            # M-B0: with the progress dialog the user ends the run (OK once the routes are stable); headless runs
-            # (harness, MCP) stop at "Routes stable" + [optimize] stable_patience by themselves. User 2026-11-17 ("the
-            # button should change from 'Cancel' to 'Ok' and the optimizer should keep running like it does for TopoR"):
-            # nothing else ends a dialog run at stable, so the engine's own finish at stable stays off (the topor.toml
-            # keys are deprecated, CFG_DEPRECATED_KEY).
-            opts.update(stop_when_stable=False, finish_when_stable=False, finish_patience=0)
+            # M-B0: with the progress dialog the user ends the run (Accept / Cancel, or the time limit); headless runs
+            # (harness, MCP) stop at "Routes stable" + [optimize] stable_patience by themselves
+            opts.update(stop_when_stable=False)
         self.budget = budget = float(opts.get("wall_clock_s", 600.0))
         # run.timeout_clock = "cpu": timeout_s counts CPU seconds of the engine jobs (time.process_time deltas, all
         # threads summed); the plugin cancels the job when it is reached and the engine's own wall limit is off.
@@ -1300,9 +1296,9 @@ class _RunFlow:
             cap_line = postrun.OVERRUN_CAP_LINE
             # the engine's own cap line and time-budget line carry no CPU clock: the plugin's line below names the CPU limit
             warns = [w for w in rr.get("warnings") or [] if not str(w).startswith((cap_line, postrun.TIME_HIT))]
-            # verify-sl4 N1: ... except its reason when it is the OK / stable one (OK at Routes stable, then the limit cut
-            # the drawing of the stable plan): no clock in it, and the CPU line alone would hide why an OK ended in a
-            # timeout
+            # verify-sl4 N1: ... except its reason when it is the stable one (a headless run ended stable, then the limit
+            # cut the drawing of the stable plan): no clock in it, and the CPU line alone would hide why a stable run
+            # ended in a timeout
             eng_hit = next((str(w) for w in rr.get("warnings") or [] if str(w).startswith(postrun.TIME_HIT)), "")
             why = eng_hit.split(" (", 1)[1] if " (" in eng_hit else ""
             why = why[:-1] if why.endswith(")") else why  # the line's own closing parenthesis only
@@ -1321,8 +1317,7 @@ class _RunFlow:
         elif out.stop_reason == "timeout":
             out.stop_reason = "timeout_wall"
             rr = {**rr, "stop_reason": "timeout_wall"}
-        # M-B0: OK after "Routes stable" is not a cancel (stop_reason "stable"): the user took the stable result.
-        out.cancelled = bool((st.cancel and not st.ok_stable) or out.stop_reason == "cancel")
+        out.cancelled = bool(st.cancel or out.stop_reason == "cancel")
         # time-limit-fix: one clock for the router time: the wall seconds of the engine jobs as the poll loop measured
         # them (job start to result), what the wall limit counts (engine_limit), the progress dialog shows (Router time)
         # and the summary prints; the DRC loop's own figure also held the JSON and arc work around the job
@@ -1751,20 +1746,9 @@ class EngineJobPoll:
         st, log = self.st, self.log
         if st.cancel and self.cancelled_at is None:
             self.cancelled_at = now
-            # user 2026-11-17: the button read OK ("Routes stable": keep the result, labelled stable, the pour
-            # stitching in full) or Cancel; the engine latches what it was at this request, so its stop_reason
-            # and this run's `cancelled` agree whatever the runs do after it
-            # verify-sl3 F2: what the button read AT the press (the UI latches it), not the label after this
-            # progress, which may have turned it into OK; a UI without the latch: the progress it stopped on
-            read = getattr(self.ui, "ok_at_press", None)
-            pressed = read() if callable(read) else None
-            ok = bool(p.stable) if pressed is None else bool(pressed)
-            self.job.cancel(ok=ok)
-            log.line("Accept: waiting for the engine to finish its current stage")
-            if ok:  # M-B0: OK after "Routes stable": the best so far is the board the user gets
-                st.ok_stable = True
-                # "Routes stable" waits for a pick (user 2026-11-17): with the TopoR loop Best so far is the
-                # loops' predicted pick until the one picked is drawn
-                log.line(f"Accept at Routes stable: best so far {p.best_routed}/{p.best_total} routed, "
-                         f"{float(p.best_score.get('length_mm', 0.0)) / 1000:.3f} m, {p.best_score.get('vias', 0)} vias "
-                         f"(run {p.best_run} of {p.runs})")
+            # Accept (user 2026-12-05): the engine ends its planning step and draws the best plan in full, pour
+            # stitching included; only Cancel (handle_discard) and the time limit cut a drawing
+            self.job.cancel()
+            log.line(f"Accept: best so far {p.best_routed}/{p.best_total} routed, "
+                     f"{float(p.best_score.get('length_mm', 0.0)) / 1000:.3f} m, {p.best_score.get('vias', 0)} vias "
+                     f"(run {p.best_run} of {p.runs}); waiting for the engine to finish its current stage and draw it")

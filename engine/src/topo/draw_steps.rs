@@ -107,7 +107,8 @@ pub(super) fn fuse_pour_check(c: &PourCtx, book: &mut DrawBook, dr: &mut Drawer,
     // Test point (acts, e.g. reaches the limit; the answer is not used): the stitching begins.
     let _ = ctl.test_point("fuse pour check begin");
     let pc_stop = || {
-        let c = test_cut || ctl.is_cancelled() || rstop.limit_cut();
+        // Accept never cuts it (user 2026-12-05): only Cancel (discard) and the limit
+        let c = test_cut || ctl.is_discarded() || rstop.limit_cut();
         if c {
             pc_cut.set(true);
         }
@@ -159,7 +160,7 @@ pub(super) fn fuse_pour_check(c: &PourCtx, book: &mut DrawBook, dr: &mut Drawer,
     // new piece), so `fuse_pour_rounds` (0: every move at once) decides what is undone.
     let worse = ctl.test_point("fuse pour worse");
     let mut rechecked = 0usize;
-    while !pc_cut.get() && (undo_all || (partial && rounds == 0) || (worse && rounds == 0) || !fusepour::fused_ok(&cur, &base)) && !ctl.is_cancelled() {
+    while !pc_cut.get() && (undo_all || (partial && rounds == 0) || (worse && rounds == 0) || !fusepour::fused_ok(&cur, &base)) && !ctl.is_discarded() {
         let mut seed: BTreeSet<usize> = BTreeSet::new();
         if partial && rounds == 0 {
             seed.extend(mv.iter().position(|m| m.onto != fusepour::NO_WIRE));
@@ -232,7 +233,7 @@ pub(super) fn fuse_pour_check(c: &PourCtx, book: &mut DrawBook, dr: &mut Drawer,
         if undone_nets.is_empty() { String::new() } else { format!(" ({})", undone_nets.iter().cloned().collect::<Vec<_>>().join(", ")) },
         cur.len(),
         fusepour::new_pieces(&cur, &base).len(),
-        if pc_cut.get() { "; the time limit or Accept cut its stitching: the moves not undone by then stay" } else { "" },
+        if pc_cut.get() { "; the time limit cut its stitching: the moves not undone by then stay" } else { "" },
         t_pc.elapsed().as_secs_f64()
     ));
     lines

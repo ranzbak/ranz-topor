@@ -73,7 +73,7 @@ fn dense(n: usize, seed: u64) -> BoardModel {
 /// The dialog's run: no stop at stable, no overrun cap (the KiCad dialog's `auto`), one run.
 fn opts(grace: f64, limit_s: f64) -> Options {
     Options::from_json(&format!(
-        r#"{{"wall_clock_s": {limit_s}, "limit_grace_s": {grace}, "timeout_overrun_s": "none", "stop_when_stable": false, "finish_when_stable": false, "runs": 1}}"#
+        r#"{{"wall_clock_s": {limit_s}, "limit_grace_s": {grace}, "timeout_overrun_s": "none", "stop_when_stable": false, "runs": 1}}"#
     ))
     .expect("options parse")
 }
@@ -120,7 +120,7 @@ fn run_at(m: &BoardModel, o: &Options, at: &'static str, nth: usize, act: Act) -
         if p == at && calls2.fetch_add(1, Ordering::SeqCst) + 1 == nth && !done2.swap(true, Ordering::SeqCst) {
             match act {
                 Act::Reach => c2.limit.reach(),
-                Act::Stop => c2.request_stop(Some(false)),
+                Act::Stop => c2.request_stop(),
             }
         }
         false
@@ -283,7 +283,7 @@ fn a_stop_before_p2_ends_keeps_no_plan() {
         assert!(t0.elapsed().as_secs() < 120, "never reached P2");
         std::thread::sleep(Duration::from_millis(1));
     }
-    ctl.request_stop(Some(false));
+    ctl.request_stop();
     let r = h.join().expect("run thread");
     if !r.items.is_empty() {
         // P2 ended before the stop was seen (a loaded machine): then the plan is drawn, never a half one.
@@ -370,7 +370,7 @@ fn cancel_while_the_traces_are_drawn_ends_the_drawing_and_takes_nothing() {
         }
         match p {
             // end the TopoR loop at once (no stop at stable): Accept at the first plan
-            "plan ready" => c2.request_stop(Some(false)),
+            "plan ready" => c2.request_stop(),
             "no sequential run" if w.is_none() => {
                 *w = Some(Instant::now());
                 c2.request_discard();

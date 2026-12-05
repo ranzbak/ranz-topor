@@ -4,10 +4,8 @@
 //! the engine gets `wall_clock_s` 0 and is told `RouteJob.reach_limit` = `limit.reach()`).
 //! Definition of done 13 (stable-label round 2). eprom-to-kernal, one run, cheap.
 //!
-//! User 2026-11-17 "Report stable live": the TopoR loop shows "Routes stable" while it still runs,
-//! so OK (= Cancel) at the live stable ends the run before its cycle cap with stop_reason "stable".
-//! A dialog run never ends BY ITSELF at stable (only OK / Cancel / cap / time limit); headless runs
-//! keep stopping at stable.
+//! A dialog run never ends at stable (only Accept / Cancel / cap / time limit, user 2026-12-05:
+//! the dialog has no stable logic); headless runs keep stopping at stable.
 
 use std::time::{Duration, Instant};
 use topor_engine::control::RunControl;
@@ -34,10 +32,8 @@ enum Mode {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Act {
     Nothing,
-    /// OK / Cancel the moment the progress shows "Routes stable".
-    OkAtStable,
-    /// Cancel while the loop runs, before stable (the loop never gets stable here).
-    CancelInLoop,
+    /// Accept while the loop runs.
+    AcceptInLoop,
     /// The limit is reached while the loop runs (wall: the limit set below the time spent; cpu: the
     /// plugin's `reach_limit`).
     LimitInLoop,
@@ -74,11 +70,7 @@ fn run_on(m: BoardModel, o: &Options, act: Act, clock: Clock) -> (RouteResult, b
     if act != Act::Nothing {
         loop {
             let p = ctl.snapshot();
-            let ready = match act {
-                Act::OkAtStable => p.stable,
-                _ => p.stage.contains("TopoR loop"),
-            };
-            if ready {
+            if p.stage.contains("TopoR loop") {
                 break;
             }
             assert!(!h.is_finished(), "the run ended before {act:?}: {p:?}");
@@ -87,12 +79,10 @@ fn run_on(m: BoardModel, o: &Options, act: Act, clock: Clock) -> (RouteResult, b
             assert!(t.elapsed() < Duration::from_secs(bound), "never ready for {act:?}: {p:?}");
             std::thread::sleep(Duration::from_millis(5));
         }
-        if act != Act::OkAtStable {
-            std::thread::sleep(Duration::from_millis(100)); // a few loop cycles
-        }
+        std::thread::sleep(Duration::from_millis(100)); // a few loop cycles
         running = !h.is_finished();
         match act {
-            Act::OkAtStable | Act::CancelInLoop => ctl.request_cancel(),
+            Act::AcceptInLoop => ctl.request_stop(),
             Act::LimitInLoop if clock == Clock::Wall => ctl.set_time_limit(0.001), // below the time spent
             Act::LimitInLoop => ctl.limit.reach(),
             Act::Nothing => {}
@@ -110,26 +100,13 @@ fn no_budget_warning(r: &RouteResult) {
 
 fn check(mode: Mode, clock: Clock) {
     let tag = format!("{mode:?}/{clock:?}");
-    // "stable": headless = the loop's own stop at stable; dialog = finish_when_stable (its own stop)
-    // and OK at the live "Routes stable" (the loop ends mid-way, before the cap).
-    let fin = if mode == Mode::Dialog { r#", "finish_when_stable": true, "topo_rounds": 1000"# } else { r#", "topo_rounds": 1000"# };
-    let (r, _) = run(&opts(mode, clock, fin), Act::Nothing, clock);
-    let (n, st, by) = loop_line(&r);
-    assert_eq!((r.stop_reason.as_str(), by.as_str()), ("stable", "stable"), "{tag}: {:?}", r.warnings);
-    assert!(st.is_some_and(|s| s == n) && !r.timed_out, "{tag}: {n} {st:?}");
-    no_budget_warning(&r);
-    if mode == Mode::Dialog {
-        // TW3: the dialog's loop has no cycle cap (rounds = 3 is not obeyed); stable needs the
-        // four bests unchanged for loop_stable_window = 8 cycles, so it comes after cycle 3
-        let (r, running) = run(&opts(mode, clock, r#", "topo_rounds": 3"#), Act::OkAtStable, clock);
+    // "stable": headless only, the loop's own stop at stable (a dialog run never ends at stable)
+    if mode == Mode::Headless {
+        let (r, _) = run(&opts(mode, clock, r#", "topo_rounds": 1000"#), Act::Nothing, clock);
         let (n, st, by) = loop_line(&r);
-        assert!(running, "{tag}: OK reached a running engine");
-        assert_eq!(r.stop_reason, "stable", "{tag}: {:?}", r.warnings);
-        assert_eq!(by, "Accept", "{tag}: the loop ended by the OK ({n} cycles, stable at {st:?})");
-        assert!(st.is_some_and(|s| s <= n) && n > 3, "{tag}: no cycle cap in the dialog: {n} {st:?}");
-        assert!(!r.timed_out && r.converged, "{tag}");
+        assert_eq!((r.stop_reason.as_str(), by.as_str()), ("stable", "stable"), "{tag}: {:?}", r.warnings);
+        assert!(st.is_some_and(|s| s == n) && !r.timed_out, "{tag}: {n} {st:?}");
         no_budget_warning(&r);
-        assert!(r.routed > 0 && r.routed == r.connections_total, "{tag}: the stable board, drawn in full: {} of {}", r.routed, r.connections_total);
     }
     // "round cap": the cap before stable (headless; the dialog's loop has no cycle cap since TW3,
     // above). With restart = "stall" (the rule before TW3) the dialog still obeys rounds.
@@ -150,8 +127,8 @@ fn check(mode: Mode, clock: Clock) {
         assert!(by == "time" && st.is_none() && r.timed_out, "{tag} hard {hard}: {by} {st:?}");
         assert!(r.warnings.iter().any(|w| w.starts_with("time budget hit")), "{tag} hard {hard}: {:?}", r.warnings);
     }
-    // "cancel": Cancel before stable
-    let (r, running) = run(&opts(mode, clock, NEVER_STABLE), Act::CancelInLoop, clock);
+    // "cancel": Accept while the loop runs
+    let (r, running) = run(&opts(mode, clock, NEVER_STABLE), Act::AcceptInLoop, clock);
     let (_, st, by) = loop_line(&r);
     assert!(running, "{tag}");
     assert_eq!((r.stop_reason.as_str(), by.as_str()), ("cancel", "Accept"), "{tag}: {:?}", r.warnings);
@@ -220,154 +197,83 @@ fn stitching(r: &RouteResult) -> Option<(usize, usize)> {
     Some((n[0], n[1]))
 }
 
-/// User/lead 2026-11-17: OK at the live "Routes stable" = the same post-loop work as a run that ended
-/// at stable by itself, so the pour stitching runs to its end (and says so); a Cancel before stable
-/// still ends it (after the pass in progress: none had begun, so nothing is stitched).
+/// User 2026-12-05 (Accept = "draw the best plan completely"; qm session: Accept placed 0 stitch
+/// vias, 41 pour pieces open): Accept never cuts the final drawing or its pour stitching, whether
+/// it comes while the TopoR loop runs or during the final drawing itself; the stitching joins the
+/// piece the SIG trace cuts off. Cancel (discard) during the final drawing still takes nothing.
 #[test]
-fn ok_at_live_stable_stitches_in_full_cancel_before_stable_does_not() {
-    let o = opts(Mode::Dialog, Clock::Wall, r#", "topo_rounds": 100000"#);
-    let (ok, running) = run_on(pour_cut_board(), &o, Act::OkAtStable, Clock::Wall);
-    assert!(running && ok.stop_reason == "stable", "{:?}", ok.warnings);
+fn accept_draws_the_plan_and_its_pour_stitching_in_full_cancel_takes_nothing() {
+    // Accept while the dialog's loop runs
+    let (ok, running) = run_on(pour_cut_board(), &opts(Mode::Dialog, Clock::Wall, NEVER_STABLE), Act::AcceptInLoop, Clock::Wall);
+    assert!(running && ok.stop_reason == "cancel", "{:?}", ok.warnings);
     let (before, after) = stitching(&ok).expect("the routed SIG trace cuts off U1's pour piece (premise)");
-    assert!(before > 0 && after < before, "the stitching ran: {before} -> {after}");
-    assert!(ok.warnings.iter().any(|w| w.starts_with("Accept at Routes stable: the pour stitching ran to its end")), "{:?}", ok.warnings);
-    let (c, running) = run_on(pour_cut_board(), &opts(Mode::Dialog, Clock::Wall, NEVER_STABLE), Act::CancelInLoop, Clock::Wall);
-    assert!(running && c.stop_reason == "cancel", "{:?}", c.warnings);
-    assert!(!c.warnings.iter().any(|w| w.starts_with("Accept at Routes stable")), "{:?}", c.warnings);
-    let (b, a) = stitching(&c).expect("cancel: stitching line (cut before its first pass)");
-    assert_eq!(a, b, "a Cancel before stable ends the stitching: nothing stitched");
-}
-
-/// Runs `o` on the eprom in a rayon pool of `threads` (the engine's share: its compute slots are
-/// `min(runs, threads)`); the watcher polls the progress every millisecond and sends one stop
-/// request (`request_cancel`: OK when the progress shows "Routes stable" at that moment, else
-/// Cancel) the first time `when` holds; when "Routes stable" comes first it stops anyway and says
-/// so. Returns the result and the progress at the request (`None`: `when` never held).
-fn run_threads(o: &Options, threads: usize, when: fn(&topor_engine::control::Progress) -> bool) -> (RouteResult, Option<topor_engine::control::Progress>) {
-    let ctl = RunControl::new();
-    let (c2, o2) = (ctl.clone(), o.clone());
-    let h = std::thread::spawn(move || {
-        let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().expect("pool");
-        pool.install(|| route_with(&eprom(), &o2, &c2))
-    });
-    let t = Instant::now();
-    let bound = Duration::from_secs(if cfg!(debug_assertions) { 300 } else { 60 });
-    let mut at = None;
-    loop {
-        assert!(!h.is_finished(), "the run ended before the stop request");
-        let p = ctl.snapshot();
-        if when(&p) {
-            ctl.request_cancel();
-            at = Some(p);
-            break;
-        }
-        if p.stable || t.elapsed() > bound {
-            ctl.request_cancel(); // missed the moment (or never): end it anyway
-            assert!(t.elapsed() <= bound, "never ready in {bound:?}: {p:?}");
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    (h.join().expect("run thread"), at)
-}
-
-/// verify-sl2 V1 (user 2026-11-17): Cancel at "1 of 2 stable" (the button still read Cancel) is a
-/// Cancel, whichever run's pick is drawn and however the other run ends after it: stop_reason
-/// "cancel", no "OK at Routes stable" and the pour stitching cut. Before the latch these seeds
-/// drew the stable run's pick and ended "stable" with the stitching in full (probe P3).
-/// Deterministic (TW3 test fix round, lead 2026-11-18): no watcher polling the progress, no wall
-/// clock. One engine thread = one compute slot, so run 1's loop runs alone until it is stable while
-/// run 2 has not begun; the test hook at its first "stable yield check" (before the next cycle,
-/// after the progress showed it stable) presses the button there, synchronously: the moment
-/// "1 of 2 stable" by construction. `restart = "stall"`: each run's own stable meter (with the
-/// hybrid, stable is the shared table's, and the table waits for run 2); the latch under test is
-/// the dialog's, the same for every restart mode.
-#[test]
-fn cancel_at_one_of_two_runs_stable_is_a_cancel() {
-    cancel_at_one_of_two_stable(r#", "restart": "stall""#);
-}
-
-/// V6 (verify tw3 r1): the same under the default hybrid restart, where stable is the shared variant
-/// table's. One compute slot: the runs take turns at the table's sync points, and the first run whose
-/// loop shows the table's stable reaches its stable yield check before the other run is given a view
-/// of it, so the moment "1 of 2 stable" is again there by construction.
-#[test]
-fn cancel_at_one_of_two_runs_stable_under_the_hybrid_is_a_cancel() {
-    cancel_at_one_of_two_stable("");
-}
-
-fn cancel_at_one_of_two_stable(extra: &str) {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, Mutex};
-    for seed in [2u64, 3, 4, 8] {
-        let o = Options::from_json(&format!(r#"{{"runs": 2, "seed": {seed}, "wall_clock_s": 300, "stop_when_stable": false, "topo_rounds": 100000{extra}}}"#)).expect("options");
+    assert!(before > 0 && after < before, "Accept in the loop: the stitching ran to its end: {before} -> {after}");
+    assert_eq!(ok.routed, ok.connections_total, "drawn in full");
+    // Accept / Cancel during the final drawing (the hook at its first drawn wire)
+    for discard in [false, true] {
+        let o = opts(Mode::Headless, Clock::Wall, r#", "topo_rounds": 100000"#);
         let mut ctl = RunControl::new();
-        let (press, once) = (ctl.clone(), Arc::new(AtomicBool::new(false)));
-        let at = Arc::new(Mutex::new(None));
-        let a2 = at.clone();
-        ctl.set_test_hook(move |p| {
-            if p == "stable yield check" && !once.swap(true, Ordering::SeqCst) {
-                *a2.lock().unwrap() = Some(press.snapshot());
-                press.request_cancel(); // the button reads Cancel: not every run is stable
+        let press = ctl.clone();
+        let once = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let o2 = once.clone();
+        ctl.set_test_hook(move |pt| {
+            if pt == "fail wire drawing" && !o2.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                if discard {
+                    press.request_discard();
+                } else {
+                    press.request_stop();
+                }
             }
             false
         });
-        let r = {
-            let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build().expect("pool");
-            pool.install(|| route_with(&eprom(), &o, &ctl))
-        };
-        let p = at.lock().unwrap().clone().unwrap_or_else(|| panic!("seed {seed}{extra}: no run reached its stable yield check: {:?}", r.warnings));
-        assert!(p.runs == 2 && p.runs_stable == 1 && !p.stable, "seed {seed}{extra}: premise {p:?}");
-        assert_eq!(r.stop_reason, "cancel", "seed {seed}{extra}: {:?}", r.warnings);
-        assert!(!r.warnings.iter().any(|w| w.starts_with("Accept at Routes stable")), "seed {seed}{extra}: {:?}", r.warnings);
-        if let Some((before, after)) = stitching(&r) {
-            assert_eq!(after, before, "seed {seed}{extra}: a Cancel before stable cuts the stitching");
+        let r = route_with(&pour_cut_board(), &o, &ctl);
+        assert!(once.load(std::sync::atomic::Ordering::SeqCst), "discard {discard}: the hook reached the drawing (premise)");
+        assert_eq!(r.stop_reason, "cancel", "discard {discard}: {:?}", r.warnings);
+        if discard {
+            assert!(r.items.is_empty() && r.warnings.first().is_some_and(|w| w.starts_with("Cancel: the run was discarded")), "Cancel takes nothing: {:?}", r.warnings);
+        } else {
+            let (before, after) = stitching(&r).expect("stitching line");
+            assert!(before > 0 && after < before, "Accept in the drawing: the stitching ran to its end: {before} -> {after}");
+            assert_eq!(r.routed, r.connections_total, "drawn in full");
         }
     }
 }
 
-/// User 2026-11-17 "free the slot" (verify-sl2 V2): with fewer engine threads than runs a run whose
-/// TopoR loop is stable gives its compute slot to a run not yet begun, so "Routes stable" (every
-/// run stable) comes while the loops run, far before any cap, and Best so far is not empty then
-/// (the loops' predicted pick); OK there ends it "stable". Before, the first runs held their slots
-/// up to the cycle cap and the last run never began.
+/// User 2026-11-17 "free the slot" (the dialog's loops never end at stable): with fewer engine
+/// threads than runs a run whose TopoR loop is stable gives its compute slot to a run not yet begun.
 #[test]
-fn routes_stable_comes_with_fewer_threads_than_runs() {
-    let o = Options::from_json(r#"{"runs": 3, "wall_clock_s": 300, "stop_when_stable": false, "topo_rounds": 100000}"#).expect("options");
-    let (r, at) = run_threads(&o, 2, |p| p.stable);
-    let p = at.expect("Routes stable while the loops run");
-    assert!(p.runs == 3 && p.runs_stable == 3 && p.runs_done == 0, "every run stable, none ended (no cap): {p:?}");
-    assert!(p.best_total > 0 && p.best_round > 0, "a pick to keep at Routes stable: {p:?}");
-    assert_eq!(r.stop_reason, "stable", "{:?}", r.warnings);
-    let (n, st, by) = loop_line(&r);
-    assert!(by == "Accept" && st.is_some_and(|s| s <= n) && n < 100000, "{n} {st:?} {by}");
+fn a_stable_run_gives_its_slot_with_fewer_threads_than_runs() {
+    let o = Options::from_json(r#"{"runs": 3, "wall_clock_s": 120, "stop_when_stable": false, "topo_rounds": 100000}"#).expect("options");
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    let mut ctl = RunControl::new();
+    let press = ctl.clone();
+    let given = Arc::new(AtomicBool::new(false));
+    let g2 = given.clone();
+    ctl.set_test_hook(move |p| {
+        if p == "stable slot given" {
+            g2.store(true, Ordering::SeqCst);
+            press.request_stop();
+        }
+        false
+    });
+    let r = {
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().expect("pool");
+        pool.install(|| route_with(&eprom(), &o, &ctl))
+    };
+    // the yield line lives in the yielding run's result, which Accept may not pick: check the hook itself
+    assert!(given.load(Ordering::SeqCst), "no run gave its slot: {:?}", r.warnings);
+    assert_eq!(r.stop_reason, "cancel", "Accept at the first slot given, not the limit: {:?}", r.warnings);
 }
 
-/// User 2026-11-17: the first progress that shows "Routes stable" has a pick to keep (Best so far
-/// not empty), with one run and with several (the TopoR loop's predicted pick, nothing drawn yet).
+/// verify-sl3 F1 (probe P2c): Accept (dialog), or the stop at stable (headless), then a hard time
+/// limit that passes INSIDE the one drawing, past the round's 1 s floor (the test hook at the first
+/// drawn wire sets the limit just ahead and sleeps past it). Accept never cuts the drawing, the
+/// limit still does (user 2026-12-05): the time limit line names the cut, the result is timed out.
+/// Headless the limit, not the stable stop, ended what is drawn: stop_reason "timeout" with the
+/// TIME_HIT line naming the stable plan, never "stable"; with Accept stop_reason "cancel".
 #[test]
-fn the_first_routes_stable_has_a_best_so_far() {
-    for runs in [1usize, 3] {
-        let o = Options::from_json(&format!(r#"{{"runs": {runs}, "wall_clock_s": 300, "stop_when_stable": false, "topo_rounds": 100000}}"#)).expect("options");
-        let (r, at) = run_threads(&o, runs, |p| p.stable);
-        let p = at.expect("Routes stable");
-        assert!(p.best_total == r.connections_total && p.best_routed > 0 && p.best_round == 1 && p.best_run >= 1, "runs {runs}: {p:?}");
-        // the predicted pick counts the planned connections, and every one of them is drawn (never drop)
-        assert_eq!(p.best_routed, r.routed, "runs {runs}");
-        assert_eq!(r.stop_reason, "stable", "runs {runs}");
-    }
-}
-
-/// verify-sl3 F1 (probe P2c): OK at Routes stable (dialog), or the stop at stable (headless), then a
-/// hard time limit that passes INSIDE the one drawing, past the round's 1 s floor (the test hook at
-/// the first drawn wire sets the limit just ahead and sleeps past it). The limit, not the OK / the
-/// stable stop, ended what is drawn: the result says timeout (stop_reason "timeout", timed_out) with
-/// the TIME_HIT line naming the stable plan, never "stable"; on the pour board the limit cuts the
-/// pour stitching, so no "ran to its end" line stands next to "the pour stitching was cut".
-/// Before the fix the OK cases ended "stable", timed_out false (eprom routed 1 of 27), and the
-/// headless pour case (only its stitching cut) "stable" too.
-#[test]
-fn ok_at_stable_then_a_hard_limit_cuts_the_drawing_is_a_timeout() {
+fn accept_then_a_hard_limit_cuts_the_drawing_is_a_timeout() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
     for mode in [Mode::Dialog, Mode::Headless] {
@@ -379,8 +285,8 @@ fn ok_at_stable_then_a_hard_limit_cuts_the_drawing_is_a_timeout() {
             let f2 = fired.clone();
             let dialog = mode == Mode::Dialog;
             ctl.set_test_hook(move |pt| {
-                // the one drawing comes after the loop (draw once): after the OK, or after the headless stop
-                if (!dialog || c4.ok_at_stable()) && pt == "fail wire drawing" && f2.fetch_add(1, Ordering::SeqCst) == 0 {
+                // the one drawing comes after the loop (draw once): after Accept, or after the headless stop
+                if (!dialog || c4.cancel.load(Ordering::SeqCst)) && pt == "fail wire drawing" && f2.fetch_add(1, Ordering::SeqCst) == 0 {
                     lim.set(lim.elapsed_s() + 0.05);
                     std::thread::sleep(Duration::from_millis(1300));
                 }
@@ -391,31 +297,24 @@ fn ok_at_stable_then_a_hard_limit_cuts_the_drawing_is_a_timeout() {
             let t = Instant::now();
             let bound = Duration::from_secs(if cfg!(debug_assertions) { 300 } else { 60 });
             if dialog {
-                loop {
-                    assert!(!h.is_finished(), "{board}: the run ended before Routes stable");
-                    if ctl.snapshot().stable {
-                        ctl.request_stop(Some(true));
-                        break;
-                    }
-                    assert!(t.elapsed() < bound, "{board}: never stable in {bound:?}");
+                while !ctl.snapshot().stage.contains("TopoR loop") {
+                    assert!(!h.is_finished(), "{board}: the run ended before its loop");
+                    assert!(t.elapsed() < bound, "{board}: no loop in {bound:?}");
                     std::thread::sleep(Duration::from_millis(1));
                 }
+                ctl.request_stop();
             }
             let r = h.join().expect("run thread");
             let case = format!("{mode:?} {board}");
             assert_eq!(fired.load(Ordering::SeqCst), 1, "{case}: the hook reached the drawing (premise)");
             let (_, st, _) = loop_line(&r);
-            assert!(st.is_some(), "{case}: the loop was stable (premise): {:?}", r.warnings);
+            assert!(dialog || st.is_some(), "{case}: the loop was stable (premise): {:?}", r.warnings);
             let cut_line = |s: &str| r.warnings.iter().any(|w| w.starts_with("time limit (hard") && w.contains(s));
             assert!(cut_line("the drawing of the traces was cut") || cut_line("the pour stitching was cut"), "{case}: premise, the limit cut the drawing: {:?}", r.warnings);
-            assert_eq!(r.stop_reason, "timeout", "{case}: routed {}/{}: {:?}", r.routed, r.connections_total, r.warnings);
+            assert_eq!(r.stop_reason, if dialog { "cancel" } else { "timeout" }, "{case}: routed {}/{}: {:?}", r.routed, r.connections_total, r.warnings);
             assert!(r.timed_out && !r.converged, "{case}");
-            let why = if dialog { "Accept came at Routes stable, but the time limit then cut the drawing of the stable plan" } else { "the routes were stable, but the time limit then cut the drawing of the stable plan" };
+            let why = if dialog { "(Accept stopped the run)" } else { "the routes were stable, but the time limit then cut the drawing of the stable plan" };
             assert!(r.warnings.iter().any(|w| w.contains(why)), "{case}: {:?}", r.warnings);
-            if cut_line("the pour stitching was cut") {
-                // (eprom's one pour has no fill: its stitching has nothing to do and does run to its end)
-                assert!(!r.warnings.iter().any(|w| w.contains("the pour stitching ran to its end")), "{case}: {:?}", r.warnings);
-            }
             if board == "eprom" {
                 assert!(r.routed < r.connections_total, "{case}: the cut leaves connections undrawn (premise)");
             } else {
@@ -569,7 +468,7 @@ fn loop_time_share_then_the_limit_in_the_drawing_is_still_the_share_and_says_the
 /// time-limit-fix r2 (user 2026-11-22: "3600 s = 3600 s optimizing, the drawing afterwards is
 /// constant for a board so doesn't count"): by default the final drawing runs off the clock. A hard
 /// limit that would pass inside it (the hook at the first drawn wire sets it just ahead and sleeps
-/// past it, as in `ok_at_stable_then_a_hard_limit_cuts_the_drawing_is_a_timeout`, which keeps that
+/// past it, as in `accept_then_a_hard_limit_cuts_the_drawing_is_a_timeout`, which keeps that
 /// behaviour under timeout_scope = "all") cuts nothing: every wire drawn, the run is "stable", the
 /// limit report says not reached, the drawing's seconds apart from the optimizing ones, and the
 /// progress says drawing with the optimizing clock standing still.

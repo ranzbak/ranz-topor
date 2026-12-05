@@ -1536,23 +1536,14 @@ pub struct Options {
     /// M-B0 (`[optimize] fluctuation_reheat`): width after a reheat (then it narrows again).
     pub fluctuation_reheat: f64,
     /// M-B0 (`[optimize] stable_gain_pct`): gain (%) over `loop_stable_window` cycles below which the
-    /// routes count as stable ("Routes stable" in the progress dialog).
+    /// routes count as stable (runs without the progress dialog end there; the dialog's runs never do).
     pub stable_gain_pct: f64,
     /// M-B0: a run ends by itself when its routes are stable (+ `stable_patience` cycles); the
-    /// KiCad plugin's dialog sets it false (the user's OK ends the run). Not in topor.toml.
+    /// KiCad plugin's dialog sets it false (Accept / Cancel / the time limit end the run). Not in topor.toml.
     pub stop_when_stable: bool,
     /// M-B0 (`[optimize] stable_patience`): cycles a run that stops by itself keeps going after
     /// "stable" before it ends.
     pub stable_patience: usize,
-    /// M-B0 (`[optimize] finish_when_stable`, default false since user 2026-11-16 "don't stop on
-    /// stable"): true = a run that does not stop at "stable" by itself (the plugin's dialog) still finishes on its own once its best result has not improved for
-    /// `finish_patience` more cycles after "stable" (a normal finish, no time warning); false =
-    /// keep iterating until OK / Cancel / the safety cap / `wall_clock_s` (the TopoR way).
-    pub finish_when_stable: bool,
-    /// M-B0 (`[optimize] finish_patience`): cycles without a better result after "stable" before
-    /// such a run finishes by itself; 0 (default, user 2026-11-07: "When route stable appears it
-    /// should stop indeed") = it stops at the cycle that becomes stable.
-    pub finish_patience: usize,
     /// M-B0 (`[optimize] runs`): independent seeded runs; the best by the objective is the result.
     /// They run in parallel on the engine's thread pool (threads are shared, not multiplied).
     pub runs: usize,
@@ -2076,8 +2067,6 @@ impl Default for Options {
             stable_gain_pct: 0.5,
             stop_when_stable: true,
             stable_patience: 0,
-            finish_when_stable: false,
-            finish_patience: 0,
             runs: 5,
             allow_violations: true,
             neck_max_nm: 0,
@@ -2279,7 +2268,7 @@ pub const REMOVED_KEYS: &[&str] = &[
     "blame_vias", "capacity_model", "continue_rounds", "crossing_split", "detour_reference",
     "detour_reference_budget_pct", "direction_cost", "draw_test_drawonly", "draw_test_reverse", "drawing_feedback",
     "drc_loop_cap", "edges_test", "escape", "escape_budget", "escape_kappa", "escape_offer", "escape_share",
-    "escape_take", "escape_walk", "existing_copper", "exit_stubs", "expert", "failed_pressure", "feedback_max_rip",
+    "escape_take", "escape_walk", "existing_copper", "exit_stubs", "expert", "failed_pressure", "feedback_max_rip", "finish_patience", "finish_when_stable",
     "float_wire", "forced_shrink", "free_wire_cross", "history_fade", "initial", "junction_angle_exp",
     "keep_failed_vias", "lane_walls", "layer_direction", "loop_history", "loop_history_fade", "loop_p4",
     "loop_p4_test_fail", "loop_shadow", "max_vias_per_connection", "min_gain_pct", "mm_per_via", "neck_in_drawing",

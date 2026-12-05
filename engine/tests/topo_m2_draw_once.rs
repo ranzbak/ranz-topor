@@ -270,7 +270,7 @@ fn cancel_before_any_plan_is_a_loud_error() {
         let o = topor(extra);
         let ctl = RunControl::new();
         ctl.limit.init(o.wall_clock_s);
-        ctl.request_cancel();
+        ctl.request_stop();
         let r = route_with(&m, &o, &ctl);
         assert!(r.warnings.first().is_some_and(|w| w.starts_with("ERROR: nothing to draw yet")), "{extra}: {:?}", r.warnings);
         assert_eq!(r.routed, 0);
@@ -301,7 +301,7 @@ fn cancel_in_p3_p4_draws_the_plan_so_far_on(crops: &[&str]) {
         }
         assert!(!h.is_finished(), "{fx}: the run ended before P3");
         let t = Instant::now();
-        ctl.request_cancel();
+        ctl.request_stop();
         // limit-p3p4: the stop ends the planning within a move; the plan so far is then drawn (not
         // counted here: the drawing of a kept plan runs to its end, as the TopoR loop's pick does).
         while !(h.is_finished() || ["picking", "drawing", "fuse and polish", "pour stitching"].iter().any(|k| ctl.snapshot().stage.contains(k))) {
@@ -554,7 +554,7 @@ fn a_cancel_is_no_limit_cut_and_leaves_its_own_reason() {
     // TopoR loop, hard: a Cancel in P3 is no limit cut.
     let m = crop(SMALL_CROP);
     let o = topor(r#", "runs": 1, "timeout_mode": "hard""#);
-    let (r, hit) = act_at(&m, &o, &["layer assignment"], |c| c.request_cancel());
+    let (r, hit) = act_at(&m, &o, &["layer assignment"], |c| c.request_stop());
     assert!(hit, "the run ended before P3");
     let l = r.limit.as_ref().expect("limit report");
     assert_eq!((l.cut.as_str(), l.cut_steps.len()), ("none", 0), "{l:?}");

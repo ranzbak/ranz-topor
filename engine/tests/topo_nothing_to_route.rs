@@ -62,7 +62,7 @@ fn dialog_route_with(m: &BoardModel, set: &[(&str, serde_json::Value)]) -> (Rout
     for (k, v) in set {
         val[*k] = v.clone();
     }
-    for (k, v) in [("stop_when_stable", serde_json::json!(false)), ("finish_when_stable", serde_json::json!(false)), ("finish_patience", serde_json::json!(0)), ("wall_clock_s", serde_json::json!(5.0))] {
+    for (k, v) in [("stop_when_stable", serde_json::json!(false)), ("wall_clock_s", serde_json::json!(5.0))] {
         val[k] = v;
     }
     let o = Options::from_value(val).unwrap();
@@ -102,6 +102,11 @@ fn a_board_with_one_open_connection_still_routes_it() {
 /// (`[planes] stitch_thin_mm`, default 1 mm) puts vias into that part; a full route does so on its
 /// picked result even with 0 connections (11 vias, 2026-11-23, early end off).
 fn neck_model() -> BoardModel {
+    neck_model_with("")
+}
+
+/// [`neck_model`] with `extra` pads (JSON objects, each with a leading comma).
+fn neck_model_with(extra: &str) -> BoardModel {
     let fill_f = r#"{ "layer": 0, "outer": [[2000000,2000000],[32000000,2000000],[32000000,19600000],[16900000,19600000],[16900000,20400000],[32000000,20400000],[32000000,32000000],[2000000,32000000],[2000000,20400000],[16200000,20400000],[16200000,19600000],[2000000,19600000]] }"#;
     let fill_b = r#"{ "layer": 31, "outer": [[2000000,2000000],[32000000,2000000],[32000000,32000000],[2000000,32000000]] }"#;
     let s = format!(
@@ -111,7 +116,7 @@ fn neck_model() -> BoardModel {
       "outline": [ {{ "kind": "seg", "a": [0, 0], "b": [40000000, 0] }}, {{ "kind": "seg", "a": [40000000, 0], "b": [40000000, 34000000] }},
         {{ "kind": "seg", "a": [40000000, 34000000], "b": [0, 34000000] }}, {{ "kind": "seg", "a": [0, 34000000], "b": [0, 0] }} ],
       "pads": [ {{ "uuid": "U3", "ref": "U3", "number": "1", "net": 1, "attr": "pth", "center": [20000000, 8000000], "layers": [0, 31],
-        "shapes": {{ "0": {{ "kind": "circle", "d": 1500000 }}, "31": {{ "kind": "circle", "d": 1500000 }} }} }} ],
+        "shapes": {{ "0": {{ "kind": "circle", "d": 1500000 }}, "31": {{ "kind": "circle", "d": 1500000 }} }} }}{extra} ],
       "pours": [ {{ "uuid": "zz", "net": 1, "layers": [0, 31], "pads": ["U3.1", "U3.1"],
         "vias": [], "clearance": 200000, "min_thickness": 254000, "thermal_gap": 500000,
         "spoke_width": 500000, "pad_connection": 2, "island_removal": 0, "fills": [ {fill_f}, {fill_b} ] }} ],
@@ -158,6 +163,39 @@ fn a_complete_board_with_area_stitching_gets_its_lattice() {
     assert_eq!(r.stop_reason, "stitch_only", "{:?}", r.warnings);
     assert!(vias(&r) > 0 && vias(&r) == r.items.len(), "{:?}", r.warnings);
     assert_eq!(vias(&r), AREA_VIAS, "{:?}", r.warnings);
+}
+
+/// User 2026-12-05 (Accept = "draw the best plan completely"): Accept never cuts the pour stitching,
+/// also not on a complete board (Accept pressed at once still gets the 11 thin-neck vias); Cancel
+/// (discard) does. And on a full route ([`neck_model`] plus one open SIG connection at x = 36 mm,
+/// outside the pours) Accept in its final drawing keeps the stitching of the picked result.
+#[test]
+fn accept_never_cuts_the_pour_stitching_cancel_does() {
+    let o = Options::from_value(serde_json::json!({"stop_when_stable": false, "wall_clock_s": 60.0})).unwrap();
+    for (discard, want) in [(false, 11), (true, 0)] {
+        let ctl = RunControl::new();
+        if discard {
+            ctl.request_discard();
+        } else {
+            ctl.request_stop();
+        }
+        let r = topor_engine::route::route_with(&neck_model(), &o, &ctl);
+        assert_eq!(vias(&r), want, "discard {discard}: {:?}", r.warnings);
+    }
+    let sig = format!(", {}, {}", pad("J1", 2, 36, 5), pad("J2", 2, 36, 30));
+    let o = Options::from_value(serde_json::json!({"runs": 1, "wall_clock_s": 60.0})).unwrap();
+    let mut ctl = RunControl::new();
+    let press = ctl.clone();
+    ctl.set_test_hook(move |pt| {
+        if pt == "fail wire drawing" {
+            press.request_stop();
+        }
+        false
+    });
+    let r = topor_engine::route::route_with(&neck_model_with(&sig), &o, &ctl);
+    assert!(ctl.is_cancelled(), "premise: Accept came in the drawing");
+    assert_eq!(r.routed, 1, "{:?}", r.warnings);
+    assert!(r.warnings.iter().any(|w| w.contains("thin-neck cores 1 of 1 (11 vias)")), "{:?}", r.warnings);
 }
 
 /// The class-4 lattice of [`neck_model`] with the thin-neck class off, as a full route (early end off)

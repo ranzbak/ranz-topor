@@ -32,7 +32,6 @@ fn main() {
     let hold: f64 = a.get(4).map_or(2.5, |x| x.parse().expect("hold_s"));
     let loop_s: f64 = a.get(5).map_or(40.0, |x| x.parse().expect("loop_s"));
     ov["stop_when_stable"] = serde_json::json!(false);
-    ov["finish_when_stable"] = serde_json::json!(false);
     let o = Options::from_json(&ov.to_string()).expect("options parse");
     let ctl = RunControl::new();
     ctl.limit.init(o.wall_clock_s);
@@ -49,7 +48,7 @@ fn main() {
         if !accepted && in_loop.is_some_and(|t| t.elapsed().as_secs_f64() >= loop_s) {
             accepted = true;
             println!("{:.1}\tAccept pressed", t0.elapsed().as_secs_f64());
-            ctl.request_stop(Some(false));
+            ctl.request_stop();
         }
         if last.elapsed().as_secs_f64() >= every {
             let stage = format!("{} / {}", p.phase, p.stage);

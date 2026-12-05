@@ -201,7 +201,7 @@ fn paused_time_does_not_count_toward_the_grace_or_the_drawing_bound() {
 #[test]
 fn accept_while_paused_draws_the_best_so_far() {
     let _s = serial();
-    let (r, s, ctl) = stop_while_paused(|c| c.request_stop(Some(false)));
+    let (r, s, ctl) = stop_while_paused(|c| c.request_stop());
     assert!(s < STOP_BOUND_S, "Accept while paused took {s:.2} s");
     assert_eq!(r.stop_reason, "cancel");
     assert!(!r.items.is_empty() && r.routed > 0, "the best so far is drawn: {:?}", r.warnings);
@@ -223,7 +223,7 @@ const STOP_BOUND_S: f64 = if cfg!(debug_assertions) { 60.0 } else { 5.0 };
 /// The dialog's run (ends only by a stop), paused 0.8 s into its TopoR loop for 1.5 s, then `stop`.
 fn stop_while_paused(stop: impl Fn(&RunControl)) -> (RouteResult, f64, RunControl) {
     let m = eprom();
-    let o = Options::from_json(r#"{"wall_clock_s": 600.0, "stop_when_stable": false, "finish_when_stable": false, "topo_rounds": 100000, "loop_stable_window": 100000}"#).expect("options");
+    let o = Options::from_json(r#"{"wall_clock_s": 600.0, "stop_when_stable": false, "topo_rounds": 100000, "loop_stable_window": 100000}"#).expect("options");
     let ctl = RunControl::new();
     ctl.limit.init(o.wall_clock_s);
     let c2 = ctl.clone();
@@ -254,7 +254,7 @@ fn a_pause_while_waiting_past_the_limit_uses_no_cpu_and_no_grace() {
     let _g = serial();
     let m = eprom();
     for stage in ["topological search", "first plan ready", "TopoR loop"] {
-        let o = Options::from_json(r#"{"wall_clock_s": 600.0, "limit_grace_s": 2.0, "stop_when_stable": false, "finish_when_stable": false, "topo_rounds": 100000, "loop_stable_window": 100000}"#).expect("options");
+        let o = Options::from_json(r#"{"wall_clock_s": 600.0, "limit_grace_s": 2.0, "stop_when_stable": false, "topo_rounds": 100000, "loop_stable_window": 100000}"#).expect("options");
         let ctl = RunControl::new();
         ctl.limit.init(o.wall_clock_s);
         ctl.limit.set_grace(o.limit_grace_s);

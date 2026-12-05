@@ -76,6 +76,8 @@ def render_reference_md(settings=SETTINGS) -> str:
             "which names its line, and the pre-flight dialog offers *Use the current default* to comment the line out.", "",
             "| Key | Deprecated | Why |", "|---|---|---|"]
     out += [f"| `{s}.{k}` | {when} | {_cell(why)} |" for (s, k), (when, why) in DEPRECATED.items()]
+    if not DEPRECATED:
+        out.append("| (none at present) | | |")
     out += ["", "Known limitation: an existing `topor.toml` never gets options that were added in a later version; they use",
             "their default until you add them (copy the commented block from a freshly generated file).",
             "", "## Removed keys", "", f"Removed in {REMOVED_IN} (the topological core never read them) or later, as the "
