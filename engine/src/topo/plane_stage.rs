@@ -54,7 +54,9 @@ pub(super) fn place_plane_stubs(model: &BoardModel, opts: &Options, ctl: &RunCon
     } else {
         board::build_full(model, &build_opts(opts), &[], &exits).map(|be| be.exit_stubs.iter().map(|&(o, pad)| (model.pads[pad].net, be.proj.obstacles[o].poly.clone(), be.proj.obstacles[o].clear)).collect()).unwrap_or_default()
     };
-    // pour-pads r3: the same connections' straight fan-out courses ([`planes::COURSE_REACH`]).
+    // pour-pads r3: the same connections' straight fan-out courses ([`planes::COURSE_REACH`]), both
+    // ways (r4, lead: the pocket behind a pin row, toward the part's body, is a pin's exit room too;
+    // qm d31cac79 moved ADV7511.31's via there off HPD's course).
     let courses: Vec<(i32, Vec2, Vec2, f64)> = exits
         .iter()
         .filter_map(|x| {
@@ -62,8 +64,9 @@ pub(super) fn place_plane_stubs(model: &BoardModel, opts: &Options, ctl: &RunCon
             let a = model.pads[pad].center.to_vec2();
             let d = toward - a;
             let l = d.len();
-            (l > 1.0).then(|| (model.pads[pad].net, a, a + d * (l.min(planes::COURSE_REACH) / l), 0.5 * w + s))
+            (l > 1.0).then(|| d * (l.min(planes::COURSE_REACH) / l)).map(|d| [(model.pads[pad].net, a, a + d, 0.5 * w + s), (model.pads[pad].net, a, a - d, 0.5 * w + s)])
         })
+        .flatten()
         .collect();
     let Ok(b) = board::build(model, &build_opts(opts)) else { return PlaneStubs::default() };
     // D2: exits and courses are priced, never copper of the stage's board (r1 had them as copper).
