@@ -601,7 +601,7 @@ impl<'p> Space for Sp<'_, 'p> {
         let _pg = super::super::prof::g(super::super::prof::K::Criteria);
         // The predicted violations (5.2a): the same measure the moves paid for; the cut
         // model's necks are shrinkages too (2.4).
-        plan_criteria(self.st, self.lr, self.pred, &self.obj, self.viol_mm, self.ws0, self.via_area_mm)
+        plan_criteria(self.st, self.lr, self.pred, self.viol_mm, self.ws0, self.via_area_mm)
     }
     fn snapshot(&mut self) -> LoopVar {
         let _pg = super::super::prof::g(super::super::prof::K::Snapshot);

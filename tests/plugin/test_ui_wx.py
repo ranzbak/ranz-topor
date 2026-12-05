@@ -1179,10 +1179,13 @@ def test_score_table_has_a_column_for_every_pick_key_in_the_comparator_order():
     missing = [k for k in keys if k not in cols]
     assert not missing, f"pick keys without a column: {missing}"
     seen = list(dict.fromkeys(keys))
-    assert [cols.index(k) for k in seen] == sorted(cols.index(k) for k in seen), f"columns not in pick order: {seen}"
+    for part in (ui_wx.PLAN_KEYS, ui_wx.DRAWN_KEYS):  # user 2026-12-05: two tables, each in the pick order
+        sub = [k for k in seen if k in part]
+        assert [cols.index(k) for k in sub] == sorted(cols.index(k) for k in sub), f"not in pick order: {sub}"
+    assert set(ui_wx.DRAWN_KEYS) == {"hole", "edge", "width", "open", "necking"}, "what a plan leaves '-' is drawn-only"
     kinds = re.search(r'pub const KINDS: \[&str; 5\] = \[([^\]]*)\]', src).group(1)
     assert tuple(re.findall(r'"(\w+)"', kinds)) == ui_wx.KINDS
-    assert cols.index("errors") < min(cols.index(k) for k in ui_wx.KINDS) < cols.index("open")
+    assert cols.index("errors") < min(cols.index(k) for k in ("short", "clearance")) < cols.index("vias")
     assert "shorts" not in cols, "Shorted was the short kind again (user 2026-12-05)"
     for c in cols:  # every column has a header and a hint (rule 13)
         assert f"score_head_{c}" in ui_wx.WORDING["progress"], c
@@ -1223,7 +1226,7 @@ def test_score_table_scrolls_and_its_kind_hints_carry_the_weight(app):
         sw = dlg.score_scroll
         assert sw.GetVirtualSize().width > sw.GetClientSize().width, "wider than its slot: scrolls horizontally"
         names = [w for w in dlg.GetChildren() if isinstance(w, ui_wx.wx.StaticText) and w.GetLabel() in ("Last round", "Last run", "Best so far")]
-        assert len(names) == 3, "the row names sit outside the scrolled window"
+        assert len(names) == 6, "the row names sit outside the scrolled window (planning + drawn-only table)"
         assert "Weight 1 " in dlg.score_heads["short"].GetToolTipText()
         dlg.update(_scored(error_weights=[3.0, 1, 1, 1, 1]))
         assert "Weight 3 ([optimize] error_weights.short)" in dlg.score_heads["short"].GetToolTipText()

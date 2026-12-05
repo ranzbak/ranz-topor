@@ -996,11 +996,13 @@ fn plan_sums(st: &State, ws0: f64, shr: bool) -> (f64, f64, usize) {
 /// CB-3 P2 (RA-3): the criteria of a plan (the state `st` layered as `lr`, its predicted
 /// violations `pred` from the loop's measure), one builder for the P4 keeps
 /// ([`PlanCtx::score`]) and the TopoR loop ([`Sp`]'s criteria); [`evaluation`] of them is the
-/// one board evaluation. The area objective's area counts the vias at `via_area_mm` each.
+/// one board evaluation. The area (mm², every objective) counts the vias at `via_area_mm` each.
 /// O(passes).
-fn plan_criteria(st: &State, lr: &layers::LayerReport, pred: super::optimise::Predicted, obj: &Objective, viol_mm: f64, ws0: f64, via_area_mm: f64) -> Criteria {
+fn plan_criteria(st: &State, lr: &layers::LayerReport, pred: super::optimise::Predicted, viol_mm: f64, ws0: f64, via_area_mm: f64) -> Criteria {
     let (len_mm, area_mm, shr) = plan_sums(st, ws0, true);
-    let area = if matches!(obj, Objective::Area) { area_mm + via_area_mm * lr.vias_w } else { 0.0 };
+    // user 2026-12-05: the plan knows every trace's length and width, so its area is shown during planning for
+    // every objective, in mm² as the drawn criteria (`area_mm` / `via_area_mm` are in mm of default trace: x ws0).
+    let area = (area_mm + via_area_mm * lr.vias_w) * ws0 / MM;
     // PL-7: the vias at their priority weight ω (`lr.vias_w` = Σ ω over the planned vias).
     Criteria { omega_extra: lr.vias_w - lr.vias as f64, ..super::optimise::criteria_of(pred, viol_mm, lr.vias, len_mm, shr, area) }
 }
