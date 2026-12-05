@@ -130,11 +130,9 @@ class ScriptedUi:
     decisions: one Decision (returned every time), a list (consumed in order, the last one repeats) or None
     (proceed with defaults). accept: the `preview` answer (bool, or a list consumed in order, last repeats).
     cancel_at_iteration: `progress` returns False once ``p.iteration >= cancel_at_iteration`` (None = never).
-    ok_at_stable (M-B0): act like the progress dialog (``waits_for_ok``: the engine does not stop at "Routes
-    stable" by itself) and press OK as soon as a progress says stable.
     discard_at_iteration: Cancel (the progress dialog's stop-and-take-nothing button) once ``p.iteration >= n``:
     ``progress`` returns False and ``stop_discards`` is True from then on. ``discard_when``: the same with a predicate on
-    the ``Progress`` (e.g. after the engine is done). Accept = ``cancel_at_iteration`` / ``ok_at_stable``.
+    the ``Progress`` (e.g. after the engine is done). Accept = ``cancel_at_iteration``.
     limit_changes: the progress dialog's time-limit control, scripted: ``[(when, seconds), ...]`` in order; `when` is
     a predicate on the ``Progress`` or an int (the n-th ``progress`` call, 1-based); once it holds, the next
     ``time_limit_request`` returns `seconds` (0 = no limit). None (the harness): the limit never changes.
@@ -145,13 +143,11 @@ class ScriptedUi:
     Every call is appended to `calls` as ``(method, args)``.
     """
 
-    def __init__(self, decisions=None, accept=True, cancel_at_iteration: int | None = None, ok_at_stable: bool = False,
+    def __init__(self, decisions=None, accept=True, cancel_at_iteration: int | None = None,
                  limit_changes=None, discard_at_iteration: int | None = None, discard_when=None, pauses=None):
         self._decisions = decisions
         self._accept = accept
         self.cancel_at_iteration = cancel_at_iteration
-        self.ok_at_stable = ok_at_stable
-        self.waits_for_ok = ok_at_stable
         self.limit_changes = list(limit_changes or [])
         self.discard_at_iteration, self.discard_when, self.discarded = discard_at_iteration, discard_when, False
         self._progress_n = 0
@@ -193,9 +189,6 @@ class ScriptedUi:
                                    or (self.discard_when is not None and self.discard_when(p))):
             self.discarded = True
         if self.discarded:
-            self._pause_until = None
-            return False
-        if self.ok_at_stable and getattr(p, "stable", False):
             self._pause_until = None
             return False
         stop = self.cancel_at_iteration is not None and p.iteration >= self.cancel_at_iteration

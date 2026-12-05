@@ -223,7 +223,7 @@ def test_progress_returns_false_after_cancel(app):
     dlg.cancel_button.GetEventHandler().ProcessEvent(evt)
     assert dlg.phase.GetLabel() == "Cancel pressed: stopping, nothing is taken… 0 s"
     assert not dlg.cancel_button.IsEnabled() and not dlg.accept_button.IsEnabled()
-    assert ui.stop_discards() is True and ui.ok_at_press() is False
+    assert ui.stop_discards() is True
     dlg.state.stopped_at -= 12.4
     assert ui.progress(Progress("route", 4, 13, 27, 4, 13.0, "drawing the traces")) is False
     assert dlg.phase.GetLabel() == "Cancel pressed: stopping, nothing is taken… 12 s"
@@ -239,14 +239,14 @@ def test_progress_accept_keeps_the_best_and_names_the_stage_cancel_after_it_drop
     ui = _QuietUi()
     assert ui.progress(Progress("route", 3, 12, 27, 4, 12.0)) is True
     dlg = ui._progress
-    assert ui.stop_discards() is False and ui.ok_at_press() is None
+    assert ui.stop_discards() is False
     _press(dlg.accept_button)
     assert dlg.phase.GetLabel() == "Accept pressed: finishing the current stage… 0 s"
     assert not dlg.accept_button.IsEnabled() and dlg.cancel_button.IsEnabled()  # Cancel stays possible
     dlg.state.stopped_at -= 12.4
     assert ui.progress(Progress("route", 4, 13, 27, 4, 13.0, "drawing the traces")) is False
     assert dlg.phase.GetLabel() == "Accept pressed: finishing the current stage (drawing the traces)… 12 s"
-    assert ui.stop_discards() is False and ui.ok_at_press() is False  # not stable at the press
+    assert ui.stop_discards() is False
     _press(dlg.cancel_button)
     assert ui.stop_discards() is True and not dlg.cancel_button.IsEnabled()
     ui._close_progress()
@@ -561,60 +561,56 @@ class _QueuedPressUi(_QuietUi):
 
 
 @pytest.mark.parametrize("button", ["cancel_button", "accept_button"])
-@pytest.mark.parametrize("stable_first", [False, True])
-def test_the_press_is_judged_by_the_state_it_was_pressed_in(app, button, stable_first):
-    """verify-sl3 F2: Accept clicked before "Routes stable" is not a stable accept even when the progress the dialog
-    gets next is the first one that says stable; one pressed after it is (``ok_at_press`` latched at the press, None
-    until a press). Cancel is never a stable accept."""
+def test_a_queued_press_is_handled_at_the_next_progress(app, button):
+    """A press queued before the next progress is handled at that progress: the run stops, Cancel discards, Accept
+    does not; the buttons never change their label."""
     ui = _QueuedPressUi()
     ui.button = button
-    kw = dict(runs=1, runs_stable=1, best_routed=27, best_total=27, best_run=1, best_round=1)
-    first = Progress("route", 1, 0, 27, 0, 1.0, "topological search", 3, 30, 2.0, stable=stable_first, **kw)
-    stable = Progress("route", 1, 0, 27, 0, 1.2, "topological search", 4, 30, 2.2, stable=True, **kw)
-    assert ui.progress(first) is True and ui.ok_at_press() is None
+    kw = dict(runs=1, best_routed=27, best_total=27, best_run=1, best_round=1)
+    first = Progress("route", 1, 0, 27, 0, 1.0, "topological search", 3, 30, 2.0, **kw)
+    later = Progress("route", 1, 0, 27, 0, 1.2, "topological search", 4, 30, 2.2, **kw)
+    assert ui.progress(first) is True
     dlg = ui._progress
-    assert dlg.cancel_button.GetLabel().replace("&", "") == "Cancel"  # the buttons never change their label
+    assert dlg.cancel_button.GetLabel().replace("&", "") == "Cancel"
     assert dlg.accept_button.GetLabel().replace("&", "") == "Accept"
     ui.queued = True
-    assert ui.progress(stable) is False
-    assert ui.ok_at_press() is (stable_first and button == "accept_button")
+    assert ui.progress(later) is False
     assert ui.stop_discards() is (button == "cancel_button")
-    assert dlg.cancel_button.GetLabel().replace("&", "") == "Cancel"  # the stable progress changes no label
+    assert dlg.cancel_button.GetLabel().replace("&", "") == "Cancel"
     want = "Cancel pressed" if button == "cancel_button" else "Accept pressed"
     assert dlg.phase.GetLabel().startswith(want), dlg.phase.GetLabel()
     ui._close_progress()
 
 
-def test_progress_routes_stable_keeps_both_buttons(app):
-    """M-B0 (user 2026-11-06): when the gain is below the threshold the dialog shows "Routes stable". Since
-    2026-11-22 the buttons stay Accept / Cancel (no OK) and the run goes on; Accept then is a stable accept."""
+def test_progress_has_no_stable_state_and_keeps_both_buttons(app):
+    """User 2026-12-05 ("remove the stable logic and counter"): the dialog never says "Routes stable" and has no
+    stable counter; the Runs row shows the number of runs, the buttons stay Accept / Cancel and the run goes on until
+    one is pressed; Accept takes the best so far (no discard)."""
     ui = _QuietUi()
-    p = Progress("route", 1, 300, 426, 150, 40.0, "drawing the traces", 3, 30, 45.0, runs=5, runs_stable=2,
+    p = Progress("route", 1, 300, 426, 150, 40.0, "drawing the traces", 3, 30, 45.0, runs=5,
                  best_routed=341, best_total=426, best_run=3, best_round=2,
                  best_score=dict(errors=85, open=85, vias=180, length_mm=2310.0))
     assert ui.progress(p) is True
     dlg = ui._progress
     W = ui_wx.WORDING["progress"]
+    assert "phase_stable" not in W and "title_stable" not in W
     assert dlg.phase.GetLabel() == "Routing — drawing the traces"
-    assert dlg.cancel_button.GetLabel().replace("&", "") == "Cancel"
     assert not hasattr(dlg, "gain_value"), "the Gain row went with the cycles loop that filled it (CH-14)"
-    assert dlg.runs_value.GetLabel() == "2 of 5 stable"
+    assert dlg.runs_value.GetLabel() == "5"
     assert _row7(dlg, "best") == ["3", "2", "85", "85", "180", "2.310 m", "drawn"]
     assert _row(dlg, "last") == ["–"] * len(ui_wx.SCORE_KEYS), "no round judged yet"
-    q = Progress("route", 1, 300, 426, 150, 60.0, "topological search", 7, 30, 65.0, stable=True,
-                 runs=5, runs_stable=5, best_routed=346, best_total=426, best_run=1, best_round=4,
+    q = Progress("route", 1, 300, 426, 150, 60.0, "topological search", 7, 30, 65.0,
+                 runs=5, best_routed=346, best_total=426, best_run=1, best_round=4,
                  best_score=dict(errors=80, open=80, vias=181, length_mm=2300.0))
     assert ui.progress(q) is True
-    assert dlg.phase.GetLabel() == W["phase_stable"] == "Routes stable"
-    assert dlg.cancel_button.GetLabel().replace("&", "") == "Cancel"  # no OK: the buttons never change
-    assert dlg.accept_button.GetLabel().replace("&", "") == "Accept"
-    assert dlg.GetTitle().endswith("— Routes stable")  # also in the window list (the live test waits for it)
+    assert dlg.phase.GetLabel() == "Routing — topological search"
+    assert "stable" not in dlg.GetTitle()
     assert dlg.cancel_button.GetId() == wx.ID_CANCEL and dlg.accept_button.GetId() == wx.ID_OK
-    assert dlg.accept_button.IsEnabled() and not ui.stop_discards()  # stable does not stop the run
+    assert dlg.accept_button.IsEnabled() and not ui.stop_discards()
     assert _row7(dlg, "best") == ["1", "4", "80", "80", "181", "2.300 m", "drawn"]
     _press(dlg.accept_button)
     assert dlg.phase.GetLabel() == "Accept pressed: finishing the current stage… 0 s"
-    assert ui.progress(q) is False and ui.ok_at_press() is True and not ui.stop_discards()
+    assert ui.progress(q) is False and not ui.stop_discards()
     ui._close_progress()
 
 
@@ -976,13 +972,12 @@ def test_preflight_offers_use_the_current_default_for_pinned_lines(app):
 @pytest.mark.parametrize("ticked", [False, True])
 @pytest.mark.parametrize("field", [False, True])
 def test_use_the_current_default_also_reaches_the_progress_dialog(app, monkeypatch, ticked, field):
-    """verify-sl3 F3: "Use the current default" for a pinned run.timeout_s / run.timeout_clock (or optimize.rounds /
-    loop_stable_window) makes the run use the default (run.apply_use_defaults); the progress dialog shows the same limit,
+    """verify-sl3 F3: "Use the current default" for a pinned run.timeout_s / run.timeout_clock (or optimize.rounds)
+    makes the run use the default (run.apply_use_defaults); the progress dialog shows the same limit,
     clock and caps, not the pinned topor.toml values. Unticked: the pinned values, as the run uses them. A limit typed in
     the pre-flight field wins over both (run.py applies the dialog's overrides last)."""
     from topor.config import Config as _Config
-    pinned = {("run", "timeout_s"): 300.0, ("run", "timeout_clock"): "cpu", ("optimize", "rounds"): 7,
-              ("optimize", "loop_stable_window"): 9}
+    pinned = {("run", "timeout_s"): 300.0, ("run", "timeout_clock"): "cpu", ("optimize", "rounds"): 7}
     cfg = _Config.defaults().with_values(pinned)
     use = tuple(f"{s}.{k}" for s, k in pinned) if ticked else ()
 
@@ -1007,7 +1002,7 @@ def test_use_the_current_default_also_reaches_the_progress_dialog(app, monkeypat
     dlg = ui._progress
     assert dlg.timeout_s == (120.0 if field else float(want.get("run", "timeout_s")))
     assert dlg.timeout_clock == want.get("run", "timeout_clock")
-    assert dlg.iteration_cap == want.get("optimize", "rounds") and dlg.stable_window == want.get("optimize", "loop_stable_window")
+    assert dlg.iteration_cap == want.get("optimize", "rounds")
     ui._close_progress()
 
 

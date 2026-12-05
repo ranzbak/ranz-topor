@@ -571,11 +571,9 @@ title/label/button/checkbox/choice/heading/text).
 | progress | limit_add15 | button | +15 min |
 | progress | limit_hint | text | The limit counts optimizing time; the drawing after it is not counted. 0 = no limit. A limit below the time spent ends the optimizing now, keeping the best result. |
 | progress | cancel_hint | label | Accept keeps the best result so far. Cancel takes nothing. Pause frees the CPU. |
-| progress | cancel_hint_tip | text | Accept stops the run and takes the best result so far (the best shown here is exactly the board you get; the DRC and the preview follow, and you can still reject it there). Cancel stops at once and takes no result: the board stays exactly as it was. "Routes stable" does not stop the run: waiting longer may still find small gains. The time limit counts optimizing time only and is an emergency stop: the drawing after it, KiCad's DRC and the preview come on top. Pause stops the router within about a second so the computer is free for other work; Resume goes on with the same run and gives the same result. Paused time does not count toward the time limit. Accept and Cancel also work while paused. |
+| progress | cancel_hint_tip | text | Accept stops the run and takes the best result so far (the best shown here is exactly the board you get; the DRC and the preview follow, and you can still reject it there). Cancel stops at once and takes no result: the board stays exactly as it was. The run never ends by itself: waiting longer may still find small gains. The time limit counts optimizing time only and is an emergency stop: the drawing after it, KiCad's DRC and the preview come on top. Pause stops the router within about a second so the computer is free for other work; Resume goes on with the same run and gives the same result. Paused time does not count toward the time limit. Accept and Cancel also work while paused. |
 | progress | cancel | button | Cancel |
 | progress | accept | button | Accept |
-| progress | phase_stable | text | Routes stable |
-| progress | title_stable | text | Topor — Routing {board} — Routes stable |
 | progress | phase_finishing | text | Accept pressed: finishing the current stage{stage}… {s} s |
 | progress | pause | button | Pause |
 | progress | resume | text | Resume |
@@ -584,7 +582,7 @@ title/label/button/checkbox/choice/heading/text).
 | progress | round_value | text | {round} |
 | progress | runs_pending | text | – |
 | progress | runs_label | label | Runs |
-| progress | runs_value | text | {stable} of {runs} stable |
+| progress | runs_value | text | {runs} |
 | progress | score_head_run | label | Run |
 | progress | score_head_round | label | Round |
 | progress | score_head_errors | label | Errors |

@@ -45,7 +45,7 @@ def test_every_python_copy_matches_its_engine_const():
 
 
 def test_the_line_shapes_the_plugin_splits_are_the_engines():
-    """run.py splits the engine's TIME_HIT line at " (" and the cap line at "): ", and keys the OK-at-stable case on a
+    """run.py splits the engine's TIME_HIT line at " (" and the cap line at "): ", and keys the stable case on a
     fragment of the TIME_HIT reason; NOTHING_TO_DRAW comes as an "ERROR: " line."""
     for shape in ('"{TIME_HIT} ({why})"', '"{OVERRUN_CAP_LINE} ({}): ', 'format!("ERROR: {why}")',
                   "cut the drawing of the stable plan", '"{TIME_LIMIT_WAIT} the limit was reached'):

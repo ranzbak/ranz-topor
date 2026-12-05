@@ -96,7 +96,7 @@ fn apply(l: &RunControl, acts: &[Act]) {
                 l.limit.reach();
                 l.limit.harden()
             }
-            Act::Cancel => l.request_cancel(),
+            Act::Cancel => l.request_stop(),
         }
     }
 }

@@ -20,7 +20,7 @@ Contents: [Quick start](#quick-start) · [Where the settings come from](#where-t
 4. Read the findings, set the [Options](#options) (on a board that is already routed choose
    *Existing copper: Rip up and re-route*, otherwise there is nothing to route), press **Route**.
 5. Watch the progress. The dialog has two buttons for the whole run (and **Pause** / **Resume** to free the CPU for a
-   while, see [Routes stable and Accept](#routes-stable-and-accept)): **Accept** stops the run and takes the best result so far
+   while, see [Accept and the end of a run](#accept-and-the-end-of-a-run)): **Accept** stops the run and takes the best result so far
    (KiCad's DRC and the preview follow, see the next step; once the dialog says *first plan ready, Accept will
    draw it* there always is one; before that, during the topological search, there is none yet:
    [`NOTHING_TO_DRAW`](troubleshoot.md#nothing_to_draw)); **Cancel** (or Esc) stops at once and takes nothing: the board stays
@@ -159,7 +159,7 @@ type, default, unit, range and the KiCad place that influences it.
 | `[search]` | detour factor, safety margin, zero-slack retry |
 | `[ripup]` | rip-up escalation |
 | `[iterations]` | when the optimiser stops (cap, patience, minimum gain) |
-| `[optimize]` | topological core: how a run iterates (TopoR's loop on the topology; fluctuation schedule, *Routes stable*, best of N `runs`), the safety and work caps that make a run reproducible (`rounds`, `max_ripped`, `max_expansions`, `max_moves`), the P4 moves, the board objective (`objective` = `length_vias` or `area`; a via is priced at `[factors] weight.via`) and how many result variants are kept (`variants`) |
+| `[optimize]` | topological core: how a run iterates (TopoR's loop on the topology; fluctuation schedule, *Routes stable* (headless), best of N `runs`), the safety and work caps that make a run reproducible (`rounds`, `max_ripped`, `max_expansions`, `max_moves`), the P4 moves, the board objective (`objective` = `length_vias` or `area`; a via is priced at `[factors] weight.via`) and how many result variants are kept (`variants`) |
 | `[capacity]` | topological core: the per-layer cut test (`mixed_clearance`, `cut_radius_mm`) and its debug report (`cut_report`: a folder that gets the cut test of every routing cycle, for `harness/cutclass.py`), a measurement only; the per-edge room is the capacity price, its over-full edge-layers priced (`cut_vias`: the rip-up rounds' label moves may add vias); `model = "cuts"` was removed on 2026-12-04 |
 | `[factors]` | topological core: weight, scope and report level of each social factor (via, crossing, squeeze, blocks_pad, reroute, …; see the factor table in configuration.md) |
 | `[output]` | arcs or straight segments; report folder |
@@ -264,7 +264,7 @@ Tick **Save these options to topor.toml** to keep them (only these `[run]` keys 
 | Respect locked tracks and vias | on: locked copper is never ripped | `[run] respect_locked` |
 | Trace shape | *45° (octilinear)* (default: straight and 45° segments, 90° bends only where needed) or *Any angle (smooth)* | `[drawing] style` |
 | Snap to KiCad grid | Ticked = prefer, unticked = off (default); half-ticked = topor.toml has `"fallback"` (kept unless you click). A grey line below shows the grid the run will use: size in mm and where it comes from (KiCad settings or `grid_mm`), the origin from the board, or "no grid found". The stitching vias use this grid whatever the tick says (`[planes] stitch_on_grid`, on by default); the tick only moves the drawn tracks | `[drawing] grid_snap` |
-| Time limit | seconds of optimizing time, default 600 (an emergency stop: the topological core ends at *Routes stable* or your Accept / Cancel); `0` = no limit; the final drawing after it, KiCad's DRC, the refill and the preview export are not counted | `[run] timeout_s` |
+| Time limit | seconds of optimizing time, default 600 (an emergency stop: the topological core ends at your Accept / Cancel); `0` = no limit; the final drawing after it, KiCad's DRC, the refill and the preview export are not counted | `[run] timeout_s` |
 | Time limit clock | *wall* (default, seconds on the clock: what you wait) or *cpu* (CPU seconds of router work summed over all threads; comparable across machine load and thread count) | `[run] timeout_clock` |
 
 *Existing copper* decides what happens to tracks and vias that are already on the board:
@@ -303,7 +303,7 @@ A selection that yields nothing gives [`SCOPE_EMPTY`](troubleshoot.md#scope_empt
 board (KiCad DRC)*, then *Routing — &lt;stage&gt;* with the stage the topological core is in (*plane stubs*, *projection
 of the board*, *topological search*, *layer assignment, rip-up and reroute*, *drawing the traces*, *fuse and
 polish*, *pour stitching*), then *Verifying with KiCad DRC* and *Rendering the preview*. Below it: **Round** — the
-round now running; **Runs** — how many of the `[optimize] runs` seeded runs are stable; routed/total;
+round now running; **Runs** — the number of `[optimize] runs` seeded runs; routed/total;
 vias; **Optimizing** time and, next to it, its **CPU time** (all threads summed), against the time limit (on the clock you chose); **Optimizing ends** (the clock time the optimizing ends at the limit; *limit reached* while the step that runs finishes; *ended* once the final drawing runs); **Drawing** (the seconds of the final drawing, not counted); **Total time** since you pressed Route (the drawing, KiCad's DRC and the preview
 included); and the **score** of the **Last round** and of the **Best so far**.
 
@@ -343,7 +343,7 @@ crossing), a trace through another net's copper (where it runs through it). The 
 and how many there are; a connection placed without any legal path is counted but has no dot (the line then says
 *n of m*).
 
-### Routes stable and Accept
+### Accept and the end of a run
 
 The topological core iterates like TopoR: there is no fixed number of rounds. Every round routes the whole board
 again — with the passages the drawing found too small lowered, and with its factor weights shaken by a seeded
@@ -356,42 +356,31 @@ compute: their layer refinement tries its candidate moves on several lanes at on
 *auto*). The lanes keep the same moves in the same order as one lane, so the result does not depend on the thread
 count or the lane setting, only the time does.
 
-When the best result has gained less than `[optimize] stable_gain_pct` (0.5 %) over the last `loop_stable_window` (8)
-TopoR loop cycles in every run, the dialog says **Routes stable** (also in its window title). The two buttons never change (they are **Accept** and
-**Cancel** for the whole run; since 2026-11-22 there is no OK): **Accept** stops the run and keeps the best result so far
-— exactly the board shown under *Best so far*, which then goes to KiCad's DRC and the preview — and **Cancel** stops
-at once and takes nothing. By default the run does not stop at *Routes stable* by itself
-(user 2026-11-16: "don't stop on stable"): it keeps going for marginal gains until Accept, Cancel, the safety cap
-`[optimize] rounds` or the time limit (the TopoR way). Nothing else ends a dialog run at *Routes
-stable*: the old keys `[optimize] finish_when_stable` and `finish_patience` are deprecated and ignored (warning
-`CFG_DEPRECATED_KEY` with their line; the pre-flight dialog offers *Use the current default* to comment the line
-out). *Routes stable* appears the moment every run's TopoR loop
-has recorded it and there is a pick to keep, while the loops still run (user 2026-11-17), so Accept there really ends the
-run before the cap; *Routes stable* itself never stops anything, it only tells you that Accept is a good moment. The loops judge their
-variants on the topology and draw only the one picked, so until that drawing *Best so far* shows the loops' predicted
-pick (its connections, vias and length as planned); the drawn board then replaces it. With fewer engine threads
-than runs (a small CPU, or `[run] threads` set low), a run whose loop is stable gives its thread to a run that has
-not begun yet and goes on when a thread is free again, so *Routes stable* still comes while the loops run (log.txt:
-*TopoR loop: stable after cycle …, it gave its compute slot to a run not yet begun*). Pressing Accept
-at *Routes stable* is not a cancel: the summary says *Stopped: stable*, and the rest of the run (drawing the picked
-variant, the pour stitching) runs to its end exactly as when a run ends at stable by itself; only the time limit can
-still cut it. When it does (the hard limit, or the soft one past its overrun cap, cuts the drawing of the stable
-plan), the board is drawn only in part and the summary says *Stopped: timeout_wall* or *Stopped: timeout_cpu* (by
-`[run] timeout_clock`), not *Stopped: stable*; the time budget line then says *Accept came at Routes stable, but the time
-limit then cut the drawing of the stable plan*. An Accept pressed
-before *Routes stable* (e.g. at *Runs* 1 of 5 stable) stays a plain stop whatever the runs do after it: the summary says
-*Stopped: cancel* (the engine's name for a stop that keeps the best) and the pour stitching ends after the pass in
-progress. Whether the routes were stable at the press decides, and the Accept button is disabled after the first press.
-An Accept that comes only after the engine already ended at the cap leaves *Stopped: round cap*. Headless runs (harness, MCP) stop at *Routes stable* by themselves (plus `stable_patience`
-rounds). The first round of the first run always uses the plain weights, and every run is reproducible: the same
-board and settings give the same result.
+The two buttons never change (they are **Accept** and **Cancel** for the whole run): **Accept** stops the
+optimizing and takes the best plan so far — the one shown under *Best so far* — and draws it completely, the pour
+stitching included (user 2026-12-05: "draw the best plan completely"); KiCad's DRC and the preview follow. **Cancel**
+stops at once and takes nothing. Only Cancel and the time limit (`[run] timeout_mode = "hard"`, or the soft limit past
+its overrun cap) can cut a drawing; Accept never does. The summary then says *Stopped: cancel* (the engine's name for a
+stop by the user); an Accept that comes only after the engine already ended at the cap leaves *Stopped: round cap*. The
+dialog run never ends by itself (user 2026-11-16: "don't stop on stable"): it keeps going for marginal gains until
+Accept, Cancel, the safety cap `[optimize] rounds` or the time limit (the TopoR way); the dialog shows no stable
+state. The old keys `[optimize] finish_when_stable` and `finish_patience` are deprecated and ignored (warning
+`CFG_DEPRECATED_KEY` with their line; the pre-flight dialog offers *Use the current default* to comment the line out).
+The loops judge their variants on the topology and draw only the one picked, so until that drawing *Best so far*
+shows the loops' predicted pick (its connections, vias and length as planned); the drawn board then replaces it. With
+fewer engine threads than runs (a small CPU, or `[run] threads` set low), a run whose loop is stable (the best result
+gained less than `[optimize] stable_gain_pct` over the last `loop_stable_window` cycles) gives its thread to a run
+that has not begun yet and goes on when a thread is free again (log.txt: *TopoR loop: stable after cycle …, it gave its
+compute slot to a run not yet begun*). Headless runs (harness, MCP) stop at *Routes stable* by themselves (plus
+`stable_patience` rounds). The first round of the first run always uses the plain weights, and every run is
+reproducible: the same board and settings give the same result (an Accept depends on when you press it).
 
 How long a run takes with the default best of 5 runs (measured headless with 4 threads and two boards at once; the
 router time is most of the total): eprom-to-kernal 2 s, wiccon-2023 about 25 s, a 2-layer badge (a few hundred connections)
 about 450 s of router time (320–710 s over six seeds), qmtech (426 connections, 4 layers) about 1000 s (680–1300 s).
 That is 5–8 times the fixed four rounds of earlier versions; in exchange that badge connects 80.5 % instead of
 77.6 % and qmtech 81.5 % instead of 79.6 % (KiCad DRC). `[optimize] runs = 1` takes roughly a quarter to a half of the
-time for a smaller gain; *Routes stable* and Accept let you stop as soon as the result is good enough.
+time for a smaller gain; Accept lets you stop as soon as the result is good enough.
 `[run] timeout_s` (default 600 s of optimizing time) is only an emergency stop: when it fires before the routes are
 stable the result is the best so far, may differ between runs, and the findings say so
 ([`TIME_BUDGET_HIT`](troubleshoot.md#time_budget_hit)). Runs on large boards (that badge, qmtech with the default

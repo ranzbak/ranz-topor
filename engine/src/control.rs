@@ -24,14 +24,9 @@ pub use limit::*;
 pub use progress::*;
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
-
-/// [`RunControl::stop_kind`]: the first stop request was a Cancel.
-pub const STOP_CANCEL: u8 = 1;
-/// [`RunControl::stop_kind`]: the first stop request was OK at "Routes stable".
-pub const STOP_OK: u8 = 2;
 
 /// Cancel flag, time limit and progress of one run; cheap to clone (shared state).
 #[derive(Clone, Debug, Default)]
@@ -40,9 +35,6 @@ pub struct RunControl {
     pub progress: Arc<Mutex<Progress>>,
     /// The live wall-clock limit ([`TimeLimit`]), shared by every run of a best-of-N call.
     pub limit: Arc<TimeLimit>,
-    /// What the first stop request was ([`RunControl::request_stop`]): 0 none yet, [`STOP_CANCEL`]
-    /// or [`STOP_OK`] (OK at "Routes stable"). Latched once, at the request, never changed after.
-    pub stop_kind: Arc<AtomicU8>,
     /// M-B0: 0 = the only run; k >= 1 = run k of a best-of-N call (its stage text is prefixed
     /// with the run, and the round is the coordinator's).
     pub run: u32,
@@ -88,22 +80,11 @@ impl RunControl {
         RunControl::default()
     }
 
-    /// Ask the run to stop at its next deadline check: Cancel, or OK when the progress shows
-    /// "Routes stable" at this moment ([`RunControl::request_stop`] with `None`). O(1).
-    pub fn request_cancel(&self) {
-        self.request_stop(None);
-    }
-
-    /// Ask the run to stop (user 2026-11-17): `ok` = the button read OK when it was pressed
-    /// ("Routes stable" shown: keep the result, labelled stable, the pour stitching in full);
-    /// `None` = the progress's own [`Progress::stable`] right now. Only the first request counts:
-    /// what it was is latched here, before the flag is set, so every later reader
-    /// ([`RunControl::ok_at_stable`]) sees the state at the press, not at the time it looks (a run
-    /// that turns stable or ends after a Cancel does not make it an OK). A caller that sets
-    /// [`RunControl::cancel`] directly gets a Cancel. O(1).
-    pub fn request_stop(&self, ok: Option<bool>) {
-        let ok = ok.unwrap_or_else(|| self.progress.lock().is_ok_and(|p| p.stable));
-        let _ = self.stop_kind.compare_exchange(0, if ok { STOP_OK } else { STOP_CANCEL }, Ordering::SeqCst, Ordering::SeqCst);
+    /// The dialog's Accept (user 2026-12-05: "draw the best plan completely"): every planning step
+    /// stops at its next check and the best plan kept so far is drawn in full, its pour stitching
+    /// too; only the time limit (hard, or past its overrun cap) and Cancel
+    /// ([`RunControl::request_discard`]) cut a drawing. O(1).
+    pub fn request_stop(&self) {
         self.cancel.store(true, Ordering::SeqCst);
         // pause-button: a stop ends a pause (Accept while paused draws the best so far, Cancel while
         // paused frees the threads within seconds); after the flag, so a woken thread sees it
@@ -125,26 +106,20 @@ impl RunControl {
     }
 
     /// The dialog's Cancel (limit-p3p4, user rule: Cancel takes no results): the caller abandons
-    /// the job, so the run stops now and draws nothing. A stop request (Cancel kind: every
+    /// the job, so the run stops now and draws nothing. A stop request (every
     /// planning step stops at its next check) plus the discard flag
     /// ([`RunControl::is_discarded`]), which the topological core reads in its drawing's stop
     /// test and before and after the drawing: nothing is drawn, reduced or stitched. The time
     /// limit is left as it is (the drawing is off its clock). O(1).
     pub fn request_discard(&self) {
         self.discard.store(true, Ordering::SeqCst);
-        self.request_stop(Some(false));
+        self.request_stop();
     }
 
     /// [`RunControl::request_discard`] was called: nothing is to be drawn or judged. O(1).
     pub fn is_discarded(&self) -> bool {
         self.limit.hold(); // pause-button: a stop test of the work threads (the drawing's)
         self.discard.load(Ordering::SeqCst)
-    }
-
-    /// The run was stopped by OK at "Routes stable" (the first stop request, latched by
-    /// [`RunControl::request_stop`]); `false` without a stop request or for a Cancel. O(1).
-    pub fn ok_at_stable(&self) -> bool {
-        self.cancel.load(Ordering::SeqCst) && self.stop_kind.load(Ordering::SeqCst) == STOP_OK
     }
 
     /// The stop test of the work threads: a stop was requested. pause-button: while paused it
@@ -281,7 +256,7 @@ impl RunControl {
 
     /// The same cancel flag and progress, as run `run` (1-based) of a best-of-N call. O(1).
     pub(crate) fn for_run(&self, run: u32) -> RunControl {
-        RunControl { cancel: self.cancel.clone(), progress: self.progress.clone(), limit: self.limit.clone(), stop_kind: self.stop_kind.clone(), run, test_hook: self.test_hook.clone(), sketches: self.sketches.clone(), discard: self.discard.clone() }
+        RunControl { cancel: self.cancel.clone(), progress: self.progress.clone(), limit: self.limit.clone(), run, test_hook: self.test_hook.clone(), sketches: self.sketches.clone(), discard: self.discard.clone() }
     }
 
     /// sync-wait: a TopoR loop cycle's line for the run log ([`Progress::push_cycle_line`]). O(CYCLE_LINES).
@@ -733,7 +708,7 @@ mod tests {
         ctl.limit.reach();
         assert!(with_control(&ctl, stop_requested), "hard: the passed limit stops the moves");
         assert!(!with_control_mode(&ctl, false, stop_requested), "soft: the step runs on");
-        ctl.request_cancel();
+        ctl.request_stop();
         assert!(with_control_mode(&ctl, false, stop_requested), "soft: Cancel stops now");
         assert!(!stop_requested(), "outside the scope nothing is installed");
     }
@@ -842,7 +817,7 @@ mod tests {
         assert_eq!(p.notice, "time limit reached, waiting for the current step to finish (layer assignment, rip-up and reroute); press Accept to stop now and keep the best");
         ctl.stage(1, 1, "drawing the traces");
         assert_eq!(ctl.snapshot().limit_step, "layer assignment, rip-up and reroute", "the step that ran when the limit passed");
-        ctl.request_cancel();
+        ctl.request_stop();
         assert!(!ctl.snapshot().limit_reached, "after Cancel the dialog says Cancel, not the limit");
         let none = RunControl::new();
         none.limit.init(0.0);
@@ -1268,7 +1243,7 @@ mod tests {
             if stop == 0 {
                 assert!(ctl.resume());
             } else {
-                ctl.request_stop(Some(false));
+                ctl.request_stop();
                 assert!(!ctl.limit.is_paused(), "a stop request ends the pause");
             }
             let (waited, cancelled) = h.join().expect("thread");

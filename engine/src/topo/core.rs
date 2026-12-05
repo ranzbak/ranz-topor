@@ -409,7 +409,7 @@ fn fail_as(o: &mut [Outcome], i: usize, kind: FailKind, reason: impl Into<String
 /// `timeout_scope` (by default it counts the optimizing phase only), the overrun cap
 /// `timeout_overrun_s`, the final drawing's `drawing_grace_s` and the loop's own
 /// `loop_time_share` ([`super::limit_report`]); then the result says so in a warning
-/// ([`TIME_HIT`]), because then it depends on the machine's speed and load. The user's OK after "Routes stable" ends a run on purpose.
+/// ([`TIME_HIT`]), because then it depends on the machine's speed and load.
 /// `post` runs on the result before its run time and limit report are taken (the caller's
 /// finishing of the copper, `route::route_with`: ignored pads, edge trims, the Cleanup-safe tidy),
 /// so a wait of the drawing counts to the copper handed back.
@@ -462,7 +462,7 @@ pub fn route_topo(model: &BoardModel, opts: &Options, ctl: &RunControl, post: &m
         r.stop_reason = StopReason::NothingToRoute.as_str().into();
         r.converged = true;
         if opts.stitch_islands {
-            stitch_regions_on(model, opts, &mut r, &|| ctl.is_cancelled());
+            stitch_regions_on(model, opts, &mut r, &|| ctl.is_discarded());
         }
         if !r.items.is_empty() {
             r.warnings[0] = STITCH_ONLY.into();
@@ -531,10 +531,7 @@ pub fn route_topo(model: &BoardModel, opts: &Options, ctl: &RunControl, post: &m
     // CO-7: how the runs ended, read once; the stop reason, `timed_out`, the TIME_HIT line and the
     // limit report all come from it ([`end_call`]).
     let end = CallEnd {
-        // OK vs Cancel = what the first stop request was, at the press ([`RunControl::request_stop`]):
-        // not whether the runs in `outs` (since draw once: the drawn run only) are stable at the end.
         cancel: ctl.is_cancelled(),
-        ok_stop: ctl.ok_at_stable(),
         time_hit: outs.iter().any(|o| o.time_hit),
         share_all: outs.iter().filter(|o| o.time_hit).all(|o| o.share_stop),
         share_end_s: outs.iter().filter(|o| o.share_stop).map(|o| o.loop_end_s).fold(0.0f64, f64::max),
@@ -585,7 +582,8 @@ pub fn route_topo(model: &BoardModel, opts: &Options, ctl: &RunControl, post: &m
         // stitch-vias classes 2-4, once on the picked result, before the hand-off (the plugin
         // refills the zones after it).
         if opts.stitch_islands {
-            stitch_regions_on(model, opts, best, &|| ctl.is_cancelled() && !end.ok_kept());
+            // Accept never cuts it (user 2026-12-05: "draw the best plan completely"), Cancel does
+            stitch_regions_on(model, opts, best, &|| ctl.is_discarded());
             ctl.stage_snap(opts.stage_snapshots, "stitch_regions", || {
                 let at: Vec<[i64; 2]> = best.violations.iter().map(|v| v.at).collect();
                 let c = [("items".to_string(), best.items.len() as f64), ("stitch_items".to_string(), best.item_conn.iter().filter(|&&c| c == usize::MAX).count() as f64)].into_iter().collect();
@@ -1491,7 +1489,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         };
         // TW3 (D6): the dialog run has no cycle cap (OK, Cancel or the time limit end it); headless
         // `rounds` is the work cap of the comparisons.
-        let dialog = !(opts.stop_when_stable || opts.finish_when_stable);
+        let dialog = !opts.stop_when_stable;
         let params = LoopParams {
             // TW3: the dialog's loop has no cycle cap (OK / Cancel / the limit end it); `[run]
             // stop_after = "plan"` (a plan-only debug run, nothing drawn) keeps rounds as its cap
@@ -1504,9 +1502,9 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             reheat: opts.fluctuation_reheat,
             stable_window: opts.loop_stable_window.max(1),
             stable_gain_pct: opts.stable_gain_pct,
-            // headless: stop at stable (+ stable_patience); dialog: only with finish_when_stable (+ finish_patience)
-            stable_patience: if opts.stop_when_stable { opts.stable_patience } else { opts.finish_patience },
-            stop_at_stable: opts.stop_when_stable || opts.finish_when_stable,
+            // headless: stop at stable (+ stable_patience); the dialog's loop never stops at stable
+            stable_patience: opts.stable_patience,
+            stop_at_stable: opts.stop_when_stable,
             emphasis: Emphasis { via_start: opts.loop_via_start, via_end: opts.loop_via_end },
             obj,
             restart: opts.restart,
@@ -1565,15 +1563,14 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         let clock = || t_loop.elapsed().as_secs_f64();
         // M0: the progress dialog names the loop (tests/cancel_latency.rs waits for it).
         ctl.stage(rnd, rnds, "TopoR loop on the topology");
-        // "Report stable live" (user 2026-11-17): the progress says "Routes stable" while the loop
-        // still runs, so the dialog's OK (= Cancel) ends the loop there ("Cancel / OK", labelled
-        // "stable" by route_topo); a dialog run never ends BY ITSELF at stable (finish_when_stable off).
+        // The loop's pick goes to the progress live (Best so far); a dialog run never ends by
+        // itself at stable (only Accept / Cancel / the time limit end it).
         let live = gate.3;
         let total = nconn;
         let mut on_pick = |cycle: usize, pick: &Criteria, stable: bool| {
             done_cycles.set(cycle);
             stable_seen.set(stable);
-            live(&LiveLoop { pick: *pick, planned, total, stable });
+            live(&LiveLoop { pick: *pick, planned, total });
         };
         // sync-wait: one line per cycle to the run log (log.txt): timing and errors, nothing fed back
         let run_no = gate.0 + 1;
@@ -2213,112 +2210,41 @@ mod tests {
         RunBest { crit: Criteria { errors, ..Criteria::default() }, routed: 3, total: 3, cycle: 1 }
     }
 
+    /// Best so far: the loop's predicted pick until a pick is drawn, and the drawn one replaces it;
+    /// with two runs the better predicted pick.
     #[test]
-    fn a_runs_stable_never_goes_back_in_the_progress() {
-        // "Report stable live": the loop's live report, then the round's end (which knows only its
-        // own meter) and the run's end; "Routes stable" stays on throughout (ui_wx: never goes back).
+    fn best_so_far_is_the_predicted_pick_until_one_is_drawn() {
         let ctl = RunControl::new();
         let coord = Coord::new(&ctl, 1, coord_obj(), 1);
-        assert!(!ctl.snapshot().stable);
-        coord.report(0, |r| {
-            r.stable = true;
-            r.predicted = Some(predicted(0));
-        });
-        assert!(ctl.snapshot().stable);
-        coord.ended(0, |r| r.stable = false, None);
-        assert!(ctl.snapshot().stable, "the round's end cleared the live stable");
-        coord.report(0, |r| r.done = true);
-        assert!(ctl.snapshot().stable);
-        // two runs: stable only when every run is stable or done
-        let ctl = RunControl::new();
-        let coord = Coord::new(&ctl, 2, coord_obj(), 1);
-        coord.report(0, |r| {
-            r.stable = true;
-            r.predicted = Some(predicted(0));
-        });
-        assert!(!ctl.snapshot().stable);
-        coord.report(1, |r| r.done = true);
-        assert!(ctl.snapshot().stable);
-    }
-
-    /// User 2026-11-17: "Routes stable" (the button turns into OK) only once there is a pick to
-    /// keep: a live stable without any pick (drawn or predicted) is not shown; the loop's predicted
-    /// pick is Best so far until a pick is drawn, and the drawn one replaces it.
-    #[test]
-    fn routes_stable_waits_for_the_first_pick() {
-        let ctl = RunControl::new();
-        let coord = Coord::new(&ctl, 1, coord_obj(), 1);
-        coord.report(0, |r| r.stable = true);
-        let p = ctl.snapshot();
-        assert!(!p.stable && p.best_total == 0 && p.runs_stable == 1, "stable, but Best so far empty: not shown");
+        assert_eq!(ctl.snapshot().best_total, 0);
         coord.report(0, |r| r.predicted = Some(RunBest { routed: 2, ..predicted(1) }));
         let p = ctl.snapshot();
-        assert!(p.stable && p.best_total == 3 && p.best_routed == 2 && p.best_score.errors == 1.0 && p.best_round == 1, "{p:?}");
-        // the drawn pick replaces the predicted one in Best so far
+        assert!(p.best_total == 3 && p.best_routed == 2 && p.best_score.errors == 1.0 && p.best_round == 1, "{p:?}");
         let drawn = RunBest { crit: Criteria { errors: 2, ..Criteria::default() }, routed: 3, total: 3, cycle: 1 };
         coord.ended(0, |r| r.best = Some(drawn), None);
         let p = ctl.snapshot();
-        assert!(p.stable && p.best_score.errors == 2.0 && p.best_routed == 3, "{p:?}");
-        // a drawn pick alone (the cycles loop) is enough too
-        let ctl = RunControl::new();
-        let coord = Coord::new(&ctl, 1, coord_obj(), 1);
-        coord.report(0, |r| r.stable = true);
-        assert!(!ctl.snapshot().stable);
-        coord.ended(0, |r| r.best = Some(drawn), None);
-        assert!(ctl.snapshot().stable);
-        // two runs: the better predicted pick is Best so far
+        assert!(p.best_score.errors == 2.0 && p.best_routed == 3, "{p:?}");
         let ctl = RunControl::new();
         let coord = Coord::new(&ctl, 2, coord_obj(), 1);
         coord.report(0, |r| r.predicted = Some(predicted(3)));
         coord.report(1, |r| r.predicted = Some(predicted(1)));
         let p = ctl.snapshot();
-        assert!(!p.stable && p.best_run == 2 && p.best_score.errors == 1.0, "{p:?}");
+        assert!(p.best_run == 2 && p.best_score.errors == 1.0, "{p:?}");
     }
 
-    /// verify-sl2 V1: OK vs Cancel is what the progress showed at the first stop request, latched
-    /// there: a run that turns stable (or "every run stable or done") after a Cancel does not make
-    /// it an OK, and a second request does not change it.
+    /// User 2026-12-05 (Accept = "draw the best plan completely"): Accept stops the planning
+    /// (`is_cancelled`) but is no discard, so no drawing or stitching stop test sees it; only
+    /// Cancel discards. One kind of Accept: no latch of what the progress showed at the press.
     #[test]
-    fn the_stop_request_is_latched_at_the_press() {
+    fn accept_stops_the_planning_only_cancel_discards() {
         let ctl = RunControl::new();
-        let coord = Coord::new(&ctl, 2, coord_obj(), 1);
-        coord.report(0, |r| {
-            r.stable = true;
-            r.predicted = Some(predicted(0));
-        });
-        assert!(!ctl.snapshot().stable && !ctl.ok_at_stable());
-        ctl.request_cancel(); // 1 of 2 runs stable: Cancel
-        coord.report(1, |r| r.done = true); // the other run ends after the Cancel
-        assert!(ctl.snapshot().stable, "premise: the progress turns stable after the press");
-        assert!(ctl.is_cancelled() && !ctl.ok_at_stable(), "a Cancel stays a Cancel");
-        ctl.request_stop(Some(true));
-        assert!(!ctl.ok_at_stable(), "only the first request counts");
-        // OK: the progress shows Routes stable at the press
+        ctl.request_stop();
+        assert!(ctl.is_cancelled() && !ctl.is_discarded(), "Accept");
+        ctl.request_discard();
+        assert!(ctl.is_cancelled() && ctl.is_discarded(), "Cancel after Accept discards");
         let ctl = RunControl::new();
-        let coord = Coord::new(&ctl, 1, coord_obj(), 1);
-        coord.report(0, |r| {
-            r.stable = true;
-            r.predicted = Some(predicted(0));
-        });
-        assert!(!ctl.ok_at_stable(), "no stop request yet");
-        ctl.request_cancel();
-        assert!(ctl.ok_at_stable());
-        // the caller's own view wins (the plugin passes what its button read)
-        let ctl = RunControl::new();
-        ctl.request_stop(Some(true));
-        assert!(ctl.ok_at_stable());
-        let ctl = RunControl::new();
-        let coord = Coord::new(&ctl, 1, coord_obj(), 1);
-        coord.report(0, |r| {
-            r.stable = true;
-            r.predicted = Some(predicted(0));
-        });
-        ctl.request_stop(Some(false));
-        assert!(ctl.is_cancelled() && !ctl.ok_at_stable());
-        // a direct store of the flag is a Cancel
-        let ctl = RunControl::new();
-        ctl.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
-        assert!(!ctl.ok_at_stable());
+        ctl.request_discard();
+        assert!(ctl.is_cancelled() && ctl.is_discarded(), "Cancel");
     }
 
     /// User 2026-11-17 "free the slot": a run waiting for its first slot goes before one that

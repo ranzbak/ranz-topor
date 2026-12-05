@@ -1,5 +1,5 @@
-//! M-B0 tests (iterations like TopoR): the TopoR loop until "Routes stable", the dialog's
-//! patience, and the best of N seeded runs (eprom-to-kernal, routed with its tracks ripped).
+//! M-B0 tests (iterations like TopoR): the TopoR loop until "Routes stable" (headless), the
+//! dialog's loop past it, and the best of N seeded runs (eprom-to-kernal, routed with its tracks ripped).
 
 use topor_engine::control::RunControl;
 use topor_engine::model::{BoardModel, Options};
@@ -11,10 +11,6 @@ fn eprom() -> BoardModel {
 
 fn opts(json: &str) -> Options {
     Options::from_json(json).expect("options parse")
-}
-
-fn cycles_line(r: &RouteResult) -> &str {
-    r.warnings.iter().find(|w| w.contains("cycles (the TopoR loop's round")).map(|s| s.as_str()).expect("cycle line")
 }
 
 /// Best of N: reproducible, and never worse than its first run (the run with the configured
@@ -43,14 +39,13 @@ fn loop_line(r: &RouteResult) -> (usize, Option<usize>, String) {
     (n, st, by)
 }
 
-/// User 2026-11-16 ("don't stop on stable"): with the dialog (`stop_when_stable` false) and the
-/// default `finish_when_stable` (false) the TopoR loop records "stable" but goes on to the cycle cap.
+/// User 2026-11-16 ("don't stop on stable"): with the dialog (`stop_when_stable` false) the TopoR
+/// loop records "stable" but goes on to the cycle cap.
 /// TW3 / D6: the dialog's cycle cap is kept only with `restart = "stall"` (or "off"); with the
 /// default hybrid the dialog loop has no cycle cap at all (topo_stop_reason `stop_reason_dialog_*`).
 #[test]
 fn a_dialog_run_goes_on_past_stable_to_the_cycle_cap() {
     let o = opts(r#"{"runs": 1, "wall_clock_s": 300.0, "stop_when_stable": false, "topo_rounds": 40, "restart": "stall"}"#);
-    assert!(!o.finish_when_stable, "default: no finish at stable");
     let (n, st, by) = loop_line(&route(&eprom(), &o));
     assert!(st.is_some_and(|s| s < 40), "stable is reached early: {st:?}");
     assert_eq!(n, 40, "ran on past stable to the cap (stable at {st:?})");
@@ -78,11 +73,10 @@ fn a_dialog_run_ended_by_the_cycle_cap_is_labelled_round_cap() {
     assert!(!r.timed_out);
 }
 
-/// Patience mapping (verify-stable-toml M5/M6): a headless run stops `stable_patience` cycles after
-/// stable and ignores `finish_patience`.
+/// Patience (verify-stable-toml M5/M6): a headless run stops `stable_patience` cycles after stable.
 #[test]
-fn a_headless_run_waits_stable_patience_not_finish_patience() {
-    let o = opts(r#"{"runs": 1, "wall_clock_s": 300.0, "topo_rounds": 60, "stable_patience": 3, "finish_patience": 7}"#);
+fn a_headless_run_waits_stable_patience() {
+    let o = opts(r#"{"runs": 1, "wall_clock_s": 300.0, "topo_rounds": 60, "stable_patience": 3}"#);
     let r = route(&eprom(), &o);
     let (n, st, by) = loop_line(&r);
     assert_eq!(by, "stable", "{:?}", r.warnings);
@@ -94,23 +88,11 @@ fn a_headless_run_waits_stable_patience_not_finish_patience() {
 /// default hybrid restart): each run's loop still ends `stable_patience` cycles after its stable.
 #[test]
 fn a_headless_shared_table_run_waits_stable_patience() {
-    let o = opts(r#"{"runs": 2, "wall_clock_s": 300.0, "topo_rounds": 60, "stable_patience": 3, "finish_patience": 7}"#);
+    let o = opts(r#"{"runs": 2, "wall_clock_s": 300.0, "topo_rounds": 60, "stable_patience": 3}"#);
     assert_eq!(o.restart, topor_engine::model::Restart::Hybrid, "premise: the default shares the table");
     let r = route(&eprom(), &o);
     let lines: Vec<&String> = r.warnings.iter().filter(|w| w.starts_with("TopoR loop (")).collect();
     assert!(!lines.is_empty(), "{:?}", r.warnings);
-    let (n, st, by) = loop_line(&r);
-    assert_eq!(by, "stable", "{:?}", r.warnings);
-    assert_eq!(Some(n), st.map(|s| s + 3), "stable at {st:?}, ended after cycle {n}");
-    assert_eq!(r.stop_reason, "stable");
-}
-
-/// ... and a dialog run with finish_when_stable stops `finish_patience` cycles after stable and
-/// ignores `stable_patience`.
-#[test]
-fn a_dialog_run_waits_finish_patience_not_stable_patience() {
-    let o = opts(r#"{"runs": 1, "wall_clock_s": 300.0, "stop_when_stable": false, "finish_when_stable": true, "topo_rounds": 60, "finish_patience": 3, "stable_patience": 7}"#);
-    let r = route(&eprom(), &o);
     let (n, st, by) = loop_line(&r);
     assert_eq!(by, "stable", "{:?}", r.warnings);
     assert_eq!(Some(n), st.map(|s| s + 3), "stable at {st:?}, ended after cycle {n}");
@@ -127,35 +109,6 @@ fn a_headless_run_still_stops_at_stable() {
     assert!(st.is_some_and(|s| n == s), "stops at the stable cycle: {n} {st:?}");
     assert_eq!(by, "stable");
     assert_eq!(r.stop_reason, "stable");
-}
-
-/// With the dialog and the defaults (`finish_when_stable`, `finish_patience` = 0) a run stops at
-/// the cycle that becomes stable (user 2026-11-07: "When route stable appears it should stop
-/// indeed"), as a normal finish.
-#[test]
-fn a_dialog_run_stops_at_stable_by_default() {
-    let o = opts(r#"{"runs": 1, "wall_clock_s": 300.0, "stop_when_stable": false, "finish_when_stable": true, "topo_rounds": 1000}"#);
-    assert!(o.finish_when_stable && o.finish_patience == 0);
-    let r = route(&eprom(), &o);
-    assert_eq!(r.stop_reason, "stable");
-    assert!(!r.timed_out);
-    let line = cycles_line(&r);
-    let n: usize = line.split(": ").nth(1).and_then(|s| s.split(' ').next()).and_then(|s| s.parse().ok()).expect("cycle count");
-    assert!(line.contains(&format!("{n} cycles, stable after cycle {n},")), "stops at the stable cycle, not later: {line}");
-}
-
-/// With the dialog and `finish_when_stable` (default) a run also finishes by itself once the
-/// best has not improved for `finish_patience` cycles after stable: a normal finish ("stable",
-/// no time warning), without OK and long before the safety cap or the time budget.
-#[test]
-fn a_dialog_run_finishes_by_itself_after_stable() {
-    let o = opts(r#"{"runs": 2, "wall_clock_s": 300.0, "stop_when_stable": false, "finish_when_stable": true, "topo_rounds": 1000, "finish_patience": 3}"#);
-    let r = route(&eprom(), &o);
-    assert_eq!(r.stop_reason, "stable");
-    assert!(!r.timed_out && !r.warnings.iter().any(|w| w.starts_with("time budget hit")));
-    let line = cycles_line(&r);
-    let n: usize = line.split(": ").nth(1).and_then(|s| s.split(' ').next()).and_then(|s| s.parse().ok()).expect("cycle count");
-    assert!(n < 100, "finished by itself, not at the cap: {line}");
 }
 
 /// The score display (user 2026-11-11: "see the current score, and the best score in the UI"):

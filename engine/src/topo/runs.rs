@@ -27,7 +27,7 @@ pub(super) struct RunOut {
     pub(super) loop_end_s: f64,
     /// The time limit, acting as hard, cut the one drawing of its TopoR loop pick (the traces or
     /// the pour stitching): its board is drawn only in part, whatever ended the
-    /// loop (verify-sl3 F1: an OK at Routes stable then a hard limit in the drawing).
+    /// loop (verify-sl3 F1: Accept, then a hard limit in the drawing).
     pub(super) draw_cut: bool,
     /// Its routes were stable (at some cycle), however the run ended.
     pub(super) stable: bool,
@@ -114,25 +114,23 @@ pub(super) struct RunState {
     /// cancel-fix: the run has begun its first cycle ([`Coord::claim_first`]).
     pub(super) started: bool,
     pub(super) cycle: usize,
-    pub(super) stable: bool,
     pub(super) done: bool,
     /// Best so far: criteria, routed, total and the round (cycle) it came from.
     pub(super) best: Option<RunBest>,
     /// The TopoR loop's pick so far, predicted (the plan's measure, nothing drawn; reported live
     /// per loop cycle, [`LiveLoop`]): *Best so far* while no run has drawn its pick (draw once:
-    /// the drawing waits for every loop), so "Routes stable" has a pick to keep.
+    /// the drawing waits for every loop).
     pub(super) predicted: Option<RunBest>,
 }
 
 /// The TopoR loop's live report to the progress after its initial plan and every cycle
 /// ([`route_round`] -> [`Coord::report`]): its pick's predicted criteria, the connections in the
-/// plan (every one is drawn, M-B1 never drop) of all, and whether it recorded stable.
+/// plan (every one is drawn, M-B1 never drop) of all.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct LiveLoop {
     pub(super) pick: Criteria,
     pub(super) planned: usize,
     pub(super) total: usize,
-    pub(super) stable: bool,
 }
 
 /// The pick of a run's variant table so far ([`RunState::best`]).
@@ -247,13 +245,6 @@ impl<'a> Coord<'a> {
         self.best_of(s).map(|i| (i, s[i].best.expect("best"))).or_else(|| self.best_by(s, |r| r.predicted.as_ref()).map(|i| (i, s[i].predicted.expect("predicted"))))
     }
 
-    /// "Routes stable" ([`Progress::stable`], the dialog's Cancel turns into OK): every run stable
-    /// or done, one of them stable, and a pick to keep (*Best so far* not empty, user 2026-11-17).
-    /// Monotone: none of its terms goes back. O(runs).
-    pub(super) fn shows_stable(&self, s: &[RunState]) -> bool {
-        s.iter().any(|r| r.stable) && s.iter().all(|r| r.stable || r.done) && self.shown_best(s).is_some()
-    }
-
     /// Run `k` ended a cycle (or the run, `done`); publish the M-B0 progress over all runs.
     pub(super) fn report(&self, k: usize, upd: impl FnOnce(&mut RunState)) {
         self.ended(k, upd, None);
@@ -266,15 +257,8 @@ impl<'a> Coord<'a> {
     pub(super) fn ended(&self, k: usize, upd: impl FnOnce(&mut RunState), round: Option<(usize, RoundEnd)>) {
         let Ok(mut s) = self.st.lock() else { return };
         let before = self.best_of(&s).map(|i| (i, s[i].best.expect("best")));
-        let was_stable = s[k].stable;
         upd(&mut s[k]);
-        // A run's stable never goes back (the dialog's contract, ui_wx set_stable): the TopoR loop
-        // reports it live, and the round's end after the drawing must not clear it before the
-        // run's own end report, or an OK in between would not be "OK at Routes stable".
-        s[k].stable |= was_stable;
         let n = s.len();
-        let stable_n = s.iter().filter(|r| r.stable).count();
-        let shows_stable = self.shows_stable(&s);
         let shown = self.shown_best(&s);
         let bi = self.best_of(&s).map(|i| (i, s[i].best.expect("best")));
         let at = |i: usize, cycle: usize| format!("run {}, round {cycle}", i + 1);
@@ -327,9 +311,7 @@ impl<'a> Coord<'a> {
         });
         self.ctl.with_progress(|p| {
             p.runs = n as u32;
-            p.runs_stable = stable_n as u32;
             p.runs_done = s.iter().filter(|r| r.done).count() as u32;
-            p.stable = shows_stable;
             if let Some((i, b)) = shown {
                 p.best_routed = b.routed;
                 p.best_total = b.total;
@@ -529,14 +511,8 @@ impl Run {
         // into the plan (the plan is decided on the topology, the drawing only realises it;
         // Polubasov 2010, introduction).
         let k = self.k;
-        // The TopoR loop's live report: its predicted pick is Best so far until a pick is drawn,
-        // and its stable shows at once ("Report stable live", user 2026-11-17).
-        let live = |l: &LiveLoop| {
-            coord.report(k, |r| {
-                r.predicted = Some(RunBest { crit: l.pick, routed: l.planned, total: l.total, cycle });
-                r.stable |= l.stable;
-            })
-        };
+        // The TopoR loop's live report: its predicted pick is Best so far until a pick is drawn.
+        let live = |l: &LiveLoop| coord.report(k, |r| r.predicted = Some(RunBest { crit: l.pick, routed: l.planned, total: l.total, cycle }));
         let mut ro = route_round(model, &o2, ctl, cycle, stubs, fx, opts.fluctuation, (self.k, &coord.gate, &obj, &live), draw_row.as_ref());
         let drew = ro.drew.take();
         if cycle == 1 {
@@ -583,7 +559,6 @@ impl Run {
                 // (Its stable_stop / relay_stop are never read: it offered nothing, so `finish` has
                 // no pick for it.)
                 self.apply_loop_end(e, cycle, interrupted);
-                coord.report(self.k, |r| r.stable = e.stable);
             }
             self.time_hit = self.stable_at.is_none();
             self.done = true;
@@ -656,31 +631,17 @@ impl Run {
             // The same test without noting a cut (the stitching may have ended before it): whether
             // a variant counts as cut short below; only the stitching's own stop test reports one.
             let past = || !exempt && ctl.limit.is_hard() && ctl.limit.passed();
-            // OK at Routes stable (user 2026-11-17): a stop request while the progress showed
-            // "Routes stable" is the user taking the stable result, so the stitching of the TopoR
-            // loop's one drawing runs to its end as at a natural stable end (the time limit still
-            // cuts it); a Cancel before stable still ends it after the pass in progress. What the
-            // request was is latched at the request ([`RunControl::request_stop`]), never judged
-            // here (verify-sl2 V1: after a Cancel the other runs end, and "every run stable or
-            // done" turned true while this one stitched). The dialog disables its button after
-            // the first press, so there is no second request to honour.
-            let ok_at_stable = || ctl.ok_at_stable();
+            // Accept (user 2026-12-05: "draw the best plan completely") never cuts the stitching:
+            // only Cancel (discard) and the limit acting as hard (`cut`) do.
             let stitched = |mut r: RouteResult, mut c: Criteria| -> (RouteResult, Criteria) {
                 if opts.stitch_islands {
                     ctl.stage(cycle as u32, opts.topo_rounds.max(1) as u32, "pour stitching");
-                    let cut_before = stitch_cut.replace(false);
-                    c.errors += stitch_pours(model, opts, &mut r, &|| (ctl.is_cancelled() && !ok_at_stable()) || cut());
+                    c.errors += stitch_pours(model, opts, &mut r, &|| ctl.is_discarded() || cut());
                     ctl.stage_snap(opts.stage_snapshots, "pour_stitching", || {
                 let at: Vec<[i64; 2]> = r.violations.iter().map(|v| v.at).collect();
                 let c = [("items".to_string(), r.items.len() as f64), ("stitch_items".to_string(), r.item_conn.iter().filter(|&&c| c == usize::MAX).count() as f64)].into_iter().collect();
                 (r.items.clone(), at, c)
             });
-                    let this_cut = stitch_cut.get();
-                    stitch_cut.set(cut_before || this_cut);
-                    // Only a stitching the limit did not cut ran to its end (verify-sl3 F1).
-                    if ok_at_stable() && !this_cut {
-                        r.warnings.push("Accept at Routes stable: the pour stitching ran to its end, as at a natural stable end (an Accept before Routes stable ends it after the pass in progress)".into());
-                    }
                 }
                 (r, c)
             };
@@ -753,7 +714,6 @@ impl Run {
         }
         let (best_routed, best_cycle) = (self.arch.items[pick].payload.result.routed, self.arch.items[pick].payload.cycle);
         self.notes.push(format!("{cycle}: w {width:.3}, routed {routed}, errors {cyc_err} ({cyc_viol} violations){}", if best_cycle == cycle { " (new best)" } else { "" }));
-        let stable = self.stable_at.is_some();
         let end = match judged {
             Some(j) => RoundEnd::Judged(j),
             None if interrupted => RoundEnd::NotJudged("cut short by the time limit or Accept"),
@@ -761,10 +721,7 @@ impl Run {
         };
         coord.ended(
             self.k,
-            |r| {
-                r.stable = stable;
-                r.best = Some(RunBest { crit: pc, routed: best_routed, total, cycle: best_cycle });
-            },
+            |r| r.best = Some(RunBest { crit: pc, routed: best_routed, total, cycle: best_cycle }),
             Some((cycle, end)),
         );
         self.busy_s += t.elapsed().as_secs_f64();
@@ -790,7 +747,6 @@ impl Run {
         // (`interrupted`; a Cancel cuts nothing of it, `draw_through`) or its pour stitching.
         self.draw_cut = interrupted || cycle_stitch_cut;
         self.done = self.queue.is_empty();
-        coord.report(self.k, |r| r.stable = loop_end.is_some_and(|e| e.stable));
     }
 
     /// CO-1: the one mapping of the TopoR loop's end `e` (in round `cycle`) to the run's flags.

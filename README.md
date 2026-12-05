@@ -93,7 +93,7 @@ classes and priorities, pads, pours, zone connections, keepouts, teardrops); the
 router's sensitivity to the copper-graphics vertices and to the net numbering, not plugin errors. The ladder above
 is unchanged by K1 (eprom 27/27, wiccon 60/60, private-badge-b 189/n, qmtech 346/426, routing_new 0).
 
-### Iterations like TopoR: "Routes stable", OK, best of N runs (M-B0)
+### Iterations like TopoR: "Routes stable", Accept, best of N runs (M-B0)
 
 (Since M0 this whole-route cycle loop is `[optimize] loop = "cycles"`; the default is TopoR's loop on the topology,
 see *Defaults = the TopoR method (M0)* below.) A run no longer stops after a fixed four rounds. Like TopoR it keeps iterating whole-route cycles: every cycle
@@ -101,13 +101,11 @@ routes the board again with the passages the drawing found too small lowered and
 (Polubasov 2010) whose width starts wide, narrows every cycle and widens again when the run is stuck with
 connections still open (annealing with reheating; `[optimize] fluctuation`, `fluctuation_narrowing`,
 `fluctuation_stuck`, `fluctuation_reheat`). Every cycle's variants are pour-stitched and judged (a pour piece left
-cut off counts as an error). When the best result gains less than `stable_gain_pct` over `stable_window` cycles the
-routes are *stable* (TopoR 6.3 manual p. 73: "Autorouting may be stopped"; not before level 5–10): the progress
-dialog says **Routes stable**; its two buttons stay **Accept** (stop and keep the best result so far, exactly the
-board shown) and **Cancel** (stop at once, take nothing: the board stays as it was). With the dialog the run keeps
-iterating for marginal gains until Accept / Cancel
-(user 2026-11-16: "don't stop on stable"; `finish_when_stable = true` makes it finish at stable by itself,
-`finish_patience`), and headless runs stop at stable. `[optimize] runs` (default 5) seeded runs go on in
+cut off counts as an error). When the best result gains less than `stable_gain_pct` over `loop_stable_window` cycles the
+routes are *stable* (TopoR 6.3 manual p. 73: "Autorouting may be stopped"; not before level 5–10) and headless runs
+stop there. The progress dialog has no stable state (user 2026-12-05): its run keeps iterating for marginal gains
+(user 2026-11-16: "don't stop on stable") until **Accept** (stop and draw the best plan so far completely, the pour
+stitching included) or **Cancel** (stop at once, take nothing: the board stays as it was). `[optimize] runs` (default 5) seeded runs go on in
 parallel on the engine's threads and the best by the pick (errors, vias, length) is offered; `[optimize] rounds` (30) is only a
 safety cap and `[run] timeout_s` (600 s) the emergency stop: runs on large boards (private-badge-b, qmtech with runs = 5) may hit it
 and keep the best result so far (`TIME_BUDGET_HIT`).

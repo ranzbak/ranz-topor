@@ -14,11 +14,11 @@ pub(crate) enum StopReason {
     NothingToRoute,
     /// Nothing to route; only the pours' stitching added vias.
     StitchOnly,
-    /// A stop request before stable (Accept, or the dialog's Cancel that discards).
+    /// Accept (the plan so far, drawn in full), or the dialog's Cancel that discards.
     Cancel,
-    /// Every run ended stable, or Accept came at Routes stable.
+    /// Every run ended stable (headless).
     Stable,
-    /// The time limit ended a run, or cut the drawing of the plan Accept took at stable.
+    /// The time limit ended a run, or cut the drawing of the stable plan.
     Timeout,
     /// The TopoR loop's own time share (`[optimize] loop_time_share`), not the limit.
     LoopTimeShare,
@@ -53,8 +53,6 @@ impl StopReason {
 pub(super) struct CallEnd {
     /// A stop request came (Accept or Cancel).
     pub(super) cancel: bool,
-    /// The first stop request was Accept at Routes stable ([`RunControl::ok_at_stable`]).
-    pub(super) ok_stop: bool,
     /// Some run's TopoR loop ended at the time limit or at its own time share.
     pub(super) time_hit: bool,
     /// Every run the time ended, ended at its time share (`[optimize] loop_time_share`).
@@ -74,11 +72,6 @@ pub(super) struct CallEnd {
 }
 
 impl CallEnd {
-    /// Accept at Routes stable kept its plan: the limit did not cut its drawing. O(1).
-    pub(super) fn ok_kept(&self) -> bool {
-        self.ok_stop && !self.draw_cut
-    }
-
     /// time-limit-fix (user 2026-11-22: "Stopped: timeout_wall ... 2357.5 s ... limit 3600 s wall"):
     /// the runs' TopoR loops ended at their own time share and nothing else did: the time limit did
     /// not stop the run, so the stop reason and the text say the share. O(1).
@@ -91,13 +84,7 @@ impl CallEnd {
         if self.plan_only {
             StopReason::StopAfterPlan
         } else if self.cancel {
-            if self.ok_kept() {
-                StopReason::Stable
-            } else if self.ok_stop {
-                StopReason::Timeout
-            } else {
-                StopReason::Cancel
-            }
+            StopReason::Cancel
         } else if self.share_stop() {
             StopReason::LoopTimeShare
         } else if self.time_hit || self.draw_cut {
@@ -114,7 +101,7 @@ impl CallEnd {
 
     /// A time bound ended or cut the call (the result may differ between runs). O(1).
     pub(super) fn timed_out(&self) -> bool {
-        (self.time_hit || self.draw_cut) && !(self.cancel && self.ok_kept())
+        self.time_hit || self.draw_cut
     }
 
     /// The TIME_HIT line's reason when [`CallEnd::timed_out`]. Names the limit and its clock: the
@@ -126,13 +113,10 @@ impl CallEnd {
             return None;
         }
         let limit = ctl.limit.seconds().unwrap_or(opts.wall_clock_s);
-        Some(if self.draw_cut && (self.ok_stop || self.drawn_stable && !self.cancel) {
-            format!(
-                "{}, but the time limit then cut the drawing of the stable plan: the board is drawn only in part (see the time limit line)",
-                if self.ok_stop { "Accept came at Routes stable" } else { "the routes were stable" }
-            )
+        Some(if self.draw_cut && self.drawn_stable && !self.cancel {
+            "the routes were stable, but the time limit then cut the drawing of the stable plan: the board is drawn only in part (see the time limit line)".to_string()
         } else if self.cancel {
-            "Accept stopped the run before its routes were stable".to_string()
+            "Accept stopped the run".to_string()
         } else if self.share_stop() {
             let at = ctl.limit.elapsed_s(); // the limit's own clock (optimizing time), as `limit`
             // timeout_scope = "all" only: the limit can still pass after the share, while the drawing
@@ -414,16 +398,14 @@ mod tests {
     #[test]
     fn the_stop_reason_timed_out_and_time_hit_agree_for_every_end() {
         let (ctl, opts) = (RunControl::new(), Options::default());
-        for bits in 0u32..(1 << 9) {
+        for bits in 0u32..(1 << 8) {
             let b = |i: u32| bits & (1 << i) != 0;
-            let e = CallEnd { cancel: b(0), ok_stop: b(1), time_hit: b(2), share_all: b(3), share_end_s: 1.0, draw_cut: b(4), drawn_stable: b(5), stable_all: b(6), relay_any: b(7), plan_only: b(8) };
+            let e = CallEnd { cancel: b(0), time_hit: b(1), share_all: b(2), share_end_s: 1.0, draw_cut: b(3), drawn_stable: b(4), stable_all: b(5), relay_any: b(6), plan_only: b(7) };
             let (why, reason, t) = (e.time_hit_why(&ctl, &opts), e.stop_reason(), e.timed_out());
             assert_eq!(why.is_some(), t, "{e:?}: TIME_HIT iff timed out");
-            assert_eq!(t, (e.time_hit || e.draw_cut) && !(e.cancel && e.ok_stop && !e.draw_cut), "{e:?}");
+            assert_eq!(t, e.time_hit || e.draw_cut, "{e:?}");
             let want = match () {
                 _ if e.plan_only => StopReason::StopAfterPlan,
-                _ if e.cancel && e.ok_stop && !e.draw_cut => StopReason::Stable,
-                _ if e.cancel && e.ok_stop => StopReason::Timeout,
                 _ if e.cancel => StopReason::Cancel,
                 _ if e.time_hit && !e.draw_cut && e.share_all => StopReason::LoopTimeShare,
                 _ if e.time_hit || e.draw_cut => StopReason::Timeout,
@@ -439,10 +421,10 @@ mod tests {
                 assert!(!t, "{e:?}: stable is not timed out");
             }
             let Some(w) = why else { continue };
-            assert_eq!(w.contains("cut the drawing of the stable plan"), e.draw_cut && (e.ok_stop || e.drawn_stable && !e.cancel), "{e:?}: {w}");
-            assert_eq!(w.contains("own time share stopped it"), e.share_stop() && !(e.draw_cut && (e.ok_stop || e.drawn_stable && !e.cancel)), "{e:?}: {w}");
-            if e.cancel && !e.draw_cut {
-                assert_eq!(w, "Accept stopped the run before its routes were stable", "{e:?}");
+            assert_eq!(w.contains("cut the drawing of the stable plan"), e.draw_cut && e.drawn_stable && !e.cancel, "{e:?}: {w}");
+            assert_eq!(w.contains("own time share stopped it"), e.share_stop() && !(e.draw_cut && e.drawn_stable && !e.cancel), "{e:?}: {w}");
+            if e.cancel {
+                assert_eq!(w, "Accept stopped the run", "{e:?}");
             }
         }
         for r in [StopReason::NothingToRoute, StopReason::StitchOnly, StopReason::Cancel, StopReason::Stable, StopReason::Timeout, StopReason::LoopTimeShare, StopReason::RelayBudget, StopReason::RoundCap, StopReason::StopAfterPlan] {

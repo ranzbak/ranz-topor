@@ -54,12 +54,6 @@ pub struct Progress {
     pub round: u32,
     #[serde(default)]
     pub rounds: u32,
-    /// M-B0: the best result has gained less than `[optimize] stable_gain_pct` over the last
-    /// `stable_window` cycles in every run ("Routes stable"; the plugin keeps running until Accept or Cancel),
-    /// and there is a pick to keep (user 2026-11-17: *Best so far* is not empty; with the TopoR
-    /// loop the loops' predicted pick). Never goes back within a run.
-    #[serde(default)]
-    pub stable: bool,
     /// Seconds spent on measurements outside the time limit so far ([`RunControl::measured`]).
     #[serde(default)]
     pub measure_s: f64,
@@ -76,11 +70,9 @@ pub struct Progress {
     /// M-B0: fluctuation width of the cycle that started last.
     #[serde(default)]
     pub width: f64,
-    /// M-B0 best of N: runs in all (`[optimize] runs`), how many are stable, how many ended.
+    /// M-B0 best of N: runs in all (`[optimize] runs`), how many ended.
     #[serde(default)]
     pub runs: u32,
-    #[serde(default)]
-    pub runs_stable: u32,
     #[serde(default)]
     pub runs_done: u32,
     /// M-B0: the best result so far over all runs (what Accept returns): routed of total,

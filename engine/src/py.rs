@@ -91,19 +91,16 @@ impl RouteJob {
             .map_err(|e| PyValueError::new_err(e.to_string()))
     }
 
-    /// Stop the run. `ok` (user 2026-11-17): the dialog's button read OK when pressed ("Routes
-    /// stable": keep the result, labelled stable, the pour stitching in full) or Cancel; `None` =
-    /// the engine's own progress at the request. The first request is latched
-    /// (`RunControl::request_stop`). O(1).
-    #[pyo3(signature = (ok=None))]
-    fn cancel(&self, ok: Option<bool>) {
-        self.ctl.request_stop(ok);
+    /// The dialog's Accept: stop optimizing and draw the best plan so far in full, its pour
+    /// stitching too (`RunControl::request_stop`). O(1).
+    fn cancel(&self) {
+        self.ctl.request_stop();
     }
 
     /// The dialog's Cancel (limit-p3p4, user rule: "Cancel stops there and then and takes no
     /// results"): the job is abandoned; the engine stops every step at its next check, draws
     /// nothing and frees its threads within seconds (`RunControl::request_discard`). Accept is
-    /// `cancel(ok)`, which keeps and draws the best so far. O(1).
+    /// `cancel()`, which keeps and draws the best so far. O(1).
     fn discard(&self) {
         self.ctl.request_discard();
     }

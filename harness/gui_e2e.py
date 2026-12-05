@@ -20,8 +20,7 @@ What it does (every step leaves a screenshot in <out_dir>/shots/ and a line in <
   4. Clicks the Topor button (found in the toolbar by its icon), then: first-run notice -> Continue (only without
      a topor.toml), pre-flight -> Route, progress (screenshots; with --cancel-after S presses Cancel (Esc: stop at once, nothing
      taken, the board must be unchanged) after S seconds; with --accept-after S clicks Accept (stop and keep the best,
-     the preview follows) after S seconds; with --ok-at-stable clicks Accept when the dialog says "Routes stable" and checks the
-     board is the best result shown), preview -> Accept,
+     the preview follows) after S seconds), preview -> Accept,
      (no finished window: Accept or Reject just closes the dialog).
   5. Over the KiCad API (an external kipy client in the plugin environment): counts the tracks / vias after
      Accept, presses Ctrl+Z (one undo step, two with run.refill_after_accept, must remove them all), Ctrl+Shift+Z (back), saves the board.
@@ -969,17 +968,6 @@ def run(a) -> int:
                 time.sleep(1.5)
                 e.shot("progress-after-resize", prog[1])
                 e.log(f"progress dialog resized to {a.resize_progress_to} at {dt:.1f} s")
-            if prog and a.ok_at_stable and not state["cancelled"] and "Routes stable" in prog[0]:
-                # M-B0: the dialog says "Routes stable"; click Accept (Enter presses nothing)
-                time.sleep(1.0)  # let the label repaint for the screenshot
-                e.shot("routes-stable", prog[1])
-                e.click_accept(prog[1])
-                state["cancelled"] = True
-                state["cancel_t"] = dt
-                state["ok"] = True
-                time.sleep(0.3)
-                e.shot("accept-pressed", prog[1])
-                e.log(f"Routes stable at {dt:.1f} s: Accept pressed")
             if prog and a.pause_at is not None and not state["cancelled"] and not state.get("paused") \
                     and not state.get("resumed") and dt >= a.pause_at:
                 # pause-button: running -> Pause -> the plugin uses no CPU, the dialog says paused -> Resume
@@ -1054,8 +1042,6 @@ def run(a) -> int:
             e.check("progress dialog shows a board image", bool(hashes), f"{len(hashes)} crops")
             e.check("the board image changes between rounds", len(set(hashes)) >= 2,
                     f"{len(set(hashes))} different images in {len(hashes)} crops")
-        if a.ok_at_stable:
-            e.check("progress dialog showed Routes stable (Accept pressed there)", bool(state.get("ok")))
         if state.get("discard"):
             # Cancel: stop at once, take nothing: no result window, no error, the board exactly as before the run
             result["cancel_reaction_s"] = round(time.monotonic() - t_route - state["cancel_t"], 1)
@@ -1191,19 +1177,6 @@ def run(a) -> int:
             result["progress_image_lines"] = shown[:50]
             e.check("the run flow handed over last-round images of different rounds (log.txt)", len(rounds) >= 2,
                     f"{len(shown)} images, {len(rounds)} distinct run/round")
-        if a.ok_at_stable and report_dir is not None:
-            # the board is the best result the dialog showed at Accept (run.py logs it), and an Accept at stable is not a cancel
-            import re as _re
-            log_txt = (report_dir / "log.txt").read_text() if (report_dir / "log.txt").is_file() else ""
-            mo = _re.search(r"Accept at Routes stable: best so far (\d+)/(\d+) routed", log_txt)
-            res = json.loads(rds[-1].read_text())
-            # "Routes stable" waits for a pick (user 2026-11-17): Best so far is never empty at the OK; with the TopoR
-            # loop it is the loops' predicted pick (every planned connection is drawn: never drop), so routed matches
-            e.check("Accept keeps the best result shown (stop: stable, not cancelled)",
-                    bool(mo) and int(mo.group(2)) > 0 and int(mo.group(1)) == res.get("routed")
-                    and res.get("stop_reason") == "stable" and not res.get("cancelled"),
-                    f"shown {mo.group(0) if mo else None}; result routed {res.get('routed')}, stop {res.get('stop_reason')}, "
-                    f"cancelled {res.get('cancelled')}")
         e.check("result accepted, routing_new 0", m.get("status") == "accepted" and m["routing_new"] == 0,
                 f"routed {m.get('routed')}/{m.get('connections')}, unconnected {m['unconnected']} "
                 f"(hand {m['unconnected_hand']}), routing_new {m['routing_new']}, vias {m['vias']}")
@@ -1245,8 +1218,6 @@ def main(argv=None) -> int:
                     help="pause-button: click Pause S seconds into the routing, check the plugin's CPU, then Resume")
     ap.add_argument("--resume-after", type=float, default=10.0, metavar="S", help="seconds paused (with --pause-at)")
     ap.add_argument("--reject", action="store_true", help="press Esc (Reject) in the preview and check the board is untouched")
-    ap.add_argument("--ok-at-stable", action="store_true",
-                    help="press Accept as soon as the progress dialog says Routes stable (M-B0) and check the result")
     ap.add_argument("--max-wait", type=float, default=None,
                     help="longest wait for the preview after Route (s); default max(1800, run.timeout_s from --toml + "
                          f"{DRAW_MARGIN_S:g}): the limit counts optimizing time only, the final drawing, KiCad's DRC and "

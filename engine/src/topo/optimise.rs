@@ -285,8 +285,8 @@ pub struct LoopParams {
     pub stable_window: usize,
     pub stable_gain_pct: f64,
     pub stable_patience: usize,
-    /// false = never end at "stable" (the dialog run with `finish_when_stable` off: the loop goes on
-    /// until the cycle cap, Cancel / OK or the time limit; `stable_at` is still recorded).
+    /// false = never end at "stable" (the dialog run: the loop goes on until the cycle cap,
+    /// Accept / Cancel or the time limit; `stable_at` is still recorded).
     pub stop_at_stable: bool,
     pub emphasis: Emphasis,
     pub obj: Objective,
@@ -1251,7 +1251,7 @@ mod tests {
 
     #[test]
     fn without_stop_at_stable_the_loop_goes_on_to_the_cycle_cap() {
-        // Dialog run (stop_when_stable and finish_when_stable false): "stable" is recorded, not obeyed.
+        // Dialog run (stop_when_stable false): "stable" is recorded, not obeyed.
         let mut sp = toy();
         let mut a = Archive::new(4);
         let p = LoopParams { stable_window: 2, stable_gain_pct: 50.0, stop_at_stable: false, ..params(1, 0) };
@@ -1260,8 +1260,8 @@ mod tests {
         assert_eq!(rep.stable_at, Some(2));
         assert_eq!(rep.cycles, 30, "ran to the cap");
         assert_eq!(rep.stop, LoopStop::CycleCap);
-        // "Report stable live": the hook reports the pick after the initial plan and every cycle, and
-        // stable from the cycle it is recorded on, while the loop goes on.
+        // The hook reports the pick after the initial plan and every cycle, and stable from the
+        // cycle it is recorded on (the run's slot yield reads it), while the loop goes on.
         assert_eq!(seen.iter().map(|s| s.0).collect::<Vec<_>>(), (0..=30).collect::<Vec<_>>());
         assert_eq!(seen.iter().position(|s| s.2), Some(2), "{seen:?}");
         assert!(seen[2..].iter().all(|s| s.2), "stable never goes back");
@@ -1271,7 +1271,7 @@ mod tests {
 
     #[test]
     fn stable_is_reported_live_before_the_loop_ends() {
-        // The stop test before cycle 3 sees the live report of cycle 2's stable (the dialog's OK = Cancel there).
+        // The stop test before cycle 3 sees the live report of cycle 2's stable.
         let mut sp = toy();
         let mut a = Archive::new(4);
         let p = LoopParams { stable_window: 2, stable_gain_pct: 50.0, stop_at_stable: false, ..params(1, 0) };
@@ -1283,7 +1283,7 @@ mod tests {
             }
         });
         assert_eq!(live.get(), Some(2));
-        assert_eq!((rep.cycles, rep.stop.as_str(), rep.stable_at), (2, "time limit", Some(2)), "OK at the live stable ended it mid-loop");
+        assert_eq!((rep.cycles, rep.stop.as_str(), rep.stable_at), (2, "time limit", Some(2)), "a stop at the live stable ended it mid-loop");
         // Without stable there is no report.
         let mut sp = toy();
         let mut a = Archive::new(4);

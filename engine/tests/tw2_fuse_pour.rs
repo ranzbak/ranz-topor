@@ -137,6 +137,32 @@ fn a_cut_stitching_undoes_nothing() {
     assert!(l.contains("cut its stitching") && undone(l).0 == 0, "{l}");
 }
 
+/// User 2026-12-05 (Accept = "draw the best plan completely"): Accept pressed as the check's
+/// stitching begins does not cut it: every move is undone, as without the Accept.
+#[test]
+fn accept_at_the_start_of_the_check_does_not_cut_its_stitching() {
+    let m = crop_with_gnd_pour();
+    let mut val = serde_json::to_value(Options::default()).unwrap();
+    val["runs"] = serde_json::json!(1);
+    val["topo_rounds"] = serde_json::json!(1);
+    val["wall_clock_s"] = serde_json::json!(if cfg!(debug_assertions) { 900.0 } else { 120.0 });
+    let o = Options::from_value(val).unwrap();
+    let mut ctl = RunControl::new();
+    let press = ctl.clone();
+    ctl.set_test_hook(move |pt| match pt {
+        "fuse pour undo all" => true,
+        "fuse pour check begin" => {
+            press.request_stop();
+            false
+        }
+        _ => false,
+    });
+    let r = topor_engine::route::route_with(&m, &o, &ctl);
+    let l = line(&r, "fuse pour check: ").expect("fuse pour check line");
+    let (n, k) = undone(l);
+    assert!(!l.contains("cut its stitching") && k >= 1 && n == k, "{l}");
+}
+
 /// Verify V6, the limit path: a hard limit that passes while the stitching of the check begins
 /// cuts it (hook "fuse pour check begin" reaches the limit, after the 1 s floor every round gets),
 /// even where every move would be undone, and the report names the stitching as the step cut
