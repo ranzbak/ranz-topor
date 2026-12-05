@@ -5977,6 +5977,10 @@ impl<'a> Drawer<'a> {
                 Vec2 { x: p.x as f64, y: -(p.y as f64) }
             };
             out.necks = st.iter().map(|&(i, j, wn, l)| (if i > 0 && j + 1 == n { at(j, false) } else { at(i, true) }, wn, l)).collect();
+            if new.is_none() {
+                // narrower tracks no neck step recorded: the run itself was drawn at that width
+                self.neck_why.entry(w).or_default().push(serde_json::json!({"kind": "drawn narrower", "widths_um": ws.iter().map(|x| (x / 1e3).round()).collect::<Vec<_>>(), "how": "the run was drawn narrower than the wire's width by its drawing (its band's width, a funnel or repair candidate), not by a neck zone; found when the wire's necks are counted"}));
+            }
         }
     }
 
@@ -8257,6 +8261,8 @@ mod tests {
             assert!((out.necks[0].1 - 0.1 * FMM).abs() < 0.5 && (out.necks[0].2 - 30.0 * FMM).abs() < 2.0, "{:?}", out.necks);
             assert_eq!(dr.stats.mono_wires, 1);
             assert!((dr.stats.mono_mm - 23.0).abs() < 1e-3, "{}", dr.stats.mono_mm);
+            // copper-trace: the neck decision names the monotone profile
+            assert_eq!(dr.neck_why[&w].last().map(|v| v["kind"].clone()), Some(serde_json::json!("monotone profile")));
             // The index holds the narrowed copper: a 0.1 mm net-2 probe 0.3 mm off the centre line
             // clears 0.12 mm copper (0.3 - 0.06 - 0.05 = 0.19 < 0.2: no; at 0.32: 0.21) but not 0.25.
             let probe = track_item(2, 0, 0.1 * FMM, fp(12.0, 15.32), fp(16.0, 15.32), None);
@@ -8279,6 +8285,9 @@ mod tests {
             dr.monotone_necks(w, &mut o4, &h4);
             assert_eq!(o4.necks.len(), 1);
             assert!((o4.necks[0].0 - fp(35.0, 15.0)).len() < 2.0, "the stretch's end B: {:?}", o4.necks);
+            // copper-trace: such a stretch (esp wire 156: its whole run drawn at 0.136 of 0.152) is
+            // named as drawn narrower
+            assert_eq!(dr.neck_why[&w].last().map(|v| v["kind"].clone()), Some(serde_json::json!("drawn narrower")));
             assert_eq!(dr.stats.mono_wires, 1, "no narrowing in these three");
         });
     }
