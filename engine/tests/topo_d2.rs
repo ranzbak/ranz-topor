@@ -401,6 +401,7 @@ fn a_forced_via_stays_in_the_plans_class() {
     assert!(off(p) * s < 0.75, "forced in the class, this side of net 2's track: {:?} (s {s}) stats {:?}", (p.x / MM, p.y / MM), dr.stats);
     assert_eq!(dr.stats.via_forced, 1, "{:?}", dr.stats);
     assert_eq!(dr.stats.via_out_of_class, 0, "{:?}", dr.stats);
+    assert_eq!((dr.via_why[&(0, 0)]["rung"].as_str(), dr.via_why[&(0, 0)]["out_of_class"].as_bool()), (Some("forced"), Some(false)));
     assert!(dr.via_reach(0, vk, p, 0, 1, &dr.class_crossings(0)).0);
 }
 
@@ -530,4 +531,5 @@ fn a_via_forced_out_of_the_class_is_counted() {
     let (vk, p, _) = vias[0];
     assert!(!dr.via_reach(0, vk, p, 0, 1, &dr.class_crossings(0)).0, "out of class: {:?}", (p.x / MM, p.y / MM));
     assert_eq!((dr.stats.via_forced, dr.stats.via_out_of_class), (1, 1), "{:?}", dr.stats);
+    assert_eq!((dr.via_why[&(0, 0)]["rung"].as_str(), dr.via_why[&(0, 0)]["out_of_class"].as_bool()), (Some("forced"), Some(true)));
 }
