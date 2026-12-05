@@ -2300,7 +2300,7 @@ pub fn dump(sh: &LayerSheet, sts: &[Stretch], le: &LayerErbs, vs: &[Violation]) 
             json!({"stretch": e.stretch, "wire": s.wire, "net": s.net, "w": s.w / 1e6, "s": s.s / 1e6, "band": s.band.iter().map(|&p| mm(p)).collect::<Vec<_>>(),
                    "wraps": s.wraps.iter().map(|w| w.map(|(v, l)| json!([v, l]))).collect::<Vec<_>>(),
                    "pts": e.pts.iter().map(|&p| mm(p)).collect::<Vec<_>>(), "path": e.path.iter().map(|&p| mm(p)).collect::<Vec<_>>(),
-                   "at": e.at, "gates": gates, "points": e.points, "portals": e.portals, "conflicts": e.conflicts, "converged": e.converged, "len": e.len / 1e6, "band_len": e.band_len / 1e6})
+                   "at": e.at, "ws": e.w.iter().map(|&x| x / 1e6).collect::<Vec<_>>(), "settled": e.settled.iter().map(|g| format!("{g:?}")).collect::<Vec<_>>(), "through": e.through, "exit": e.exit, "gates": gates, "points": e.points, "portals": e.portals, "conflicts": e.conflicts, "converged": e.converged, "len": e.len / 1e6, "band_len": e.band_len / 1e6})
         })
         .collect();
     let failed: Vec<Value> = le.failed.iter().map(|(si, m)| json!({"stretch": si, "wire": sts[*si].wire, "why": m, "band": sts[*si].band.iter().map(|&p| mm(p)).collect::<Vec<_>>()})).collect();
@@ -2786,7 +2786,7 @@ pub fn realise(st: &super::state::State, events: &[Vec<super::refine::LEv>], pac
             // draw-absorb (Goal 3 RCA): every cut that carries a stretch, with its slack.
             j["cuts"] = Value::from(o.cuts.iter().filter(|cu| !cu.items.is_empty()).map(|cu| {
                 let c = &lf.sheet.cuts[cu.cut];
-                json!({"p": [c.p.x / 1e6, c.p.y / 1e6], "q": [c.q.x / 1e6, c.q.y / 1e6], "slack": cu.slack / 1e6, "squeeze": cu.squeeze / 1e6, "cap": cu.cap / 1e6, "need": cu.need / 1e6, "st": cu.items.iter().map(|x| x.stretch).collect::<Vec<_>>()})
+                json!({"fp": c.fp, "fq": c.fq, "p": [c.p.x / 1e6, c.p.y / 1e6], "q": [c.q.x / 1e6, c.q.y / 1e6], "slack": cu.slack / 1e6, "squeeze": cu.squeeze / 1e6, "cap": cu.cap / 1e6, "need": cu.need / 1e6, "st": cu.items.iter().map(|x| x.stretch).collect::<Vec<_>>()})
             }).collect::<Vec<_>>());
             let _ = std::fs::write(path, j.to_string());
         }
