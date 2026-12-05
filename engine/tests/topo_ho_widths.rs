@@ -26,7 +26,9 @@ fn run(m: &BoardModel) -> RouteResult {
 }
 
 /// Track pieces of net `net` (mm): `(width, a, b)`.
-fn pieces(m: &BoardModel, r: &RouteResult, net: &str) -> Vec<(f64, (f64, f64), (f64, f64))> {
+type Piece = (f64, (f64, f64), (f64, f64));
+
+fn pieces(m: &BoardModel, r: &RouteResult, net: &str) -> Vec<Piece> {
     let id = m.nets.iter().find(|n| n.name == net).map(|n| n.code).expect("net");
     r.items
         .iter()
@@ -40,7 +42,7 @@ fn pieces(m: &BoardModel, r: &RouteResult, net: &str) -> Vec<(f64, (f64, f64), (
         .collect()
 }
 
-fn len(p: &[(f64, (f64, f64), (f64, f64))]) -> f64 {
+fn len(p: &[Piece]) -> f64 {
     p.iter().map(|x| ((x.1 .0 - x.2 .0).powi(2) + (x.1 .1 - x.2 .1).powi(2)).sqrt()).sum()
 }
 
@@ -65,7 +67,7 @@ fn the_plan_neck_is_drawn_in_the_shared_gap() {
     assert_eq!((r.routed, r.connections_total), (3, 3), "{ctx}");
     assert!(r.violations.is_empty(), "{ctx}");
     assert!(s1.iter().chain(&s2).all(|x| (x.0 - 0.25).abs() < 1e-6), "SIG full width: {ctx}");
-    let in_gap = |x: &(f64, (f64, f64), (f64, f64))| x.1 .0.min(x.2 .0) < 5.0 && x.1 .0.max(x.2 .0) > 4.0;
+    let in_gap = |x: &Piece| x.1 .0.min(x.2 .0) < 5.0 && x.1 .0.max(x.2 .0) > 4.0;
     assert!(pwr.iter().filter(|x| in_gap(x)).all(|x| x.0 < 0.5 - 1e-6), "PWR necked in the gap: {ctx}");
     assert!(pwr.iter().any(|x| (x.0 - 0.5).abs() < 1e-6), "PWR full width where it has room: {ctx}");
     // The neck on conflict, counted and named in the ERBS line: PWR alone necked, no pair both.
@@ -76,7 +78,7 @@ fn the_plan_neck_is_drawn_in_the_shared_gap() {
     // than the full-width overlap (0.1225 mm on main).
     assert!(e.gap_kept_max_mm < 0.1, "{ctx}");
     let line = r.warnings.iter().find(|w| w.contains("runs from their ERBS")).expect("ERBS line");
-    assert!(line.contains("1 drawn at their plan neck for a conflicting band (0 pairs both necked where one neck would do)"), "{line}");
+    assert!(line.contains("1 drawn at their plan neck for a conflicting band (0 pairs both necked where one band's full-width form already fits the other's final form)"), "{line}");
     // reference lengths 12.41 (SIG1, SIG2) and 10.5 (PWR); 5 % for the drawing's own corners
     assert!(len(&s1) < 1.05 * 12.42 && len(&s2) < 1.05 * 12.42 && len(&pwr) < 1.05 * 10.5, "no detour: {ctx}");
 }

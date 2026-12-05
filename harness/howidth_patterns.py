@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import math
 import sys
+import tempfile
 from pathlib import Path
 
 from harness.dvn_patterns import POWER, W_POW
@@ -127,7 +128,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     drc = "--drc" in argv
     argv = [a for a in argv if a != "--drc"]
-    out = Path(argv[0]) if argv else Path(__file__).resolve().parents[1] / "scratch" / "agent-wt" / "wt-ho-widths-runs" / "patterns"
+    out = Path(argv[0]) if argv else Path(tempfile.gettempdir()) / "howidth-patterns"
     for name in PATTERNS:
         print(name, *(str(p) for p in generate(name, out, drc=drc).values()))
     return 0

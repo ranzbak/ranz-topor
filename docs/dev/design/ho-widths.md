@@ -56,3 +56,5 @@ A band with no conflict keeps its wide form: no neighbour band needs the room (T
 - Engine test on the pattern's model fixture (fails on base and on mutants: no re-form, re-form at nominal,
   re-form ignoring the conflict set).
 - Boards: det s0 rounds=1 qm / esp / bh26 vs main 617dd0db (cached); A1 by `handover-list-runs/attr2.py`.
+
+Order: order-free across lanes; draw-order dependence of the octi form is H2's (octi.rs follow price of the drawn neighbour; lead 2026-12-05, accepted for H1).
