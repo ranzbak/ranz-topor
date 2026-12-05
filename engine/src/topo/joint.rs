@@ -302,11 +302,17 @@ impl<'a> Drawer<'a> {
         // the wiring already transformed). Same one index for all: order-free.
         // A re-form: (its octilinear points for an octi re-form, items, plan neck, neck-clean).
         type Reform = (Option<Vec<Vec2>>, Vec<Item>, Option<(f64, [f64; super::exact::NECK_ZONES])>, bool);
-        let reform: Vec<Option<Reform>> = super::par::map(&bands, |bi, b| match &*b.plan {
-            _ if hit[bi].is_empty() => None,
-            _ if b.octi => this.band_octi(b.w, b.r, b.n, &placed[&b.w], b.layer, &b.erbs, &b.plan).filter(|(o, _, _)| *o != b.pts).map(|(o, items, pn)| (Some(o), items, pn, false)),
-            Some(nk) => this.neck_to_fit(b.w, this.layer_id(b.layer), &b.pts, nk, b.pneck.map_or(this.st.wires[b.w].w, |p| p.0)).map(|(items, pn, c)| (None, items, Some(pn), c)),
-            None => None,
+        // The plan neck first (it stays inside the band's own wide form, so it adds no conflict); an
+        // octilinear band whose neck alone does not clear its conflict takes the octilinear re-form.
+        let reform: Vec<Option<Reform>> = super::par::map(&bands, |bi, b| {
+            if hit[bi].is_empty() {
+                return None;
+            }
+            let neck = (*b.plan).as_ref().and_then(|nk| this.neck_to_fit(b.w, this.layer_id(b.layer), &b.pts, nk, b.pneck.map_or(this.st.wires[b.w].w, |p| p.0))).map(|(items, pn, c)| (None, items, Some(pn), c));
+            if !b.octi || neck.as_ref().is_some_and(|n| n.3) {
+                return neck;
+            }
+            this.band_octi(b.w, b.r, b.n, &placed[&b.w], b.layer, &b.erbs, &b.plan).filter(|(o, _, _)| *o != b.pts).map(|(o, items, pn)| (Some(o), items, pn, false)).or(neck)
         });
         if reform.iter().any(Option::is_some) {
             let mut wide: Vec<Option<Vec<Item>>> = vec![None; bands.len()];
