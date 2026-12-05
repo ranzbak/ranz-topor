@@ -52,6 +52,11 @@ def test_resolve_pairs_netclass_rule_and_floors():
                                rules={**rules, "min_track_width": 200_000, "min_clearance": 220_000})
     hdf = {d["p_name"]: d for d in floored}["ADV_TX0+"]
     assert hdf["width"] == 200_000 and hdf["gap"] == 220_000
+    # OP-9: a rule's minimum gap raises a smaller class gap (KiCad 10.0.8 DRC: diff_pair_gap_out_of_range on the
+    # clearance_floor fixture's DPGAP case, class gap 0.25 < rule min 0.3)
+    nomin = dru.replace("(opt 0.18mm) ", "").replace("(min 0.15mm)", "(min 0.22mm)")
+    (lo,), _ = resolve_pairs({"ADV_TX0+": 1, "ADV_TX0-": 2}, pro=pro, dru_text=nomin, netclass_of=of, rules=rules)
+    assert (lo["gap"], lo["gap_min"]) == (220_000, 220_000) and "minimum gap 0.22 mm" in lo["sources"]["gap"]
     # settings: detect off, manual pairs, numeric gap override, width from the track
     off, _ = resolve_pairs(codes, pro=pro, dru_text=None, netclass_of=of, rules=rules, settings={"detect": "off"})
     assert off == []

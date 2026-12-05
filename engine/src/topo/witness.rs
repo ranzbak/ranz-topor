@@ -968,7 +968,7 @@ pub fn fit_edges(
         if wk.err.is_some() && wk.passes.is_empty() {
             continue;
         }
-        let clear = m.rules.net_rule(ch.net).clearance as f64;
+        let clear = m.rules.clearance_of(ch.net) as f64;
         for (k, p) in wk.passes.iter().enumerate().take(wk.tris.len().saturating_sub(1)) {
             if p.virt {
                 continue;
@@ -1431,7 +1431,7 @@ pub fn sub_state<'p>(
         let wire = Wire {
             net: ch.net,
             w: if w > 0.0 { w } else { r.width as f64 },
-            s: r.clearance as f64,
+            s: m.rules.clearance_of(ch.net) as f64,
             a: wk.a,
             b: wk.b,
             pa: obs(ch.start),
@@ -1712,7 +1712,7 @@ pub struct G0In {
 fn chain_traces(m: &BoardModel, chains: &[Chain]) -> Vec<Trace> {
     let mut v = Vec::new();
     for ch in chains {
-        let clear = m.rules.net_rule(ch.net).clearance as f64;
+        let clear = m.rules.clearance_of(ch.net) as f64;
         for (i, mt) in ch.meta.iter().enumerate() {
             if !mt.virt {
                 v.push(Trace { a: ch.pts[i], b: ch.pts[i + 1], net: ch.net, layer: mt.layer, width: mt.width, clear });
@@ -1734,7 +1734,7 @@ fn g0_traces(m: &BoardModel, g0: &G0In) -> (Vec<Trace>, f64) {
                     skipped += (c - a).len();
                     continue;
                 }
-                v.push(Trace { a, b: c, net: w.net, layer: s.layer as usize, width: r.width as f64, clear: r.clearance as f64 });
+                v.push(Trace { a, b: c, net: w.net, layer: s.layer as usize, width: r.width as f64, clear: m.rules.clearance_of(w.net) as f64 });
             }
         }
     }

@@ -515,7 +515,7 @@ impl<'a> Ctx<'a> {
                 if d <= 0.0 {
                     continue;
                 }
-                let clear = if z.clearance > 0 { z.clearance } else { self.model.rules.net_rule(z.net).clearance };
+                let clear = if z.clearance > 0 { z.clearance } else { self.model.rules.clearance_of(z.net) };
                 let neck = (d - r - clear.max(0) as f64).max(0.0);
                 if neck < self.thin {
                     price += self.pitch * (1.0 - neck / self.thin).powi(2);

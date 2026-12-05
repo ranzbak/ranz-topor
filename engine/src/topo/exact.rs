@@ -2196,7 +2196,7 @@ mod tests {
             // The centre distance a net-2 track of width `tw` needs (a probe far away).
             dr.commit(&track_item(2, 0, tw, v(20.0, 22.0), v(21.0, 22.0), None));
             let need = dr.need_of(dr.ents.len() - 1, &wp0, wi.w);
-            let full = dr.model.rules.net_rule(1).clearance as f64 + 0.5 * wi.w + dr.eps;
+            let full = dr.model.rules.clearance_of(1) as f64 + 0.5 * wi.w + dr.eps;
             let relax = 0.5 * full;
             // The gap: each tip `g` from the line, too close at the full clearance, enough relaxed.
             let g = need - 0.6 * relax;

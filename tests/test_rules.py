@@ -482,3 +482,23 @@ def test_courtyard_clearance_rule_is_picked_out():
 (rule "width" (condition "A.intersectsCourtyard('U3')") (constraint track_width (min 0.1mm)))
 """
     assert dru_courtyard_clearances(parse_dru(dru)) == [("neck_down", "U6", 100_000)]
+
+
+def test_custom_clearance_below_the_board_minimum_wins_a_class_one_is_floored():
+    """CB-6 (DU-5), the KiCad experiment tests/fixtures/kicad_accepts/clearance_floor (KiCad 10.0.8 kicad-cli DRC,
+    harness/kicad_accepts.py CLEARANCE_FLOOR_DRC): a net class clearance (TIGHT 0.1 mm) below the Board Setup
+    minimum (0.2 mm) is floored to it, a matching custom rule (0.1 mm) is used as is. The engine adds no floor
+    (Rules::clearance_of). The opt-in fab floor mode raises the custom value to the fab minimum."""
+    from toporlib.rules import classes_from_pro, netclass_of_from_pro, resolve_rules_from_project
+    fix = Path(__file__).parent / "fixtures" / "kicad_accepts" / "clearance_floor"
+    pro = json.loads(fix.with_suffix(".kicad_pro").read_text())
+    dru = fix.with_suffix(".kicad_dru").read_text()
+    names = ["CA1", "TA1", "DA1"]
+    kw = dict(netclass_of=netclass_of_from_pro(pro, names), classes=classes_from_pro(pro), widths_before={},
+              net_codes={n: k + 1 for k, n in enumerate(names)})
+    r = resolve_rules_from_project(pro, dru, **kw)
+    assert r["min_clearance"] == 200_000
+    assert {n: r["per_net"][str(k + 1)]["clearance"] for k, n in enumerate(names)} == \
+        {"CA1": 100_000, "TA1": 200_000, "DA1": 200_000}
+    fl = resolve_rules_from_project(pro, dru, fab_profile="jlcpcb_1oz", **kw)
+    assert fl["per_net"]["1"]["clearance"] == 200_000  # max(custom 0.1, board minimum 0.2 >= fab 0.15)

@@ -74,7 +74,7 @@ pub(super) fn exist_requests(m: &BoardModel, opts: &Options, dec: &crate::decomp
             if !layers.contains(&k.layer) {
                 continue;
             }
-            let (w, s) = (k.width as f64, (c.clearance.max(m.rules.min_clearance)) as f64);
+            let (w, s) = (k.width as f64, c.clearance as f64);
             if dangling {
                 let len = if opts.dangling_lead_mm > 0.0 { opts.dangling_lead_mm * MM } else { c.width as f64 + s };
                 // r5 (`dangling_lead_via`): where on the lead a via fits, net class via first (the
@@ -190,7 +190,7 @@ pub(super) fn exit_requests(m: &BoardModel, dec: &crate::decompose::Decompositio
         for (t, o) in [(&c.from, &c.to), (&c.to, &c.from)] {
             if let crate::decompose::TermKind::Pad(pi) = t.kind {
                 if pi < m.pads.len() {
-                    out.push(board::Extra::Exit { pad: pi, toward: o.at, w: c.width as f64, s: (c.clearance.max(m.rules.min_clearance)) as f64 });
+                    out.push(board::Extra::Exit { pad: pi, toward: o.at, w: c.width as f64, s: c.clearance as f64 });
                 }
             }
         }
@@ -217,4 +217,43 @@ pub(super) fn plane_requests(model: &BoardModel, b: &board::Board, dec: &crate::
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// CB-6 fix round (DoD 1): net A's clearance 0.1 mm under a 0.2 mm Board Setup minimum is the `s` of
+    /// the exit stubs and of the requests on existing copper; the minimum is the checker's term.
+    /// Pads A1 (2, 5) and A2 (12, 5) mm, a kept track from A1 to (5, 5) mm ending in the air.
+    #[test]
+    fn the_requests_keep_the_net_clearance() {
+        let pad = |r: &str, x: i64| {
+            format!(
+                r#"{{ "uuid": "{r}", "ref": "{r}", "number": "1", "net": 1, "attr": "smd", "center": [{x}, 5000000], "layers": [0],
+                  "shapes": {{ "0": {{ "kind": "circle", "d": 600000 }} }} }}"#
+            )
+        };
+        let s = format!(
+            r#"{{"units":"nm","board":"t","layers":[{{"id":0,"name":"F.Cu","kind":"signal"}},{{"id":2,"name":"B.Cu","kind":"signal"}}],
+            "nets":[{{"code":1,"name":"A"}}],"pads":[{},{}],"outline":[],
+            "kept":[{{"uuid":"t","net":1,"layer":0,"width":250000,"prim":{{"kind":"seg","a":[2000000,5000000],"b":[5000000,5000000]}}}}],
+            "rules":{{"min_clearance":200000,"default":{{"clearance":100000,"width":250000}},"min_connection":127000,"max_error":5000,"per_net":{{}}}}}}"#,
+            pad("A1", 2_000_000),
+            pad("A2", 12_000_000)
+        );
+        let m = BoardModel::from_json(&s).expect("model");
+        let opts = Options::default();
+        let dec = crate::decompose::decompose(&m, &opts, &[0, 2]);
+        let exits = exit_requests(&m, &dec);
+        assert!(!exits.is_empty());
+        for x in &exits {
+            let board::Extra::Exit { s, .. } = x else { panic!("{x:?}") };
+            assert_eq!(*s, 100_000.0);
+        }
+        let (ex, _) = exist_requests(&m, &opts, &dec, &[0, 2]);
+        let ends: Vec<f64> = ex.iter().filter_map(|x| if let board::Extra::KeptEnd { s, .. } = x { Some(*s) } else { None }).collect();
+        assert!(!ends.is_empty(), "{ex:?}");
+        assert!(ends.iter().all(|&s| s == 100_000.0), "{ends:?}");
+    }
 }

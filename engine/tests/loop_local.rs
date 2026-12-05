@@ -608,7 +608,7 @@ fn drill_relocated_site(holes: Vec<(topor_engine::geom::Vec2, f64)>) -> (BoardMo
     let mut pl = topor_engine::topo::draw::plan(&evl[w], 2);
     (pl.vias, pl.at) = (cm.via_iv[w].clone(), cm.via_k[w].clone());
     let rule = m.rules.net_rule(1);
-    let (rv, c) = (0.5 * rule.via_d as f64, rule.clearance.max(m.rules.min_clearance) as f64);
+    let (rv, c) = (0.5 * rule.via_d as f64, m.rules.clearance_of(1) as f64);
     let (via_r, clear, via_via, alt_r, via_via_k) = (|_: i32| rv, |_: i32| c, |_: i32, _: i32| 2.0 * rv + c, |_: i32| Vec::new(), |_: i32, _: usize, _: i32| 2.0 * rv + c);
     let vh = 0.5 * rule.via_drill as f64 + m.rules.hole_to_hole as f64;
     let cx = ViaCtx { st: &st, margin: 0.0, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: false, grid: None, site_slack: 0.0, window_taut: false, graded: true, alt_r: &alt_r, via_via_k: &via_via_k, pair_net: &|_| false, via_hole: &|_, _| vh };
