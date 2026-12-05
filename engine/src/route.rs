@@ -359,6 +359,7 @@ pub struct PlaneRungs {
     pub track: usize,
     pub none: usize,
     pub exit_intrusions: usize,
+    pub course_intrusions: usize,
 }
 
 /// The final wire vias of the drawn wires by placement rung (a wire drawn again counts once, with its last

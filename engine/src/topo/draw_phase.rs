@@ -2082,6 +2082,7 @@ fn plane_rungs(stubs: &PlaneStubs) -> crate::route::PlaneRungs {
             (None, None) => r.track += 1,
         }
         r.exit_intrusions += usize::from(o.exit > 0.0);
+        r.course_intrusions += usize::from(o.course > 0.0);
     }
     r
 }

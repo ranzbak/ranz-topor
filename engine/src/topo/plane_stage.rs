@@ -54,7 +54,20 @@ pub(super) fn place_plane_stubs(model: &BoardModel, opts: &Options, ctl: &RunCon
     } else {
         board::build_full(model, &build_opts(opts), &[], &exits).map(|be| be.exit_stubs.iter().map(|&(o, pad)| (model.pads[pad].net, be.proj.obstacles[o].poly.clone(), be.proj.obstacles[o].clear)).collect()).unwrap_or_default()
     };
+    // pour-pads r3: the same connections' straight fan-out courses ([`planes::COURSE_REACH`]).
+    let courses: Vec<(i32, Vec2, Vec2, f64)> = exits
+        .iter()
+        .filter_map(|x| {
+            let board::Extra::Exit { pad, toward, w, s } = *x else { return None };
+            let a = model.pads[pad].center.to_vec2();
+            let d = toward - a;
+            let l = d.len();
+            (l > 1.0).then(|| (model.pads[pad].net, a, a + d * (l.min(planes::COURSE_REACH) / l), 0.5 * w + s))
+        })
+        .collect();
     let Ok(b) = board::build(model, &build_opts(opts)) else { return PlaneStubs::default() };
+    // D2: exits and courses are priced, never copper of the stage's board (r1 had them as copper).
+    assert!(b.exit_stubs.is_empty(), "plane stage: exit stubs on the stage's board would be a keep-out");
     let reg = Registry::of(&opts.factors);
     let edge_ignored = model.rules.ignored_checks.iter().any(|c| c == "copper_edge_clearance");
     let relaxed;
@@ -85,6 +98,8 @@ pub(super) fn place_plane_stubs(model: &BoardModel, opts: &Options, ctl: &RunCon
         exit_cost: opts.plane_fanout_exit_cost.max(0.0),
         side_mm: opts.plane_fanout_side_mm.max(0.0),
         share_excess: opts.plane_fanout_share_excess.max(0.0),
+        courses,
+        course_cost: opts.plane_fanout_course_cost.max(0.0),
         two_pad: by_ref.values().filter(|v| v.len() == 2).flatten().copied().collect(),
     };
     // A pad whose stub finds no via site inside the pour's fill is joined by a signal connection
@@ -311,6 +326,9 @@ pub(super) fn place_plane_stubs(model: &BoardModel, opts: &Options, ctl: &RunCon
                 let Some(o) = o else { continue };
                 if rq.fanout && o.via.is_none() && o.shared.is_none() {
                     notes.push(format!("pour pad {}: no fan-out via site within 3 mm; joined by a track into its own-layer pour instead ([planes] fanout)", pad_name(rq.pad)));
+                }
+                if o.course > 0.0 {
+                    notes.push(format!("plane stub of pad {} lies on a signal pin's straight fan-out course (weighted depth {:.2}, at ({:.3}, {:.3}) mm): it may block that pin's fan-out ([planes] fanout_course_cost)", pad_name(rq.pad), o.course, o.end.x / 1e6, -o.end.y / 1e6));
                 }
                 if o.exit > 0.0 {
                     notes.push(format!("plane stub of pad {} reaches into a signal pad's exit (depth {:.2} of a via + 2 clearances, at ({:.3}, {:.3}) mm): it may block that pin's fan-out ([planes] fanout_exit_cost)", pad_name(rq.pad), o.exit, o.end.x / 1e6, -o.end.y / 1e6));
