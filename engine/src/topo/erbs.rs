@@ -3545,6 +3545,18 @@ mod tests {
         assert_eq!((p, n, settled, out), (vec![s, e], 3, vec![3, 4], 2));
     }
 
+    /// erbs-spikes M3: a point of the other label that does not push and lies on the wrong side is
+    /// not kept (rule 2 leaves it out): its crossing spoke settles nothing, the push stays.
+    #[test]
+    fn unkept_opposite_spoke_does_not_settle() {
+        let (s, e) = (v(0.0, 0.0), v(10.0, 0.0));
+        let a = (v(5.0, -0.5), true, Detour::From(v(5.0, 0.0)), v(5.2, 0.5));
+        let w = (v(5.4, 0.3), false, Detour::Never, v(4.9, 0.3));
+        assert!(seg_cross(a.3, a.0, w.3, w.0));
+        let ((p, n), settled, out) = path_settled_by(&[s, e], &[a, w]);
+        assert_eq!((p, n, settled, out), (vec![s, v(5.0, -0.5), e], 1, vec![], 1));
+    }
+
     /// Points closer than MERGE are one obstacle.
     #[test]
     fn near_points_merge() {
