@@ -1540,6 +1540,9 @@ pub struct Drawer<'a> {
     pub via_why: BTreeMap<(WireId, usize), serde_json::Value>,
     /// copper-trace: why the planned site of via `i` of a wire was refused (until it is placed).
     via_miss: BTreeMap<(WireId, usize), String>,
+    /// copper-trace: per wire, the necks its drawing decided, in order (kind, zone centre, width,
+    /// length, how the width was chosen); a redrawn run adds its necks again.
+    pub neck_why: BTreeMap<WireId, Vec<serde_json::Value>>,
     /// TW2 joint band commit (`realise = "erbs"`, [`super::joint`]): reserved bands and their counts.
     pub joint: super::joint::JointState,
     /// Octilinear drawing (M-45, [`super::octi`]): style switch and prices.
@@ -1632,6 +1635,7 @@ impl<'a> Drawer<'a> {
             shrink_why: BTreeMap::new(),
             via_why: BTreeMap::new(),
             via_miss: BTreeMap::new(),
+            neck_why: BTreeMap::new(),
             joint: super::joint::JointState::default(),
             octi: super::octi::OctiCfg::from_opts(opts),
         }
@@ -4808,6 +4812,7 @@ impl<'a> Drawer<'a> {
                 for (z, l) in pn.ends.iter().zip(ls) {
                     if let (Some((c, _)), true) = (z, l > 0.0) {
                         out.necks.push((*c, wn, l));
+                        self.neck_why.entry(w).or_default().push(serde_json::json!({"kind": "plan neck", "run": r, "zone_centre": super::trace::pt(*c), "w_mm": wn / 1e6, "len_mm": l / 1e6, "how": "the plan necks this wire here (M-C plan neck): the run drawn at the widest width that fits the plan's zone, the zone trimmed to where that width is needed"}));
                     }
                 }
             }
@@ -5237,12 +5242,14 @@ impl<'a> Drawer<'a> {
             }).fold(None, |a: Option<f64>, x| Some(a.map_or(x, |y| y.min(x))));
             if let Some(wmin) = narrow {
                 let mut zones = (*pn, wmin, self.neck_items(w, lid, pts, pn, pn.min_w).1);
+                let mut how = "forced run: the plan's neck zones at the forced candidate's narrowest width";
                 if vs.is_empty() {
                     if let Some((wn, _, _)) = self.plan_neck_run(w, lid, pts, pn) {
                         let (tz, its, ls) = self.trim_checked(w, lid, pts, pn, wn);
                         if self.track_own_pad_ok(w, &its) {
                             *items = its;
                             zones = (tz, wn, ls);
+                            how = "forced run without violations: the widest plan-neck width the checker accepts (plan_neck_run), each zone trimmed";
                         }
                     }
                 } else if self.opts.neck_trim {
@@ -5257,6 +5264,7 @@ impl<'a> Drawer<'a> {
                     if self.track_own_pad_ok(w, &its) && self.checker.check_against(&self.idx, &its, &[]).violations.len() <= n_old {
                         *items = its;
                         zones = (nk, wn, ls);
+                        how = "forced run with violations: the widest width that adds none to the floor's (plan_neck_widest), necked where narrowing adds nothing (fit_neck)";
                     }
                 }
                 let (z, wn, ls) = zones;
@@ -5264,6 +5272,7 @@ impl<'a> Drawer<'a> {
                     for (e, l) in z.ends.iter().zip(ls) {
                         if let (Some((c, _)), true) = (e, l > 0.0) {
                             fnecks.push((*c, wn, l));
+                            self.neck_why.entry(w).or_default().push(serde_json::json!({"kind": "forced run neck", "zone_centre": super::trace::pt(*c), "w_mm": wn / 1e6, "len_mm": l / 1e6, "violations_of_the_run": vs.len(), "how": how}));
                         }
                     }
                 }
@@ -5955,6 +5964,7 @@ impl<'a> Drawer<'a> {
             }
             self.stats.mono_stubs += stubs;
             self.stats.mono_wires += 1;
+            self.neck_why.entry(w).or_default().push(serde_json::json!({"kind": "monotone profile", "widths_um": ws.iter().map(|x| (x / 1e3).round()).collect::<Vec<_>>(), "how": "the wire's track widths made monotone by narrowing only (the cheaper running minimum from either end, by narrowed width x length): every item from the pad up to the last narrowed one takes its width"}));
             if crate::dbg::on("TOPO_NECKDBG") {
                 eprintln!("NECKMONO wire {w} narrowed to a monotone profile: {:?}", ws.iter().map(|x| (x / 1e3).round()).collect::<Vec<_>>());
             }

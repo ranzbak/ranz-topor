@@ -2040,7 +2040,7 @@ fn trace_src(ri: &RoundIn, st: &State, wire_conn: &[usize], conn_of: &[usize], d
                     _ => None,
                 })
                 .collect();
-            (w, WireSrc { conn, net: st.wires[w].net, w: st.wires[w].w, runs, segs, vias, trigger: super::super::trace::trigger(wo) })
+            (w, WireSrc { conn, net: st.wires[w].net, w: st.wires[w].w, runs, necks: dr.neck_why.get(&w).cloned().unwrap_or_default(), segs, vias, trigger: super::super::trace::trigger(wo) })
         })
         .collect();
     let stubs = ri.stubs.res.iter().filter_map(|(c, r)| r.as_ref().ok().map(|o| (*c, o.dec.clone()))).collect();

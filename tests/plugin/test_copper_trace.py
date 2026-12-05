@@ -33,6 +33,8 @@ TRACE = {
          "decision": {"chosen": "own_via", "track": None, "own_via": {"option": "own via", "price_mm": 1.2}}},
     ],
     "wires": {"2": {"conn": 7, "net": 3, "w_mm": 0.25, "runs": [], "trigger": {},
+                    "necks": [{"kind": "forced run neck", "zone_centre": [0.0, -2.0], "w_mm": 0.1, "len_mm": 0.5,
+                               "how": "forced run with violations"}],
                     "vias": [{"at": [5.0, 2.0], "d_mm": 0.6, "how": {"rung": "searched", "planned_site": [4.0, -2.0],
                                                                         "off_planned_mm": 1.0}}],
                     "history": [{"pass": "place_vias", "what": "created"},
@@ -69,6 +71,7 @@ def test_lookup_by_uuid_names_origin_history_plan_gap_decision_and_violation(tmp
     assert "origin: wire via, connection 7 (U1.4 -> U3.19), wire 2, via 0: searched; last changed by pass place_vias" in text
     assert text.index("draw_main: changed") < text.index("place_vias: created")  # newest first
     assert "planned_refused" in text and "pad:U3:19" in text and "best_rejected" in text
+    assert 'neck decided: {"kind":"forced run neck"' in text
     assert "clearance F.Cu" in text and "forced_via" in text
     ri, _ = trace_tool.find(trace, "u-seg")
     assert "diff pair decision: TX+: two singles" in "\n".join(trace_tool.explain(trace, result, plan, ri, 0.0, 0.5))

@@ -47,11 +47,17 @@ fn check_trace(name: &str, r: &RouteResult) {
             assert!(PASSES.contains(&o["pass"].as_str().unwrap_or("")), "{name}: item {i} names no drawing pass: {o}");
         }
         // the decision behind the copper the drawing did not make
+        // a necked track's wire names the necks its drawing decided
+        if o.get("necked").is_some() {
+            let w = &t["wires"][o["wire"].as_u64().map(|x| x.to_string()).unwrap_or_default()];
+            assert!(w["necks"].as_array().is_some_and(|n| !n.is_empty()), "{name}: necked item {i} without a neck decision: {o}");
+        }
         if src == "pour stitching" {
             assert!(o["why"].as_str().is_some_and(|w| !w.is_empty()), "{name}: stitching item {i} without the step that placed it: {o}");
         }
         if src == "diff pair" {
             assert!(o["pair"].as_str().is_some(), "{name}: diff pair item {i} without its coupled-or-singles decision: {o}");
+            assert!(o.get("necked").is_none() && (o.get("wire").is_none() || PASSES.contains(&o["band_pass"].as_str().unwrap_or(""))), "{name}: diff pair item {i}: its band's pass, never a neck of the band: {o}");
         }
         if let Some(c) = o["conn"].as_u64() {
             assert!(r.connections.iter().any(|x| x.id as u64 == c), "{name}: item {i} names connection {c}, not in the result");

@@ -14,7 +14,8 @@ the one with that KiCad uuid, or the copper nearest to (x, y) mm (KiCad frame; i
      size of the change and its trigger (violations and what they hit, necks and their zone centre, the fuse trunk);
   4. the plan intent (plan.json.gz) and the gap to what was drawn: planned vias and sites vs drawn ones, width, necks;
   5. the decisions: how each via was placed (planned site, why it was refused, the price and the best rejected
-     site), a plane stub's options with their prices and resites;
+     site), each neck the drawing decided (plan neck / forced run neck / monotone profile, how its width was chosen),
+     a plane stub's options with their prices and resites;
   6. the rule violations (result.json, with their provenance) within --radius of the item.
 """
 from __future__ import annotations
@@ -125,6 +126,8 @@ def explain(trace: dict, result: dict | None, plan: dict | None, ri: int, d_nm: 
              + (f" ({c['from']} -> {c['to']})" if c else "") + (f", wire {o['wire']}" if "wire" in o else "")
              + (f", run {o['run']}" if "run" in o else "") + (f", via {o['via']}" if "via" in o else "")
              + (f": {how}" if how else "") + (f"; last changed by pass {o['pass']}" if o.get("pass") else "")
+             + (f" (the plan's band of the pair, {o['band_w_mm']:.3f} mm wide, last changed by pass {o['band_pass']})"
+                if o.get("band_pass") else "")
              + ("; NECKED: narrower than the wire's width "
                 f"{o['nominal_w_mm']:.3f} mm" if o.get("necked") else "")
              + (f"; {o['tidy']}" if o.get("tidy") else "") + (f"; {o['edge_trim']}" if o.get("edge_trim") else ""))
@@ -166,6 +169,8 @@ def explain(trace: dict, result: dict | None, plan: dict | None, ri: int, d_nm: 
         L.append(f"   this via: {json.dumps(o['how'], separators=(',', ':'))}")
     if o.get("decision") is not None:
         L.append(f"   plane stub: {json.dumps(o['decision'], separators=(',', ':'))}")
+    for n in (wire or {}).get("necks") or []:
+        L.append(f"   neck decided: {json.dumps(n, separators=(',', ':'))}")
     if wire and wire.get("trigger"):
         L.append(f"   wire trigger at the end: {json.dumps(wire['trigger'], separators=(',', ':'))}")
     L.append(f"6. violations within {radius_mm} mm:")

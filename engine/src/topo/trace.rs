@@ -186,6 +186,8 @@ pub struct WireSrc {
     pub w: f64,
     /// Per run: KiCad layer id, its points (math frame), how it came about.
     pub runs: Vec<(u32, Vec<Vec2>, String)>,
+    /// The necks the drawing decided for the wire, in order ([`super::draw::Drawer::neck_why`]).
+    pub necks: Vec<Value>,
     /// The drawn tracks (KiCad layer id, ends in the math frame; an arc as start-mid-end): the run's
     /// polyline is the band before its octilinear form, the tracks are the copper written.
     pub segs: Vec<(u32, Vec<Vec2>)>,
@@ -377,6 +379,19 @@ pub fn json(src: &Src, items: &[Item], item_conn: &[usize], after: &After) -> Va
             if after.edge_trim.get(i).copied().unwrap_or(false) {
                 o["edge_trim"] = json!("end moved off the pad centre for the board-edge clearance");
             }
+            // redrawn by the pairs' realisation (D7): a pair track or via, its wire = the plan's band
+            // (one wire as wide as the pair), so its width is not a neck of that band
+            if src.pairs.contains(&c) && matches!(o["source"].as_str(), Some("wire run" | "wire via")) {
+                o["band_pass"] = o["pass"].take();
+                o["source"] = json!("diff pair");
+                o["pass"] = json!("diff_pairs");
+                if let Some(m) = o.as_object_mut() {
+                    m.remove("necked");
+                    if let Some(w) = m.remove("nominal_w_mm") {
+                        m.insert("band_w_mm".into(), w);
+                    }
+                }
+            }
             // a diff pair's connection (coupled, or two singles): the decision and its prices
             if let Some(p) = src.pair_why.get(&c) {
                 o["pair"] = json!(p);
@@ -394,6 +409,7 @@ pub fn json(src: &Src, items: &[Item], item_conn: &[usize], after: &After) -> Va
                 "vias": s.vias.iter().map(|(p, d, how)| json!({"at": pt(*p), "d_mm": mm(*d as f64), "how": how})).collect::<Vec<_>>(),
                 "history": src.hist.ev.get(w).cloned().unwrap_or_default(),
                 "trigger": s.trigger,
+                "necks": s.necks,
             });
             (w.to_string(), v)
         })
