@@ -88,7 +88,8 @@ pub struct CutItem {
     pub w: f64,
     pub s: f64,
     pub net: i32,
-    /// Step b: the width the tips use (`w`, necked towards the floor on an over-full cut).
+    /// Step b: the width the tips use (`w`: the plan's width at the cut, never necked below it,
+    /// erbs-clear).
     pub w_tip: f64,
     /// Step b: the nearest the centre line may come to `p` / to `q` along the cut (planning norm,
     /// nm). The item's portal is `[tip_p, cap - tip_q]` from `p`.
@@ -738,7 +739,11 @@ pub fn radii_layer(sh: &LayerSheet, sts: &[Stretch], mine: &[usize], o: &mut Lay
 pub fn radii_layer_m(sh: &LayerSheet, sts: &[Stretch], mine: &[usize], o: &mut LayerOrder, pairwise: bool, margin: f64, regime: &dyn Fn(Vec2) -> Option<f64>) {
     let mut halves: BTreeMap<usize, f64> = BTreeMap::new();
     let mut half = |f: usize| *halves.entry(f).or_insert_with(|| half_at(sh, f, sts, mine));
-    let item = |x: &CutItem| TipItem { net: x.net, w: x.w, floor: sts[x.stretch].w_floor, s: x.s };
+    // erbs-clear (action 5, docs/dev/design/erbs-clear.md): a tip is never narrower than the plan's
+    // width at the cut (`x.w`, the nearest pass's `pass_w`; the floor where the plan necked). A cut
+    // that fits only below it is over-full (a predicted squeeze): the ERBS was otherwise checked
+    // clean at a width the drawing never draws (DR-11: the drawing decides no neck; NECK-PLAN).
+    let item = |x: &CutItem| TipItem { net: x.net, w: x.w, floor: x.w, s: x.s };
     let rep = &mut o.report;
     for ci in &mut o.cuts {
         let c = &sh.cuts[ci.cut];
