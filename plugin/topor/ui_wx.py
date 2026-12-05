@@ -183,6 +183,7 @@ WORDING: dict[str, dict[str, str]] = {
                            "for other work; Resume goes on with the same run and gives the same result. Paused time "
                            "does not count toward the time limit. Accept and Cancel also work while paused.",
         "score_waiting": "Waiting for round 1…",
+        "score_drawn_title": "Drawn copper only: filled when Accept draws the best plan",
         "cancel": "Cancel",
         # two buttons for the whole run (user 2026-11-22): Accept = stop and take the best so far, Cancel = stop at
         # once and take nothing
@@ -290,6 +291,9 @@ WORDING: dict[str, dict[str, str]] = {
                       "so far is the board Accept keeps. Last round = the round that finished last, whatever its "
                       "score; Last run = the newest best of the run whose own best changed last. Predicted = a "
                       "plan of the TopoR loop (nothing drawn yet), drawn = copper.",
+        "score_drawn_hint": "What only drawn copper has: holes, board edge, slivers, open connections and necking. "
+                            "The TopoR loop keeps plans, so these stay \"–\" until Accept draws the "
+                            "best plan (or the time limit ends the run).",
         "vs_first": "The first result is the best so far.",
         "vs_new_best": "Last round is the new best: {delta}.",
         "vs_worse": "Last round is worse than the best: {delta}.",
@@ -567,10 +571,13 @@ def open_path(path) -> bool:
 #: The pick's "shorts" key has no column of its own: it is the short kind (short is the worst kind, so equal)
 KINDS = ("short", "hole", "clearance", "edge", "width")
 PLAN_BLIND_KINDS = ("hole", "edge", "width")
-#: the score table's columns: every key the pick compares (engine archive.rs Objective::decider), in its order,
-#: with the kinds after the ranked errors and the parts of the value (vias, length, necking) before it
-SCORE_KEYS = ("run", "round", "source", "errors", *KINDS, "open", "vias", "length", "necking", "area",
-              "score", "shrinkages", "violations", "penalty")
+#: the score tables' columns: every key the pick compares (engine archive.rs Objective::decider), each table in the
+#: pick order. User 2026-12-05: what only drawn copper has (a plan leaves it "–") is a table of its own below,
+#: so a planning run shows no empty columns that look broken.
+PLAN_KEYS = ("run", "round", "source", "errors", "short", "clearance", "vias", "length", "area", "score",
+             "shrinkages", "violations", "penalty")
+DRAWN_KEYS = ("hole", "edge", "width", "open", "necking")
+SCORE_KEYS = PLAN_KEYS + DRAWN_KEYS
 
 
 def score_delta(decider: str, delta: float, kind: str = "") -> str:
@@ -633,9 +640,9 @@ def score_rows(p: Progress) -> tuple[dict, str]:
                 out[k] = str(sc.get(k, 0))
             out["necking"] = f"{float(sc.get('necking', 0.0)):.1f}"
             out["area"] = f"{float(sc.get('area_mm2', 0.0)):.1f}"
-            if predicted:  # a plan leaves these 0 (no copper; area only for objective = area): "–" = not measured
-                for k, src in (("open", "open"), ("necking", "necking"), ("area", "area_mm2")):
-                    if not float(sc.get(src, 0) or 0):
+            if predicted:  # a plan leaves these 0 (no copper): "–" = not measured
+                for k in ("open", "necking"):
+                    if not float(sc.get(k, 0) or 0):
                         out[k] = W["score_pending"]
             out["score"] = f"{float(sc.get('score', 0.0)):.1f}"
             out["penalty"] = f"{float(sc.get('penalty', 0.0)):.0f}"
@@ -1471,12 +1478,14 @@ class ProgressDialog(_Base):
         # limit it is Accept (the result dialog still follows), never Cancel.
         (self.limit if self.limit.IsEnabled() else self.accept_button).SetFocus()
 
-    #: (column, min width DIP, widest texts); the order is SCORE_KEYS (the pick order, tests check it)
+    #: (column, min width DIP, widest texts); the order is SCORE_KEYS (PLAN_KEYS, then DRAWN_KEYS; tests check it)
     SCORE_COLS = (("run", 30, "888"), ("round", 40, "88888", "draw 88"), ("source", 60, "predicted", "drawn"),
-                  ("errors", 44, "88888", "8888.8"), *((k, 36, "8888") for k in KINDS),
-                  ("open", 40, "88888"), ("vias", 40, "888888"), ("length", 70, "888.888 m"),
-                  ("necking", 50, "8888.8"), ("area", 60, "88888.8"), ("score", 70, "888888.8"),
-                  ("shrinkages", 40, "8888"), ("violations", 40, "88888"), ("penalty", 60, "8888888"))
+                  ("errors", 44, "88888", "8888.8"), ("short", 36, "8888"), ("clearance", 36, "8888"),
+                  ("vias", 40, "888888"), ("length", 70, "888.888 m"),
+                  ("area", 60, "88888.8"), ("score", 70, "888888.8"),
+                  ("shrinkages", 40, "8888"), ("violations", 40, "88888"), ("penalty", 60, "8888888"),
+                  ("hole", 36, "8888"), ("edge", 36, "8888"), ("width", 36, "8888"), ("open", 40, "88888"),
+                  ("necking", 50, "8888.8"))
     SCORE_ROWS = ("last", "run", "best")
     #: the board image's size (DIP); the image is scaled to fit it, the dialog never resizes for it
     PREVIEW_DIP = (430, 240)
@@ -1496,11 +1505,19 @@ class ProgressDialog(_Base):
         grid = wx.FlexGridSizer(len(self.SCORE_COLS), self.row // 2, self.group)
         # the row names stay outside the scrolled window: scrolled right, the rows keep their names
         names = wx.FlexGridSizer(1, self.row // 2, 0)
+        plan_cols = [c for c in self.SCORE_COLS if c[0] in PLAN_KEYS]
+        drawn_cols = [c for c in self.SCORE_COLS if c[0] in DRAWN_KEYS]
+        grid.SetCols(len(plan_cols))
+        # user 2026-12-05: the drawn-only columns are a second table below, titled, so "–" there reads as "not yet"
+        dgrid = wx.FlexGridSizer(len(drawn_cols) + 1, self.row // 2, self.group)
         self.score_heads: dict[str, wx.StaticText] = {}
-        for col, *_ in self.SCORE_COLS:
-            head = self.text(sw, "progress", f"score_head_{col}", style=wx.ALIGN_RIGHT)
-            self.score_heads[col] = head
-            grid.Add(head, 0, wx.ALIGN_RIGHT)
+        for g, par, cols in ((grid, sw, plan_cols), (dgrid, self, drawn_cols)):
+            if g is dgrid:
+                g.Add(wx.StaticText(self, label=" "), 0)
+            for col, *_ in cols:
+                head = self.text(par, "progress", f"score_head_{col}", style=wx.ALIGN_RIGHT)
+                self.score_heads[col] = head
+                g.Add(head, 0, wx.ALIGN_RIGHT)
         names.Add(wx.StaticText(self, label=" "), 0)
         self._score_tips(())
         self.score_cells: dict[str, dict[str, wx.StaticText]] = {}
@@ -1508,12 +1525,16 @@ class ProgressDialog(_Base):
             name = self.text(self, "progress", f"score_{row}")
             name.SetToolTip(W["score_hint"])
             names.Add(name, 0, wx.RIGHT, self.group)
+            dname = self.text(self, "progress", f"score_{row}")
+            dname.SetToolTip(W["score_drawn_hint"])
+            dgrid.Add(dname, 0, wx.RIGHT, self.group)
             self.score_cells[row] = {}
-            for col, width, *samples in self.SCORE_COLS:
-                cell = self._num(f"{row}_{col}", width, *samples, parent=sw)
-                cell.SetLabel(W["score_pending"])
-                self.score_cells[row][col] = cell
-                grid.Add(cell, 0, wx.ALIGN_RIGHT)
+            for g, par, cols in ((grid, sw, plan_cols), (dgrid, self, drawn_cols)):
+                for col, width, *samples in cols:
+                    cell = self._num(f"{row}_{col}", width, *samples, parent=par)
+                    cell.SetLabel(W["score_pending"])
+                    self.score_cells[row][col] = cell
+                    g.Add(cell, 0, wx.ALIGN_RIGHT)
         sw.SetSizer(grid)
         sw.SetScrollRate(self.FromDIP(10), 0)
         sw.ShowScrollbars(wx.SHOW_SB_ALWAYS, wx.SHOW_SB_NEVER)  # visible, so the hidden columns are found
@@ -1527,6 +1548,14 @@ class ProgressDialog(_Base):
         table = wx.BoxSizer(wx.HORIZONTAL)
         table.Add(names, 0)
         table.Add(sw, 1, wx.EXPAND)
+        self.score_drawn_title = self.text(self, "progress", "score_drawn_title")
+        self.score_drawn_title.SetToolTip(W["score_drawn_hint"])
+        self.score_drawn_title.SetForegroundColour(wx.SystemSettings.GetColour(wx.SYS_COLOUR_GRAYTEXT))
+        tables = wx.BoxSizer(wx.VERTICAL)
+        tables.Add(table, 0, wx.EXPAND)
+        tables.Add(self.score_drawn_title, 0, wx.TOP, self.row)
+        tables.Add(dgrid, 0, wx.TOP, self.row // 2)
+        table = tables
         self.score_grid = table
         self.score_waiting = self.text(self, "progress", "score_waiting")
         self.score_waiting.SetForegroundColour(wx.SystemSettings.GetColour(wx.SYS_COLOUR_GRAYTEXT))

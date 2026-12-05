@@ -606,7 +606,9 @@ title/label/button/checkbox/choice/heading/text).
 | progress | score_length | text | {length} m |
 | progress | score_pending | text | – |
 | progress | score_waiting | text | Waiting for round 1… |
+| progress | score_drawn_title | text | Drawn copper only: filled when Accept draws the best plan |
 | progress | score_hint | text | Scores compare in the pick order, left to right: fewest ranked errors (each connection once, under its worst kind, at its kind's weight), then fewest connections with a short, then by [optimize] pick: open, vias, length, or the Score (length + vias + necking). The best so far is the board Accept keeps. Last round = the round that finished last, whatever its score; Last run = the newest best of the run whose own best changed last. Predicted = a plan of the TopoR loop (nothing drawn yet), drawn = copper. |
+| progress | score_drawn_hint | text | What only drawn copper has: holes, board edge, slivers, open connections and necking. The TopoR loop keeps plans, so these stay "–" until Accept draws the best plan (or the time limit ends the run). |
 | progress | vs_first | text | The first result is the best so far. |
 | progress | vs_new_best | text | Last round is the new best: {delta}. |
 | progress | vs_worse | text | Last round is worse than the best: {delta}. |

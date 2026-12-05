@@ -887,7 +887,7 @@ impl<'a> PlanCtx<'a, '_> {
     /// The plan's criteria under its measure ([`plan_criteria`]); M0: the predicted violations
     /// are priced, never a hard gate.
     pub(super) fn score(&self, st: &State, lr: &layers::LayerReport) -> Criteria {
-        plan_criteria(st, lr, self.judge().measure(st, lr), &self.obj, self.viol_mm, self.ws0, self.via_area_mm)
+        plan_criteria(st, lr, self.judge().measure(st, lr), self.viol_mm, self.ws0, self.via_area_mm)
     }
     /// The one evaluation of a plan ([`evaluation`]). O(1).
     pub(super) fn evaluate(&self, c: &Criteria) -> f64 {
