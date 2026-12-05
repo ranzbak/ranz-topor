@@ -110,6 +110,28 @@ fn a_failed_wire_keeps_its_legal_via() {
     no_orphan_vias(&r);
 }
 
+/// keep-legal-vias, the test hook's failure path ("fail wire drawing", once: the first wire of the
+/// main pass, A by the default order): as [`a_failed_wire_keeps_its_legal_via`], A keeps its via at
+/// the plan's site through the failed drawing and never drop draws it there.
+#[test]
+fn a_wire_the_hook_fails_keeps_its_legal_via() {
+    let m = model(true);
+    let clean = route_on(&m, &[], &[]);
+    let once = std::sync::atomic::AtomicBool::new(false);
+    let mut val = serde_json::to_value(Options::default()).unwrap();
+    val["via_site_price"] = serde_json::json!("graded");
+    val["via_disc_height"] = serde_json::json!(true);
+    let o = Options::from_value(val).unwrap();
+    let mut ctl = RunControl::new();
+    ctl.set_test_hook(move |pt| pt == "fail wire drawing" && !once.swap(true, std::sync::atomic::Ordering::SeqCst));
+    let r = topor_engine::route::route_with(&m, &o, &ctl);
+    let c = r.counters.as_ref().expect("topological core fills counters").vias.clone();
+    assert!(forced_line(&r).is_some_and(|l| l.starts_with("never drop, forced wires: A (") && !l.contains("; ")), "A alone went through never drop: {}", summary(&r));
+    assert_eq!((c.forced, c.searched), (0, 0), "{c:?} {}", summary(&r));
+    assert_eq!(vias(&r), vias(&clean), "{}", summary(&r));
+    no_orphan_vias(&r);
+}
+
 /// r5: the limit passes while the main pass draws its first wire (the draw order reversed, so the
 /// via wire A comes last): the wires it cuts before their drawing lose their placed vias with them
 /// (no via without its wire).

@@ -1530,6 +1530,10 @@ pub struct Drawer<'a> {
     pub force: bool,
     /// Violations of the vias placed by force, per wire.
     pub via_viol: BTreeMap<WireId, Vec<Viol>>,
+    /// keep-legal-vias: the vias at the plan's site that a wire whose drawing failed keeps in the
+    /// copper until never drop draws it, `(wire, via index) -> (traversal, centre, size, handle)`;
+    /// [`Drawer::place_vias`] takes them as they are, [`Drawer::release_kept`] lets them go.
+    pub(super) kept_vias: BTreeMap<(WireId, usize), (usize, Vec2, ViaSize, usize)>,
     /// draw-loss-shorts r5: why each via placed smaller than its net class via is smaller
     /// (wire, index of the via in its placement -> one of `SHRINK_*`; the last placement of the
     /// wire wins), for the per-net report.
@@ -1632,6 +1636,7 @@ impl<'a> Drawer<'a> {
             erbs_long: Vec::new(),
             force: false,
             via_viol: BTreeMap::new(),
+            kept_vias: BTreeMap::new(),
             shrink_why: BTreeMap::new(),
             via_why: BTreeMap::new(),
             via_miss: BTreeMap::new(),
@@ -2557,8 +2562,8 @@ impl<'a> Drawer<'a> {
         // a smaller via keeps `pi x drill >= the trace width` (the net class via stays first).
         let sizes = if self.opts.via_size_room || self.opts.via_search_room { carrying_sizes(&sizes, self.st.wires[w].w) } else { sizes };
         let class_d = sizes[0].d as f64;
-        // a new placement of the wire: its earlier shrink reasons go
-        let old: Vec<(WireId, usize)> = self.shrink_why.range((w, 0)..(w + 1, 0)).map(|(k, _)| *k).collect();
+        // a new placement of the wire: its earlier shrink reasons go (a kept via keeps its own)
+        let old: Vec<(WireId, usize)> = self.shrink_why.range((w, 0)..(w + 1, 0)).map(|(k, _)| *k).filter(|k| !self.kept_vias.contains_key(k)).collect();
         for k in old {
             self.shrink_why.remove(&k);
         }
@@ -2577,6 +2582,12 @@ impl<'a> Drawer<'a> {
         self.lead_via.remove(&(w, 1));
         let cx = ViaCx { net, sizes, all_sizes, class_d, xs, crossed };
         for (i, &(ka, kb)) in plan.vias.iter().enumerate() {
+            // keep-legal-vias: a via its failed drawing kept at the plan's site stays as it is
+            if let Some((k, p, sz, id)) = self.kept_vias.remove(&(w, i)) {
+                ids.push(id);
+                out.push((k, p, sz));
+                continue;
+            }
             let ka = out.last().map_or(ka, |l| ka.max(l.0));
             if self.via_lead(w, plan, i, ka, ids, &mut out) {
                 continue;
@@ -2596,6 +2607,31 @@ impl<'a> Drawer<'a> {
             return Err(format!("via {} of {}: no site in its interval (no free disc for a via)", i + 1, plan.vias.len()));
         }
         Ok(out)
+    }
+
+    /// keep-legal-vias: wire `w`'s drawing failed; of its placed `vias` (handles `ids`, one per via)
+    /// those phase 1 put at the plan's site stay in the copper for never drop (the plan owns the
+    /// via point); returns the handles of the others, which go with the failed drawing.
+    pub(super) fn keep_plan_vias(&mut self, w: WireId, vias: &[(usize, Vec2, ViaSize)], ids: &[usize]) -> Vec<usize> {
+        let mut gone = Vec::new();
+        for (i, (&(k, p, sz), &id)) in vias.iter().zip(ids).enumerate() {
+            if self.via_why.get(&(w, i)).is_some_and(|v| v["rung"] == "planned") {
+                self.kept_vias.insert((w, i), (k, p, sz, id));
+            } else {
+                gone.push(id);
+            }
+        }
+        gone
+    }
+
+    /// keep-legal-vias: the vias wire `w` kept leave the copper (it is not drawn after all).
+    pub(super) fn release_kept(&mut self, w: WireId) {
+        let ks: Vec<(WireId, usize)> = self.kept_vias.range((w, 0)..(w + 1, 0)).map(|(k, _)| *k).collect();
+        for k in ks {
+            if let Some((.., id)) = self.kept_vias.remove(&k) {
+                self.uncommit(id);
+            }
+        }
     }
 
     /// DR-7: via `i` of wire `w` at `(k, p, sz)` (traversal, centre, size), between the plan's layers
@@ -4585,18 +4621,33 @@ impl<'a> Drawer<'a> {
             if !restored {
                 rt.tried.push(pts.clone());
             }
+            // keep-legal-vias: the walls this run passes on the wrong side, as violations (force mode)
+            let mut wall_v: Vec<Viol> = Vec::new();
             if attempt >= 3 && !restored {
                 let walls = self.via_walls(w, k0, k1, layer);
-                if pts.windows(2).any(|x| walls.iter().any(|&(c, d)| seg_proper(x[0], x[1], c, d))) {
+                let hits: Vec<Vec2> = pts.windows(2).flat_map(|x| walls.iter().filter(move |&&(c, d)| seg_proper(x[0], x[1], c, d)).map(|&(c, _)| c)).collect();
+                if !hits.is_empty() {
                     rt.last_reason = "drawing: passes a via of another net on the wrong side (topology)".to_string();
-                    // CB-1 DR-6: never accepted, force mode included. Force mode (never drop)
-                    // meets no wall: since FF-2 every live via's wire is drawn by then (a wire
-                    // that fails takes its vias with it), and `via_walls` skips drawn wires.
-                    debug_assert!(!self.force, "never drop met a via wall of an undrawn wire (wire {w})");
-                    continue;
+                    // CB-1 DR-6: never accepted as legal, force mode included. Force mode (never
+                    // drop) meets the walls of the plan-site vias a failed wire keeps until never
+                    // drop draws it (keep-legal-vias; every other live via's wire is drawn by
+                    // then and `via_walls` skips drawn wires): there the run is a candidate
+                    // priced as a short against that via (its wire has to cross the run).
+                    if !self.force {
+                        continue;
+                    }
+                    wall_v = hits.into_iter().map(|c| Viol { kind: "short", at: c, layer: run.lid, depth_nm: wi.w.max(1.0), len_nm: wi.w.max(1.0), against: "via of a wire not drawn yet, passed on the wrong side".into(), via: false, src: ViolSrc::default() }).collect();
                 }
             }
             let (pts, items, pneck_out, rep) = self.attempt_check(w, run, rt, attempt, pts);
+            if !wall_v.is_empty() {
+                let (_, mut vs, lazy) = self.lazy_cand(w, &items, &rep);
+                vs.extend(wall_v);
+                let lazy = lazy.filter(|r| !r.violations.is_empty());
+                let price = if lazy.is_some() { f64::NAN } else { vs.iter().map(Viol::amount).sum() };
+                rt.cands.push((price, pts.clone(), items.clone(), vs, attempt_label(attempt), lazy));
+                continue;
+            }
             if rep.violations.is_empty() && !self.track_own_pad_ok(w, &items) {
                 rt.last_reason = "drawing: a track grazes a pad or via of its own net (KiCad minimum connection width)".to_string();
                 if self.force {
