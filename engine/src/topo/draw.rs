@@ -6035,6 +6035,30 @@ impl<'a> Drawer<'a> {
         Some((wn, items, lens))
     }
 
+    /// ho-widths (H1, the joint commit's neck on conflict): the run `pts` with the plan's zones
+    /// `neck` (untrimmed) at the widest width in `[floor, hi]` the checker accepts against the
+    /// index, else at the floor. `(items, (width, necked length per zone), clean)`; `None` when the
+    /// form grazes an own-net pad. O(14 checks of the run).
+    #[allow(clippy::type_complexity)]
+    pub(super) fn neck_to_fit(&self, w: WireId, lid: u32, pts: &[Vec2], neck: &super::exact::Neck, hi: f64) -> Option<(Vec<Item>, (f64, [f64; super::exact::NECK_ZONES]), bool)> {
+        let ok = |wn: f64| self.checker.check_against(&self.idx, &self.neck_items(w, lid, pts, neck, wn).0, &[]).violations.is_empty();
+        let clean = ok(neck.min_w);
+        let (mut lo, mut hi) = (neck.min_w, hi.max(neck.min_w));
+        if clean {
+            for _ in 0..12 {
+                let mid = 0.5 * (lo + hi);
+                if ok(mid) {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+        }
+        let wn = lo.floor().max(neck.min_w);
+        let (items, lens) = self.neck_items(w, lid, pts, neck, wn);
+        self.track_own_pad_ok(w, &items).then_some((items, (wn, lens), clean))
+    }
+
     /// draw-via-neck B (`[drawing] neck_trim`, lead 2026-11-24): the neck width of the run `pts`
     /// with the plan's zones `neck` when no width passes the checker ([`Drawer::plan_neck_run`]
     /// is `None`: a violation the width cannot remove, e.g. a terminal closer to the board edge

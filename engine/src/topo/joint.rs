@@ -149,6 +149,10 @@ pub struct JointState {
     pub gap_runs: BTreeSet<(WireId, usize)>,
     /// draw-absorb A3 (`[drawing] band_passes`): the iterated band realise's counts.
     pub band_pass: super::erbs::PassStats,
+    /// ho-widths: bands formed again at their plan neck for a conflicting band.
+    pub necked: usize,
+    /// ho-widths: conflict pairs where both bands necked though one band's full-width form already fits the other's final form.
+    pub necked_both: usize,
 }
 
 impl JointState {
@@ -181,6 +185,8 @@ impl<'a> Drawer<'a> {
             gap: bool,
             octi: bool,
             n: usize,
+            layer: usize,
+            plan: std::sync::Arc<Option<super::exact::Neck>>,
         }
         // par-draw phase A: every run's band is an order-free unit (its realise and octilinear
         // form see only the vias and the static copper; nothing is committed until all are
@@ -242,7 +248,7 @@ impl<'a> Drawer<'a> {
         let mut bands: Vec<Band> = Vec::with_capacity(jobs.len());
         for (j, f) in jobs.into_iter().zip(formed) {
             match f {
-                Some((octi, o, items, pn)) => bands.push(Band { w: j.w, r: j.r, pts: o.unwrap_or(j.pts), items, pneck: pn, gap: j.gap, octi, n: j.n }),
+                Some((octi, o, items, pn)) => bands.push(Band { w: j.w, r: j.r, pts: o.unwrap_or(j.pts), items, pneck: pn, gap: j.gap, octi, n: j.n, layer: j.layer, plan: j.pneck }),
                 None => {
                     self.joint.class.insert((j.w, j.r), CutClass::Static);
                     self.joint.n_static += 1;
@@ -268,7 +274,63 @@ impl<'a> Drawer<'a> {
         let mut stat = vec![false; bands.len()];
         // par-draw phase A: each band against the fixed index (all bands committed), on lanes.
         let this: &Self = self;
-        let reps: Vec<_> = super::par::map(&bands, |_, b| this.checker.check_against(&this.idx, &b.items, &[]));
+        let mut reps: Vec<_> = super::par::map(&bands, |_, b| this.checker.check_against(&this.idx, &b.items, &[]));
+        // ho-widths (HANDOVER H1, docs/dev/design/ho-widths.md): a band in conflict with another
+        // band whose wire the plan necked is formed again at its plan neck, at the widest width the
+        // other bands' wide forms (all committed now) leave; computed against this one index for all
+        // (order-free), then swapped in. Its form lies inside its wide form, so it adds no conflict.
+        // A band no other band hits keeps its wide form (TopoR 6.3 manual p. 56: the minimum width
+        // only where needed; Popov & Popov 2012 PDF p. 3: the drawn width is the one the spacing assumed).
+        let band_of = |v: &crate::check::Violation| v.against.strip_prefix("item:").and_then(|t| t.parse::<usize>().ok()).and_then(|id| of_id.get(&id).copied());
+        let hit: Vec<Vec<usize>> = reps.iter().enumerate().map(|(bi, rep)| {
+            if rep.violations.iter().any(|v| band_of(v).is_none()) {
+                return Vec::new();
+            }
+            let mut o: Vec<usize> = rep.violations.iter().filter_map(band_of).filter(|&bj| bj != bi).collect();
+            o.sort_unstable();
+            o.dedup();
+            o
+        }).collect();
+        let reform: Vec<_> = super::par::map(&bands, |bi, b| match &*b.plan {
+            Some(nk) if !hit[bi].is_empty() => this.neck_to_fit(b.w, this.layer_id(b.layer), &b.pts, nk, b.pneck.map_or(this.st.wires[b.w].w, |p| p.0)),
+            _ => None,
+        });
+        if reform.iter().any(Option::is_some) {
+            let mut wide: Vec<Option<Vec<Item>>> = vec![None; bands.len()];
+            let formed: Vec<bool> = reform.iter().map(Option::is_some).collect();
+            for (bi, f) in reform.into_iter().enumerate() {
+                let Some((items, pn, _)) = f else { continue };
+                let b = &mut bands[bi];
+                let cur = self.joint.cur.replace(b.w);
+                for &h in &handles[bi] {
+                    let id = self.handles[h].0;
+                    of_id.remove(&id);
+                    self.uncommit(h);
+                }
+                self.joint.cur = cur;
+                let hs: Vec<usize> = items.iter().map(|it| self.commit(it)).collect();
+                for &h in &hs {
+                    let id = self.handles[h].0;
+                    of_id.insert(id, bi);
+                    self.joint.owner.insert(h, b.w);
+                    self.joint.band_ids.insert(id, (b.w, h));
+                }
+                handles[bi] = hs;
+                wide[bi] = Some(std::mem::replace(&mut b.items, items));
+                b.pneck = Some(pn);
+                self.joint.necked += 1;
+            }
+            let n = {
+            let this: &Self = self;
+            let band_of = |v: &crate::check::Violation| v.against.strip_prefix("item:").and_then(|t| t.parse::<usize>().ok()).and_then(|id| of_id.get(&id).copied());
+            // Pairs where both necked though one band's wide form is clean against the other's final form.
+            let both = |bi: usize, bj: usize| wide[bi].as_ref().is_some_and(|w| this.checker.check_against(&this.idx, w, &[]).violations.iter().all(|v| band_of(v) != Some(bj)));
+            (0..bands.len()).map(|bi| hit[bi].iter().filter(|&&bj| bj > bi && formed[bi] && formed[bj] && (both(bi, bj) || both(bj, bi))).count()).sum::<usize>()
+            };
+            self.joint.necked_both += n;
+            let this: &Self = self;
+            reps = super::par::map(&bands, |_, b| this.checker.check_against(&this.idx, &b.items, &[]));
+        }
         for ((bi, b), rep) in bands.iter().enumerate().zip(reps) {
             for v in &rep.violations {
                 match v.against.strip_prefix("item:").and_then(|t| t.parse::<usize>().ok()).and_then(|id| of_id.get(&id)) {
@@ -533,6 +595,8 @@ pub fn tally<'w>(drawn: impl Iterator<Item = &'w WireOut>, j: &JointState, keep:
         lost_to_other: j.lost_to_other,
         left_reserved: j.left_reserved,
         octi_rescued: j.octi_rescued,
+        necked: j.necked,
+        necked_both: j.necked_both,
         gap_kept: j.gap_kept.len(),
         band_passes: j.band_pass.passes,
         band_pass_tried: j.band_pass.tried,
@@ -600,7 +664,7 @@ pub fn tally<'w>(drawn: impl Iterator<Item = &'w WireOut>, j: &JointState, keep:
 /// The ERBS line's "drawn:" part (`r` from [`tally`]). O(1).
 pub fn drawn_text(r: &ErbsRunReport) -> String {
     format!(
-        "drawn: {} runs from their ERBS ({} in its octilinear form, {} kept any-angle because their octilinear form hit another band: octi_vs_band), {} by the sequential attempts after the check rejected the ERBS, {} replaced by a cheaper sequential run (length factor), {} drawn by never drop ({} of them on their ERBS); cut back to the sequential way {} of {} runs = {:.1} % (static {}, predicted {}, gap {}, no band {}, junction {}, redrawn {}); joint check ([drawing] erbs_conflict_keep = \"{}\"): {} bands, {} kept, rejected {} static, {} predicted, {} gap; {} kept in their octilinear form (the any-angle band missed a clearance); {} pairs kept across a model gap ([drawing] erbs_gap_keep_max_mm; the gap stays as a clearance violation, worst {:.3} mm); {} conflict components exact, {} greedy (more than {} bands); {} reserved band items lost to other wires",
+        "drawn: {} runs from their ERBS ({} in its octilinear form, {} kept any-angle because their octilinear form hit another band: octi_vs_band), {} by the sequential attempts after the check rejected the ERBS, {} replaced by a cheaper sequential run (length factor), {} drawn by never drop ({} of them on their ERBS); cut back to the sequential way {} of {} runs = {:.1} % (static {}, predicted {}, gap {}, no band {}, junction {}, redrawn {}); joint check ([drawing] erbs_conflict_keep = \"{}\"): {} bands, {} kept, rejected {} static, {} predicted, {} gap; {} kept in their octilinear form (the any-angle band missed a clearance); {} drawn at their plan neck for a conflicting band ({} pairs both necked where one band's full-width form already fits the other's final form); {} pairs kept across a model gap ([drawing] erbs_gap_keep_max_mm; the gap stays as a clearance violation, worst {:.3} mm); {} conflict components exact, {} greedy (more than {} bands); {} reserved band items lost to other wires",
         r.from_erbs,
         r.octi_form,
         r.octi_vs_band,
@@ -624,6 +688,8 @@ pub fn drawn_text(r: &ErbsRunReport) -> String {
         r.rejected_predicted,
         r.rejected_gap,
         r.octi_rescued,
+        r.necked,
+        r.necked_both,
         r.gap_kept,
         r.gap_kept_max_mm,
         r.components_exact,
@@ -668,7 +734,7 @@ mod tests {
         assert!(t.starts_with("drawn: 2 runs from their ERBS (1 in its octilinear form, 1 kept any-angle"), "{t}");
         assert!(t.contains(", 6 by the sequential attempts after the check rejected the ERBS, 1 replaced by a cheaper sequential run"), "{t}");
         assert!(t.contains("2 drawn by never drop (1 of them on their ERBS); cut back to the sequential way 7 of 11 runs = 63.6 % (static 1, predicted 2, gap 1, no band 1, junction 1, redrawn 1)"), "{t}");
-        assert!(t.contains("erbs_conflict_keep = \"count\"): 9 bands, 2 kept, rejected 1 static, 2 predicted, 3 gap; 0 kept in their octilinear form (the any-angle band missed a clearance); 0 pairs kept across a model gap ([drawing] erbs_gap_keep_max_mm; the gap stays as a clearance violation, worst 0.000 mm); 4 conflict components exact, 5 greedy (more than 20 bands); 6 reserved band items lost"), "{t}");
+        assert!(t.contains("erbs_conflict_keep = \"count\"): 9 bands, 2 kept, rejected 1 static, 2 predicted, 3 gap; 0 kept in their octilinear form (the any-angle band missed a clearance); 0 drawn at their plan neck for a conflicting band (0 pairs both necked where one band's full-width form already fits the other's final form); 0 pairs kept across a model gap ([drawing] erbs_gap_keep_max_mm; the gap stays as a clearance violation, worst 0.000 mm); 4 conflict components exact, 5 greedy (more than 20 bands); 6 reserved band items lost"), "{t}");
     }
 
     #[test]
