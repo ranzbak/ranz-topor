@@ -1,6 +1,6 @@
 //! draw-loss-shorts (docs/dev/design/via-band-side.md): a via keeps the plan's side of every
 //! track; FF-2 (2026-12-04): a wire whose drawing fails is drawn once more by never drop, by force,
-//! without kept vias or trial drawings.
+//! without trial drawings, on the vias it was placed with (keep-legal-vias, 2026-12-05).
 //!
 //! Fixture: the user-approved pattern M1 `via_band_side` (2026-11-27; model JSON of its problem
 //! board in `tests/fixtures/drcpat`, harness/dls_patterns.py). S (0.2 mm) and the wide Q (0.5 mm)
@@ -73,6 +73,23 @@ fn a_failed_wire_is_drawn_once_by_never_drop() {
     let line = forced_line(&r).unwrap_or_else(|| panic!("no forced-wires line: {}", summary(&r)));
     let a = r.connections.iter().find(|c| c.vias > 0).unwrap_or_else(|| panic!("the via wire: {}", summary(&r)));
     assert!(line.contains(&format!("{} violations", a.violations)) && line.matches(" violations").count() == 1, "{line}\n{}", summary(&r));
+    no_orphan_vias(&r);
+}
+
+/// keep-legal-vias (root-causes 2026-12-05 action 8, qm MAX_SCLK: a legal via site was found, the
+/// wire's drawing failed, the wires drawn next took the room and never drop forced the via against
+/// ADV7511 pins 15/17): A's drawing fails in the main pass (hook) after its via was placed legally;
+/// S and Q are drawn beside that via, never drop draws A on it. No forced via, A's via where the
+/// clean route has it, no violation.
+#[test]
+fn a_failed_wire_keeps_its_legal_via() {
+    let clean = route(&[], &[]);
+    let r = route(&[], &["fail via wire in main pass"]);
+    let c = r.counters.as_ref().expect("topological core fills counters").vias.clone();
+    assert!(forced_line(&r).is_some(), "A went through never drop: {}", summary(&r));
+    assert_eq!(c.forced, 0, "{c:?} {}", summary(&r));
+    assert_eq!(vias(&r), vias(&clean), "{}", summary(&r));
+    assert_eq!(violations(&r), 0, "{}", summary(&r));
     no_orphan_vias(&r);
 }
 
@@ -157,4 +174,15 @@ fn a_failed_wire_stays_unrouted_when_never_drop_is_cut() {
     assert!(r.connections.iter().any(|c| c.status != "routed"), "{}", summary(&r));
     assert!(vias(&r).is_empty(), "{}", summary(&r));
     no_orphan_vias(&r);
+}
+
+#[test]
+#[ignore]
+fn diag_keep() {
+    const COMBOS: [&[&str]; 4] = [&["fail via wire in main pass", "joint conflict"], &["joint conflict"], &["fail via wire in main pass", "fail erbs sleeve"], &["fail via wire in main pass", "reverse draw order"]];
+    for hs in COMBOS {
+        let r = route(&[], hs);
+        let fl = forced_line(&r).cloned();
+        eprintln!("DIAG {hs:?} counters {:?} viol {} vias {:?} conns {:?} forced {fl:?}", r.counters.as_ref().map(|c| c.vias.clone()), violations(&r), vias(&r), r.connections.iter().map(|c| format!("{} {} {}", c.net, c.status, c.violations)).collect::<Vec<_>>());
+    }
 }

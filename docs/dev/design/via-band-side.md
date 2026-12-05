@@ -120,6 +120,11 @@ In core.rs:8625-8628, when a wire fails in the main pass, its **track** ids are 
 This replaces a silent loss (a neighbour takes the room, then the forced via shorts) with a priced, visible one.
 Option: `[drawing] keep_failed_vias = true`. **Removed in FF-2 (2026-12-04, user "clean slate"):** never drop places
 the failed wire's vias once and draws it once by force; no kept vias, no trial drawings.
+**keep-legal-vias (2026-12-05, root-causes action 8):** a wire whose main-pass drawing fails keeps the vias phase 1
+placed (legal then, before any track; they stay in the copper as obstacles), and never drop draws it once on them by
+force; no fresh placement, no trial drawings, no give-way. FF-2's re-placement ran after the wires drawn later had
+taken the room, so a legal site became a forced one (qm MAX_SCLK against ADV7511 pins 15/17). Test:
+`topo_via_band_side::a_failed_wire_keeps_its_legal_via`.
 
 ### E. Relocation prices the deficit (graded, very high); no hard refusal
 

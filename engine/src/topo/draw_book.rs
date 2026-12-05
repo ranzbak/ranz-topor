@@ -113,6 +113,15 @@ impl<'a, 'p> DrawBook<'a, 'p> {
         self.placed.remove(&w);
     }
 
+    /// keep-legal-vias: `w`'s drawing failed and never drop will draw it on the vias it has: what
+    /// the drawing left (`ids` past its via handles) goes, its placed vias stay in the copper.
+    pub(super) fn keep_vias(&mut self, dr: &mut Drawer, w: WireId, mut ids: Vec<usize>) {
+        for id in ids.drain(self.placed[&w].len().min(ids.len())..) {
+            dr.uncommit(id);
+        }
+        self.via_ids.insert(w, ids);
+    }
+
     /// `wo` is wire `w`'s drawing (connection `ci`), `vh` the handles of its vias; with `vias`
     /// they are new ones (never drop's own placement).
     pub(super) fn accept(&mut self, ci: usize, w: WireId, wo: WireOut, vias: Option<Vias>, vh: Vec<usize>) {
