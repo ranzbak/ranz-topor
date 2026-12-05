@@ -1,0 +1,56 @@
+//! ho-bands (HANDOVER H2, docs/dev/design/ho-bands.md): a band in conflict whose form is the
+//! octilinear rescue (fitted against static copper only) gets its octilinear form again against
+//! the other bands, order-free, so the bands of one gap are drawn together.
+//!
+//! Fixture: the esp-rust-board USB crop (tests/fixtures/esp-rust-board-usb-crop.json, public
+//! board). No legal synthetic pattern reaches the octilinear rescue: it needs an any-angle band
+//! that breaks a static rule (ERBS pad-clearance break / spike / moved via, separate items); see
+//! the design note. In this crop two such bands (USB_D- by VBUS, Net-(D6-Pad2) by
+//! Net-(J1-PadA5)) cross a neighbour band in their static-only form; on the H1 tip both pairs
+//! were kept across a model gap.
+
+use topor_engine::control::RunControl;
+use topor_engine::geom::quant::TrackPrim;
+use topor_engine::model::{BoardModel, Item, Options};
+use topor_engine::route::RouteResult;
+
+const MM: f64 = 1e6;
+
+fn run(m: &BoardModel) -> RouteResult {
+    let mut val = serde_json::to_value(Options::default()).unwrap();
+    val["runs"] = serde_json::json!(1);
+    val["topo_rounds"] = serde_json::json!(1);
+    topor_engine::route::route_with(m, &Options::from_value(val).unwrap(), &RunControl::new())
+}
+
+/// Expected answer PENDING the lead's / user's look at the PNG (wt-ho-bands-runs/png/usb_crop.png).
+///
+/// Both octilinear bands in conflict are fitted again against the other bands (`reformed_octi`),
+/// so no pair is kept across a model gap (2 on the H1 tip); routed and violations as on the H1 tip
+/// (the 2 left are GND by D6 / the J1-PadA5 via, no band of this branch).
+#[test]
+fn octilinear_bands_in_conflict_are_fitted_against_the_other_bands() {
+    let path = format!("{}/tests/fixtures/esp-rust-board-usb-crop.json", env!("CARGO_MANIFEST_DIR"));
+    let m = BoardModel::from_json(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let r = run(&m);
+    let e = r.erbs.as_ref().expect("erbs");
+    // The PNG (scratch): `HOB_DUMP=<file>` writes the copper and the violations.
+    if let Ok(f) = std::env::var("HOB_DUMP") {
+        let segs: Vec<_> = r.items.iter().filter_map(|it| match it {
+            Item::Track(t) => match t.prim {
+                TrackPrim::Seg { a, b } => Some(serde_json::json!([t.layer, m.net_name(t.net).unwrap_or("?"), t.width as f64 / MM, [[a.x as f64 / MM, a.y as f64 / MM], [b.x as f64 / MM, b.y as f64 / MM]]])),
+                _ => None,
+            },
+            _ => None,
+        }).collect();
+        let vs: Vec<_> = r.violations.iter().map(|v| serde_json::json!({"name": v.name, "at": [v.at[0] as f64 / MM, v.at[1] as f64 / MM], "against": v.against, "depth_mm": v.depth_nm as f64 / MM})).collect();
+        std::fs::write(f, serde_json::json!({"segs": segs, "violations": vs, "erbs": format!("{e:?}")}).to_string()).unwrap();
+    }
+    let ctx = format!("violations {:?}\nerbs {e:?}", r.violations);
+    assert_eq!((r.routed, r.connections_total), (109, 109), "{ctx}");
+    assert!(e.reformed_octi >= 2, "{ctx}");
+    assert_eq!(e.gap_kept, 0, "{ctx}");
+    assert!(r.violations.len() <= 2, "{ctx}");
+    let line = r.warnings.iter().find(|w| w.contains("runs from their ERBS")).expect("ERBS line");
+    assert!(line.contains(&format!("{} octilinear forms fitted again against the other bands (reformed_octi)", e.reformed_octi)), "{line}");
+}
