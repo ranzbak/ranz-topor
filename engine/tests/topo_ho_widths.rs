@@ -80,3 +80,39 @@ fn the_plan_neck_is_drawn_in_the_shared_gap() {
     // reference lengths 12.41 (SIG1, SIG2) and 10.5 (PWR); 5 % for the drawing's own corners
     assert!(len(&s1) < 1.05 * 12.42 && len(&s2) < 1.05 * 12.42 && len(&pwr) < 1.05 * 10.5, "no detour: {ctx}");
 }
+
+/// gap_middle_neck with the gap 0.1 mm wider (walls and SIG pads 0.05 mm out each side): PWR fits
+/// the gap at about 0.35 mm, so its neck there is that wide, not the 0.25 floor (TopoR 6.3 manual
+/// p. 56: the minimum width only where needed). Graded: between floor and nominal.
+#[test]
+fn the_neck_takes_the_room_the_neighbour_bands_leave() {
+    let mut j: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(format!("{}/tests/fixtures/howidth/model-gap_middle_neck.json", env!("CARGO_MANIFEST_DIR"))).unwrap()).unwrap();
+    for p in j["pads"].as_array_mut().unwrap() {
+        let up = match (p["ref"].as_str().unwrap(), p["number"].as_str().unwrap()) {
+            ("S1" | "S2", _) | ("WL", "1") => -50_000,
+            ("S3" | "S4", _) | ("WL", "2") => 50_000,
+            _ => 0,
+        };
+        p["center"][1] = serde_json::json!(p["center"][1].as_i64().unwrap() + up);
+    }
+    let m = BoardModel::from_json(&j.to_string()).unwrap();
+    let r = run(&m);
+    let pwr = pieces(&m, &r, "PWR");
+    let ctx = format!("violations {:?}\nPWR {pwr:?}", r.violations);
+    assert!(r.violations.is_empty() && r.routed == 3, "{ctx}");
+    let in_gap: Vec<f64> = pwr.iter().filter(|x| x.1 .0.min(x.2 .0) < 5.0 && x.1 .0.max(x.2 .0) > 4.0).map(|x| x.0).collect();
+    assert!(!in_gap.is_empty() && in_gap.iter().all(|&w| w > 0.3 && w < 0.4), "{in_gap:?} {ctx}");
+}
+
+/// A plan-necked band no other band hits keeps its own form: on neckrg/neck_reentry (one wire,
+/// necked by the channel's pads) nothing is formed again at the plan neck; the neck stays the
+/// drawing's own (`Drawer::realise`, trimmed to where the room ends).
+#[test]
+fn a_plan_neck_without_a_conflict_is_left_to_the_drawing() {
+    let path = format!("{}/tests/fixtures/neckrg/model-neck_reentry.json", env!("CARGO_MANIFEST_DIR"));
+    let m = BoardModel::from_json(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let r = run(&m);
+    let pwr = pieces(&m, &r, "PWR");
+    assert!(pwr.iter().any(|x| x.0 < 0.5 - 1e-6), "the channel's neck: {pwr:?}");
+    assert_eq!(r.erbs.as_ref().map(|e| e.necked), Some(0), "{pwr:?}");
+}
