@@ -108,3 +108,15 @@ def test_erbs_accept_tip_at_its_cut_end():
     assert toward["bends"] == 1 and toward["unexplained"] == 0
     away = EA.stretch_row(_dump([[0, 0], [5, 0.5], [10, 0]], band, [dict(g, p=[5, -3], a=[5, -3])]))
     assert away["unexplained"] == 1
+
+
+def test_erbs_accept_counts_back_turn_spikes():
+    """A sideways spike (out 0.6 mm and back, a turn of ~170 degrees) is a spike; a 90 degree corner is not; the
+    summary counts both the spikes and the stretches holding one."""
+    band = [[0, 0], [10, 0]]
+    sp = EA.stretch_row(_dump([[0, 0], [5, 0], [5.1, 0.6], [5.2, 0], [10, 0]], band, []))
+    assert sp["spikes"] == 1 and sp["spike_max_deg"] > 150
+    sq = EA.stretch_row(_dump([[0, 0], [5, 0], [5, 1], [10, 1]], band, []))
+    assert sq["spikes"] == 0
+    s = EA.summary([sp, sq])
+    assert (s["spikes"], s["with_spikes"]) == (1, 1)

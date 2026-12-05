@@ -330,6 +330,41 @@ pub struct RouteResult {
     /// otherwise). Each violation's own tags are in `violations[].prov`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub draw_absorb: Option<DrawAbsorb>,
+    /// blind-counters: what the drawing did against the plan, counted on the final copper (report only;
+    /// topological core, `None` otherwise).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub counters: Option<BlindCounters>,
+}
+
+/// blind-counters (root-causes C7, action 2): report-only counts of the drawing's blind spots, so a fix is
+/// judged by an exact counter and not by a DRC total inside the noise band.
+#[derive(Clone, Debug, Serialize, Default, PartialEq)]
+pub struct BlindCounters {
+    /// Edge-layers the plan packed to fit that the drawing's packer finds over-full, and the reverse.
+    pub plan_fits_drawn_over: usize,
+    pub plan_over_drawn_fits: usize,
+    /// The final wire vias by how they were placed.
+    pub vias: ViaPlacements,
+}
+
+/// The final wire vias of the drawn wires by placement rung (a wire drawn again counts once, with its last
+/// placements; the engine's `DrawStats` via counters count every attempt). `planned + searched + forced +
+/// unrecorded == total`; `out_of_class` and `planned_not_free` are subsets.
+#[derive(Clone, Debug, Serialize, Default, PartialEq)]
+pub struct ViaPlacements {
+    pub total: usize,
+    /// At the plan's own site (or a continued lead's via end).
+    pub planned: usize,
+    /// By the drawing's site search (no planned site, or it was not free; includes `out_of_class`).
+    pub searched: usize,
+    /// By force (never drop).
+    pub forced: usize,
+    /// Placed outside the plan's class (searched or forced).
+    pub out_of_class: usize,
+    /// Searched or forced vias whose planned site was refused.
+    pub planned_not_free: usize,
+    /// Vias with no placement record (a junction join's via).
+    pub unrecorded: usize,
 }
 
 /// TW2: two bands kept across a model gap ([`ErbsRunReport::gap_kept_list`]): the yielding band
@@ -979,6 +1014,7 @@ pub(crate) fn unrouted(model: &BoardModel, opts: &Options, reason: &str) -> Rout
         bests: Vec::new(),
         erbs: None,
         draw_absorb: None,
+        counters: None,
     }
 }
 

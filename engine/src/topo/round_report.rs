@@ -29,13 +29,15 @@ pub(super) struct DrawFacts<'a, 'd> {
     pub(super) plan_vs_draw: (usize, usize),
     pub(super) drawn_ok: usize,
     pub(super) plan_vias: usize,
+    /// The final wire vias by placement rung ([`final_via_placements`]).
+    pub(super) via_counts: &'a crate::route::ViaPlacements,
     pub(super) junction_join_vias: usize,
 }
 
 /// The drawing's report lines in their order: layers, pad ends, ERBS, octilinear pieces as drawn,
 /// via relocation, vias plan vs drawn.
 pub(super) fn draw_report_lines(f: &DrawFacts) -> Vec<String> {
-    let DrawFacts { dr, diag, lr, opts, plans, drawn, live, plane_res, erbs_line, erbs_runs, erbs_err, erbs_failed, plan_over, plan_nosite, n_dropped, over_n, plan_vs_draw, drawn_ok, plan_vias, junction_join_vias } = *f;
+    let DrawFacts { dr, diag, lr, opts, plans, drawn, live, plane_res, erbs_line, erbs_runs, erbs_err, erbs_failed, plan_over, plan_nosite, n_dropped, over_n, plan_vs_draw, drawn_ok, plan_vias, junction_join_vias, via_counts } = *f;
     let mut lines = Vec::new();
     {
         let cnt = |c: &str| diag.iter().filter(|d| d.class == c).count();
@@ -147,18 +149,45 @@ pub(super) fn draw_report_lines(f: &DrawFacts) -> Vec<String> {
         let plane_vias = plane_res.iter().filter(|(_, r)| r.as_ref().is_ok_and(|o| o.via.is_some())).count();
         let lost: usize = plans.iter().filter(|(w, _)| !drawn.contains_key(w)).map(|(_, p)| p.vias.len()).sum();
         lines.push(format!(
-            "vias, plan vs drawn: plan {plan_vias} wire vias, drawn {drawn_vias} wire vias (+ {plane_vias} plane stub vias decided before the topology); placements: {} at the planned site, {} by the drawing's site search ({} of them where the planned site was not free), {} by force (never drop); {} out of the plan's class (no site in it); {} added joining a branch to its trunk by force; {} planned vias on wires not drawn; {} corners removed by the taut pull of the drawn runs (P6 c, [drawing] pull_taut)",
-            dr.stats.planned_sites,
-            dr.stats.via_searched,
-            dr.stats.planned_sites_missed,
-            dr.stats.via_forced,
-            dr.stats.via_out_of_class,
+            "vias, plan vs drawn: plan {plan_vias} wire vias, drawn {drawn_vias} wire vias (+ {plane_vias} plane stub vias decided before the topology); placements of the final vias: {} at the planned site, {} by the drawing's site search ({} of the searched or forced where the planned site was not free), {} by force (never drop); {} out of the plan's class (no site in it); {} placed without a record (a junction join's via); {} added joining a branch to its trunk by force; {} planned vias on wires not drawn; {} corners removed by the taut pull of the drawn runs (P6 c, [drawing] pull_taut)",
+            via_counts.planned,
+            via_counts.searched,
+            via_counts.planned_not_free,
+            via_counts.forced,
+            via_counts.out_of_class,
+            via_counts.unrecorded,
             junction_join_vias,
             lost,
             dr.stats.pulled
         ));
     }
     lines
+}
+
+/// blind-counters (root-causes C7, ranks 52 / 53): the final wire vias of the drawn wires by the rung that
+/// placed them, from the placement record of each via (`Drawer::via_why`, rewritten when a wire is drawn again),
+/// not from `DrawStats`, which counts every attempt (qm: 110 counted for 99 vias). Report only. O(vias).
+pub(super) fn final_via_placements(dr: &Drawer, drawn: &BTreeMap<WireId, draw::WireOut>) -> crate::route::ViaPlacements {
+    let mut c = crate::route::ViaPlacements::default();
+    for (&w, wo) in drawn {
+        for i in 0..wo.vias.len() {
+            c.total += 1;
+            let Some(v) = dr.via_why.get(&(w, i)) else {
+                c.unrecorded += 1;
+                continue;
+            };
+            let rung = v["rung"].as_str().unwrap_or("");
+            match rung {
+                "planned" | "lead" => c.planned += 1,
+                "forced" => c.forced += 1,
+                "searched" | "out_of_class" => c.searched += 1,
+                _ => c.unrecorded += 1,
+            }
+            c.out_of_class += (rung == "out_of_class" || v["out_of_class"] == true) as usize;
+            c.planned_not_free += (matches!(rung, "searched" | "out_of_class" | "forced") && !v["planned_refused"].is_null()) as usize;
+        }
+    }
+    c
 }
 
 /// What the never-drop report reads, as `route_round_in` has it after assembling the result.

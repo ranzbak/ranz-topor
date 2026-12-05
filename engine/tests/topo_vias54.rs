@@ -121,6 +121,21 @@ fn via_size_rule_board_min() {
     assert!(vias(&r0.items).iter().all(|x| (x.2 - 0.8).abs() < 1e-6 && (x.3 - 0.4).abs() < 1e-6), "{:?}", vias(&r0.items));
 }
 
+/// blind-counters: `counters.vias` counts the final vias by placement rung, so its parts sum to the vias
+/// written (and the summary line says the same), however often a wire was drawn.
+#[test]
+fn final_via_counters_sum_to_the_vias_written() {
+    let pads: Vec<P> = vec![(1, 4.5, 3.0, 0.8, 0.8, 0), (1, 21.5, 3.0, 0.8, 0.8, 2), (2, 4.5, 9.5, 2.0, 2.0, 0), (2, 21.5, 9.5, 2.0, 2.0, 2)];
+    let m = board(26.0, 21.0, &pads, &[0.2, 1.0]);
+    let r = route_with(&m, &opts54(false), &RunControl::new());
+    let n = vias(&r.items).len();
+    let c = r.counters.as_ref().expect("topological core fills counters").vias.clone();
+    assert!(n >= 2 && c.total == n, "{n} vias written: {c:?}");
+    assert_eq!(c.planned + c.searched + c.forced + c.unrecorded, c.total, "{c:?}");
+    let line = r.warnings.iter().find(|w| w.starts_with("vias, plan vs drawn")).expect("summary line");
+    assert!(line.contains(&format!("{} at the planned site, {} by the drawing's site search", c.planned, c.searched)), "{line}");
+}
+
 /// via_force_relocate: A must pass under the F.Cu wall W at x = 12 on B.Cu, between the B.Cu
 /// strips N1 (x = 6) and N3 (x = 16): two vias, centred in their free intervals (9.0 and 14.0,
 /// +-0.25).

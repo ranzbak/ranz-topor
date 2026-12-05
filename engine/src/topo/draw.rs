@@ -3032,12 +3032,14 @@ impl<'a> Drawer<'a> {
             });
             if let Some((k, p, sz, vs, _)) = pick {
                 // A site forced over every site may be out of the class: counted like the legal one.
-                if any_site && !self.via_in_class(w, k, p, plan.layers[i], plan.layers[i + 1], crossed) {
+                let out_of_class = any_site && !self.via_in_class(w, k, p, plan.layers[i], plan.layers[i + 1], crossed);
+                if out_of_class {
                     self.stats.via_out_of_class += 1;
                 }
                 let why = (sz != sizes[0]).then(|| if sizes.contains(&sz) { SHRINK_FORCED } else { SHRINK_NOT_CARRYING });
                 self.commit_via(w, plan, i, (k, p, sz), "forced", why, ids, out);
                 if let Some(v) = self.via_why.get_mut(&(w, out.len() - 1)) {
+                    v["out_of_class"] = serde_json::Value::Bool(out_of_class);
                     v["forced_viol"] = serde_json::Value::Array(vs.iter().map(|x| serde_json::json!({"kind": x.kind, "against": x.against, "depth_mm": x.depth_nm / 1e6})).collect());
                 }
                 self.pair_via_dbg(w, i, if self.via_site.contains_key(&(w, i)) { "forced (planned site not free)" } else { "forced (no planned site)" }, p, sz, vs.len());

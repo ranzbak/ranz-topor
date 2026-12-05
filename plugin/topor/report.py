@@ -18,6 +18,7 @@ import math
 import shutil
 from pathlib import Path
 
+from toporlib.blind import pour_pieces
 from toporlib.compass import summary_line as compass_summary_line
 from toporlib.compass import table_md as compass_table_md
 from toporlib import plandump
@@ -316,7 +317,8 @@ class RunReport:
         lines = [
             f"Topor {f.get('version', '?')} — {f.get('board', '?')} — {f.get('timestamp', '?')}",
             f"Routed {_na(f.get('routed'))}/{_na(f.get('total'))} connections · {_na(f.get('nets'))} nets · "
-            f"{_na(f.get('layers'))} layers",
+            f"{_na(f.get('layers'))} layers"
+            + (f" · pour pieces open {f['pour_open']}" if f.get("pour_open") is not None else ""),
             f"Partial {_na(f.get('partial'))} · failed {_na(f.get('failed'))}",
             f"Vias {_na(f.get('vias'))} (current board {_na(f.get('vias_before'))})",
             f"Length outside pads {_na(f.get('length_mm'))} mm"
@@ -642,6 +644,8 @@ def build_report(result: dict, drc: dict | None, cfg, findings, scope, before_st
     el = timing.get("elapsed_s", timing.get("router_s"))
     new = {
         "routed": result.get("routed"), "total": result.get("connections_total"),
+        # a pour split by the new copper that the stitching could not join: "Routed 100/100" says nothing of it
+        "pour_open": (pp[1] if (pp := pour_pieces(result)) else None),
         "partial": result.get("partial"), "failed": result.get("failed"),
         "nets": result.get("nets_total"),
         "vias": result.get("vias", sum(1 for i in items if i.get("kind") == "via")),
