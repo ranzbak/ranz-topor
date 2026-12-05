@@ -20,12 +20,12 @@ def pour_pieces(route: dict) -> tuple[int, int] | None:
     return (int(m.group(1)), int(m.group(2))) if m else None
 
 
-def blind_counters(route: dict) -> dict:
+def blind_counters(route: dict, top: dict | None = None) -> dict:
     """The counters of one run, ``None`` for one the result does not carry: ``plan_vs_draw`` (edge-layers planned to
     fit, over-full when drawn), ``octi_rescued``, ``gap_kept``, ``forced_runs``, ``forced_vias``, ``vias_final`` (planned
     / searched / forced, final vias; the engine's ``route.counters``, else the older report line, which counted
     placement attempts), ``pour_before`` / ``pour_after`` (pieces cut off, before / after the stitching),
-    ``optimize_s``."""
+    ``optimize_s`` (``route.limit``, else ``top``, the whole result.json, whose ``optimize_s`` every run carries)."""
     w = route.get("warnings") or []
     c, e = route.get("counters") or {}, route.get("erbs") or {}
     pvd = c.get("plan_fits_drawn_over")
@@ -43,5 +43,5 @@ def blind_counters(route: dict) -> dict:
         "plan_vs_draw": pvd, "octi_rescued": e.get("octi_rescued"), "gap_kept": e.get("gap_kept"),
         "forced_runs": e.get("forced"), "forced_vias": vias.get("forced"), "vias_final": vias or None,
         "pour_before": pp[0] if pp else None, "pour_after": pp[1] if pp else None,
-        "optimize_s": (route.get("limit") or {}).get("optimize_s"),
+        "optimize_s": (route.get("limit") or {}).get("optimize_s") if (route.get("limit") or {}).get("optimize_s") is not None else (top or {}).get("optimize_s"),
     }

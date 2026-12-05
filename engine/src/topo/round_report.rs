@@ -168,11 +168,16 @@ pub(super) fn draw_report_lines(f: &DrawFacts) -> Vec<String> {
 /// placed them, from the placement record of each via (`Drawer::via_why`, rewritten when a wire is drawn again),
 /// not from `DrawStats`, which counts every attempt (qm: 110 counted for 99 vias). Report only. O(vias).
 pub(super) fn final_via_placements(dr: &Drawer, drawn: &BTreeMap<WireId, draw::WireOut>) -> crate::route::ViaPlacements {
+    tally_via_why(&dr.via_why, drawn.iter().map(|(&w, wo)| (w, wo.vias.len())))
+}
+
+/// [`final_via_placements`] on the parts: the placement records and the final via count per wire.
+fn tally_via_why(why: &BTreeMap<(WireId, usize), serde_json::Value>, wires: impl Iterator<Item = (WireId, usize)>) -> crate::route::ViaPlacements {
     let mut c = crate::route::ViaPlacements::default();
-    for (&w, wo) in drawn {
-        for i in 0..wo.vias.len() {
+    for (w, n) in wires {
+        for i in 0..n {
             c.total += 1;
-            let Some(v) = dr.via_why.get(&(w, i)) else {
+            let Some(v) = why.get(&(w, i)) else {
                 c.unrecorded += 1;
                 continue;
             };
@@ -378,4 +383,31 @@ pub(super) fn plan_compass_report(ri: &RoundIn, cx: &PlanCtx, st: &State, lr: &l
             plan_dump = Some(super::super::refine::meter::suspended(|| super::super::plandump::plan_json(st, lr, bottom, cm_plan, Some(&cp), &wc, &net_name, &names, fc_plan_n, &row)).to_string());
         }
     (cp, plan_dump)
+}
+
+#[cfg(test)]
+mod tally_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn final_vias_are_tallied_by_rung() {
+        let why: BTreeMap<(WireId, usize), serde_json::Value> = [
+            ((0, 0), json!({"rung": "planned"})),
+            ((0, 1), json!({"rung": "lead"})),
+            ((1, 0), json!({"rung": "searched", "planned_refused": "x"})),
+            ((1, 1), json!({"rung": "searched"})),
+            ((2, 0), json!({"rung": "out_of_class"})),
+            ((2, 1), json!({"rung": "forced", "out_of_class": true, "planned_refused": "y"})),
+            ((2, 2), json!({"rung": "forced", "out_of_class": false})),
+            ((9, 5), json!({"rung": "planned"})), // stale: past wire 9's final count
+        ]
+        .into_iter()
+        .collect();
+        // wire 3 has one via with no record (a junction join's)
+        let c = tally_via_why(&why, [(0, 2), (1, 2), (2, 3), (3, 1), (9, 1)].into_iter());
+        let want = crate::route::ViaPlacements { total: 9, planned: 2, searched: 3, forced: 2, out_of_class: 2, planned_not_free: 2, unrecorded: 2 };
+        // wire 9 via 0 has no record either
+        assert_eq!(c, want);
+    }
 }
