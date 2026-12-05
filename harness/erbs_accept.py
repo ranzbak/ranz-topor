@@ -11,6 +11,8 @@ Per stretch:
 - ``bends``: interior corners turning more than 0.01 degree. A bend is *explained* when it lies on a gate end (a
   spoke tip, an arc sample, a feature octagon vertex; within 0.5 um) and turns toward that end's root (the root on
   the inner side of the turn). ``unexplained`` counts the others (a corner in the middle of a portal: the zigzag).
+- ``spikes``: interior corners turning by more than 150 degrees (a back-turn, whatever its direction along the band);
+  the summary counts them and the stretches holding one (``with_spikes``; ho-bands 2026-12-05: qm 42 of 414).
 - ``conv``: the solver's own convergence flag.
 
 Pass marks (user 2026-11-14): (a) eprom-to-kernal stretch 2 (wire 2, F.Cu): ratio <= 1.03, 0 reversals, 0
@@ -120,6 +122,24 @@ def bends(path, gates):
     return n, un, bad
 
 
+SPIKE_DEG = 150.0  # a back-turn: a corner turning by more than this folds the path back on itself
+
+
+def spikes(path, deg=SPIKE_DEG):
+    """(number of interior corners turning by more than `deg`, the sharpest turn in degrees): the sideways spikes
+    that `reversals` (backward along the band) does not see (erbs.rs:1268 / :1297). O(path)."""
+    n, worst = 0, 0.0
+    for u, x, v in zip(path, path[1:], path[2:]):
+        din, dout = (x[0] - u[0], x[1] - u[1]), (v[0] - x[0], v[1] - x[1])
+        if not (math.hypot(*din) and math.hypot(*dout)):
+            continue
+        t = abs(math.degrees(math.atan2(din[0] * dout[1] - din[1] * dout[0], din[0] * dout[0] + din[1] * dout[1])))
+        if t > deg:
+            n += 1
+            worst = max(worst, t)
+    return n, worst
+
+
 def load(dumpdir: Path):
     out = []
     for f in sorted(Path(dumpdir).glob("*.json")):
@@ -137,9 +157,10 @@ def stretch_row(e) -> dict:
     bl, L = plen(band), plen(path)
     rv, back = reversals(path, band)
     nb, un, bad = bends(path, e.get("gates", []))
+    sp, sp_deg = spikes(path)
     return dict(layer=e["_layer"], stretch=e["stretch"], wire=e["wire"], net=e.get("net"), len=round(L, 4), band=round(bl, 4),
                 ratio=round(L / bl, 4) if bl > 0 else 1.0, reversals=rv, back_um=round(back, 2), bends=nb, unexplained=un,
-                conv=e.get("converged", True), bad_bends=bad[:10])
+                spikes=sp, spike_max_deg=round(sp_deg, 1), conv=e.get("converged", True), bad_bends=bad[:10])
 
 
 def pct(xs, q):
@@ -156,7 +177,8 @@ def summary(rows) -> dict:
     return dict(stretches=len(rows), p50=round(pct(rs, 0.5) or 1.0, 4), p90=round(pct(rs, 0.9) or 1.0, 4), max=round(max(rs, default=1.0), 4),
                 aggregate=round(sum(r["len"] for r in rows) / max(1e-9, sum(r["band"] for r in rows)), 4),
                 reversals=sum(r["reversals"] for r in rows), with_reversals=sum(1 for r in rows if r["reversals"]),
-                unexplained=sum(r["unexplained"] for r in rows), not_conv=sum(1 for r in rows if not r["conv"]),
+                unexplained=sum(r["unexplained"] for r in rows), with_spikes=sum(1 for r in rows if r["spikes"]),
+                spikes=sum(r["spikes"] for r in rows), not_conv=sum(1 for r in rows if not r["conv"]),
                 worst=sorted(rows, key=lambda r: -r["ratio"])[:5])
 
 

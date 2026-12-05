@@ -769,6 +769,7 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
         let nets: serde_json::Map<String, serde_json::Value> = model.nets.iter().map(|n| (n.code.to_string(), serde_json::Value::from(n.name.clone()))).collect();
         let _ = std::fs::write(std::path::Path::new(&d).join("nets.json"), serde_json::Value::Object(nets).to_string());
     }
+    let via_counts = super::round_report::final_via_placements(&dr, book.drawn());
     warnings.extend(draw_report_lines(&DrawFacts {
         dr: &dr,
         diag: &diag,
@@ -789,6 +790,7 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
         plan_vs_draw,
         drawn_ok,
         plan_vias,
+        via_counts: &via_counts,
         junction_join_vias,
     }));
     if let Some(path) = crate::dbg::val("TOPO_DIAG") {
@@ -1027,6 +1029,7 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
         bests: Vec::new(),
         erbs: erbs_runs,
         draw_absorb: None,
+        counters: Some(crate::route::BlindCounters { plan_fits_drawn_over: plan_vs_draw.0, plan_over_drawn_fits: plan_vs_draw.1, vias: via_counts }),
         compass: compass_plan.map(|mut c| {
             c.drawn_shrinkages = crit_main.shrinkages;
             c
