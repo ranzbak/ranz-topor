@@ -136,7 +136,7 @@ def test_soft_limit_overrun_leaves_out_the_measurements(app, eprom, tmp_path, re
     class Eng(RecordingEngine):
         def route_async(self, m, o):
             job = super().route_async(m, o)
-            mj = Measuring(job.real, job.hold, job.patch, end_real=job.end_real)
+            mj = Measuring(job.real, job.hold, job.patch)
             self.jobs[-1] = mj
             return mj
 
@@ -377,7 +377,7 @@ def test_the_cpu_clock_counts_optimizing_only_not_the_final_drawing(app, eprom, 
     class Eng(RecordingEngine):
         def route_async(self, m, o):
             job = super().route_async(m, o)
-            dj = Drawing(job.real, job.hold, job.patch, end_real=job.end_real)
+            dj = Drawing(job.real, job.hold, job.patch)
             self.jobs[-1] = dj
             return dj
 
