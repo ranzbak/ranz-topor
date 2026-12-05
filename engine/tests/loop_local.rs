@@ -611,9 +611,9 @@ fn drill_relocated_site(holes: Vec<(topor_engine::geom::Vec2, f64)>) -> (BoardMo
     let (rv, c) = (0.5 * rule.via_d as f64, m.rules.clearance_of(1) as f64);
     let (via_r, clear, via_via, alt_r, via_via_k) = (|_: i32| rv, |_: i32| c, |_: i32, _: i32| 2.0 * rv + c, |_: i32| Vec::new(), |_: i32, _: usize, _: i32| 2.0 * rv + c);
     let vh = 0.5 * rule.via_drill as f64 + m.rules.hole_to_hole as f64;
-    let cx = ViaCtx { st: &st, margin: 0.0, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: false, grid: None, site_slack: 0.0, window_taut: false, graded: true, alt_r: &alt_r, via_via_k: &via_via_k, pair_net: &|_| false, via_hole: &|_, _| vh };
+    let cx = ViaCtx { st: &st, margin: 0.0, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: false, grid: None, site_slack: 0.0, window_taut: false, graded: true, alt_r: &alt_r, via_via_k: &via_via_k, pair_net: &|_| false, via_hole: &|_, _| vh, price: topor_engine::topo::viaopt::SitePrice::of(&topor_engine::topo::factors::Registry::standard(), (m.rules.default.width + m.rules.default.clearance) as f64) };
     let mut plans = std::collections::BTreeMap::from([(w, pl)]);
-    let (sites, rep) = relocate_vias(&cx, &mut plans, &evl);
+    let (sites, rep) = relocate_vias(&cx, &mut plans, &evl, None);
     (m, sites[&(w, 0)].1, rep.tight.contains(&(w, 0)))
 }
 

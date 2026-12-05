@@ -14,7 +14,10 @@
 //!   force algorithm"; TopoR 6.3 manual p. 179 "Shift vias"). Between two neighbours that is the
 //!   point of equal clearance (pattern `via_force_relocate`). A via is never moved to a point
 //!   with a clearance violation to other copper that its old site did not have (smaller gap
-//!   below 0), so the predicted violations never rise.
+//!   below 0), so the predicted violations never rise. via-reloc-pack (root-causes action 7,
+//!   docs/dev/design/via-reloc-pack.md): a site is priced in mm by the loop's factors (deficit,
+//!   the overflow its traversal adds to the plan's packing, room by `via_squeeze`, and the wire
+//!   length through it), so a move does not unpack the plan and pays for the length it adds.
 //! * **Branch-point relocation** ([`relocate_junctions`], `[search] branch_relocate`): the
 //!   junction of three arms goes to their Fermat point when every angle of the arm ends is below
 //!   120 degrees (Weber point by the same force iteration, Dayan & Dai 1991 pp. 2-4; Popov &
@@ -286,6 +289,52 @@ pub struct ViaCtx<'a> {
     /// ([`super::state::Projection::holes`], any net): `drill / 2 + hole_to_hole` plus the
     /// margin; `-inf` = no drill.
     pub via_hole: &'a dyn Fn(i32, usize) -> f64,
+    /// via-reloc-pack (root-causes action 7): the loop's factor prices a candidate site pays.
+    pub price: SitePrice,
+}
+
+/// via-reloc-pack (docs/dev/design/via-reloc-pack.md): the prices (mm) of a relocation candidate,
+/// the loop's factors at their weights: `violation` per unit of graded deficit ([`deficit_cost`]),
+/// the packer's overflow at the loop search's weight (`overflow x max(violation / overflow, 1)`,
+/// loop_body `conn_reg`) per unit of the plan model's overflow price ([`ViaPack`]),
+/// `via_squeeze` per fully squeezed site (room left round the via below one via diameter,
+/// [`super::factors::squeeze_amount`]) and `length` per mm of wire through the via at the
+/// default class, scaled by `(w + s) / ws0` (detour price by area).
+#[derive(Clone, Copy, Debug)]
+pub struct SitePrice {
+    pub viol_mm: f64,
+    pub over_mm: f64,
+    pub squeeze_mm: f64,
+    pub length_mm: f64,
+    /// Width plus clearance (nm) of the default net class (the length unit).
+    pub ws0: f64,
+}
+
+impl SitePrice {
+    /// The prices of `reg` (default wire context), `ws0` the default class's width plus clearance.
+    pub fn of(reg: &super::factors::Registry, ws0: f64) -> SitePrice {
+        use super::factors::{Event, WireCtx};
+        let (w, o) = (&WireCtx::default(), Vec2::default());
+        let viol_mm = reg.price(&Event::Violation { kind: String::new(), at: o, layer: String::new(), depth_nm: 0.0, len_nm: 0.0, against: String::new(), cause: String::new() }, w);
+        let overflow = reg.price(&Event::Overflow { wire: 0, edge: 0 }, w);
+        SitePrice {
+            viol_mm,
+            over_mm: viol_mm.max(overflow),
+            squeeze_mm: reg.price(&Event::ViaSqueeze { wire: 0, at: o, slack_nm: 0.0, via_nm: 1.0 }, w),
+            length_mm: reg.price(&Event::Length { wire: 0, mm: 1.0, scale: 1.0 }, w),
+            ws0: ws0.max(1.0),
+        }
+    }
+}
+
+/// via-reloc-pack: the plan's capacity model as the relocation reads and moves it.
+pub trait ViaPack {
+    /// The overflow price change (price units of the plan model) of via `i` of `w` at each
+    /// traversal of `ka..=kb` against its traversal in the model now; `None` = not a traversal the
+    /// via may take (past a neighbouring via).
+    fn over(&mut self, w: WireId, i: usize, ka: usize, kb: usize) -> Vec<Option<f64>>;
+    /// Via `i` of `w` now at traversal `k` (the next vias are priced against it).
+    fn take(&mut self, w: WireId, i: usize, k: usize);
 }
 
 /// One via of the plan as the relocation sees it.
@@ -720,7 +769,7 @@ pub fn site_allowed(graded: bool, r: f64, rc: f64) -> bool {
 /// doc). `events` are the layering's per-wire events. Returns the planned site per
 /// `(wire, via index)` as `(traversal, point)` and the report. Two Gauss-Seidel sweeps (each via
 /// sees the others' current sites). O(vias x SAMPLES x near items).
-pub fn relocate_vias(cx: &ViaCtx, plans: &mut BTreeMap<WireId, super::draw::Plan>, events: &[Vec<(usize, f64, i32)>]) -> (Sites, RelocReport) {
+pub fn relocate_vias(cx: &ViaCtx, plans: &mut BTreeMap<WireId, super::draw::Plan>, events: &[Vec<(usize, f64, i32)>], mut pack: Option<&mut dyn ViaPack>) -> (Sites, RelocReport) {
     let st = cx.st;
     let mut rep = RelocReport::default();
     let alive: Vec<WireId> = (0..st.wires.len()).filter(|&w| st.wires[w].alive).collect();
@@ -886,20 +935,38 @@ pub fn relocate_vias(cx: &ViaCtx, plans: &mut BTreeMap<WireId, super::draw::Plan
             // (maximin); graded (E): every site, judged by its deficit price first (gating the
             // graded price by the maximin rule brought esp IO9_BOOT's short back: §7).
             let rule_ok = |r: f64| site_allowed(cx.graded, r, rc);
-            let cost = |k: usize, p: Vec2, sites: &[Site]| if cx.graded { deficit_cost(cx, &tracks, &v.near, sites, (v.w, v.i), net, rv, c, k, p) } else { 0.0 };
+            // via-reloc-pack: the overflow its traversal adds to the plan's packing (the model as
+            // the vias are now), and the wire length through the site: the legs to the wire's
+            // neighbouring vias or ends (Dayan & Dai 1991 p. 2, the Weber sum; shortcut: straight
+            // legs, not the per-layer taut leg of p. 5; upgrade when a leg round a both-layer
+            // obstacle mis-prices).
+            let over_t = pack.as_deref_mut().map_or_else(Vec::new, |pk| pk.over(v.w, v.i, v.ka, v.kb));
+            let over_of = |k: usize| if over_t.is_empty() { Some(0.0) } else { k.checked_sub(v.ka).and_then(|j| over_t.get(j).copied().flatten()) };
+            let same = |u: usize| vs.get(u).filter(|x| x.w == v.w).map(|_| sites[u].p);
+            let prev = vi.checked_sub(1).and_then(same).or(tr.pts.first().copied()).unwrap_or(cur.p);
+            let next = same(vi + 1).or(tr.pts.last().copied()).unwrap_or(cur.p);
+            let pr = &cx.price;
+            let len_w = pr.length_mm * (st.wires[v.w].w + st.wires[v.w].s) / pr.ws0 / 1e6;
+            // The site's price (mm): deficit (graded only), overflow, room (via squeeze on the force
+            // gap `g`: the via's own pads take room too, so the length does not pull it into them),
+            // length.
+            let cost = |k: usize, p: Vec2, sites: &[Site], g: f64| -> f64 {
+                let def = if cx.graded { pr.viol_mm * deficit_cost(cx, &tracks, &v.near, sites, (v.w, v.i), net, rv, c, k, p) } else { 0.0 };
+                def + pr.over_mm * over_of(k).unwrap_or(0.0) + pr.squeeze_mm * super::factors::squeeze_amount(g, 2.0 * rv) + len_w * ((p - prev).len() + (next - p).len())
+            };
             let eval = |s: f64, sites: &[Site]| -> Option<(f64, f64, usize, Vec2, f64)> {
                 let k = tr.trav(s);
-                if !ok_k(k) {
+                if !ok_k(k) || over_of(k).is_none() {
                     return None;
                 }
                 let p = tr.at(s);
                 let (r, g, pot, _) = gap_at(cx, &tracks, &v.near, sites, &pair, (v.w, v.i), net, rv, c, k, p);
-                rule_ok(r).then(|| (g, pot, k, p, cost(k, p, sites)))
+                rule_ok(r).then(|| (g, pot, k, p, cost(k, p, sites, g)))
             };
             // E: a lower price wins (by more than 1e-6 of one violation); at an equal price the
             // maximin (ties: the least potential), as before.
             let better = |a: &(f64, f64, usize, Vec2, f64), b: &(f64, f64, usize, Vec2, f64)| a.4 < b.4 - 1e-6 || (a.4 <= b.4 + 1e-6 && (a.0 > b.0 + 1.0 || (a.0 > b.0 - 1.0 && a.1 < b.1 - 1e-12)));
-            let mut best = (gc, pc, cur.k, cur.p, cost(cur.k, cur.p, &sites));
+            let mut best = (gc, pc, cur.k, cur.p, cost(cur.k, cur.p, &sites, gc));
             let span = v.hi - v.lo;
             let mut best_s = None;
             for j in 0..=SAMPLES {
@@ -931,11 +998,16 @@ pub fn relocate_vias(cx: &ViaCtx, plans: &mut BTreeMap<WireId, super::draw::Plan
             }
             // TW6 D: a via whose site predicts a violation moves only for a larger smallest gap.
             if cx.pair_room && rc < 0.0 && best.0 <= gc + 1.0 {
-                best = (gc, pc, cur.k, cur.p, cost(cur.k, cur.p, &sites));
+                best = (gc, pc, cur.k, cur.p, cost(cur.k, cur.p, &sites, gc));
+            }
+            if crate::dbg::on("TOPO_VIAREL") && (best.3 - cur.p).len() > 1.0 {
+                eprintln!("VIARELCOST wire {} via {} k {} -> {} cost {:.3} -> {:.3} mm (overflow {:.3} -> {:.3})", v.w, v.i, cur.k, best.2, cost(cur.k, cur.p, &sites, gc), best.4, over_of(cur.k).unwrap_or(0.0), over_of(best.2).unwrap_or(0.0));
             }
             sites[vi] = Site { wire: v.w, i: v.i, k: best.2, p: best.3 };
-            if cx.graded && crate::dbg::on("TOPO_VIAREL") && (best.3 - cur.p).len() > 1.0 {
-                eprintln!("VIARELCOST wire {} via {} cost {:.3} -> {:.3}", v.w, v.i, cost(cur.k, cur.p, &sites), best.4);
+            if best.2 != cur.k {
+                if let Some(pk) = pack.as_deref_mut() {
+                    pk.take(v.w, v.i, best.2);
+                }
             }
         }
     }
@@ -1706,7 +1778,7 @@ mod tests {
         let (rv, c) = (0.2e6, 0.2e6);
         let (via_r, clear, via_via, alt_r, via_via_k) = (|_: i32| rv, |_: i32| c, |_: i32, _: i32| 0.6e6, |_: i32| vec![0.15e6], |_: i32, _: usize, _: i32| 0.6e6);
         let via_hole = |_: i32, k: usize| if k == 0 { 0.15e6 + 0.5e6 } else { 0.1e6 + 0.5e6 };
-        let cx = ViaCtx { st: &st, margin: 0.0, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: false, grid: None, site_slack: 0.0, window_taut: false, graded: true, alt_r: &alt_r, via_via_k: &via_via_k, pair_net: &|_| false, via_hole: &via_hole };
+        let cx = ViaCtx { st: &st, margin: 0.0, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: false, grid: None, site_slack: 0.0, window_taut: false, graded: true, alt_r: &alt_r, via_via_k: &via_via_k, pair_net: &|_| false, via_hole: &via_hole, price: SitePrice::of(&super::super::factors::Registry::standard(), 0.4e6) };
         let tracks: Vec<Track> = Vec::new();
         let (with, without) = (Near { obs: Vec::new(), wires: Vec::new(), holes: vec![0], lanes: Vec::new(), lane: Default::default() }, Near { obs: Vec::new(), wires: Vec::new(), holes: Vec::new(), lanes: Vec::new(), lane: Default::default() });
         // 0.05 mm short of the rule for the first size (1.05 mm centre to centre), legal for the
@@ -1754,7 +1826,7 @@ mod tests {
             let st = State::new(&bd.proj);
             let (rv, c) = (0.2e6, 0.2e6);
             let (via_r, clear, via_via, alt_r, via_via_k) = (|_: i32| rv, |_: i32| c, |_: i32, _: i32| 0.6e6, |_: i32| Vec::new(), |_: i32, _: usize, _: i32| 0.6e6);
-            let cx = ViaCtx { st: &st, margin: 0.0, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: false, grid: None, site_slack: 0.0, window_taut: false, graded: true, alt_r: &alt_r, via_via_k: &via_via_k, pair_net: &|_| false, via_hole: &|_, _| f64::NEG_INFINITY };
+            let cx = ViaCtx { st: &st, margin: 0.0, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: false, grid: None, site_slack: 0.0, window_taut: false, graded: true, alt_r: &alt_r, via_via_k: &via_via_k, pair_net: &|_| false, via_hole: &|_, _| f64::NEG_INFINITY, price: SitePrice::of(&super::super::factors::Registry::standard(), 0.4e6) };
             let po = st.proj.obstacles.iter().position(|o| o.net == Some(2)).expect("the net-2 pad");
             let near = Near { obs: vec![po], wires: Vec::new(), holes: Vec::new(), lanes: Vec::new(), lane: Default::default() };
             let at = Vec2 { x: 12.2e6 + 0.6e6, y: -12e6 };
@@ -1798,7 +1870,7 @@ mod tests {
         let st = State::new(&bd.proj);
         let (rv, c) = (0.2e6, 0.2e6);
         let (via_r, clear, via_via, alt_r, via_via_k) = (|_: i32| rv, |_: i32| c, |_: i32, _: i32| 0.6e6, |_: i32| Vec::new(), |_: i32, _: usize, _: i32| 0.6e6);
-        let cx = ViaCtx { st: &st, margin: 0.0, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: false, grid: None, site_slack: 0.0, window_taut: false, graded: true, alt_r: &alt_r, via_via_k: &via_via_k, pair_net: &|_| false, via_hole: &|_, _| f64::NEG_INFINITY };
+        let cx = ViaCtx { st: &st, margin: 0.0, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: false, grid: None, site_slack: 0.0, window_taut: false, graded: true, alt_r: &alt_r, via_via_k: &via_via_k, pair_net: &|_| false, via_hole: &|_, _| f64::NEG_INFINITY, price: SitePrice::of(&super::super::factors::Registry::standard(), 0.4e6) };
         let po = st.proj.obstacles.iter().position(|o| o.net == Some(2)).expect("the net-2 pad");
         let near = Near { obs: vec![po], wires: Vec::new(), holes: Vec::new(), lanes: Vec::new(), lane: Default::default() };
         (gap_at(&cx, &[], &near, &[], &PairNeed::default(), (0, 0), 1, rv, c, 0, at).0, deficit_cost_k(&cx, &[], &near, &[], (0, 0), 1, rv, 0, c, 0, at))
@@ -1864,7 +1936,7 @@ mod tests {
         let po = st.proj.obstacles.iter().position(|o| o.net == Some(3)).expect("the net-3 pad");
         let (rv, c, need) = (0.3e6, 0.2e6, 1.0e6);
         let (via_r, clear, via_via, alt_r, via_via_k) = (|_: i32| rv, |_: i32| c, |_: i32, _: i32| need, |_: i32| Vec::new(), |_: i32, _: usize, _: i32| need);
-        let cx = ViaCtx { st: &st, margin: 0.0, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: false, grid: None, site_slack: 0.0, window_taut: false, graded: true, alt_r: &alt_r, via_via_k: &via_via_k, pair_net: &|_| false, via_hole: &|_, _| f64::NEG_INFINITY };
+        let cx = ViaCtx { st: &st, margin: 0.0, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: false, grid: None, site_slack: 0.0, window_taut: false, graded: true, alt_r: &alt_r, via_via_k: &via_via_k, pair_net: &|_| false, via_hole: &|_, _| f64::NEG_INFINITY, price: SitePrice::of(&super::super::factors::Registry::standard(), 0.4e6) };
         let short = short_price(rv, c);
         let pr = |d: f64| deficit_price(d, c);
         let ob = &st.proj.obstacles[po];
@@ -1961,7 +2033,7 @@ mod tests {
         // the gap to w3's track and to w3's via shrink by the lane; the price grows
         let (rv, need) = (0.3e6, 1.0e6);
         let (via_r, clear, via_via, alt_r, via_via_k) = (|_: i32| rv, |_: i32| c, |_: i32, _: i32| need, |_: i32| Vec::new(), |_: i32, _: usize, _: i32| need);
-        let cx = ViaCtx { st: &st, margin: 0.0, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: false, grid: None, site_slack: 0.0, window_taut: false, graded: true, alt_r: &alt_r, via_via_k: &via_via_k, pair_net: &|_| false, via_hole: &|_, _| f64::NEG_INFINITY };
+        let cx = ViaCtx { st: &st, margin: 0.0, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: false, grid: None, site_slack: 0.0, window_taut: false, graded: true, alt_r: &alt_r, via_via_k: &via_via_k, pair_net: &|_| false, via_hole: &|_, _| f64::NEG_INFINITY, price: SitePrice::of(&super::super::factors::Registry::standard(), 0.4e6) };
         let at = Vec2 { x: 12e6, y: -11e6 };
         let mut tracks: Vec<Track> = vec![Track::default(); st.wires.len()];
         tracks[w3] = Track { pts: vec![Vec2 { x: 6e6, y: at.y - 0.9e6 }, Vec2 { x: 18e6, y: at.y - 0.9e6 }], cum: vec![0.0, 12e6], sig: vec![] };

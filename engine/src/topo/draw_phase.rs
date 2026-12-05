@@ -172,7 +172,7 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
     // The plan's capacity model: where P3/P4 put each via in its interval (the drawing tries
     // that triangle first) and, after the drawing, which edge-layers it planned over-full.
     let dirs_plan = dirs_of(&st);
-    let cm_plan = CapModel::new(&st, packer, &dirs_plan, &lr.events, bottom, 1.0);
+    let mut cm_plan = CapModel::new(&st, packer, &dirs_plan, &lr.events, bottom, 1.0);
     if let Some(r) = crep.as_mut() {
         r.final_plan(&st, &lr.events, &cm_plan.via_k, packer, bottom, &|w| conn_of_wire(&wire_conn, conn_of, w), &cm_plan.overfull_list());
         if let Some(e) = r.write() {
@@ -264,7 +264,7 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
     }
     if opts.via_relocate && opts.search_length == SearchLength::Taut {
         let t_vr = Instant::now();
-        warnings.extend(relocate_plan_vias(model, opts, &st, b, packer, bottom, &lr, &mut plans, &mut dr));
+        warnings.extend(relocate_plan_vias(model, opts, &st, b, packer, bottom, &lr, &mut plans, &mut dr, &mut cm_plan, reg));
         tlog("via relocation", t_vr);
     }
     // 5.4 `[search] branch_relocate`: the junctions of the net trees to the Fermat point of their

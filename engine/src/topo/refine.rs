@@ -2311,6 +2311,67 @@ impl<'a> CapModel<'a> {
         self.fx.rank(&self.a, w, k)
     }
 
+    /// via-reloc-pack (root-causes action 7): the change of the overflow price (edge-layers and
+    /// via cuts, price units; the via squeeze left out) when via `i` of `w` (events `ev`) moves to
+    /// each traversal of `ka..=kb`, against its traversal now: the scan of [`Frame::optimise`],
+    /// reported instead of picked. `None` for a traversal past a neighbouring via (the vias keep
+    /// their order); all `Some(0.0)` for a via the model does not hold. The model is left as it
+    /// was (bit for bit: every price is a function of the layout). O(interval x (apply + reprice)).
+    pub fn via_k_over(&mut self, w: WireId, ev: &[LEv], i: usize, ka: usize, kb: usize) -> Vec<Option<f64>> {
+        let span = kb.saturating_sub(ka) + 1;
+        let ks0 = self.a.via_k[w].clone();
+        if i >= ks0.len() {
+            return vec![Some(0.0); span];
+        }
+        let n = self.fx.st.wires[w].passes.len();
+        let (lo, hi) = (if i > 0 { ks0[i - 1] } else { 0 }, ks0.get(i + 1).copied().unwrap_or(n));
+        let nl = self.fx.nl;
+        let (fx, mut ms) = self.master();
+        let (mut ks, mut ch, mut es) = (ks0.clone(), Vec::new(), Vec::new());
+        let mut run = 0.0;
+        let mut out = Vec::with_capacity(span);
+        for k in ka..ka + span {
+            if k < lo || k > hi {
+                out.push(None);
+                continue;
+            }
+            ks[i] = k;
+            ch.clear();
+            let mv = fx.apply(&mut ms, w, ev, &ks, &mut ch);
+            // the squeeze part of the edge-layers the move reprices, before and after
+            es.clear();
+            es.extend(ch.iter().map(|&(p, _, _)| fx.st.passes[p].edge));
+            es.sort_unstable();
+            es.dedup();
+            let sq = |ms: &Master| es.iter().flat_map(|&e| (0..nl).map(move |l| e * nl + l)).map(|j| ms.cost(j).1).sum::<f64>();
+            let q0 = sq(&ms);
+            let d = fx.reprice(&mut ms, &ch, mv);
+            run += d - (sq(&ms) - q0);
+            out.push(Some(run));
+        }
+        ch.clear();
+        let mv = fx.apply(&mut ms, w, ev, &ks0, &mut ch);
+        fx.reprice(&mut ms, &ch, mv);
+        out
+    }
+
+    /// via-reloc-pack: via `i` of `w` (events `ev`) to traversal `k`, the model repriced (the
+    /// relocation keeps the model in step with the vias it moved). O(apply + reprice).
+    pub fn set_via_at(&mut self, w: WireId, ev: &[LEv], i: usize, k: usize) {
+        let mut ks = self.a.via_k[w].clone();
+        let Some(x) = ks.get_mut(i) else { return };
+        *x = k;
+        self.set_via_ks(w, ev, &ks);
+    }
+
+    /// via-reloc-pack: the via traversals of `w` (events `ev`) set to `ks`, repriced. O(apply + reprice).
+    pub fn set_via_ks(&mut self, w: WireId, ev: &[LEv], ks: &[usize]) {
+        let (fx, mut ms) = self.master();
+        let mut ch = Vec::new();
+        let mv = fx.apply(&mut ms, w, ev, ks, &mut ch);
+        fx.reprice(&mut ms, &ch, mv);
+    }
+
     /// The build's price of every edge-layer (par-refine item 2, exact): an edge-layer whose
     /// items are bit for bit those it had in an earlier build with the same packer (the packer's
     /// [`EdgeMemo`], one entry per edge-layer: the last items priced there) takes the packing
