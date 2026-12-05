@@ -475,6 +475,12 @@ pub fn route_topo(model: &BoardModel, opts: &Options, ctl: &RunControl, post: &m
     }
     let t_stubs = Instant::now();
     let stubs = place_plane_stubs(model, opts, ctl);
+    // stage-snapshots: the plane stubs (pads of plane nets onto their pour), before any topology
+    ctl.stage_snap(opts.stage_snapshots, "plane_stubs", || {
+        let items: Vec<Item> = stubs.res.iter().filter_map(|(_, r)| r.as_ref().ok()).flat_map(|o| o.items.iter().cloned()).collect();
+        let c = [("stubs".to_string(), stubs.res.iter().filter(|r| r.1.is_ok()).count() as f64), ("stubs_failed".to_string(), stubs.res.iter().filter(|r| r.1.is_err()).count() as f64), ("signal_pads".to_string(), stubs.signal_pads.len() as f64)].into_iter().collect();
+        (items, Vec::new(), c)
+    });
     if crate::dbg::on("TOPO_TIMES") {
         eprintln!("[topo call] plane stubs: {:.3} s", t_stubs.elapsed().as_secs_f64());
     }
@@ -580,6 +586,11 @@ pub fn route_topo(model: &BoardModel, opts: &Options, ctl: &RunControl, post: &m
         // refills the zones after it).
         if opts.stitch_islands {
             stitch_regions_on(model, opts, best, &|| ctl.is_cancelled() && !end.ok_kept());
+            ctl.stage_snap(opts.stage_snapshots, "stitch_regions", || {
+                let at: Vec<[i64; 2]> = best.violations.iter().map(|v| v.at).collect();
+                let c = [("items".to_string(), best.items.len() as f64), ("stitch_items".to_string(), best.item_conn.iter().filter(|&&c| c == usize::MAX).count() as f64)].into_iter().collect();
+                (best.items.clone(), at, c)
+            });
         }
         post(best);
         best.runtime_s = t0.elapsed().as_secs_f64();
@@ -744,6 +755,7 @@ fn stitch_pours(model: &BoardModel, opts: &Options, best: &mut RouteResult, stop
         t.elapsed().as_secs_f64()
     ));
     best.warnings.extend(s.notes);
+    std::sync::Arc::make_mut(best.trace_src.get_or_insert_with(Default::default)).add_stitch(&s.items, &s.why);
     for it in s.items {
         best.items.push(it);
         best.item_conn.push(usize::MAX);
@@ -767,6 +779,7 @@ fn stitch_regions_on(model: &BoardModel, opts: &Options, best: &mut RouteResult,
     }
     best.warnings.push(format!("{} ({:.2} s)", s.notes[0], t.elapsed().as_secs_f64()));
     best.warnings.extend(s.notes.into_iter().skip(1));
+    std::sync::Arc::make_mut(best.trace_src.get_or_insert_with(Default::default)).add_stitch(&s.items, &s.why);
     for it in s.items {
         best.items.push(it);
         best.item_conn.push(usize::MAX);

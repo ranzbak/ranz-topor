@@ -91,6 +91,8 @@ pub struct StitchOut {
     pub fine_s: f64,
     /// Report lines.
     pub notes: Vec<String>,
+    /// copper-trace: per item, the report line that placed it (the note pushed before it).
+    pub why: Vec<String>,
     /// The pieces still cut off at the end (what `after` counts).
     pub left: Vec<Cut>,
 }
@@ -1178,7 +1180,7 @@ pub fn stitch_until(model: &BoardModel, opts: &Options, reg: &Registry, items: &
         if pass == 0 {
             out.before = reach.cuts.len();
             for c in &reach.cuts {
-                out.notes.push(format!("pour piece cut off: {}", cut_text(model, c)));
+                out.note(format!("pour piece cut off: {}", cut_text(model, c)));
             }
         }
         out.after = reach.cuts.len();
@@ -1203,10 +1205,10 @@ pub fn stitch_until(model: &BoardModel, opts: &Options, reg: &Registry, items: &
             let placed = if again { Vec::new() } else { cx.place_piece(&reach, c.net, sz, need, &c.islands, &|_, _| true, &targets, want, None) };
             let done_vias = !placed.is_empty();
             for p in &placed {
-                out.notes.push(format!("stitch via {} mm at {} for {}", sz.d as f64 / 1e6, kicad_mm(*p), cut_text(model, c)));
+                out.note(format!("stitch via {} mm at {} for {}", sz.d as f64 / 1e6, kicad_mm(*p), cut_text(model, c)));
             }
             if done_vias && placed.len() < want {
-                out.notes.push(format!("stitch vias: {} of {} wanted for {} ({})", placed.len(), want, cut_text(model, c), cx.why));
+                out.note(format!("stitch vias: {} of {} wanted for {} ({})", placed.len(), want, cut_text(model, c), cx.why));
             }
             out.island_vias += placed.len();
             out.items.extend(cx.take_new());
@@ -1248,9 +1250,9 @@ pub fn stitch_until(model: &BoardModel, opts: &Options, reg: &Registry, items: &
                 let first = cx.place_spread(&reach, c.net, sz, need, &c.islands, &|_, _| true, &targets, &[], 1, None, 0.0, true);
                 cx.off_ok = false;
                 for p in &first {
-                    out.notes.push(format!("stitch via {} mm at {} for {}", sz.d as f64 / 1e6, kicad_mm(*p), cut_text(model, c)));
+                    out.note(format!("stitch via {} mm at {} for {}", sz.d as f64 / 1e6, kicad_mm(*p), cut_text(model, c)));
                     if cx.grid.grid_at(*p).is_some_and(|g| !g.on(*p)) {
-                        out.notes.push(format!(
+                        out.note(format!(
                             "stitch via off the via grid at {} for {}: the piece's only connection, no legal via-grid point in it nor for a pad stub (connection copper goes off the grid where it does not fit, as in KiCad; stitching extras never do)",
                             kicad_mm(*p),
                             cut_text(model, c)
@@ -1329,7 +1331,7 @@ pub fn stitch_until(model: &BoardModel, opts: &Options, reg: &Registry, items: &
                                     its.push(via_item(c.net, p, sz, None));
                                 }
                                 if cx.ok(&its) {
-                                    out.notes.push(format!(
+                                    out.note(format!(
                                         "pad stub {}.{} -> {} ({:.3} mm{}) for {}",
                                         pad.ref_,
                                         pad.number,
@@ -1339,7 +1341,7 @@ pub fn stitch_until(model: &BoardModel, opts: &Options, reg: &Registry, items: &
                                         cut_text(model, c)
                                     ));
                                     if off_grid && cx.grid.grid_at(p).is_some_and(|g| !g.on(p)) {
-                                        out.notes.push(format!(
+                                        out.note(format!(
                                             "pad stub {}.{} off the via grid at {}: the pad's only connection, no legal via-grid point within {:.0} mm of the pad (connection copper goes off the grid where it does not fit, as in KiCad; stitching extras never do)",
                                             pad.ref_,
                                             pad.number,
@@ -1378,7 +1380,7 @@ pub fn stitch_until(model: &BoardModel, opts: &Options, reg: &Registry, items: &
                 for &pi in &c.pads {
                     match dogbone(&mut cx, &reach, c.net, pi, sz, need) {
                         Ok((its, note, warn)) => {
-                            out.notes.push(format!("{note} for {}", cut_text(model, c)));
+                            out.note(format!("{note} for {}", cut_text(model, c)));
                             out.notes.extend(warn);
                             for it in its {
                                 cx.add(&it);
@@ -1404,7 +1406,7 @@ pub fn stitch_until(model: &BoardModel, opts: &Options, reg: &Registry, items: &
                 let joined = join_island(model, &reach, c, &|it: &Item| cx.ok(std::slice::from_ref(it)), &site_ok);
                 if let Some(it) = joined {
                     let (pi, len) = (it.1, it.2);
-                    out.notes.push(format!(
+                    out.note(format!(
                         "island join {}.{} -> {} ({:.3} mm) for {}",
                         model.pads[pi].ref_,
                         model.pads[pi].number,
@@ -1413,7 +1415,7 @@ pub fn stitch_until(model: &BoardModel, opts: &Options, reg: &Registry, items: &
                         cut_text(model, c)
                     ));
                     if it.4 > STUB_MAX_NM {
-                        out.notes.push(format!(
+                        out.note(format!(
                             "long island join {}.{} -> {}: {:.3} mm from the pad edge, over the {:.1} mm scale (check it by hand)",
                             model.pads[pi].ref_,
                             model.pads[pi].number,
@@ -1457,7 +1459,7 @@ pub fn stitch_until(model: &BoardModel, opts: &Options, reg: &Registry, items: &
         }
     }
     if out.fine_cuts > 0 {
-        out.notes.push(format!(
+        out.note(format!(
             "fine stub lattice: {} cut piece(s) searched, {} stub(s) found, {} points{} ({:.0} ms)",
             out.fine_cuts,
             out.fine_stubs,
@@ -1476,10 +1478,11 @@ pub fn stitch_until(model: &BoardModel, opts: &Options, reg: &Registry, items: &
         ),
         None => String::new(),
     };
+    out.sync();
     out.notes.extend(unplaced.into_iter().map(|s| format!("no stitch site for {s}{why}")));
 
     if let Some(n) = cx.kinds.note("stitch vias (cut pieces)") {
-        out.notes.push(n);
+        out.note(n);
     }
     // pad-pour-via: the pads still cut off that no dog-bone fitted, by name (prevention is a
     // separate item: the routing must leave the spoke room).
@@ -1487,7 +1490,7 @@ pub fn stitch_until(model: &BoardModel, opts: &Options, reg: &Registry, items: &
         if let Some(why) = c.pads.first().and_then(|p| dog_why.get(p)) {
             out.dogbone_failed += 1;
             for w in why {
-                out.notes.push(format!("no dog-bone via fits for {w}"));
+                out.note(format!("no dog-bone via fits for {w}"));
             }
         }
     }
@@ -1497,6 +1500,7 @@ pub fn stitch_until(model: &BoardModel, opts: &Options, reg: &Registry, items: &
             eprintln!("STITCH left ({} before, {} after): {}", out.before, out.after, cut_text(model, c));
         }
     }
+    out.sync();
     out.left = left;
     out
 }
@@ -1959,9 +1963,30 @@ pub struct RegionOut {
     pub area: [usize; 3],
     /// Report lines (one per piece and a summary).
     pub notes: Vec<String>,
+    /// copper-trace: per item, the report line of its piece (the note pushed after it).
+    pub why: Vec<String>,
+}
+
+impl StitchOut {
+    /// The items added since the last note came from that note's step: tag them, then add `s`.
+    fn note(&mut self, s: String) {
+        self.sync();
+        self.notes.push(s);
+    }
+
+    fn sync(&mut self) {
+        let w = self.notes.last().cloned().unwrap_or_default();
+        self.why.resize(self.items.len(), w);
+    }
 }
 
 impl RegionOut {
+    /// A piece's line comes after its vias: add `s`, then tag the items not yet tagged with it.
+    fn note(&mut self, s: String) {
+        self.why.resize(self.items.len(), s.clone());
+        self.notes.push(s);
+    }
+
     pub fn vias(&self) -> usize {
         self.dropped[2] + self.thin[2] + self.area[2]
     }
@@ -2050,7 +2075,7 @@ pub fn stitch_regions(model: &BoardModel, opts: &Options, reg: &Registry, items:
             let Some((sz, need)) = via_need(model, opts, d.net) else { continue };
             out.dropped[0] += 1;
             if reach.raster(d.island.0, d.island.1).is_some_and(|ras| cx.island_under_foreign_mask(ras, d.island.2, d.island.1, d.net)) {
-                out.notes.push(format!(
+                out.note(format!(
                     "stitch (dropped island): {} on {} {:.2} mm² near {}: 0 via(s), under a solder-mask opening that exposes another net (KiCad would report a solder mask bridge)",
                     net_name(d.net),
                     layer_name(d.island.1),
@@ -2064,7 +2089,7 @@ pub fn stitch_regions(model: &BoardModel, opts: &Options, reg: &Registry, items:
             out.dropped[1] += usize::from(!placed.is_empty());
             out.dropped[2] += placed.len();
             out.items.extend(cx.take_new());
-            out.notes.push(format!(
+            out.note(format!(
                 "stitch (dropped island): {} on {} {:.2} mm² near {}: {} of {} via(s){}{}",
                 net_name(d.net),
                 layer_name(d.island.1),
@@ -2112,7 +2137,7 @@ pub fn stitch_regions(model: &BoardModel, opts: &Options, reg: &Registry, items:
                     out.thin[1] += usize::from(!placed.is_empty());
                     out.thin[2] += placed.len();
                     out.items.extend(cx.take_new());
-                    out.notes.push(format!(
+                    out.note(format!(
                         "stitch (thin neck < {:.2} mm): {} on {} core {:.2} mm²: {} of {} via(s){}{}",
                         2.0 * half / 1e6,
                         net_name(z.net),
@@ -2147,7 +2172,7 @@ pub fn stitch_regions(model: &BoardModel, opts: &Options, reg: &Registry, items:
                 out.area[1] += usize::from(!placed.is_empty());
                 out.area[2] += placed.len();
                 out.items.extend(cx.take_new());
-                out.notes.push(format!(
+                out.note(format!(
                     "stitch (area, lattice {:.2} x {:.2} mm): {} on {}: {} via(s){}",
                     cx.px / 1e6,
                     cx.py / 1e6,
@@ -2201,6 +2226,28 @@ fn off_grid_site_cost(cost: f64, off_grid_nm: f64, amount: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// copper-trace: each stitch item carries the report line of its step: the line pushed before
+    /// it (island vias, pad stubs) or, for the region stitching, the piece's line pushed after it.
+    #[test]
+    fn stitch_items_carry_the_line_of_their_step() {
+        let v = |x: i64| super::super::draw::track_item(1, 0, 1e5, Vec2 { x: x as f64 * 1e6, y: 0.0 }, Vec2 { x: x as f64 * 1e6 + 1e5, y: 0.0 }, None);
+        let mut s = StitchOut::default();
+        s.note("piece A".into());
+        s.items.push(v(1));
+        s.items.push(v(2));
+        s.note("piece B".into());
+        s.items.push(v(3));
+        s.sync();
+        assert_eq!(s.why, ["piece A", "piece A", "piece B"]);
+        let mut r = RegionOut::default();
+        r.items.push(v(1));
+        r.note("dropped island 1".into());
+        r.items.push(v(2));
+        r.items.push(v(3));
+        r.note("thin neck 2".into());
+        assert_eq!(r.why, ["dropped island 1", "thin neck 2", "thin neck 2"]);
+    }
 
     #[test]
     fn off_grid_site_ranks_behind_a_grid_site_of_the_same_price_and_by_distance() {

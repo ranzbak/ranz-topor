@@ -1821,6 +1821,10 @@ pub struct Options {
     /// traced plan vs drawing without a re-route. On by default; measurement only (its time,
     /// well under a second on qmtech, counts as router time), never changes the routing.
     pub plan_report: bool,
+    /// stage-snapshots (`[debug] stage_snapshots`, docs/dev/design/stage-snapshots.md): one picture
+    /// per engine stage of every run (`RouteResult::stages`, [`crate::control::RunControl::stage_snap`]).
+    /// Off by default: nothing is built; never changes the routing, its time is outside the limit.
+    pub stage_snapshots: bool,
     /// `[capacity] cut_vias`: the P4 label moves may add vias where they remove more over-full
     /// price than the vias cost (false: only moves that keep the via price).
     pub cut_vias: bool,
@@ -2126,6 +2130,7 @@ impl Default for Options {
             cut_report: String::new(),
             compass_cut_check: false,
             plan_report: true,
+            stage_snapshots: false,
             cut_vias: true,
             via_cuts: true,
             via_best_point: false,

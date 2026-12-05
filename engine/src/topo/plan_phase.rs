@@ -1422,7 +1422,11 @@ pub(super) fn plan_phase<'a, 'r>(ri: &RoundIn<'a, 'r>, warnings: &mut Vec<String
     let packer = &*layerer.packer;
     let assign_t = |st: &State, ties: u64| layerer.assign_t(st, ties);
     let assign = |st: &State| assign_t(st, 0);
+    let snap_n = |st: &State| -> usize { (0..st.wires.len()).filter(|&w| st.wires[w].alive).map(|w| st.crossings(w).iter().filter(|x| st.wires[x.other].net != st.wires[w].net).count()).sum::<usize>() / 2 };
+    // stage-snapshots: P2's topology (no layers yet: every wire on the bottom layer)
+    ctl.stage_snap(opts.stage_snapshots, "p2_search", || plan_snap(&st, packer, b, &vec![Vec::new(); st.wires.len()], bottom, None, snap_n(&st), still.len()));
     let lr = assign(&st);
+    ctl.stage_snap(opts.stage_snapshots, "p3_layers", || plan_snap(&st, packer, b, &lr.events, bottom, Some(&lr), snap_n(&st), still.len()));
     if let Some(r) = crep.as_mut() {
         r.static_sheets(proj, p2_s);
         r.stage("after P3", &st, &lr.events, packer, bottom, &|w| conn_of_wire(&wire_conn, conn_of, w));
@@ -1466,5 +1470,25 @@ pub(super) fn plan_phase<'a, 'r>(ri: &RoundIn<'a, 'r>, warnings: &mut Vec<String
         round,
     };
     let (ps, tally, term_over) = p4_phase(&cx, PlanState { st, wire_conn, lr, reroutes, ripped_total, out, timed_out }, warnings, &mut crep, draw_row, tlog, t_p4);
+    ctl.stage_snap(opts.stage_snapshots, "p4_reroute_loop_start", || plan_snap(&ps.st, &cx.layerer.packer, b, &ps.lr.events, cx.layerer.bottom, Some(&ps.lr), snap_n(&ps.st), ps.out.iter().filter(|o| !o.routed && !o.reason.is_empty()).count()));
     PlanOut { cx, ps, tally, term_over, swaps, plane_reqs, prio_w, crep, w_def }
+}
+
+/// stage-snapshots: the picture of a plan stage: the plan's paths per layer and its planned vias
+/// ([`super::super::pourplan::plan_items`]), the places of the crossings no layer separates, and
+/// the counts (wires placed, open connections, different-net crossings, planned vias, crossings
+/// on one layer). Reads the state only. O(passes).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn plan_snap(st: &State, packer: &Packer, b: &board::Board, events: &[Vec<(usize, f64, i32)>], bottom: i32, lr: Option<&layers::LayerReport>, crossings: usize, open: usize) -> (Vec<Item>, Vec<[i64; 2]>, BTreeMap<String, f64>) {
+    let items = super::super::pourplan::plan_items(st, packer, b, events, bottom);
+    let at: Vec<[i64; 2]> = lr.map_or(&[][..], |l| l.unlayerable_at.as_slice()).iter().map(|p| [p.x.round() as i64, (-p.y).round() as i64]).collect();
+    let mut c = BTreeMap::new();
+    c.insert("wires_placed".to_string(), st.wires.iter().filter(|w| w.alive).count() as f64);
+    c.insert("connections_open".to_string(), open as f64);
+    c.insert("crossings_other_net".to_string(), crossings as f64);
+    c.insert("vias_planned".to_string(), items.iter().filter(|i| matches!(i, Item::Via(_))).count() as f64);
+    if let Some(l) = lr {
+        c.insert("crossings_one_layer".to_string(), l.unlayerable_pairs.len() as f64);
+    }
+    (items, at, c)
 }

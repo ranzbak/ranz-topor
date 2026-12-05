@@ -271,6 +271,19 @@ pub struct Sketches {
     enabled: AtomicBool,
     pub(super) want: AtomicBool,
     pub(super) slot: Mutex<SketchSlot>,
+    /// stage-snapshots (`[debug] stage_snapshots`): one sketch per engine stage of every run, in
+    /// the order taken ([`RunControl::stage_snap`]); empty with the switch off.
+    pub(super) stages: Mutex<Vec<StageSnap>>,
+}
+
+/// stage-snapshots (docs/dev/design/stage-snapshots.md): the picture of one stage boundary of a run:
+/// its stage name, its counts and the sketch (plan paths while planning, drawn copper once drawn).
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
+pub struct StageSnap {
+    pub stage: String,
+    /// What the stage decided, counted (connections placed, vias, crossings, necks, violations, ...).
+    pub counts: std::collections::BTreeMap<String, f64>,
+    pub sketch: Sketch,
 }
 
 #[derive(Debug, Default)]
@@ -297,6 +310,10 @@ impl Sketches {
     /// A last-round sketch is asked for (enabled and requested). One relaxed load when off. O(1).
     pub fn wanted(&self) -> bool {
         self.enabled() && self.want.load(Ordering::Relaxed)
+    }
+    /// stage-snapshots: the stage pictures taken so far, taken out. O(1).
+    pub fn take_stages(&self) -> Vec<StageSnap> {
+        self.stages.lock().map(|mut v| std::mem::take(&mut *v)).unwrap_or_default()
     }
     /// The last sketch (`best = false`) or the best one of run `best_run` (1-based). O(1).
     pub fn get(&self, best: bool, best_run: u32) -> Option<Arc<Sketch>> {

@@ -54,6 +54,7 @@ from . import grid as grid_mod
 from . import messages
 from . import preflight as preflight_mod
 from . import postrun, runlock
+from . import debugout
 from . import preview as preview_mod
 from . import probe as probe_mod
 from .config import (CONFIG_NAME, PINNED_LINE_CODES, Config, cache_root, comment_out_key, load_config, toml_value,
@@ -72,9 +73,10 @@ ACTION_TEARDROPS = "pcbnew.GlobalEdit.editTeardrops"
 POLL_S = 0.25
 NO_BUDGET_S = 1.0e9  # timeout_s = 0: the DRC loop gets no budget cut; drc_loop_cap still bounds it
 _ROUTE_OVERRIDES = ("scope_mode", "existing_copper", "respect_locked", "timeout_s", "timeout_clock", "drawing_style",
-                    "grid_snap")
+                    "grid_snap", "stage_snapshots")
 #: pre-flight override -> (section, key) in topor.toml; the others are [run] keys of the same name
-_OVERRIDE_KEY = {"drawing_style": ("drawing", "style"), "grid_snap": ("drawing", "grid_snap")}
+_OVERRIDE_KEY = {"drawing_style": ("drawing", "style"), "grid_snap": ("drawing", "grid_snap"),
+                 "stage_snapshots": ("debug", "stage_snapshots")}
 
 
 class BoardChanged(RuntimeError):
@@ -1199,13 +1201,39 @@ class _RunFlow:
                                         "job_s": round(time.monotonic() - poll.job_t0, 3)}
         self.note_limit(res)
         items = res.get("items") or []
+        index = list(range(len(items)))  # copper-trace: the engine item each written item comes from
         if self.geometry == "segments":
-            items = preview_mod.arcs_to_segments(items, self.max_err)
-            res["items"] = items
+            tagged = preview_mod.arcs_to_segments([{**it, "_ti": i} for i, it in enumerate(items)], self.max_err)
+            index = [it.pop("_ti") for it in tagged]
+            items = res["items"] = tagged
+        self.debug_files(res, items, index, m)
         # exist-term r2: hand tracks the engine's tidy merged into a new collinear segment (KiCad's Cleanup "merge
         # co-linear tracks"); drc_fn and the commit remove them with the new copper
         st.last_result = {"items": items, "remove_uuids": list(res.get("remove_uuids") or []), "report": res}
         return st.last_result
+
+    def debug_files(self, res, items, index, m):
+        """copper-trace / stage-snapshots: the engine's ``trace`` and ``stages`` leave the result for the report
+        folder (``trace.json.gz``, ``stages/``; :mod:`debugout`); a file that cannot be written is logged."""
+        trace, stages = res.pop("trace", None), res.pop("stages", None)
+        rdir = self.report.dir if self.report is not None else None
+        if rdir is None:
+            return
+        self.trace = (trace, items, index) if trace else None
+        try:
+            if trace:
+                debugout.write_trace(rdir, trace, debugout.out_rows(items, index))
+                self.log.line(f"copper trace: {debugout.TRACE_FILE} (recording took {res.get('trace_s') or 0.0:.3f} s)")
+            if stages:
+                n = debugout.write_stages(rdir, stages, m)
+                # repeatable: a run the time limit did not end gives the same pictures again (fixed seed)
+                rep = "yes" if not res.get("timed_out") else "NO: the time limit ended the run, a re-run may differ"
+                line = (f"stage snapshots ([debug] stage_snapshots): {n} stage pictures in {debugout.STAGES_DIR}/; "
+                        f"repeatable: {rep}")
+                self.log.line(line)
+                self.report.facts["notes"] = list(self.report.facts.get("notes") or []) + [line]
+        except (OSError, ValueError, TypeError, KeyError) as e:
+            self.log.line(f"debug files (trace.json.gz / stages) not written: {type(e).__name__}: {e}")
 
     def drc_fn(self, items, remove_uuids=()):
         st, log, base_drc = self.st, self.log, self.base_drc
@@ -1472,6 +1500,12 @@ class _RunFlow:
         req = CommitRequest(remove_uuids=list(ripped) + [u for u in out.replaced if u not in set(ripped)], items=out.items,
                             message=f"Topor: routed {out.routed}/{out.total}", group=True, zone_fills=fills)
         out.commit = port.commit(req)
+        tr = getattr(self, "trace", None)
+        if tr and len(out.commit.created_ids) == len(out.items) == len(tr[1]):
+            try:  # copper-trace: the KiCad uuid of every written item
+                debugout.write_trace(report.dir, tr[0], debugout.out_rows(tr[1], tr[2], list(out.commit.created_ids)))
+            except (OSError, ValueError) as e:
+                log.line(f"trace.json.gz not rewritten with the uuids: {type(e).__name__}: {e}")
         status = "accepted"
         out.status = status
         log.line(f"committed: {out.commit.removed} removed, {out.commit.created} created")

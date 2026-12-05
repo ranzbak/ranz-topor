@@ -297,6 +297,25 @@ pub struct RouteResult {
     /// leaves it out of `result.json`. `None` without a plan or with the option off.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plan: Option<String>,
+    /// copper-trace (docs/dev/design/copper-trace.md, every run of the topological core): per
+    /// output item its origin (connection, wire, run / via, how it came about, the pass that last
+    /// changed it), per wire its history and trigger, per plane stub its site decision, as compact
+    /// JSON ([`crate::topo::trace::json`]). The plugin writes it to `trace.json.gz` with the KiCad
+    /// uuids of the committed items and leaves it out of `result.json`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trace: Option<String>,
+    /// stage-snapshots (`[debug] stage_snapshots`): one picture per engine stage of every run, as JSON
+    /// (`[{"stage", "counts", "sketch"}]`, [`crate::control::StageSnap`]); the plugin writes them to
+    /// `stages/` in the report folder. `None` with the switch off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stages: Option<String>,
+    /// copper-trace: the time (s) recording the trace took (history marks, sources, copies, the
+    /// JSON). A per-run timing like `runtime_s`, so it is kept out of the deterministic `trace`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trace_s: Option<f64>,
+    /// copper-trace: what the drawing kept for the trace, turned into `trace` after the tidy.
+    #[serde(skip)]
+    pub trace_src: Option<std::sync::Arc<crate::topo::trace::Src>>,
     /// M2.TL: the time limit of the call and what it did (`None`: no limit set).
     pub limit: Option<LimitReport>,
     /// TW3: the four bests of the TopoR loop's one variant table as drawn (`role` = the roles the
@@ -713,6 +732,10 @@ pub fn route_with(model: &BoardModel, opts: &Options, ctl: &RunControl) -> Route
         POOL_PROBE.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     let mut r = route_in_pool(model, opts, ctl);
+    let stages = ctl.sketches.take_stages();
+    if !stages.is_empty() {
+        r.stages = serde_json::to_string(&stages).ok();
+    }
     r.warnings.extend(opts.load_warnings.iter().cloned());
     // OP-3: a set behaviour / scheduling switch is named in the result, never silent.
     r.warnings.extend(crate::dbg::warnings());
@@ -734,6 +757,11 @@ fn route_in_pool(model: &BoardModel, opts: &Options, ctl: &RunControl) -> RouteR
         }
         ctl.test_point("finish copper");
         finish_copper(model, opts, r);
+        ctl.stage_snap(opts.stage_snapshots, "finish", || {
+            let at: Vec<[i64; 2]> = r.violations.iter().map(|v| v.at).collect();
+            let c = [("items".to_string(), r.items.len() as f64), ("routed".to_string(), r.routed as f64), ("violations".to_string(), at.len() as f64)].into_iter().collect();
+            (r.items.clone(), at, c)
+        });
     };
     crate::topo::core::route_topo(filtered.as_ref().unwrap_or(model), opts, ctl, &mut post)
 }
@@ -741,6 +769,10 @@ fn route_in_pool(model: &BoardModel, opts: &Options, ctl: &RunControl) -> RouteR
 /// The steps after the topological core on the whole board: track ends off pad centres within the
 /// edge clearance, and (`cleanup_safe`) the tidy that keeps KiCad's Cleanup from changing the copper.
 fn finish_copper(model: &BoardModel, opts: &Options, r: &mut RouteResult) {
+    // copper-trace: the items as the core handed them back, to tell what the steps below changed
+    let t_tr = std::time::Instant::now();
+    let pre_edge = r.trace_src.is_some().then(|| r.items.clone());
+    let mut cost = t_tr.elapsed();
     // track ends in pads that sit within the board-edge clearance: off the pad centre, so the
     // track keeps the clearance KiCad's DRC measures for it
     let trims = crate::topo::tidy::pad_ends_off_edge(model, &mut r.items);
@@ -766,12 +798,33 @@ fn finish_copper(model: &BoardModel, opts: &Options, r: &mut RouteResult) {
             gone.len()
         ));
     }
+    let mut after = crate::topo::trace::After::default();
+    if let (false, Some(pe)) = (opts.cleanup_safe, pre_edge.as_ref()) {
+        let t_tr = std::time::Instant::now();
+        after.edge_trim = pe.iter().zip(&r.items).map(|(a, b)| a != b).collect();
+        cost += t_tr.elapsed();
+    }
     if opts.cleanup_safe {
         // the copper as written must survive KiCad's Cleanup Tracks & Vias unchanged
         if r.item_conn.len() != r.items.len() {
             r.item_conn.resize(r.items.len(), usize::MAX);
         }
-        let st = crate::topo::tidy::tidy(model, &mut r.items, &mut r.item_conn);
+        // the tidy carries each item's label along (opaque to it): here its index before the tidy,
+        // so the connection and the trace's source item follow every merge and split
+        let t_tr = std::time::Instant::now();
+        let pre = r.trace_src.is_some().then(|| r.items.clone());
+        cost += t_tr.elapsed();
+        let mut lab: Vec<usize> = (0..r.items.len()).collect();
+        let st = crate::topo::tidy::tidy(model, &mut r.items, &mut lab);
+        r.item_conn = lab.iter().map(|&i| r.item_conn[i]).collect();
+        let t_tr = std::time::Instant::now();
+        if let (Some(pre), Some(pe)) = (pre, pre_edge.as_ref()) {
+            after.tidy_changed = lab.iter().zip(&r.items).map(|(&i, it)| pre[i] != *it).collect();
+            after.edge_trim = lab.iter().map(|&i| pe[i] != pre[i]).collect();
+        }
+        cost += t_tr.elapsed();
+        // copper-trace: the kept (hand) tracks the tidy merged into new copper, to name on its item
+        after.replaced = model.kept.iter().filter(|k| st.replaced_kept.contains(&k.uuid)).cloned().collect();
         r.remove_uuids.extend(st.replaced_kept.iter().cloned());
         if st.changed() {
             r.warnings.push(st.line());
@@ -791,6 +844,16 @@ fn finish_copper(model: &BoardModel, opts: &Options, r: &mut RouteResult) {
     r.warnings.push(pad_off_centre_line(&crate::topo::tidy::pad_end_breaches(model, &r.items)));
     // draw-absorb A0: the drawn compass and fault class of every violation, and their counts
     crate::topo::compass::absorb_meter(r);
+    // copper-trace: every output item's origin, after the last step that changes the copper
+    // (a result without a drawing, e.g. nothing to route: only stitches and stubs can be there)
+    let t_tr = std::time::Instant::now();
+    let src = r.trace_src.take().unwrap_or_default();
+    let t = crate::topo::trace::json(&src, &r.items, &r.item_conn, &after);
+    debug_assert!(t["unknown"].as_array().is_some_and(|u| u.is_empty()), "copper-trace: output items without an origin: {}", t["unknown"]);
+    // the recording's own time (history marks, sources, the before/after copies, this JSON); the
+    // drawer's via notes are not in it (a few JSON values per via)
+    r.trace_s = Some(src.hist.cost_s + (cost + t_tr.elapsed()).as_secs_f64());
+    r.trace = Some(t.to_string());
 }
 
 /// pad-centre-price: the report line of the centre-distance hints ([`crate::topo::tidy::PadEndBreach::hint`]).
@@ -904,6 +967,10 @@ pub(crate) fn unrouted(model: &BoardModel, opts: &Options, reason: &str) -> Rout
         diff_pairs: Vec::new(),
         compass: None,
         plan: None,
+        trace: None,
+        stages: None,
+        trace_s: None,
+        trace_src: None,
         limit: None,
         bests: Vec::new(),
         erbs: None,

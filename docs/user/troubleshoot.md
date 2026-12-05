@@ -194,6 +194,34 @@ planner problem; if the plan is clean and the drawing is not, it is a drawing pr
 `plan.json.gz` together with `result.json`, `log.txt` and `report.md` when you [file a
 bug](../dev/debug.md#filing-a-bug). `[output] plan_report = false` stops writing it.
 
+### Which step made this track or via?
+
+**Cause.** A strange piece of copper (a neck, a detour, a via in an odd place, a free-angle stub) comes from
+one decision of one engine step. Every run keeps a copper trace for that, so the run does not have to be
+repeated: `trace.json.gz` in the report folder holds, for every written track and via, where it came from
+(connection, the planned wire and its run or via, how the run was drawn, the drawing pass that last changed
+it), the pass-by-pass history of its wire (what each pass changed, by how much, and what made it act: the
+rule violation and what it hits, the neck and its zone, the trunk a branch was fused onto), how each via was
+placed (at its planned site, or why the planned site was refused and which other site the search took, with
+its price and the best site it did not take) and, for a plane stub, its options (track, own via, shared
+via) with their prices. After Accept it also has the KiCad uuid of every item.
+
+**Fix.** Select the item in KiCad (Properties shows its uuid) or note its position, then
+
+```
+python3 tools/trace.py <report folder> <uuid>
+python3 tools/trace.py <report folder> 137.34,63.00,F.Cu   # x,y in mm, optional layer: the nearest copper
+```
+
+(from the topor source folder). It prints what is there, its origin, its history (newest first), the plan
+intent next to what was drawn (needs `plan.json.gz`), the decisions and the rule violations near it.
+
+To see the run step by step, tick "Debug: save a picture of every engine stage" in the start dialog (or set
+`[debug] stage_snapshots = true`) and run again: the report folder's `stages/` then has one picture per
+engine stage (topological search, layers, rip-up, the picked plan, each drawing pass, stitching), all in the
+same frame, with the stage's counts in the `.json` beside each picture. A run that the time limit ended may
+not repeat exactly (the report's notes say whether it was repeatable).
+
 ## Findings
 
 ### BOARD_CHANGED_DURING_RUN

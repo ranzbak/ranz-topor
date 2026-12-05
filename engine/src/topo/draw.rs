@@ -1534,6 +1534,15 @@ pub struct Drawer<'a> {
     /// (wire, index of the via in its placement -> one of `SHRINK_*`; the last placement of the
     /// wire wins), for the per-net report.
     pub shrink_why: BTreeMap<(WireId, usize), &'static str>,
+    /// copper-trace: how each placed via was placed (wire, index of the via in its placement ->
+    /// the rung, the planned site and how far from it, why the planned site was refused, the
+    /// search's price and its best rejected site; the last placement of the wire wins).
+    pub via_why: BTreeMap<(WireId, usize), serde_json::Value>,
+    /// copper-trace: why the planned site of via `i` of a wire was refused (until it is placed).
+    via_miss: BTreeMap<(WireId, usize), String>,
+    /// copper-trace: per wire, the necks its drawing decided, in order (kind, zone centre, width,
+    /// length, how the width was chosen); a redrawn run adds its necks again.
+    pub neck_why: BTreeMap<WireId, Vec<serde_json::Value>>,
     /// TW2 joint band commit (`realise = "erbs"`, [`super::joint`]): reserved bands and their counts.
     pub joint: super::joint::JointState,
     /// Octilinear drawing (M-45, [`super::octi`]): style switch and prices.
@@ -1624,6 +1633,9 @@ impl<'a> Drawer<'a> {
             force: false,
             via_viol: BTreeMap::new(),
             shrink_why: BTreeMap::new(),
+            via_why: BTreeMap::new(),
+            via_miss: BTreeMap::new(),
+            neck_why: BTreeMap::new(),
             joint: super::joint::JointState::default(),
             octi: super::octi::OctiCfg::from_opts(opts),
         }
@@ -2592,6 +2604,16 @@ impl<'a> Drawer<'a> {
     #[allow(clippy::too_many_arguments)]
     fn commit_via(&mut self, w: WireId, plan: &Plan, i: usize, (k, p, sz): (usize, Vec2, ViaSize), origin: &str, why: Option<&'static str>, ids: &mut Vec<usize>, out: &mut Vec<(usize, Vec2, ViaSize)>) {
         let id = self.commit(&via_item(self.st.wires[w].net, p, sz, Some(w)));
+        // copper-trace: the rung, the planned site (and how far from it) and why it was refused
+        let planned = self.via_site.get(&(w, i)).map(|s| s.1);
+        let mut why_v = serde_json::json!({"rung": origin, "k": k, "d_mm": sz.d as f64 / 1e6, "layers": [plan.layers[i], plan.layers[i + 1]], "planned_site": planned.map(super::trace::pt), "off_planned_mm": planned.map(|q| ((q - p).len() / 1e3).round() / 1e3)});
+        if let Some(m) = self.via_miss.remove(&(w, i)) {
+            why_v["planned_refused"] = serde_json::Value::from(m);
+        }
+        if let Some(sw) = why {
+            why_v["smaller_than_class"] = serde_json::Value::from(sw);
+        }
+        self.via_why.insert((w, out.len()), why_v);
         self.via_marks.push((w, k, p, plan.layers[i], plan.layers[i + 1], id));
         self.via_place_dbg(w, i, p, sz, origin);
         ids.push(id);
@@ -2678,11 +2700,46 @@ impl<'a> Drawer<'a> {
             return ControlFlow::Break(());
         }
         self.stats.planned_sites_missed += 1;
+        let miss = self.via_miss_why(cx, w, plan, i, (k, p), out.last().copied());
+        self.via_miss.insert((w, i), miss);
         self.via_miss_dbg(cx, w, plan, i, (k, p), out.last().copied());
         // A site the relocation marked tight (no legal room on the plan's geometry,
         // planned_crossing_window: the taut crossing lies outside the via window) tells
         // nothing about where the next-best site is: the search runs as without a plan.
         ControlFlow::Continue((!self.via_site_tight.contains(&(w, i))).then_some(p))
+    }
+
+    /// copper-trace: the first test that refused the planned site `(k, p)` of via `i` (net class
+    /// size), as text: wrong side, the pair room, what the clearance check hit, the hole, the own
+    /// pad, the pair via. Read-only. O(checker query).
+    fn via_miss_why(&self, cx: &ViaCx, w: WireId, plan: &Plan, i: usize, (k, p): (usize, Vec2), prev: Option<(usize, Vec2, ViaSize)>) -> String {
+        let (net, sz) = (cx.net, cx.sizes[0]);
+        let (la, lb) = (plan.layers[i], plan.layers[i + 1]);
+        if self.via_site_tight.contains(&(w, i)) {
+            return "the via relocation marked the planned site tight (no legal room on the plan's geometry)".into();
+        }
+        if !self.via_side_ok(w, k, p, la, lb) && !self.via_side_ok_taut(w, k, p, la, lb) {
+            return "wrong side: the drawn chords put a planned crossing on the other side of the via".into();
+        }
+        let pp = self.via_pair_price(w, prev, &cx.xs, k, p, sz);
+        if pp > 0.0 {
+            return format!("via pair: the wires crossing between this via and the previous one lose room (price {:.3} mm)", pp / 1e6);
+        }
+        let item = via_item(net, p, sz, Some(w));
+        let rep = self.checker.check_against(&self.idx, std::slice::from_ref(&item), &[]);
+        if let Some(v) = rep.violations.first() {
+            return format!("clearance: {} at gap {:.3} mm < {:.3} mm", v.against, v.gap as f64 / 1e6, v.required as f64 / 1e6);
+        }
+        if !self.via_hole_ok(p, sz, net) {
+            return "hole rule (hole to hole / hole clearance)".into();
+        }
+        if !self.via_own_pad_ok(p, sz, net) {
+            return "own pad (the via would dip partly into a pad of its net)".into();
+        }
+        if !self.pair_via_ok(w, p, sz, net) {
+            return "diff pair via rule".into();
+        }
+        "every size refused (a smaller size broke a rule the class size keeps)".into()
     }
 
     /// `TOPO_VIADBG` diagnosis only: which test refused the planned site `(k, p)` of via `i` (first size).
@@ -2739,6 +2796,9 @@ impl<'a> Drawer<'a> {
             // the first triangle it is 47.
             let mut best: Option<(f64, usize, Vec2)> = None;
             let mut best_price = f64::INFINITY;
+            // copper-trace: the chosen site's price terms and the best rejected site (price, place)
+            let mut best_terms = serde_json::Value::Null;
+            let mut second: Option<(f64, Vec2)> = None;
             let dbg = crate::dbg::on("TOPO_VIADBG");
             let (mut n_side, mut n_check) = (0usize, 0usize);
             // In a traversal where the wire turns at a junction, only the junction itself:
@@ -2812,8 +2872,14 @@ impl<'a> Drawer<'a> {
                     // r4: the carry over the sizes reads a reach short like taken room.
                     let room = room_carry;
                     if best.is_none_or(|b| price < best_price - 1.0 || (price <= best_price + 1.0 && room > b.0 + 1.0)) {
+                        if let Some(b) = best {
+                            second = Some((best_price, b.2));
+                        }
                         best = Some((room, k, p));
                         best_price = price;
+                        best_terms = serde_json::json!({"price_mm": price / 1e6, "planned_room": plan_p / 1e6, "squeeze": squeeze / 1e6, "reach_short": reach_short / 1e6, "room_mm": room / 1e6});
+                    } else if second.is_none_or(|s| price < s.0) {
+                        second = Some((price, p));
                     }
                 }
             }
@@ -2845,6 +2911,10 @@ impl<'a> Drawer<'a> {
                 // room (the carry), else the class via had no legal site
                 let why = (sz != sizes[0]).then_some(if search_room && class_best_room { SHRINK_SEARCH_ROOM } else { SHRINK_NO_SITE });
                 self.commit_via(w, plan, i, (k, p, sz), "searched", why, ids, out);
+                if let Some(v) = self.via_why.get_mut(&(w, out.len() - 1)) {
+                    v["chosen"] = best_terms.clone();
+                    v["best_rejected"] = second.map_or(serde_json::Value::Null, |(pr, q)| serde_json::json!({"price_mm": pr / 1e6, "at": super::trace::pt(q), "lost": "higher price (first traversal with a legal site decides)"}));
+                }
                 self.stats.via_searched += 1;
                 self.pair_via_dbg(w, i, if self.via_site.contains_key(&(w, i)) { "searched (planned site not free)" } else { "searched (no planned site)" }, p, sz, 0);
                 return ControlFlow::Break(());
@@ -2967,6 +3037,9 @@ impl<'a> Drawer<'a> {
                 }
                 let why = (sz != sizes[0]).then(|| if sizes.contains(&sz) { SHRINK_FORCED } else { SHRINK_NOT_CARRYING });
                 self.commit_via(w, plan, i, (k, p, sz), "forced", why, ids, out);
+                if let Some(v) = self.via_why.get_mut(&(w, out.len() - 1)) {
+                    v["forced_viol"] = serde_json::Value::Array(vs.iter().map(|x| serde_json::json!({"kind": x.kind, "against": x.against, "depth_mm": x.depth_nm / 1e6})).collect());
+                }
                 self.pair_via_dbg(w, i, if self.via_site.contains_key(&(w, i)) { "forced (planned site not free)" } else { "forced (no planned site)" }, p, sz, vs.len());
                 let mut vs = vs;
                 let base = ViolSrc { mech: "forced_via", cand: "via", run: i, w_nm: self.st.wires[w].w, w_min_nm: self.st.w_min(net, self.st.wires[w].w), ..ViolSrc::default() };
@@ -4739,6 +4812,7 @@ impl<'a> Drawer<'a> {
                 for (z, l) in pn.ends.iter().zip(ls) {
                     if let (Some((c, _)), true) = (z, l > 0.0) {
                         out.necks.push((*c, wn, l));
+                        self.neck_why.entry(w).or_default().push(serde_json::json!({"kind": "plan neck", "run": r, "zone_centre": super::trace::pt(*c), "w_mm": wn / 1e6, "len_mm": l / 1e6, "how": "the plan necks this wire here (M-C plan neck): the run drawn at the widest width that fits the plan's zone, the zone trimmed to where that width is needed"}));
                     }
                 }
             }
@@ -5168,12 +5242,14 @@ impl<'a> Drawer<'a> {
             }).fold(None, |a: Option<f64>, x| Some(a.map_or(x, |y| y.min(x))));
             if let Some(wmin) = narrow {
                 let mut zones = (*pn, wmin, self.neck_items(w, lid, pts, pn, pn.min_w).1);
+                let mut how = "forced run: the plan's neck zones at the forced candidate's narrowest width";
                 if vs.is_empty() {
                     if let Some((wn, _, _)) = self.plan_neck_run(w, lid, pts, pn) {
                         let (tz, its, ls) = self.trim_checked(w, lid, pts, pn, wn);
                         if self.track_own_pad_ok(w, &its) {
                             *items = its;
                             zones = (tz, wn, ls);
+                            how = "forced run without violations: the widest plan-neck width the checker accepts (plan_neck_run), each zone trimmed";
                         }
                     }
                 } else if self.opts.neck_trim {
@@ -5188,6 +5264,7 @@ impl<'a> Drawer<'a> {
                     if self.track_own_pad_ok(w, &its) && self.checker.check_against(&self.idx, &its, &[]).violations.len() <= n_old {
                         *items = its;
                         zones = (nk, wn, ls);
+                        how = "forced run with violations: the widest width that adds none to the floor's (plan_neck_widest), necked where narrowing adds nothing (fit_neck)";
                     }
                 }
                 let (z, wn, ls) = zones;
@@ -5195,6 +5272,7 @@ impl<'a> Drawer<'a> {
                     for (e, l) in z.ends.iter().zip(ls) {
                         if let (Some((c, _)), true) = (e, l > 0.0) {
                             fnecks.push((*c, wn, l));
+                            self.neck_why.entry(w).or_default().push(serde_json::json!({"kind": "forced run neck", "zone_centre": super::trace::pt(*c), "w_mm": wn / 1e6, "len_mm": l / 1e6, "violations_of_the_run": vs.len(), "how": how}));
                         }
                     }
                 }
@@ -5886,6 +5964,7 @@ impl<'a> Drawer<'a> {
             }
             self.stats.mono_stubs += stubs;
             self.stats.mono_wires += 1;
+            self.neck_why.entry(w).or_default().push(serde_json::json!({"kind": "monotone profile", "widths_um": ws.iter().map(|x| (x / 1e3).round()).collect::<Vec<_>>(), "how": "the wire's track widths made monotone by narrowing only (the cheaper running minimum from either end, by narrowed width x length): every item from the pad up to the last narrowed one takes its width"}));
             if crate::dbg::on("TOPO_NECKDBG") {
                 eprintln!("NECKMONO wire {w} narrowed to a monotone profile: {:?}", ws.iter().map(|x| (x / 1e3).round()).collect::<Vec<_>>());
             }
@@ -5898,6 +5977,10 @@ impl<'a> Drawer<'a> {
                 Vec2 { x: p.x as f64, y: -(p.y as f64) }
             };
             out.necks = st.iter().map(|&(i, j, wn, l)| (if i > 0 && j + 1 == n { at(j, false) } else { at(i, true) }, wn, l)).collect();
+            if new.is_none() {
+                // narrower tracks no neck step recorded: the run itself was drawn at that width
+                self.neck_why.entry(w).or_default().push(serde_json::json!({"kind": "drawn narrower", "widths_um": ws.iter().map(|x| (x / 1e3).round()).collect::<Vec<_>>(), "how": "the run was drawn narrower than the wire's width by its drawing (its band's width, a funnel or repair candidate), not by a neck zone; found when the wire's necks are counted"}));
+            }
         }
     }
 
@@ -8199,6 +8282,8 @@ mod tests {
             assert!((out.necks[0].1 - 0.1 * FMM).abs() < 0.5 && (out.necks[0].2 - 30.0 * FMM).abs() < 2.0, "{:?}", out.necks);
             assert_eq!(dr.stats.mono_wires, 1);
             assert!((dr.stats.mono_mm - 23.0).abs() < 1e-3, "{}", dr.stats.mono_mm);
+            // copper-trace: the neck decision names the monotone profile
+            assert_eq!(dr.neck_why[&w].last().map(|v| v["kind"].clone()), Some(serde_json::json!("monotone profile")));
             // The index holds the narrowed copper: a 0.1 mm net-2 probe 0.3 mm off the centre line
             // clears 0.12 mm copper (0.3 - 0.06 - 0.05 = 0.19 < 0.2: no; at 0.32: 0.21) but not 0.25.
             let probe = track_item(2, 0, 0.1 * FMM, fp(12.0, 15.32), fp(16.0, 15.32), None);
@@ -8221,6 +8306,9 @@ mod tests {
             dr.monotone_necks(w, &mut o4, &h4);
             assert_eq!(o4.necks.len(), 1);
             assert!((o4.necks[0].0 - fp(35.0, 15.0)).len() < 2.0, "the stretch's end B: {:?}", o4.necks);
+            // copper-trace: such a stretch (esp wire 156: its whole run drawn at 0.136 of 0.152) is
+            // named as drawn narrower
+            assert_eq!(dr.neck_why[&w].last().map(|v| v["kind"].clone()), Some(serde_json::json!("drawn narrower")));
             assert_eq!(dr.stats.mono_wires, 1, "no narrowing in these three");
         });
     }

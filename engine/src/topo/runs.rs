@@ -670,6 +670,11 @@ impl Run {
                     ctl.stage(cycle as u32, opts.topo_rounds.max(1) as u32, "pour stitching");
                     let cut_before = stitch_cut.replace(false);
                     c.errors += stitch_pours(model, opts, &mut r, &|| (ctl.is_cancelled() && !ok_at_stable()) || cut());
+                    ctl.stage_snap(opts.stage_snapshots, "pour_stitching", || {
+                let at: Vec<[i64; 2]> = r.violations.iter().map(|v| v.at).collect();
+                let c = [("items".to_string(), r.items.len() as f64), ("stitch_items".to_string(), r.item_conn.iter().filter(|&&c| c == usize::MAX).count() as f64)].into_iter().collect();
+                (r.items.clone(), at, c)
+            });
                     let this_cut = stitch_cut.get();
                     stitch_cut.set(cut_before || this_cut);
                     // Only a stitching the limit did not cut ran to its end (verify-sl3 F1).

@@ -93,7 +93,7 @@ def test_wx_ui_dialogs_construct_headless(app, tmp_path):
     expected_tab = {
         "first_run": ["toml_path", "open_file", "continue"],
         "preflight": ["findings", "cause", "accept", "use_default", "scope_whole", "scope_between",
-                      "scope_touching", "existing", "respect_locked", "drawing_style", "grid_snap", "timeout", "timeout_clock",
+                      "scope_touching", "existing", "respect_locked", "drawing_style", "grid_snap", "stage_snapshots", "timeout", "timeout_clock",
                       "save_toml", "help", "cancel", "route"],
         "progress": ["limit", "limit_set", "limit_add5", "limit_add15", "pause", "cancel", "accept"],
         "preview": ["zoom", "image_before", "image_after", "summary", "findings", "cause", "report_dir",
