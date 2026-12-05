@@ -2,12 +2,18 @@
 //! octilinear rescue (fitted against static copper only) gets its octilinear form again against
 //! the other bands, order-free, so the bands of one gap are drawn together.
 //!
-//! Fixture: the esp-rust-board USB crop (tests/fixtures/esp-rust-board-usb-crop.json, public
-//! board). No legal synthetic pattern reaches the octilinear rescue: it needs an any-angle band
-//! that breaks a static rule (ERBS pad-clearance break / spike / moved via, separate items); see
-//! the design note. In this crop two such bands (USB_D- by VBUS, Net-(D6-Pad2) by
-//! Net-(J1-PadA5)) cross a neighbour band in their static-only form; on the H1 tip both pairs
-//! were kept across a model gap.
+//! Acceptance test (lead 2026-12-05) on the esp-rust-board USB crop
+//! (tests/fixtures/esp-rust-board-usb-crop.json, public board): no synthetic pattern reaches the
+//! octilinear rescue. It needs an any-angle band that breaks a static rule (ERBS pad-clearance
+//! break / spike / moved via, separate items); legal synthetic geometries gave 0 rescues, and with
+//! every band forced octilinear 0 band conflicts (design note). In this crop two such bands
+//! (USB_D- by VBUS, Net-(D6-Pad2) by Net-(J1-PadA5)) cross a neighbour band in their static-only
+//! form; on the H1 tip both pairs were kept across a model gap.
+//!
+//! This test guards the mechanism, not better copper: the crop's violations are the same 2 as on
+//! the H1 tip (GND by pad D6:2 and by J1-PadA5's via, no band of this branch), and the drawn copper
+//! differs only on Net-(J1-PadA5) at its pad (drawing stage). The copper evidence is the board runs
+//! (qm det s0 KiCad 104 -> 88).
 
 use topor_engine::control::RunControl;
 use topor_engine::geom::quant::TrackPrim;
