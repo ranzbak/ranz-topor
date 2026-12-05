@@ -735,9 +735,12 @@ fn rough_path(band: &[Vec2], pp: &Points) -> Vec<Step> {
     // Detours from one base along one ray (a spoke tip on an arc sample's ray): the farther
     // first. The nearer point lies beside the farther one's loop, and a loop round the pair is the
     // farther one's then the nearer one's; in the other order the path winds round the pair.
+    // "One ray" within the sleeve walk's own tie (ON per unit of leg): a looser tolerance puts a
+    // point the walk passes on the other side in this order, and the class loops out to it and
+    // back (erbs-spikes M1).
     let along = |a: &(f64, f64, usize, Vec2), b: &(f64, f64, usize, Vec2)| {
         let (pa, pb) = (pp.pts[a.2] - a.3, pp.pts[b.2] - b.3);
-        (a.3 - b.3).len() <= ON && pa.dot(pb) > 0.0 && pa.cross(pb).abs() <= 2.0 * MERGE * pa.len().max(pb.len())
+        (a.3 - b.3).len() <= ON && pa.dot(pb) > 0.0 && pa.cross(pb).abs() <= ON * pa.len().max(pb.len())
     };
     let mut swapped = true;
     while swapped {
@@ -1037,7 +1040,12 @@ fn band_cross(c: &super::sheet::Cut, x: &super::radii::CutItem) -> Vec2 {
 ///    crosses the spoke of a pushed point of the other label asks the path to pass beyond it
 ///    on one side while the other asks for the opposite side at the same place (the room the two
 ///    spokes claim overlaps: over-full across two cuts). Neither pushes (esp st 79: the path
-///    zigzagged between the two fans, 1.8 x its band).
+///    zigzagged between the two fans, 1.8 x its band). The same holds for a pushed spoke that
+///    crosses the spoke of a kept point of the other label (not pushed, on its label side): no
+///    path keeps both (PDF p. 33, printed p. 22: a band that crosses a spoke goes round its end),
+///    so the pushed one stops pushing and its violation is predicted (erbs-spikes M3).
+///    Before that a `From` point already on its label side (beyond `ON`) pushes nothing: its
+///    loop would add a whole turn to the class (erbs-spikes M2).
 /// 2. A point that does not push and lies on the other side of the band than its label is no
 ///    obstacle: its label is not enforced (a squeezed or pad-exit feature's tip, rules 4 / 4b, or
 ///    1 above), and kept on that side it hooks the path round it wherever another point's loop
@@ -1053,18 +1061,40 @@ fn settle_pushes(band: &[Vec2], cand: &mut Vec<(Vec2, bool, usize, f64, Detour, 
         }
         Detour::Never => false,
     };
-    let idx: Vec<usize> = (0..cand.len()).filter(|&i| pushed(&cand[i])).collect();
+    for c in cand.iter_mut() {
+        if let Detour::From(_) = c.4 {
+            let (l, d) = band_side(band, c.0);
+            if d > ON && l == c.1 {
+                c.4 = Detour::Never;
+            }
+        }
+    }
+    let push: Vec<bool> = cand.iter().map(pushed).collect();
     let mut settled = Vec::new();
     let n0 = cand.len();
-    if idx.iter().any(|&i| cand[i].1) && idx.iter().any(|&i| !cand[i].1) {
-        // A grid of the pushed spokes' boxes; pairs of the other label that cross.
+    if push.iter().any(|&x| x) {
+        // A grid of the pushed spokes; the kept obstacles' spokes (a point on its label side: rule
+        // 2 keeps it) in the cells a pushed spoke passes; pairs of the other label, one of them
+        // pushed, that cross.
         let cell = 0.1e6;
         // Each spoke goes into the cells it passes (a crossing lies in a cell both pass).
         let mut grid: HashMap<(i64, i64), (Vec<usize>, Vec<usize>)> = HashMap::new();
-        for &i in &idx {
+        for i in (0..cand.len()).filter(|&i| push[i]) {
             for c in seg_cells(cand[i].5, cand[i].0, cell) {
                 let e = grid.entry(c).or_default();
                 if cand[i].1 { e.0.push(i) } else { e.1.push(i) }
+            }
+        }
+        for i in (0..cand.len()).filter(|&i| !push[i]) {
+            let (p, left) = (cand[i].0, cand[i].1);
+            let (l, d) = band_side(band, p);
+            if d > ON && l != left {
+                continue;
+            }
+            for c in seg_cells(cand[i].5, p, cell) {
+                if let Some(e) = grid.get_mut(&c) {
+                    if left { e.0.push(i) } else { e.1.push(i) }
+                }
             }
         }
         let mut off: BTreeSet<usize> = BTreeSet::new();
@@ -1073,9 +1103,8 @@ fn settle_pushes(band: &[Vec2], cand: &mut Vec<(Vec2, bool, usize, f64, Detour, 
         for (ls, rs) in cells {
             for &i in ls {
                 for &j in rs {
-                    if seg_cross(cand[i].5, cand[i].0, cand[j].5, cand[j].0) {
-                        off.insert(i);
-                        off.insert(j);
+                    if (push[i] || push[j]) && seg_cross(cand[i].5, cand[i].0, cand[j].5, cand[j].0) {
+                        off.extend([i, j].into_iter().filter(|&k| push[k]));
                     }
                 }
             }
@@ -3378,11 +3407,15 @@ mod tests {
         let ba = (v(5.0, 0.5), false, Detour::Auto, v(5.2, -0.5));
         let ((p, n), settled, out) = path_settled_by(&[s, e], &[aa, ba]);
         assert_eq!((p, n, settled, out), (vec![s, e], 0, vec![0, 1], 2));
-        // An Auto point on its own side pushes nothing, though its spoke crosses a pushed one of
-        // the other label: nothing settles, the pushed tip keeps its loop and the Auto point stays.
+        // erbs-spikes M3: an Auto point on its own side pushes nothing, but it is kept, and its
+        // spoke crosses the pushed one of the other label: the same contradiction. The pushed tip
+        // settles (it is then on the wrong side and left out), the kept point stays, the band
+        // stays. (Main kept the push: the path crossed the kept point's spoke, an unpredicted gap.)
+        // Reversed on purpose: two crossing spokes of opposite labels cannot both be kept by any
+        // path (Dayan 1997, PDF p. 33, printed p. 22), whether both push or one is kept.
         let c = (v(5.3, -0.6), false, Detour::Auto, v(4.9, -0.2));
         let ((p, n), settled, out) = path_settled_by(&[s, e], &[a, c]);
-        assert_eq!((p, n, settled, out), (vec![s, v(5.0, -0.5), e], 2, vec![], 0));
+        assert_eq!((p, n, settled, out), (vec![s, e], 1, vec![0], 1));
     }
 
     #[test]
@@ -3446,6 +3479,70 @@ mod tests {
         let ls = vec![v(5.0, -0.5), v(5.0, -1.0)];
         let p = path_of(v(0.0, 0.0), v(10.0, 0.0), &ls, &[]).unwrap();
         assert_eq!(p, vec![v(0.0, 0.0), v(5.0, -1.0), v(10.0, 0.0)]);
+    }
+
+    /// The largest turn (degrees) at an interior corner of `p`.
+    fn max_turn(p: &[Vec2]) -> f64 {
+        p.windows(3).map(|w| {
+            let (a, b) = (w[1] - w[0], w[2] - w[1]);
+            a.cross(b).atan2(a.dot(b)).abs().to_degrees()
+        })
+        .fold(0.0, f64::max)
+    }
+
+    /// erbs-spikes M1: two detours from one base (a band corner) on nearly one ray, the nearer
+    /// one 10 nm off the farther one's leg on the backward side, beyond the sleeve walk's tie
+    /// (`ON`): the angle order (the nearer first) stands, and the path goes round the farther tip
+    /// only. Taken as one ray (main: within 2 MERGE), the far one first, the walk passes the
+    /// near one on the side that order did not assume: the path winds round it, out and back.
+    #[test]
+    fn near_ray_detours_keep_the_angle_order() {
+        let (s, x, e) = (v(0.0, 0.0), v(5.0, 0.0), v(10.0, 2.0));
+        let u = v(0.1, -1.0) * (1.0 / v(0.1, -1.0).len());
+        let back = Vec2 { x: u.y, y: -u.x };
+        assert!(back.x < 0.0);
+        let far = x + u * 1.0e6;
+        let near = x + u * 0.5e6 + back * 10.0;
+        let p = path_band(&[s, x, e], &[(far, 2, Detour::From(x)), (near, 2, Detour::From(x))]).unwrap();
+        assert!(max_turn(&p) < 150.0, "spike: {p:?}");
+        assert_eq!(p, vec![s, far, e]);
+    }
+
+    /// erbs-spikes M2: a spoke tip whose crossing lies beyond it (a `From` detour) but that already
+    /// lies on its label side (a sided via's label, a wrap tip): no loop, the band stays and the
+    /// tip stays an obstacle. Looped (main), the path winds once round it: out to it and back.
+    #[test]
+    fn from_tip_on_its_own_side_does_not_loop() {
+        let (s, e, x) = (v(0.0, 0.0), v(10.0, 0.0), v(5.0, 0.0));
+        let t = (v(5.0, 0.3), true, Detour::From(x), v(5.0, -0.5));
+        let ((p, n), settled, out) = path_settled_by(&[s, e], &[t]);
+        assert!(max_turn(&p) < 150.0, "spike: {p:?}");
+        assert_eq!((p, n, settled, out), (vec![s, e], 1, vec![], 0));
+    }
+
+    /// erbs-spikes M3: a row of pushed tips (left label, below the band) between kept points of
+    /// the other label (right, on their side), each pushed spoke crossing a kept spoke: no path
+    /// keeps both, the pushes settle and the band stays. Kept (main), the path zigzags between the
+    /// two rows, turning back by more than 150 degrees at each tip.
+    #[test]
+    fn pushes_crossing_kept_spokes_settle() {
+        let (s, e) = (v(0.0, 0.0), v(10.0, 0.0));
+        let mut cs = Vec::new();
+        for k in 0..3 {
+            let xk = 4.0 + 0.04 * k as f64;
+            cs.push((v(xk, -0.3), false, Detour::Never, v(xk + 0.46, -1.0)));
+        }
+        for k in 0..2 {
+            let xk = 4.02 + 0.04 * k as f64;
+            let root = v(xk + 1.98, 0.5);
+            cs.push((v(xk, -0.6), true, Detour::From(v(xk + 1.08, 0.0)), root));
+        }
+        for i in 3..5 {
+            assert!((0..3).any(|j| seg_cross(cs[i].3, cs[i].0, cs[j].3, cs[j].0)), "test geometry: spoke {i} crosses no kept spoke");
+        }
+        let ((p, n), settled, out) = path_settled_by(&[s, e], &cs);
+        assert!(max_turn(&p) < 150.0, "spike: {p:?}");
+        assert_eq!((p, n, settled, out), (vec![s, e], 3, vec![3, 4], 2));
     }
 
     /// Points closer than MERGE are one obstacle.
