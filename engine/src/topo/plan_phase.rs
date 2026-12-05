@@ -259,15 +259,16 @@ impl Placer<'_> {
     // One connection into the state: with a free net tree it joins the two components of its net
     // that its pads lie in (any pad or junction of them, multi-source search); else pad to pad.
     fn insert_conn(&self, st: &mut State, c: &Conn, w: &InitWeights) -> Option<WireId> {
-        let Placer { tree_free, pairs, ref exist_dang, ref lead_alt, proj, ws0, .. } = *self;
+        let Placer { tree_free, pairs, ref exist_dang, ref lead_alt, proj, ws0, ref conns, .. } = *self;
         let ecx = self.ecx();
         // D7: a pair's wire runs pad pair to pad pair (no branch onto the pair's own copper).
         if tree_free && !pairs.width.contains_key(&c.net) {
             let comp = tree::components(st, c.net);
             let (ca, cb) = (tree::comp_of(&comp, c.a), tree::comp_of(&comp, c.b));
-            if ca != cb {
+            let to = tree::apart(&comp, ca, cb, conns.iter().filter(|x| x.net == c.net).flat_map(|x| [x.a, x.b]));
+            if !to.is_empty() {
                 let mut src = tree::ends_of(st, &ecx, c.net, &comp, ca, c.w, c.s, [c.a, c.b]);
-                let mut dst = tree::ends_of(st, &ecx, c.net, &comp, cb, c.w, c.s, [c.a, c.b]);
+                let mut dst: Vec<super::super::init::TreeEnd> = to.iter().flat_map(|&k| tree::ends_of(st, &ecx, c.net, &comp, k, c.w, c.s, [c.a, c.b])).collect();
                 // exist-term: a connection whose planned end is a dangling end (the decomposition
                 // picked it as the cluster's nearest port) continues that end: the search starts
                 // at its lead alone, not at another vertex of the cluster that may be cheaper
@@ -277,7 +278,8 @@ impl Placer<'_> {
                 // prices the length from it and the `dangling_turn` there, so a lead pointing
                 // past its target is cut where going on costs more than turning.
                 for (v, ends) in [(c.a, &mut src), (c.b, &mut dst)] {
-                    if !exist_dang.contains(&v) {
+                    // a destination moved off the planned pad's component has no lead to keep
+                    if !exist_dang.contains(&v) || (v == c.b && ca == cb) {
                         continue;
                     }
                     match lead_alt.get(&v) {

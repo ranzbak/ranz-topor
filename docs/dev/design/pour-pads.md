@@ -49,7 +49,14 @@ via first, predefined smaller ones as fallback (`vias::sizes_for`; the Board Set
   fraction (intrusion depth incl. clearance / (via diameter + 2 clearances), 0..1). Survivors: one warning each + counter.
   Limit (measured on the pin-row test): the exits are short (0.45 mm on a 0.55 mm row) and in line with their pads,
   and a via keeps 0.75 mm off any pad anyway, so the price rarely binds; the via then lands just past the exits, on the
-  pins' straight course. Pricing a via by the straight courses it blocks is the follow-up (with action 9).
+  pins' straight course. Hence the course term (r3, below).
+- **Fan-out courses** (lead 2026-12-05 r3; user: "close to the pad, but not blocking other traces fanning out"): each
+  other-net pad end of a signal connection has a straight course from its pad centre toward the connection's other
+  end, the first `COURSE_REACH` = 2 mm of it (fixed: before the topology the first bend is unknown; 2 mm is where a
+  0.5 mm row's routes have spread out), width = wire + clearance. A via or stub on it pays `[planes]
+  fanout_course_cost` (default 2) × `via` price × depth (1 = a via centred on it) × (1 − distance along / 2 mm),
+  summed over the courses it touches. Survivors: one warning each + counter `course_intrusions`. qm f9da2934 /
+  1025dc3e ADV7511.27: its 1.8 mm stub ran across pin 30's course to U3 (20 new DRC items).
 - **Long side of 2-pad parts** (R/C/L: 2 copper pads in the footprint): a via site pays `[planes] fanout_side_mm`
   (default 0.5) × `length` price × (1 − |cos θ|) × e, θ = angle between the stub direction and the normal of the pad's
   long edge, e = elongation of the pad (0 square .. 1 long, from the pad polygon's second moments). No cutoff. The
@@ -89,3 +96,12 @@ before they count as acceptance): a 0.5 mm pin row, GND pin between signal pins 
 off the outer long edge. Acceptance: qm det s0 Accept-ended, single-pad pieces with every spoke cut → 0 open or listed;
 counters (`route.counters.plane`): own / shared / track / none rungs, exit intrusions; pour pieces open (blind); vias vs
 the 310-330 estimate.
+
+**Tree re-lay bug (r3, engine-wide, exposed here).** qm r1 (JS1_1) and r2 (ADV_DVDD ADV7511.19) each lost one pad's only
+wire: the plan held two wires with the same two pad ends (no other of 153 cached plans has one). Mechanism: with
+`net_tree = free` a wire ends where the multi-source search picked, not at its planned pads. Planned A-B, B-C: B-C laid,
+A-B ends at C; B-C laid again ends at A; A-B laid again finds A and B joined, and `insert_conn` fell back to a direct
+A-B wire, so C stayed apart. Fix: `tree::apart` gives the destination components (the planned one, or, when the planned
+pads are joined, every other component of the net's connection pads); test `a_wire_laid_again_joins_the_part_still_apart`
+(mutant: always the planned component, fails). P4's `try_reroute` / `try_attach` (moves.rs) still use the planned pads
+(no applied attachment/reroute on qm): follow-up.

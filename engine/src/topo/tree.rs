@@ -77,6 +77,19 @@ pub fn comp_of(comp: &BTreeMap<VertId, VertId>, v: VertId) -> VertId {
     comp.get(&v).copied().unwrap_or(v)
 }
 
+/// The components a connection from component `ca` to `cb` joins `ca` to: `cb`; or, when the two
+/// are one already, every component of the net's connection pads `terms` apart from `ca` (empty:
+/// the net is joined). A connection laid again ends where the search picked when it was laid
+/// before, not at its planned pad; the tree's other wires may since have joined its planned pads
+/// at that end (pour-pads r3: qm ADV7511.19 and JS1_1 lost their only wire). O(terms log V).
+pub fn apart(comp: &BTreeMap<VertId, VertId>, ca: VertId, cb: VertId, terms: impl IntoIterator<Item = VertId>) -> Vec<VertId> {
+    if ca != cb {
+        return vec![cb];
+    }
+    let rest: BTreeSet<VertId> = terms.into_iter().map(|v| comp_of(comp, v)).filter(|&k| k != ca).collect();
+    rest.into_iter().collect()
+}
+
 /// What the ends of a tree search may be.
 pub struct EndsCtx<'a> {
     /// Pad centre vertices of every net with their obstacles, ascending.

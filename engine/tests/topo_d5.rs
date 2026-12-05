@@ -50,12 +50,19 @@ fn board(pads: &[(i32, f64, f64)]) -> BoardModel {
 /// Route `c` the way the core does with `net_tree = "free"`: from the component of its first pad
 /// to the component of its second, any pad or branch point; returns the new wire.
 fn tree_route(st: &mut State, c: &Conn, pads: &BTreeMap<i32, Vec<(VertId, usize)>>, rad: &[f64], reward: f64) -> usize {
+    tree_route_in(st, c, pads, rad, reward, true)
+}
+
+/// [`tree_route`] with branch points on traces allowed or not; the destination components as
+/// the core picks them ([`tree::apart`] over the net's pads).
+fn tree_route_in(st: &mut State, c: &Conn, pads: &BTreeMap<i32, Vec<(VertId, usize)>>, rad: &[f64], reward: f64, junctions: bool) -> usize {
     let smd = vec![false; st.proj.obstacles.len()];
-    let cx = EndsCtx { pads, rad, junctions: true, reward, smd_cost: 0.0, smd: &smd, pad_nm: 1.0 * MM };
+    let cx = EndsCtx { pads, rad, junctions, reward, smd_cost: 0.0, smd: &smd, pad_nm: 1.0 * MM };
     let comp = tree::components(st, c.net);
     let (ca, cb) = (tree::comp_of(&comp, c.a), tree::comp_of(&comp, c.b));
+    let to = tree::apart(&comp, ca, cb, pads[&c.net].iter().map(|p| p.0));
     let src = tree::ends_of(st, &cx, c.net, &comp, ca, c.w, c.s, [c.a, c.b]);
-    let dst = tree::ends_of(st, &cx, c.net, &comp, cb, c.w, c.s, [c.a, c.b]);
+    let dst: Vec<TreeEnd> = to.iter().flat_map(|&k| tree::ends_of(st, &cx, c.net, &comp, k, c.w, c.s, [c.a, c.b])).collect();
     let ((path, tris), i, j) = st.search_tree(c, &src, &dst, &InitWeights::default(), 1.0, None).expect("a path");
     let (sa, sb): (TreeEnd, TreeEnd) = (src[i], dst[j]);
     for e in [sa, sb] {
@@ -118,4 +125,35 @@ fn a_side_pad_joins_the_trunk_at_a_branch_point() {
     assert!(gone.contains(&br));
     tree::remove_wire(&mut st, br);
     assert!(st.wires[trunk].turns.is_empty(), "the trunk runs straight again");
+}
+
+/// pour-pads r3 (qm JS1_1, ADV7511.19 lost their only wire): planned A-B and B-C. B-C is laid, then
+/// A-B ends at C (nearer, already B's component); B-C laid again ends at A (B's planned C is A's
+/// component now); A-B laid again finds its planned pads joined. It must join C, the part of the
+/// net still apart, not lay a second A-B wire.
+#[test]
+fn a_wire_laid_again_joins_the_part_still_apart() {
+    let m = board(&[(1, 10.0, 20.0), (1, 30.0, 20.0), (1, 5.0, 32.0)]);
+    let (b, rad) = setup(&m);
+    let mut st = State::new(&b.proj);
+    let mut pads: BTreeMap<i32, Vec<(VertId, usize)>> = BTreeMap::new();
+    pads.insert(1, (0..3).map(|o| (b.centre[o].unwrap(), o)).collect());
+    let ends = |st: &State, w: usize| {
+        let mut e = [st.wires[w].pa, st.wires[w].pb];
+        e.sort_unstable();
+        e
+    };
+    let (ab, bc) = (conn(&b, 0, 1), conn(&b, 1, 2));
+    let w_bc = tree_route_in(&mut st, &bc, &pads, &rad, 0.0, false);
+    let w_ab = tree_route_in(&mut st, &ab, &pads, &rad, 0.0, false);
+    assert_eq!(ends(&st, w_ab), [0, 2], "A-B ends at C (setup)");
+    tree::remove_wire(&mut st, w_bc);
+    let w_bc = tree_route_in(&mut st, &bc, &pads, &rad, 0.0, false);
+    assert_eq!(ends(&st, w_bc), [0, 1], "B-C ends at A (setup)");
+    tree::remove_wire(&mut st, w_ab);
+    let w_ab = tree_route_in(&mut st, &ab, &pads, &rad, 0.0, false);
+    assert!(ends(&st, w_ab).contains(&2), "C is joined again: {:?}", ends(&st, w_ab));
+    let comp = tree::components(&st, 1);
+    let roots: std::collections::BTreeSet<VertId> = (0..3).map(|o| tree::comp_of(&comp, b.centre[o].unwrap())).collect();
+    assert_eq!(roots.len(), 1, "one tree");
 }
