@@ -594,7 +594,6 @@ title/label/button/checkbox/choice/heading/text).
 | progress | score_head_clearance | label | Clear. |
 | progress | score_head_edge | label | Edge |
 | progress | score_head_width | label | Width |
-| progress | score_head_shorts | label | Shorted |
 | progress | score_head_necking | label | Necking |
 | progress | score_head_area | label | Area |
 | progress | score_head_score | label | Score |

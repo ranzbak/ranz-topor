@@ -215,7 +215,6 @@ WORDING: dict[str, dict[str, str]] = {
         "score_head_clearance": "Clear.",
         "score_head_edge": "Edge",
         "score_head_width": "Width",
-        "score_head_shorts": "Shorted",
         "score_head_necking": "Necking",
         "score_head_area": "Area",
         "score_head_score": "Score",
@@ -232,13 +231,12 @@ WORDING: dict[str, dict[str, str]] = {
         "score_tip_kind": "Errors of kind {kind}: {what} Weight {w} ([optimize] error_weights.{kind}). Counted under "
                           "the worst kind of their connection (short > hole > clearance > edge > width); \"–\" = a "
                           "plan cannot predict it.",
-        "kind_what_short": "copper over another net's copper (KiCad shorting_items / tracks_crossing).",
+        "kind_what_short": "copper over another net's copper (KiCad shorting_items / tracks_crossing); also the "
+                           "pick's shorts tie-break right after the ranked errors ([optimize] pick_shorts).",
         "kind_what_hole": "too close to a hole (KiCad hole_clearance).",
         "kind_what_clearance": "copper clearance (KiCad clearance; a plan: over-full passages, vias without a site).",
         "kind_what_edge": "too close to the board edge (KiCad copper_edge_clearance).",
         "kind_what_width": "a sliver against an own-net pad or via (KiCad connection_width).",
-        "score_tip_shorts": "Connections with a short: the tie-break right after the ranked errors ([optimize] "
-                            "pick_shorts).",
         "score_tip_open": "Open connections (no copper); pick = errors_vias_length compares them next.",
         "score_tip_vias": "Vias (pick = errors_vias_length compares them next; part of Score otherwise).",
         "score_tip_length": "Total trace length (pick = errors_vias_length compares it next; part of Score otherwise).",
@@ -565,12 +563,13 @@ def open_path(path) -> bool:
         return False
 
 
-#: error-kinds: the error kinds, worst first (engine archive::KINDS); a plan cannot predict the PLAN_BLIND ones
+#: error-kinds: the error kinds, worst first (engine archive::KINDS); a plan cannot predict the PLAN_BLIND ones.
+#: The pick's "shorts" key has no column of its own: it is the short kind (short is the worst kind, so equal)
 KINDS = ("short", "hole", "clearance", "edge", "width")
 PLAN_BLIND_KINDS = ("hole", "edge", "width")
 #: the score table's columns: every key the pick compares (engine archive.rs Objective::decider), in its order,
 #: with the kinds after the ranked errors and the parts of the value (vias, length, necking) before it
-SCORE_KEYS = ("run", "round", "source", "errors", *KINDS, "shorts", "open", "vias", "length", "necking", "area",
+SCORE_KEYS = ("run", "round", "source", "errors", *KINDS, "open", "vias", "length", "necking", "area",
               "score", "shrinkages", "violations", "penalty")
 
 
@@ -630,10 +629,14 @@ def score_rows(p: Progress) -> tuple[dict, str]:
             kinds = list(sc.get("kinds") or [0] * 5)
             for i, k in enumerate(KINDS):
                 out[k] = W["score_pending"] if predicted and k in PLAN_BLIND_KINDS else str(kinds[i])
-            for k in ("open", "vias", "shorts", "shrinkages", "violations"):
+            for k in ("open", "vias", "shrinkages", "violations"):
                 out[k] = str(sc.get(k, 0))
             out["necking"] = f"{float(sc.get('necking', 0.0)):.1f}"
             out["area"] = f"{float(sc.get('area_mm2', 0.0)):.1f}"
+            if predicted:  # a plan leaves these 0 (no copper; area only for objective = area): "–" = not measured
+                for k, src in (("open", "open"), ("necking", "necking"), ("area", "area_mm2")):
+                    if not float(sc.get(src, 0) or 0):
+                        out[k] = W["score_pending"]
             out["score"] = f"{float(sc.get('score', 0.0)):.1f}"
             out["penalty"] = f"{float(sc.get('penalty', 0.0)):.0f}"
         return out
@@ -1470,7 +1473,7 @@ class ProgressDialog(_Base):
 
     #: (column, min width DIP, widest texts); the order is SCORE_KEYS (the pick order, tests check it)
     SCORE_COLS = (("run", 30, "888"), ("round", 40, "88888", "draw 88"), ("source", 60, "predicted", "drawn"),
-                  ("errors", 44, "88888", "8888.8"), *((k, 36, "8888") for k in KINDS), ("shorts", 40, "8888"),
+                  ("errors", 44, "88888", "8888.8"), *((k, 36, "8888") for k in KINDS),
                   ("open", 40, "88888"), ("vias", 40, "888888"), ("length", 70, "888.888 m"),
                   ("necking", 50, "8888.8"), ("area", 60, "88888.8"), ("score", 70, "888888.8"),
                   ("shrinkages", 40, "8888"), ("violations", 40, "88888"), ("penalty", 60, "8888888"))

@@ -218,6 +218,10 @@ def test_score_rows_in_the_topor_loop_say_predicted_and_the_loop_round():
     # the best's round is the loop round its pick came from (run 1: round 12), not the whole-route round 1
     assert rows["best"]["run"] == "1" and rows["best"]["round"] == "12" and rows["best"]["source"] == "predicted"
     assert verdict == ui_wx.WORDING["progress"]["vs_predicted"]
+    # user 2026-12-05: what a plan does not measure (0 there) is "–", not 0: necking, area, open, hole/edge/width
+    dash = ui_wx.WORDING["progress"]["score_pending"]
+    assert [rows["best"][k] for k in ("open", "necking", "area", "hole", "edge", "width")] == [dash] * 6
+    assert rows["best"]["short"] == "0" and rows["best"]["clearance"] == "0", "a plan predicts these"
     # the loops drew: a drawn round newer than the last loop round is shown as drawn, numbered as a drawing
     drawn = _loop(last_run=2, last_round=1, last_at_s=25.0, last_score={"errors": 3, "vias": 49, "length_mm": 1201.0},
                   last_vs_best="worse", last_decider="errors", last_delta=1.0, best_kind="copper",

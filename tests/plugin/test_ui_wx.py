@@ -1175,13 +1175,15 @@ def test_score_table_has_a_column_for_every_pick_key_in_the_comparator_order():
     assert {"errors", "shorts", "open", "vias", "length", "necking", "area", "score", "shrinkages"} <= set(keys), keys
     cols = [c for c, *_ in ui_wx.ProgressDialog.SCORE_COLS]
     assert tuple(cols) == ui_wx.SCORE_KEYS
+    keys = ["short" if k == "shorts" else k for k in keys]  # the pick's shorts = the short kind column (equal)
     missing = [k for k in keys if k not in cols]
     assert not missing, f"pick keys without a column: {missing}"
     seen = list(dict.fromkeys(keys))
     assert [cols.index(k) for k in seen] == sorted(cols.index(k) for k in seen), f"columns not in pick order: {seen}"
     kinds = re.search(r'pub const KINDS: \[&str; 5\] = \[([^\]]*)\]', src).group(1)
     assert tuple(re.findall(r'"(\w+)"', kinds)) == ui_wx.KINDS
-    assert cols.index("errors") < min(cols.index(k) for k in ui_wx.KINDS) < cols.index("shorts")
+    assert cols.index("errors") < min(cols.index(k) for k in ui_wx.KINDS) < cols.index("open")
+    assert "shorts" not in cols, "Shorted was the short kind again (user 2026-12-05)"
     for c in cols:  # every column has a header and a hint (rule 13)
         assert f"score_head_{c}" in ui_wx.WORDING["progress"], c
         assert c in ui_wx.KINDS or f"score_tip_{c}" in ui_wx.WORDING["progress"], c
@@ -1195,8 +1197,8 @@ def test_score_rows_show_every_key_the_kinds_and_dashes_for_what_a_plan_cannot_p
     rows, verdict = ui_wx.score_rows(p)
     assert rows["last"]["errors"] == "7.0" and rows["best"]["errors"] == "10.5", "weights not whole: one decimal"
     assert [rows["last"][k] for k in ui_wx.KINDS] == ["1", "2", "3", "0", "1"]
-    assert [rows["last"][k] for k in ("shorts", "necking", "area", "score", "shrinkages", "violations", "penalty")] \
-        == ["1", "1.2", "50.0", "11534.2", "2", "9", "413"]
+    assert [rows["last"][k] for k in ("necking", "area", "score", "shrinkages", "violations", "penalty")] \
+        == ["1.2", "50.0", "11534.2", "2", "9", "413"]
     assert verdict == "Last round is better (errors -3.5 (short)), but the variant table kept the best."
     whole = ui_wx.score_rows(_scored(last_score=dict(row), error_weights=[1, 1, 1, 1, 1], last_decider_kind="hole"))
     assert whole[0]["last"]["errors"] == "7" and whole[1] == "Last round is worse than the best: errors +2 (hole)."
