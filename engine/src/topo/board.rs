@@ -590,7 +590,7 @@ fn kept_polygons(m: &BoardModel, layers: &[u32], steps: usize) -> Vec<KeptPoly> 
                 None => vec![(start.to_f64(), end.to_f64())],
             },
         };
-        let clear = (m.rules.net_rule(k.net).clearance).max(m.rules.min_clearance) as f64;
+        let clear = m.rules.clearance_of(k.net) as f64;
         for (a, b) in segs {
             let (poly, sag) = skel_poly_sag(&Skeleton::Seg { s: crate::geom::Seg { a, b }, r: 0.5 * k.width as f64 }, steps);
             if poly.len() < 3 {
@@ -840,9 +840,8 @@ pub fn build_full_checked(m: &BoardModel, o: &BuildOpts, nodes: &[Vec2], extra: 
                 // No copper, only a hole: KiCad charges the hole clearance, not the net's.
                 (pad.local_clearance.unwrap_or(0)).max(m.rules.hole_clearance) as f64
             } else {
-                (m.rules.net_rule(pad.net).clearance)
+                (m.rules.clearance_of(pad.net))
                     .max(pad.local_clearance.unwrap_or(0))
-                    .max(m.rules.min_clearance)
                     .max(m.npth_hole_clearance(pad)) as f64
             },
             sag,
@@ -864,7 +863,7 @@ pub fn build_full_checked(m: &BoardModel, o: &BuildOpts, nodes: &[Vec2], extra: 
                 layers: LayerMask::all(n),
                 drilled: true,
                 net: (v.net > 0).then_some(v.net),
-                clear: (m.rules.net_rule(v.net).clearance).max(m.rules.min_clearance).max(m.rules.hole_clearance) as f64,
+                clear: m.rules.clearance_of(v.net).max(m.rules.hole_clearance) as f64,
                 bare: false,
                 sag,
             });
@@ -933,7 +932,7 @@ pub fn build_full_checked(m: &BoardModel, o: &BuildOpts, nodes: &[Vec2], extra: 
                 net: (sh.net > 0).then_some(sh.net),
                 // The checker charges a shape the larger of its net's clearance and the other
                 // item's; the demand model takes the larger of `clear` and the wire's.
-                clear: (m.rules.net_rule(sh.net).clearance).max(m.rules.min_clearance) as f64,
+                clear: m.rules.clearance_of(sh.net) as f64,
                 bare: false,
                 sag: 0.0,
             });
@@ -948,7 +947,7 @@ pub fn build_full_checked(m: &BoardModel, o: &BuildOpts, nodes: &[Vec2], extra: 
     for (xi, x) in extra.iter().enumerate() {
         if let Extra::KeptEnd { net, layer, at, w, s, lead, ref via } = *x {
             let Some(li) = signal_layers.iter().position(|&id| id == layer) else { continue };
-            let own = (m.rules.net_rule(net).clearance).max(m.rules.min_clearance) as f64;
+            let own = m.rules.clearance_of(net) as f64;
             let mut note = None;
             let mut via_end = None;
             let led = lead.and_then(|(d, len)| {
@@ -1004,7 +1003,7 @@ pub fn build_full_checked(m: &BoardModel, o: &BuildOpts, nodes: &[Vec2], extra: 
         let (poly, sag, layers, drilled, net, clear) = match *x {
             Extra::Via { net, at, d, ring } => {
                 let (poly, sag) = skel_poly_sag(&Skeleton::Point { p: at, r: 0.5 * d }, o.round_steps.max(4));
-                (poly, sag, LayerMask::all(n), true, net, (m.rules.net_rule(net).clearance).max(m.rules.min_clearance).max(m.rules.hole_clearance) as f64 + ring)
+                (poly, sag, LayerMask::all(n), true, net, m.rules.clearance_of(net).max(m.rules.hole_clearance) as f64 + ring)
             }
             Extra::Track { net, layer, a, b, width } => {
                 let Some(li) = signal_layers.iter().position(|&id| id == layer) else { continue };
@@ -1014,7 +1013,7 @@ pub fn build_full_checked(m: &BoardModel, o: &BuildOpts, nodes: &[Vec2], extra: 
                     continue;
                 }
                 let nrm = Vec2 { x: -u.y / l, y: u.x / l } * (0.5 * width);
-                (vec![a - nrm, b - nrm, b + nrm, a + nrm], 0.0, LayerMask(1 << li), false, net, (m.rules.net_rule(net).clearance).max(m.rules.min_clearance) as f64)
+                (vec![a - nrm, b - nrm, b + nrm, a + nrm], 0.0, LayerMask(1 << li), false, net, m.rules.clearance_of(net) as f64)
             }
             Extra::Terminal { net, at, ref layers, size } => {
                 let mut mask = LayerMask(0);
@@ -1029,7 +1028,7 @@ pub fn build_full_checked(m: &BoardModel, o: &BuildOpts, nodes: &[Vec2], extra: 
                 let h = 0.5 * size;
                 let poly = vec![at + Vec2 { x: -h, y: -h }, at + Vec2 { x: h, y: -h }, at + Vec2 { x: h, y: h }, at + Vec2 { x: -h, y: h }];
                 term_obs.push(obstacles.len());
-                (poly, 0.0, mask, false, net, (m.rules.net_rule(net).clearance).max(m.rules.min_clearance) as f64)
+                (poly, 0.0, mask, false, net, m.rules.clearance_of(net) as f64)
             }
             Extra::Exit { .. } | Extra::KeptEnd { .. } => continue,
         };
@@ -1074,7 +1073,7 @@ pub fn build_full_checked(m: &BoardModel, o: &BuildOpts, nodes: &[Vec2], extra: 
             let ob = &obstacles[oi];
             let net = ob.net.unwrap_or(0);
             let c = poly.iter().fold(Vec2 { x: 0.0, y: 0.0 }, |acc, &p| acc + p) * (1.0 / poly.len() as f64);
-            let clear = (m.rules.net_rule(net).clearance).max(m.rules.min_clearance) as f64;
+            let clear = m.rules.clearance_of(net) as f64;
             let layers = ob.layers;
             if crate::dbg::on("TOPO_EXITDBG") {
                 let (lo, hi) = poly.iter().fold(((f64::MAX, f64::MAX), (f64::MIN, f64::MIN)), |(l, h), p| ((l.0.min(p.x), l.1.min(-p.y)), (h.0.max(p.x), h.1.max(-p.y))));
@@ -1338,7 +1337,7 @@ impl Board {
                         a: self.centre[pa].expect("centre"),
                         b: self.centre[pb].expect("centre"),
                         w: r.width as f64,
-                        s: r.clearance as f64,
+                        s: m.rules.clearance_of(net) as f64,
                     });
                 }
                 for v in 0..k {
@@ -1885,5 +1884,82 @@ mod tests {
         let short = build_full(&m, &BuildOpts { kept_tracks: true, lead_choice: true, ..BuildOpts::default() }, &[], &x).expect("build");
         let ts: Vec<f64> = short.kept_ends[0].choices.iter().map(|c| c.1).collect();
         assert_eq!(ts.len(), 2, "the hand end and the end: {ts:?}");
+    }
+    /// CB-6 fix round (DoD 1): net clearance 0.1 mm under a 0.2 mm Board Setup minimum. Each obstacle the build
+    /// makes from a kept track, an existing via, a copper shape or a kept end keeps the net clearance (the
+    /// minimum is the checker's term, `Rules::clearance_of`); a floor put back on any of them reads 200000.
+    fn floor_model(extra: &str) -> BoardModel {
+        let s = format!(
+            r#"{{"units":"nm","board":"t","layers":[{{"id":0,"name":"F.Cu","kind":"signal"}},{{"id":2,"name":"B.Cu","kind":"signal"}}],
+            "nets":[{{"code":1,"name":"A"}}],"pads":[],"outline":[],{extra}
+            "rules":{{"min_clearance":200000,"default":{{"clearance":100000,"width":250000}},"min_connection":127000,"max_error":5000,"per_net":{{}}}}}}"#
+        );
+        BoardModel::from_json(&s).expect("model")
+    }
+    const FLOOR_TRACK: &str = r#""kept":[{"uuid":"t","net":1,"layer":0,"width":250000,"prim":{"kind":"seg","a":[2000000,5000000],"b":[5000000,5000000]}}],"#;
+
+    #[test]
+    fn a_kept_track_keeps_the_net_clearance() {
+        let b = build_full(&floor_model(FLOOR_TRACK), &BuildOpts { kept_tracks: true, ..BuildOpts::default() }, &[], &[]).expect("build");
+        assert!(!b.kept_bodies.is_empty());
+        for i in b.kept_bodies.clone() {
+            assert_eq!(b.proj.obstacles[i].clear, 100_000.0);
+        }
+    }
+
+    #[test]
+    fn an_existing_via_keeps_the_net_clearance() {
+        let mut m = floor_model(r#""vias":[{"kind":"via","net":1,"at":[5000000,5000000],"d":600000,"drill":300000,"layers":[0,2]}],"#);
+        m.rules.hole_clearance = 50_000; // below the net's, or the hole term wins
+        let b = build_full(&m, &BuildOpts { existing_vias: true, ..BuildOpts::default() }, &[], &[]).expect("build");
+        assert_eq!(b.proj.obstacles[b.via_obs[&0]].clear, 100_000.0);
+    }
+
+    #[test]
+    fn a_copper_shape_keeps_the_net_clearance() {
+        let m = floor_model(r#""copper_shapes":[{"uuid":"s","net":1,"layer":0,"poly":[[2000000,2000000],[4000000,2000000],[4000000,4000000],[2000000,4000000]]}],"#);
+        let b = build_full(&m, &BuildOpts { copper_shapes: true, ..BuildOpts::default() }, &[], &[]).expect("build");
+        let shapes: Vec<_> = b.proj.obstacles.iter().filter(|o| o.net == Some(1)).collect();
+        assert_eq!(shapes.len(), 1);
+        assert_eq!(shapes[0].clear, 100_000.0);
+    }
+
+    #[test]
+    fn a_kept_end_keeps_the_net_clearance() {
+        let x = [Extra::KeptEnd { net: 1, layer: 0, at: v(5e6, -5e6), w: 250_000.0, s: 100_000.0, lead: None, via: Vec::new() }];
+        let b = build_full(&floor_model(FLOOR_TRACK), &BuildOpts { kept_tracks: true, ..BuildOpts::default() }, &[], &x).expect("build");
+        assert_eq!(b.proj.obstacles[b.kept_ends[0].obs].clear, 100_000.0);
+    }
+
+    /// CB-6 fix round 3: the plane/pour extras (`Extra::Via`, `Track`, `Terminal`) and the exit stub keep the net clearance.
+    #[test]
+    fn the_extras_keep_the_net_clearance() {
+        let mut m = floor_model("");
+        m.rules.hole_clearance = 50_000; // below the net's, or the hole term wins
+        let one = |x: Extra| {
+            let b = build_full(&m, &BuildOpts::default(), &[], &[x]).expect("build");
+            let o: Vec<_> = b.proj.obstacles.iter().filter(|o| o.net == Some(1)).collect();
+            assert_eq!(o.len(), 1);
+            o[0].clear
+        };
+        assert_eq!(one(Extra::Via { net: 1, at: v(5e6, -5e6), d: 600_000.0, ring: 0.0 }), 100_000.0, "via");
+        assert_eq!(one(Extra::Track { net: 1, layer: 0, a: v(2e6, -5e6), b: v(5e6, -5e6), width: 250_000.0 }), 100_000.0, "track");
+        assert_eq!(one(Extra::Terminal { net: 1, at: v(5e6, -5e6), layers: vec![0], size: 400_000.0 }), 100_000.0, "terminal");
+    }
+
+    #[test]
+    fn an_exit_stub_keeps_the_net_clearance() {
+        let pads = r#"[{"uuid":"a","ref":"R1","number":"1","net":1,"attr":"smd","center":[5000000,5000000],"rotation_deg":0.0,"layers":[0],"shapes":{"0":{"kind":"rect","w":1600000,"h":400000}}},
+                       {"uuid":"b","ref":"R2","number":"1","net":2,"attr":"smd","center":[5000000,5600000],"rotation_deg":0.0,"layers":[0],"shapes":{"0":{"kind":"rect","w":1600000,"h":400000}}}]"#;
+        let s = format!(
+            r#"{{"units":"nm","board":"t","layers":[{{"id":0,"name":"F.Cu","kind":"signal"}},{{"id":2,"name":"B.Cu","kind":"signal"}}],
+            "nets":[{{"code":1,"name":"A"}},{{"code":2,"name":"B"}}],"pads":{pads},"kept":[],
+            "outline":[],"rules":{{"min_clearance":200000,"default":{{"clearance":100000,"width":250000}},"min_connection":127000,"max_error":5000,"per_net":{{}}}}}}"#
+        );
+        let m = BoardModel::from_json(&s).expect("model");
+        let x = [Extra::Exit { pad: 0, toward: v(10e6, -5e6), w: 250_000.0, s: 100_000.0 }];
+        let b = build_full(&m, &BuildOpts::default(), &[], &x).expect("build");
+        assert_eq!(b.exit_stubs.len(), 1);
+        assert_eq!(b.proj.obstacles[b.exit_stubs[0].0].clear, 100_000.0);
     }
 }

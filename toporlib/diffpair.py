@@ -170,7 +170,7 @@ def resolve_pairs(names_codes: dict, *, pro: dict, dru_text: str | None, netclas
     `settings`: ``[diffpair]`` values (``detect``, ``width_source``, ``gap_mm``, ``via_gap_mm``, ``via``,
     ``gap_tolerance_mm``, ``max_uncoupled_mm``, ``skew_max_mm``) and the ``[vias]`` drill grid / filter
     (``drill_grid_mm``, ``allowed_drills_mm``). Each entry (nm): ``p``, ``n`` (codes), ``p_name``,
-    ``n_name``, ``netclass``, ``width``, ``gap``, ``via_gap``, ``gap_min``, ``gap_max`` (0 = none: only a custom rule's min / max raise violations; KiCad's netclass gap
+    ``n_name``, ``netclass``, ``width``, ``gap`` (raised to ``gap_min``), ``via_gap``, ``gap_min``, ``gap_max`` (0 = none: only a custom rule's min / max raise violations; KiCad's netclass gap
     rule has no max and its min is the board minimum), ``tolerance``,
     ``max_uncoupled`` (0 = none), ``max_skew`` (0 = none), the rule names that set them (``rule_gap``,
     ``rule_uncoupled``, ``rule_skew``) and ``sources`` (where each value came from). O(P x R)."""
@@ -225,6 +225,10 @@ def resolve_pairs(names_codes: dict, *, pro: dict, dru_text: str | None, netclas
         if gap < min_cl:
             src["gap"] += f" (raised to the board minimum clearance {min_cl / 1e6:g} mm)"
             gap = min_cl
+        # KiCad's DRC checks the rule's minimum gap (diff_pair_gap_out_of_range; CB-6 fixture clearance_floor DPGAP)
+        if gap < gap_min:
+            src["gap"] += f" (raised to rule '{rule_gap}' minimum gap {gap_min / 1e6:g} mm)"
+            gap = gap_min
         via_d = int(nr.get("via_d") or 0)
         via_drill = int(nr.get("via_drill") or 0)
         src["via"] = "net class via"

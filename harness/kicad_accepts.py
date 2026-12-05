@@ -4,6 +4,10 @@ tracks. If the track is gone after the cleanup, it was not good.").
 
   python -m harness.kicad_accepts <out_dir>        writes <out_dir>/pad_centre.kicad_pcb (+ .kicad_pro)
   python -m harness.kicad_accepts <out_dir> shorting   writes <out_dir>/shorting.kicad_pcb (see SHORTING)
+  python -m harness.kicad_accepts <out_dir> clearance_floor   writes <out_dir>/clearance_floor.* (see CLEARANCE_FLOOR)
+  python -m harness.kicad_accepts <out_dir>/clearance_floor.kicad_pcb clearance_floor_check   (a second process) writes
+      its engine model <out_dir>/model.json and the kicad-cli DRC <out_dir>/drc.json (isolated KiCad home) and prints
+      the DRC net pairs (CLEARANCE_FLOOR_DRC; KiCad 10.0.8)
 
 Run the real dialog on it (Xephyr, its own KiCad home, every box on):
   tools/gui_e2e.sh <out_dir>/pad_centre.kicad_pcb <run_dir> --existing --cleanup --display :6
@@ -98,6 +102,101 @@ def make_shorting(out_dir: Path) -> Path:
     return f.save(Path(out_dir) / "shorting.kicad_pcb")
 
 
+#: clearance_floor (CB-6, DU-5): which clearance KiCad's DRC uses when a net class or a custom rule sets one below the
+#: Board Setup minimum clearance (0.2 mm). Net class TIGHT = 0.1 mm (nets T*), custom rule CUSTOM = 0.1 mm for the
+#: nets C* (Default class 0.2 mm); D* = Default. Each case: two parallel 0.2 mm tracks of two nets on F.Cu, `gap` mm
+#: copper to copper (SH* cases: b is a filled copper polygon); case -> (net a, net b, gap mm).
+CLEARANCE_FLOOR = {
+    "CLS15": ("TA1", "TA2", 0.15),  # both in TIGHT: floored to 0.2 -> violation; class wins -> clean
+    "CLS05": ("TB1", "TB2", 0.05),  # control: below the class value too
+    "CUS15": ("CA1", "CA2", 0.15),  # both under the custom rule: floored -> violation; rule wins -> clean
+    "CUS05": ("CB1", "CB2", 0.05),  # control: below the custom value too
+    "MIX15": ("TC1", "DC1", 0.15),  # TIGHT vs Default: the larger class (0.2) -> violation
+    "DEF15": ("DA1", "DA2", 0.15),  # control: Default vs Default -> violation
+    "DPG25": ("DP_P", "DP_N", 0.25),  # OP-9: a pair at its net class gap 0.25, rule DPGAP min 0.3: gap out of range?
+    "SHP15": ("CS1", "CS2", 0.15),  # b is a 0.4 mm copper shape (gr_poly) of a custom-rule net: as CUS15
+    "SHD15": ("DS1", "DS2", 0.15),  # control: b a Default-net copper shape -> violation
+}
+CLEARANCE_FLOOR_DRU = """(version 1)
+(rule "CUSTOM"
+  (condition "A.NetName == 'CA1' || A.NetName == 'CA2' || A.NetName == 'CB1' || A.NetName == 'CB2' || A.NetName == 'CS1' || A.NetName == 'CS2'")
+  (constraint clearance (min 0.1mm)))
+(rule "DPGAP"
+  (condition "A.inDiffPair('DP')")
+  (constraint diff_pair_gap (min 0.3mm) (max 0.4mm)))
+"""
+
+
+def make_clearance_floor(out_dir: Path) -> Path:
+    """Write the clearance_floor project (see :data:`CLEARANCE_FLOOR`: .kicad_pcb, .kicad_pro, .kicad_dru) into
+    `out_dir`; returns the .kicad_pcb path. Tracks without pads (KiCad reports them dangling; no clearance item)."""
+    import pcbnew
+
+    from harness.mechfix import Fx, _v
+    nets = tuple(n for a, b, _g in CLEARANCE_FLOOR.values() for n in (a, b))
+    f = Fx(30, 20, nets=nets)
+    for k, (case, (a, b, gap)) in enumerate(CLEARANCE_FLOOR.items()):
+        x0, y = 2.0 + 9.0 * (k % 3), 3.0 + 6.0 * (k // 3)
+        if case.startswith("SH"):
+            yb = y + 0.1 + gap
+            f.shape(pcbnew.F_Cu, [(x0, yb), (x0 + 6.0, yb), (x0 + 6.0, yb + 0.4), (x0, yb + 0.4)], b)
+        for net, yy in ((a, y), (b, y + 0.2 + gap))[:1 if case.startswith("SH") else 2]:
+            t = pcbnew.PCB_TRACK(f.b)
+            t.SetStart(_v(x0, yy))
+            t.SetEnd(_v(x0 + 6.0, yy))
+            t.SetWidth(int(0.2 * MM))
+            t.SetLayer(pcbnew.F_Cu)
+            t.SetNet(f.nets[net])
+            f.b.Add(t)
+    classes = [{"name": "Default", "clearance": 0.2, "track_width": 0.2, "via_diameter": 0.6, "via_drill": 0.3,
+                "priority": 2147483647},
+               {"name": "TIGHT", "clearance": 0.1, "track_width": 0.2, "via_diameter": 0.6, "via_drill": 0.3,
+                "priority": 0, "diff_pair_width": 0.2, "diff_pair_gap": 0.25}]
+    out = f.save(Path(out_dir) / "clearance_floor.kicad_pcb", rules={"min_clearance": 0.2}, classes=classes,
+                 patterns=[{"netclass": "TIGHT", "pattern": "T*"}, {"netclass": "TIGHT", "pattern": "DP_*"}])
+    out.with_suffix(".kicad_dru").write_text(CLEARANCE_FLOOR_DRU)
+    return out
+
+
+#: KiCad 10.0.8 kicad-cli DRC of the clearance_floor project (harness.kicad_env.run_drc, isolated home): violation
+#: type -> sorted net pairs (track_dangling warnings left out). CUS15 (CA1/CA2, 0.15 mm under the 0.1 mm rule) and
+#: SHP15 (CS1/CS2, track to copper shape) are clean: the custom rule wins below the Board Setup minimum; TA/TB
+#: (class 0.1 mm) are floored to it.
+CLEARANCE_FLOOR_DRC = {
+    "clearance": [("CB1", "CB2"), ("DA1", "DA2"), ("DC1", "TC1"), ("DS1", "DS2"), ("TA1", "TA2"), ("TB1", "TB2")],
+    "diff_pair_gap_out_of_range": [("DP_N", "DP_P")],
+}
+
+
+def drc_pairs(drc_json: Path) -> dict:
+    """violation type -> sorted net pairs of a kicad-cli DRC json (track_dangling left out). Item texts are
+    "Track [NET] on ..."."""
+    import json
+    import re
+    out: dict = {}
+    for v in json.loads(Path(drc_json).read_text())["violations"]:
+        if v["type"] == "track_dangling":
+            continue
+        nets = sorted(re.search(r"\[([^\]]*)\]", i["description"]).group(1) for i in v["items"])
+        out.setdefault(v["type"], []).append(tuple(nets))
+    return {k: sorted(v) for k, v in out.items()}
+
+
+def clearance_floor_model(pcb: Path) -> dict:
+    """The engine model of the clearance_floor project (harness.model + toporlib.rules, board authority), as the
+    engine test fixture engine/tests/fixtures/clearance_floor/model.json holds it."""
+    import pcbnew
+
+    from harness.model import export_model
+    from harness.rules import resolve_rules
+    pcb = Path(pcb)
+    dru = pcb.with_suffix(".kicad_dru").read_text()
+    pcbnew.GetSettingsManager().LoadProject(str(pcb.resolve().with_suffix(".kicad_pro")))  # net classes (load_board)
+    b = pcbnew.LoadBoard(str(pcb))
+    rules = resolve_rules(b, dru_text=dru, widths_before={}, fab_profile="board")
+    return export_model(b, rules, name=pcb.stem, dru_text=dru)
+
+
 def tracks_by_net(pcb: Path) -> dict:
     """net -> sorted list of (start, end, width) in nm of the tracks of `pcb` (pcbnew; run in an isolated env)."""
     import pcbnew
@@ -118,4 +217,17 @@ def gone_by_net(before: Path, after: Path) -> dict:
 
 
 if __name__ == "__main__":
-    print(make_shorting(Path(sys.argv[1])) if sys.argv[2:] == ["shorting"] else make_pad_centre(Path(sys.argv[1])))
+    if sys.argv[2:] == ["clearance_floor_check"]:
+        # its own process: pcbnew keeps the project of a board it just wrote, with the net classes of before
+        import json
+
+        import harness  # noqa: F401  (isolated KiCad home for pcbnew and kicad-cli)
+        from harness.kicad_env import run_drc
+        pcb = Path(sys.argv[1]).resolve()
+        (pcb.parent / "model.json").write_text(json.dumps(clearance_floor_model(pcb), indent=1, sort_keys=True) + "\n")
+        run_drc(pcb, pcb.parent / "drc.json")
+        print(pcb.parent / "model.json", drc_pairs(pcb.parent / "drc.json"))
+    else:
+        make = {"shorting": make_shorting, "clearance_floor": make_clearance_floor}.get((sys.argv[2:] or [""])[0],
+                                                                                       make_pad_centre)
+        print(make(Path(sys.argv[1])))
