@@ -54,7 +54,7 @@ via first, predefined smaller ones as fallback (`vias::sizes_for`; the Board Set
   other-net pad end of a signal connection has a straight course from its pad centre toward the connection's other
   end, the first `COURSE_REACH` = 2 mm of it (fixed: before the topology the first bend is unknown; 2 mm is where a
   0.5 mm row's routes have spread out), width = wire + clearance. A via or stub on it pays `[planes]
-  fanout_course_cost` (default 2) × `via` price × depth (1 = a via centred on it) × (1 − distance along / 2 mm),
+  fanout_course_cost` (default 0 since r4, below) × `via` price × depth (1 = a via centred on it) × (1 − distance along / 2 mm),
   summed over the courses it touches. Survivors: one warning each + counter `course_intrusions`. qm f9da2934 /
   1025dc3e ADV7511.27: its 1.8 mm stub ran across pin 30's course to U3 (20 new DRC items).
 - **Long side of 2-pad parts** (R/C/L: 2 copper pads in the footprint): a via site pays `[planes] fanout_side_mm`
@@ -105,3 +105,10 @@ A-B wire, so C stayed apart. Fix: `tree::apart` gives the destination components
 pads are joined, every other component of the net's connection pads); test `a_wire_laid_again_joins_the_part_still_apart`
 (mutant: always the planned component, fails). P4's `try_reroute` / `try_attach` (moves.rs) still use the planned pads
 (no applied attachment/reroute on qm): follow-up.
+
+**r4: course price off by default (lead 2026-12-05, option (c)).** qm d31cac79: the course price moved ADV7511.31's
+stub from HPD's outward course into the pocket between the top pin row and C18/C19 (inner caps' AVDD / DDCSDA / PD
+routes, which are not pin courses): drc_new 129 → 255 (identical copper with tree::apart, d014177b). Courses now run both
+ways (the pocket behind a row is exit room too), but in a 0.5 mm row any site prices ~0.01 via, so that does not fix
+it. `[planes] fanout_course_cost` stays as an option, default 0. **Action 9 decides** whether it goes on by default
+(with planner-aware via room) or is deleted: off-by-default code does not stay.

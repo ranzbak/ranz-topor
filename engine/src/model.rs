@@ -1310,7 +1310,7 @@ pub struct Options {
     /// pour-pads (`topor.toml [planes] fanout_share_excess`, default 1): price, in `via` prices per
     /// mm, of a fan-out pad's stub to a shared via beyond the length of its own via site's stub.
     pub plane_fanout_share_excess: f64,
-    /// pour-pads r3 (`topor.toml [planes] fanout_course_cost`, default 2): price, in `via` prices, of a
+    /// pour-pads r3 (`topor.toml [planes] fanout_course_cost`, default 0 = off since r4; action 9 decides on or delete): price, in `via` prices, of a
     /// plane stub's via or stub lying fully on a signal pin's straight fan-out course at its pad
     /// (graded by depth and by distance along the course).
     pub plane_fanout_course_cost: f64,
@@ -2044,7 +2044,7 @@ impl Default for Options {
             plane_fanout_exit_cost: 100.0,
             plane_fanout_side_mm: 0.5,
             plane_fanout_share_excess: 1.0,
-            plane_fanout_course_cost: 2.0,
+            plane_fanout_course_cost: 0.0,
             cleanup_safe: true,
             net_tree: NetTree::default(),
             steiner: false,

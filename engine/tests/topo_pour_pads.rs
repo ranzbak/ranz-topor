@@ -177,7 +177,7 @@ fn the_fanout_via_lands_in_the_pour_below() {
 
 /// A 0.55 mm pin row U1 (A, GND, B; pads 0.3 x 1.2 mm) whose signals leave upwards (KiCad frame,
 /// to TP pads 4 mm up): U1.2's fan-out via stays out of their exit rectangles and off their straight
-/// fan-out courses: it goes down (r3, course price). Control, `fanout_course_cost = 0`: the equally
+/// fan-out courses: it goes down (r3, `fanout_course_cost = 2`). Control, the default 0 (r4): the equally
 /// near site up wins the tie, between A's and B's courses (counted). The exits alone (0.45 mm,
 /// in line with the pads) never reach a legal site: no intrusion either way.
 #[test]
@@ -197,9 +197,10 @@ fn the_fanout_via_keeps_out_of_the_signal_exits() {
         let c = &r.counters.as_ref().expect("counters").plane_stubs;
         (v[0], c.exit_intrusions, c.course_intrusions)
     };
-    let (v, n, k) = gnd(&opts(Fanout::All));
+    let (v, n, k) = gnd(&Options { plane_fanout_course_cost: 2.0, ..opts(Fanout::All) });
     assert!(n == 0 && k == 0 && v.1 > 10.0 + 0.6, "via {v:?} down, off the courses ({n} {k})");
-    let (v0, n0, k0) = gnd(&Options { plane_fanout_course_cost: 0.0, ..opts(Fanout::All) });
+    // the default since r4 (course price off until action 9)
+    let (v0, n0, k0) = gnd(&opts(Fanout::All));
     assert!(n0 == 0 && k0 == 1 && v0.1 < 10.0 - 0.6, "control: unpriced, the site up between the courses ({v0:?} {n0} {k0})");
 }
 
