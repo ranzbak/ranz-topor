@@ -91,7 +91,9 @@ segment against the wiring already transformed:
   | esp | 4 = | - | 53 = | 15 = | 8 = |
 
   bh26 A2: JS_SCK's 3 drawn items go, and JS_MOSI gains 6 (against JS_SCK / JS_MISO). The re-form moves the conflict
-  inside that bundle. Not analysed further: there is no dump of that run, and the run budget is used up.
+  inside that bundle. RCA (bh26 dump hbr4): JS_SCK (octilinear loser) is now rescued before JS_MOSI (any-angle
+  loser), and its rescued form lies 0.025 mm from JS_MOSI's ERBS, so JS_MOSI is forced. Fix candidate, unmeasured:
+  octilinear losers after the any-angle losers (branch ho-bands-order).
 
 ## Not in this branch (findings, ranked)
 
