@@ -539,6 +539,27 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
             plan_vs_draw.0,
             plan_vs_draw.1
         );
+        // via-reloc-pack: every "planned fits -> drawn over" edge-layer with its passes whose layer
+        // or via disc the drawing has other than the plan, and those wires' via traversals: plan
+        // (capacity model), relocated, placed by the drawing.
+        let planned: BTreeSet<(usize, usize)> = cm_plan.overfull_list().into_iter().collect();
+        let nl = proj.n_layers;
+        for (i, _) in dr.over.iter().enumerate().filter(|&(i, &o)| o && !planned.contains(&(i / nl, i % nl))) {
+            let (e, l) = (i / nl, i % nl);
+            let mut parts = Vec::new();
+            for &p in &st.edge_order[e] {
+                let w = st.passes[p].wire;
+                let (lp, ld) = (cm_plan.pass_layer[p], dr.pass_layer[p]);
+                let (dp, dd) = (cm_plan.pass_disc[p], dr.pass_disc[p]);
+                let disc = dp.iter().zip(dd.iter()).any(|(a, b)| (a - b).abs() > 1.0);
+                if lp == ld && !disc && lp != l as i32 && dp[0].max(dp[1]) <= 0.0 {
+                    continue;
+                }
+                let placed: Vec<usize> = book.placed().get(&w).map_or(Vec::new(), |v| v.iter().map(|x| x.0).collect());
+                parts.push(format!("w{w} net {} layer {lp}->{ld}{} ks plan {:?} reloc {:?} placed {placed:?}", st.wires[w].net, if disc { format!(" disc {:.0?}->{:.0?}", dp, dd) } else { String::new() }, cm_plan.via_k[w], book.plans().get(&w).map(|x| x.at.clone())));
+            }
+            eprintln!("PLANDRAW fits->over edge {e} layer {l}: {}", parts.join(" | "));
+        }
     }
     let octi_on = dr.octi.on;
     let drawn_ok = draw_main(&cx, &mut book, &mut dr, &live, &mut timed_out);
