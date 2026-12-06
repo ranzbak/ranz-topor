@@ -1297,8 +1297,9 @@ pub struct Options {
     /// pour net get their own fan-out stub + via although the fill already joins them. A *fan-out
     /// pad* has a fill of a same-net pour below it (on a layer the pad has no copper on, covering
     /// the pad's centre), so the via lands in it; pads without one keep the fill's join. `all`:
-    /// every fan-out pad; `at_risk`: only those with a foreign-net pad of their footprint closer than
-    /// one via diameter + 2 clearances (pin rows); `never`: none (only pads the fill does not reach
+    /// every fan-out pad; `at_risk`: only pads at risk (a pin row: a 3+ pad footprint with a
+    /// foreign-net pad of it closer than one via diameter + 2 clearances; or other parts' foreign-net
+    /// pads within that reach on both sides; lead 2026-12-06); `never`: none (only pads the fill does not reach
     /// get a stub, as before); `auto`: `all` with 4+ copper layers, else `at_risk` (on 2 layers the
     /// vias take the bottom layer's signal room, esp 2026-12-06).
     pub plane_fanout: Fanout,

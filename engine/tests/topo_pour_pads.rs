@@ -106,9 +106,9 @@ fn a_fill_joined_pad_over_a_pour_gets_its_own_connection() {
     assert!(d.connections.is_empty(), "{:?}", d.connections.len());
 }
 
-/// "at_risk": only a pad with a foreign pad of its footprint within one via diameter + 2
-/// clearances (U1.2 between U1.1 / U1.3 at 0.5 mm pitch); a lone 2-pad part's GND pad (C1, 3 mm
-/// apart) is not at risk, but gets its via under "all".
+/// "at_risk": a pin-row pad, with a foreign pad of its (3+ pad) footprint within one via diameter
+/// + 2 clearances (U1.2 between U1.1 / U1.3 at 0.5 mm pitch); a lone 2-pad part's GND pad (C1, 3
+/// mm apart) is not at risk, but gets its via under "all".
 #[test]
 fn at_risk_names_pin_row_pads_only() {
     let pads = [
@@ -121,6 +121,27 @@ fn at_risk_names_pin_row_pads_only() {
     let m = board(20.0, 20.0, &pads, &[(1, 0, 0.5, 0.5, 19.5, 19.5, &["U1.2", "C1.1"]), (1, 2, 0.5, 0.5, 19.5, 19.5, &[])]);
     assert_eq!(pour_conns(&m, &opts(Fanout::AtRisk)), BTreeSet::from(["U1.2".to_string()]));
     assert_eq!(pour_conns(&m, &opts(Fanout::All)), BTreeSet::from(["U1.2".to_string(), "C1.1".to_string()]));
+}
+
+/// "at_risk" (lead 2026-12-06): a 2-pad part's own other pad is no foreign pad (C1, 0402-like, 0.5
+/// mm gap, inside the reach: not at risk); a 2-pad part's GND pad between pads of two other parts
+/// on opposite sides is (R1.1), one such pad on one side only is not (R2.1).
+#[test]
+fn at_risk_skips_a_two_pad_part_unless_squeezed_from_both_sides() {
+    let pads = [
+        ("C1", "1", 1, 4.0, 4.0, 0.5, 0.5),
+        ("C1", "2", 2, 5.0, 4.0, 0.5, 0.5),
+        ("R1", "1", 1, 10.0, 15.0, 0.5, 0.5),
+        ("R1", "2", 2, 11.5, 15.0, 0.5, 0.5),
+        ("X1", "1", 2, 10.0, 14.3, 0.4, 0.4),
+        ("X2", "1", 3, 10.0, 15.7, 0.4, 0.4),
+        ("R2", "1", 1, 15.0, 5.0, 0.5, 0.5),
+        ("R2", "2", 2, 16.5, 5.0, 0.5, 0.5),
+        ("X3", "1", 2, 15.0, 4.3, 0.4, 0.4),
+    ];
+    let m = board(20.0, 20.0, &pads, &[(1, 0, 0.5, 0.5, 19.5, 19.5, &["C1.1", "R1.1", "R2.1"]), (1, 2, 0.5, 0.5, 19.5, 19.5, &[])]);
+    assert_eq!(pour_conns(&m, &opts(Fanout::AtRisk)), BTreeSet::from(["R1.1".to_string()]));
+    assert_eq!(pour_conns(&m, &opts(Fanout::All)), BTreeSet::from(["C1.1".to_string(), "R1.1".to_string(), "R2.1".to_string()]));
 }
 
 /// "auto" (user 2026-12-06): the 2-layer board gets "at_risk" (U1.2 only), the same board with
@@ -177,7 +198,8 @@ fn a_pad_with_no_via_room_stays_joined_by_its_spokes() {
 #[test]
 fn a_two_pad_part_gets_its_via_off_the_outer_long_side() {
     let m = board(20.0, 20.0, &[("C1", "1", 1, 9.05, 10.0, 1.0, 1.45), ("C1", "2", 2, 10.95, 10.0, 1.0, 1.45)], &[(1, 0, 0.5, 0.5, 19.5, 19.5, &["C1.1"]), (1, 2, 0.5, 0.5, 19.5, 19.5, &[])]);
-    let r = route_with(&m, &Options::default(), &RunControl::new());
+    // "all": on this 2-layer board "auto" (at_risk) gives a lone 2-pad part no fan-out
+    let r = route_with(&m, &opts(Fanout::All), &RunControl::new());
     let v = vias(&r.items);
     assert_eq!(v.len(), 1, "{:?}", r.warnings);
     assert!(v[0].0 < 9.05 - 0.5 && (v[0].1 - 10.0).abs() < 0.3, "via {v:?} off the outer long side of C1.1");

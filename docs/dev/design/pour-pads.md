@@ -112,3 +112,19 @@ routes, which are not pin courses): drc_new 129 → 255 (identical copper with t
 ways (the pocket behind a row is exit room too), but in a 0.5 mm row any site prices ~0.01 via, so that does not fix
 it. `[planes] fanout_course_cost` stays as an option, default 0. **Action 9 decides** whether it goes on by default
 (with planner-aware via room) or is deleted: off-by-default code does not stay.
+
+**r5: `fanout = auto`, at_risk = its documented meaning (user + lead 2026-12-06).** esp (2 layers) went drc_new 4 → 130
+with `all`: the B.Cu fan-out vias took the bottom layer's signal room. User: every pour pad gets its own via on boards
+with 4+ copper layers, on 2-layer boards only pads at risk. `auto` (default) = `all` when the model has 4+ copper
+layers, else `at_risk`. The first `at_risk` counted a 2-pad part's own other pad as a foreign pad, so every 0402/0603
+GND pad was "at risk" (esp: 39 fan-out pads, drc_new 90). Lead (a): at risk = a pin row (a footprint of 3+ pads with a
+foreign-net pad of it within via diameter + 2 clearances) or foreign-net pads of other parts within that reach on
+opposite sides; a part's own other pad never counts.
+- **Tie at reach (open, action 9).** `gap <= reach` is a cutoff (graded-factors rule), kept with a `shortcut:` comment.
+  Proposal for action 9's fan-out pricing: risk r = smoothstep over gap ∈ [reach − clr, reach + clr]; a pad with r > 0
+  gets a request carrying r; its site pays (1 − r) × `via` price extra; a request whose best site costs more than
+  `fanout_exit_cost` × `via` drops back to spokes like a pad with no site (warning, no violation).
+- **pour_pad_row = action 9's acceptance (not pinned).** With the via decided before the topology, U1.2's via lands
+  between the fans below the test pads (y 8.43 instead of 6.85) and S1 / S2 jog round it (detour 1.061): against the
+  user's rule that a fan-out via must not block other pads' fan-outs. The fix is the neighbour fan-out price (the course
+  price, off until action 9); the pattern stays PROPOSED, unpinned, until then.
