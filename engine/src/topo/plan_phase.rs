@@ -259,13 +259,16 @@ impl Placer<'_> {
     // One connection into the state: with a free net tree it joins the two components of its net
     // that its pads lie in (any pad or junction of them, multi-source search); else pad to pad.
     fn insert_conn(&self, st: &mut State, c: &Conn, w: &InitWeights) -> Option<WireId> {
-        let Placer { tree_free, pairs, ref exist_dang, ref lead_alt, proj, ws0, ref conns, .. } = *self;
+        let Placer { tree_free, pairs, ref exist_dang, ref lead_alt, proj, ws0, ref conns, ref conn_of, dec, .. } = *self;
         let ecx = self.ecx();
         // D7: a pair's wire runs pad pair to pad pair (no branch onto the pair's own copper).
         if tree_free && !pairs.width.contains_key(&c.net) {
             let comp = tree::components(st, c.net);
             let (ca, cb) = (tree::comp_of(&comp, c.a), tree::comp_of(&comp, c.b));
-            let to = tree::apart(&comp, ca, cb, conns.iter().filter(|x| x.net == c.net).flat_map(|x| [x.a, x.b]));
+            // r6: planned pads joined only through a pour terminal are not joined (the fill does
+            // not reach a far-terminal pad): the wire goes pad to pad, as before r3 (esp U2.8)
+            let pour_terms: BTreeSet<VertId> = conns.iter().zip(conn_of).filter(|(x, &i)| x.net == c.net && matches!(dec.connections[i].to.kind, crate::decompose::TermKind::Pour(_))).map(|(x, _)| x.b).collect();
+            let to = if ca == cb && tree::pour_joined_only(st, c.net, c.a, c.b, &pour_terms) { Vec::new() } else { tree::apart(&comp, ca, cb, conns.iter().filter(|x| x.net == c.net).flat_map(|x| [x.a, x.b])) };
             if !to.is_empty() {
                 let mut src = tree::ends_of(st, &ecx, c.net, &comp, ca, c.w, c.s, [c.a, c.b]);
                 let mut dst: Vec<super::super::init::TreeEnd> = to.iter().flat_map(|&k| tree::ends_of(st, &ecx, c.net, &comp, k, c.w, c.s, [c.a, c.b])).collect();

@@ -131,3 +131,8 @@ opposite sides; a part's own other pad never counts.
 - **Side term on fan-out pads only (r6), follow-up.** The long-side price was applied to every 2-pad plane stub and
   broke `never = main` (esp never arm: drc_new 4 → 26). It is gated on fan-out pads now. The user's rule covers every
   via close to a 2-pad part: after action 9, the side term goes on for all plane stubs (lead backlog 2026-12-06).
+- **tree::apart and pour joins (r6).** esp `never` lost +3V3 U2.8: C2.1 and U2.8 were one plan component only through
+  the pour terminal both are wired to (far terminals), so `apart` sent the re-laid C2.1-U2.8 wire to another part.
+  A pour join counts only where the fill reaches the pad; a far-terminal pad is one it does not reach. So planned pads
+  joined only through pour terminals (`tree::pour_joined_only`) get the pad-to-pad wire again, as before r3. Test
+  `a_join_through_a_pour_terminal_alone_does_not_count`.

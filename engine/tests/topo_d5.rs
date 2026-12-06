@@ -157,3 +157,24 @@ fn a_wire_laid_again_joins_the_part_still_apart() {
     let roots: std::collections::BTreeSet<VertId> = (0..3).map(|o| tree::comp_of(&comp, b.centre[o].unwrap())).collect();
     assert_eq!(roots.len(), 1, "one tree");
 }
+
+/// pour-pads r6 (esp +3V3 U2.8 opened with r3): A and B are joined only through T, the terminal
+/// of a pour piece both are wired to (two far-terminal wires). A pour join counts only where the
+/// fill reaches the pad, and a far-terminal pad is one it does not reach: a wire A-B laid again
+/// must not treat A and B as one tree (main lays it pad to pad). Without T as a pour terminal the
+/// same wires do join them.
+#[test]
+fn a_join_through_a_pour_terminal_alone_does_not_count() {
+    let m = board(&[(1, 10.0, 20.0), (1, 30.0, 20.0), (1, 20.0, 32.0)]);
+    let (b, rad) = setup(&m);
+    let mut st = State::new(&b.proj);
+    let mut pads: BTreeMap<i32, Vec<(VertId, usize)>> = BTreeMap::new();
+    pads.insert(1, (0..3).map(|o| (b.centre[o].unwrap(), o)).collect());
+    let (va, vb, vt) = (b.centre[0].unwrap(), b.centre[1].unwrap(), b.centre[2].unwrap());
+    tree_route_in(&mut st, &conn(&b, 0, 2), &pads, &rad, 0.0, false);
+    tree_route_in(&mut st, &conn(&b, 1, 2), &pads, &rad, 0.0, false);
+    let comp = tree::components(&st, 1);
+    assert_eq!(tree::comp_of(&comp, va), tree::comp_of(&comp, vb), "setup: A and B joined through T");
+    assert!(tree::pour_joined_only(&st, 1, va, vb, &std::collections::BTreeSet::from([vt])), "joined only through the pour terminal");
+    assert!(!tree::pour_joined_only(&st, 1, va, vb, &std::collections::BTreeSet::new()), "T is no pour terminal: a real join");
+}

@@ -28,6 +28,13 @@ use std::collections::{BTreeMap, BTreeSet};
 /// smallest vertex id in it). Vertices that no alive wire touches are absent (their own
 /// component). O(wires of the net).
 pub fn components(st: &State, net: i32) -> BTreeMap<VertId, VertId> {
+    components_cut(st, net, &BTreeSet::new())
+}
+
+/// [`components`] where a wire joins nothing through its end at a vertex of `cut` (pour-pads r6:
+/// the pour terminals of far-terminal wires; two pads wired to one pour piece are not joined by
+/// it, the fill does not reach them). O(wires of the net x log).
+fn components_cut(st: &State, net: i32, cut: &BTreeSet<VertId>) -> BTreeMap<VertId, VertId> {
     let mut par: BTreeMap<VertId, VertId> = BTreeMap::new();
     fn find(par: &mut BTreeMap<VertId, VertId>, x: VertId) -> VertId {
         let mut r = x;
@@ -63,9 +70,12 @@ pub fn components(st: &State, net: i32) -> BTreeMap<VertId, VertId> {
         }
     }
     for wi in st.wires.iter().filter(|w| w.alive && w.net == net) {
-        union(&mut par, wi.a, wi.b);
-        for &(_, v) in &wi.turns {
-            union(&mut par, wi.a, v);
+        let mut vs = [wi.a, wi.b].into_iter().filter(|v| !cut.contains(v)).chain(wi.turns.iter().map(|t| t.1));
+        if let Some(r) = vs.next() {
+            par.entry(r).or_insert(r);
+            for v in vs {
+                union(&mut par, r, v);
+            }
         }
     }
     let keys: Vec<VertId> = par.keys().copied().collect();
@@ -75,6 +85,16 @@ pub fn components(st: &State, net: i32) -> BTreeMap<VertId, VertId> {
 /// Component id of vertex `v` in `comp` ([`components`]).
 pub fn comp_of(comp: &BTreeMap<VertId, VertId>, v: VertId) -> VertId {
     comp.get(&v).copied().unwrap_or(v)
+}
+
+/// pour-pads r6: whether `a` and `b` are one component of `net` only through the pour terminals
+/// `pour_terms` (vertices of far-terminal wires, [`components_cut`]). A pour join counts only where
+/// the fill reaches the pad (the decomposition unions those pads into the pour); a pad wired to a
+/// pour terminal is one it does not reach (esp +3V3 U2.8 opened when [`apart`] trusted such a
+/// join). O(wires of the net x log).
+pub fn pour_joined_only(st: &State, net: i32, a: VertId, b: VertId, pour_terms: &BTreeSet<VertId>) -> bool {
+    let (full, cut) = (components(st, net), components_cut(st, net, pour_terms));
+    comp_of(&full, a) == comp_of(&full, b) && comp_of(&cut, a) != comp_of(&cut, b)
 }
 
 /// The components a connection from component `ca` to `cb` joins `ca` to: `cb`; or, when the two
