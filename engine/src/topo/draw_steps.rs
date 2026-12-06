@@ -41,6 +41,8 @@ pub(super) fn relocate_plan_vias(model: &BoardModel, opts: &Options, st: &State,
     for (w, ks) in orig {
         cm.set_via_ks(w, &lr.events[w], &ks);
     }
+    // I3: the plan's model is the plan again (plan_vs_draw and the compass read it)
+    debug_assert_eq!(cm.overfull_list().into_iter().collect::<BTreeSet<_>>(), planned);
     // grid-snap r2: a via moved onto the grid must not change the plan's pour cut-offs (the
     // pour term the plan priced, [`super::super::pourplan`]): with the grid moves the plan copper
     // cuts off no more than without them, else the moves of the vias on the wires that bound a

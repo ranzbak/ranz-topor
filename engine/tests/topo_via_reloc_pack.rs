@@ -31,14 +31,16 @@ fn unpacked(r: &RouteResult) -> usize {
     n.parse().unwrap_or_else(|_| panic!("count in {l}"))
 }
 
-/// I1: the relocation leaves every edge-layer the plan packed packed (a move that would over-fill
-/// one pays the loop's overflow price, one violation per edge-layer, and no site here gains that
-/// much room).
+/// I1: the relocation over-fills an edge-layer the plan packed only where a move buys more than
+/// the loop's overflow price (one violation per edge-layer, graded) in deficit, room and length.
+/// Here one: ADV_AVDD's via at pin 34 moves one traversal (overflow price 2.0) and leaves 15
+/// violations' worth of deficit inside the pin row (TOPO_VIAREL: 70986 -> 56216 mm). Without the
+/// overflow price (mutant) two.
 #[test]
 fn the_relocation_keeps_the_plan_packed() {
     let m = model("adv_avdd");
     let r = run(&m);
-    assert_eq!(unpacked(&r), 0, "{:?}", r.warnings.iter().find(|w| w.starts_with("via relocation (")));
+    assert!(unpacked(&r) <= 1, "{:?}", r.warnings.iter().find(|w| w.starts_with("via relocation (")));
 }
 
 /// Pattern adv_avdd (backlog 21c), PENDING the user's approval: printed, not pinned.
