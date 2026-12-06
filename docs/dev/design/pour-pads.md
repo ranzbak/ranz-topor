@@ -57,7 +57,7 @@ via first, predefined smaller ones as fallback (`vias::sizes_for`; the Board Set
   fanout_course_cost` (default 0 since r4, below) × `via` price × depth (1 = a via centred on it) × (1 − distance along / 2 mm),
   summed over the courses it touches. Survivors: one warning each + counter `course_intrusions`. qm f9da2934 /
   1025dc3e ADV7511.27: its 1.8 mm stub ran across pin 30's course to U3 (20 new DRC items).
-- **Long side of 2-pad parts** (R/C/L: 2 copper pads in the footprint): a via site pays `[planes] fanout_side_mm`
+- **Long side of 2-pad parts** (R/C/L: 2 copper pads in the footprint; fan-out pads only since r6, so `never` keeps main's copper): a via site pays `[planes] fanout_side_mm`
   (default 0.5) × `length` price × (1 − |cos θ|) × e, θ = angle between the stub direction and the normal of the pad's
   long edge, e = elongation of the pad (0 square .. 1 long, from the pad polygon's second moments). No cutoff. The
   inner long edge faces the other pad and rarely fits, so in practice the via goes off the outer long edge.
@@ -128,3 +128,6 @@ opposite sides; a part's own other pad never counts.
   between the fans below the test pads (y 8.43 instead of 6.85) and S1 / S2 jog round it (detour 1.061): against the
   user's rule that a fan-out via must not block other pads' fan-outs. The fix is the neighbour fan-out price (the course
   price, off until action 9); the pattern stays PROPOSED, unpinned, until then.
+- **Side term on fan-out pads only (r6), follow-up.** The long-side price was applied to every 2-pad plane stub and
+  broke `never = main` (esp never arm: drc_new 4 → 26). It is gated on fan-out pads now. The user's rule covers every
+  via close to a 2-pad part: after action 9, the side term goes on for all plane stubs (lead backlog 2026-12-06).

@@ -270,7 +270,8 @@ impl SiteCost<'_> {
             course += worst;
         }
         let mut price = (self.exit_cost * depth + self.course_cost * course) * self.via();
-        if r > 0.0 && len > 0.0 && self.two_pad.contains(&rq.pad) {
+        // fan-out pads only: `fanout = never` keeps main's plane stubs (design note invariant)
+        if r > 0.0 && len > 0.0 && rq.fanout && self.two_pad.contains(&rq.pad) {
             let (mut sxx, mut syy, mut sxy) = (0.0, 0.0, 0.0);
             for &q in &ob.poly {
                 let d = q - c;
@@ -1489,6 +1490,8 @@ mod tests {
         assert!((short - 0.5 * e).abs() < 0.02, "short side {short} vs {}", 0.5 * e);
         assert!(diag > 0.2 * short && diag < 0.8 * short, "45 degrees {diag} between 0 and {short}");
         assert!(at(&cost, 2, 0.0, 1.2).0.abs() < 1e-9, "a square pad has no long side");
+        let plain = cost.fanout_price(&b, &Req { fanout: false, ..rq(0) }, c + Vec2 { x: 0.0, y: 1.2e6 }, 300_000.0).0;
+        assert!(plain.abs() < 1e-9, "a plane stub of no fan-out pad pays no side term ({plain})");
         cost.two_pad.clear();
         assert!(at(&cost, 0, 0.0, 1.2).0.abs() < 1e-9, "not a 2-pad part");
         // exit rectangle of net 2, 1 mm square, 3 mm left of C1.1
