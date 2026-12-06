@@ -274,14 +274,91 @@ type NetItems = (Vec<usize>, Vec<usize>, Vec<usize>);
 /// option lookups (`net_priority`, `exclude_nets`, `pour_served`) add O(log N + |exclude_nets|)
 /// per net.
 pub fn decompose(model: &BoardModel, opts: &Options, layers: &[u32]) -> Decomposition {
-    decompose_with(model, opts, layers, &BTreeSet::new())
+    decompose_with(model, opts, layers, &BTreeSet::new(), &BTreeSet::new())
+}
+
+/// pour-pads (`[planes] fanout`): the mode in effect on `model`. `auto` = `all` with 4+ copper
+/// layers, else `never` (user 2026-12-06, vfy F6: no fan-out vias on 2 copper layers until
+/// root-causes action 9 prices fan-out blocking; esp and wiccon-2023 got knock-on DRC from them).
+pub fn fanout_mode(model: &BoardModel, opts: &Options) -> crate::model::Fanout {
+    use crate::model::Fanout;
+    match opts.plane_fanout {
+        Fanout::Auto if model.layers.len() >= 4 => Fanout::All,
+        Fanout::Auto => Fanout::Never,
+        f => f,
+    }
+}
+
+/// pour-pads (`[planes] fanout`, user 2026-12-05): whether pad `pi` gets its own pad-to-pour
+/// connection (a fan-out stub + via) although the fill of its net's pour joins it, under
+/// [`fanout_mode`]. Only a pad with
+/// a fill of a same-net pour below it, on a layer the pad has no copper on and covering the pad's
+/// centre, so the via lands in it; `at_risk` also needs the
+/// pad to be at risk (lead 2026-12-06): a pin row (a footprint of 3+ pads with a foreign-net pad of
+/// it closer than one via diameter + 2 clearances), or foreign-net pads of other parts within that
+/// reach on both sides. A 2-pad part's own other pad does not count. A pad flanked by the two pins
+/// of one diff pair (P and N on opposite sides, within that reach) gets none (lead 2026-12-05).
+/// O(pours x fill vertices + pads).
+pub fn fanout_pad(model: &BoardModel, opts: &Options, pi: usize) -> bool {
+    use crate::model::Fanout;
+    let p = &model.pads[pi];
+    let mode = fanout_mode(model, opts);
+    if mode == Fanout::Never {
+        return false;
+    }
+    let c = p.center.to_vec2();
+    let below = model.pours.iter().filter(|z| z.net == p.net).any(|z| z.fills.iter().any(|f| !p.layers.contains(&f.layer) && crate::topo::planes::in_fill_on(z, Some(f.layer), c, 0.0)));
+    if !below {
+        return false;
+    }
+    let d = crate::vias::via_sizes(&model.rules, p.net, opts).first().map_or(0, |s| s.d) as f64;
+    let reach = d + 2.0 * model.rules.clearance_of(p.net) as f64;
+    // foreign pads of its footprint within one via + 2 clearances (a pin row)
+    let near: Vec<&Pad> = if p.ref_.is_empty() {
+        Vec::new()
+    } else {
+        model.pads.iter().filter(|q| q.net != p.net && q.ref_ == p.ref_ && p.layers.iter().any(|&l| q.layers.contains(&l) && skeleton_gap(&model.skeleton(p, l), &model.skeleton(q, l)) <= reach)).collect()
+    };
+    // Flanked by the two pins of one diff pair (on opposite sides): no fan-out. The pair passes on
+    // both sides, its via would block it (qm U3); the user's rule for this place (2026-11-11: the
+    // smallest Board Setup via, its own, at the inner tip) waits for the diff-pair work.
+    let side = |q: &Pad| q.center.to_vec2() - c;
+    let flanked = model.rules.diff_pairs.iter().any(|dp| {
+        near.iter().filter(|q| q.net == dp.p).any(|a| near.iter().filter(|q| q.net == dp.n).any(|b| side(a).dot(side(b)) < 0.0))
+    });
+    !flanked && (mode == Fanout::All || at_risk(model, p, &near, reach))
+}
+
+/// pour-pads `at_risk` (lead 2026-12-06): pad `p` sits in a pin row (its footprint has 3+ pads and
+/// `near`, its foreign-net pads within `reach`, is not empty) or between foreign-net pads of other
+/// parts within `reach` on opposite sides. shortcut: `gap <= reach` is a cutoff (graded-factors
+/// rule); the smoothstep price over [reach - clr, reach + clr] waits for action 9's fan-out
+/// pricing (docs/dev/design/pour-pads.md). O(pads).
+fn at_risk(model: &BoardModel, p: &Pad, near: &[&Pad], reach: f64) -> bool {
+    if !near.is_empty() && model.pads.iter().filter(|q| q.ref_ == p.ref_).count() >= 3 {
+        return true;
+    }
+    let (c, r) = pad_reach(model, p);
+    let others: Vec<Vec2> = model
+        .pads
+        .iter()
+        .filter(|q| q.net != p.net && (p.ref_.is_empty() || q.ref_ != p.ref_))
+        .filter(|q| {
+            let (qc, qr) = pad_reach(model, q);
+            (qc - c).len() <= r + qr + reach && p.layers.iter().any(|&l| q.layers.contains(&l) && skeleton_gap(&model.skeleton(p, l), &model.skeleton(q, l)) <= reach)
+        })
+        .map(|q| q.center.to_vec2() - c)
+        .collect();
+    others.iter().any(|a| others.iter().any(|b| a.dot(*b) < 0.0))
 }
 
 /// [`decompose`] where the pads in `signal_pads` (model pad indices) do not join their net's pour
 /// by a plane stub: their clusters are joined to the net's other copper (the pour's pads and the
 /// other such clusters) by signal connections instead (D6b: a pad no stub via inside the pour's
-/// fill can serve, e.g. qmtech 1V8 pads outside a small local F.Cu pour).
-pub fn decompose_with(model: &BoardModel, opts: &Options, layers: &[u32], signal_pads: &BTreeSet<usize>) -> Decomposition {
+/// fill can serve, e.g. qmtech 1V8 pads outside a small local F.Cu pour). The pads in `pour_kept`
+/// join their pour by its fill although `[planes] fanout` names them (pour-pads: the plane stage
+/// found no via site and no track for them; their spokes join them, user 2026-12-05).
+pub fn decompose_with(model: &BoardModel, opts: &Options, layers: &[u32], signal_pads: &BTreeSet<usize>, pour_kept: &BTreeSet<usize>) -> Decomposition {
     let sel = Selector::new(model, opts);
     let all_layers = model.all_layer_ids();
 
@@ -443,13 +520,16 @@ pub fn decompose_with(model: &BoardModel, opts: &Options, layers: &[u32], signal
             let pn = np + nv + nk + zn;
             for s in &z.pads {
                 let Some(r) = parse_pour_pad(s) else { continue };
+                // pour-pads: a fan-out pad keeps its own connection to the pour (its stub + via)
+                let fan = |a: usize| !pour_kept.contains(&pads[a]) && fanout_pad(model, opts, pads[a]);
                 match named(&r, z).as_slice() {
                     [] => {}
+                    [a] if fan(*a) => {}
                     [a] => dsu.union(*a, pn),
                     many => {
                         let reached = joined.as_ref().and_then(|j| j.get(zi));
                         for &a in many {
-                            if reached.is_some_and(|v| v.contains(&pads[a])) {
+                            if reached.is_some_and(|v| v.contains(&pads[a])) && !fan(a) {
                                 dsu.union(a, pn);
                             }
                         }

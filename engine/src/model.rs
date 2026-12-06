@@ -936,6 +936,9 @@ choice!(
     /// `[planes] share_vias` ([`Options::plane_share_vias`]).
     ShareVias { #[default] OutsideBga, Never, Always });
 choice!(
+    /// `[planes] fanout` ([`Options::plane_fanout`]).
+    Fanout { #[default] Auto, All, AtRisk, Never });
+choice!(
     /// `[search] net_tree` ([`Options::net_tree`]).
     NetTree { #[default] Free, Fixed });
 choice!(
@@ -1290,6 +1293,32 @@ pub struct Options {
     /// ball's (under `plane_share_vias = "outside_bga"`). High: a ball shares only where no own
     /// via site is within reach; each such via gets a warning.
     pub plane_bga_share_cost: f64,
+    /// pour-pads (`topor.toml [planes] fanout`, default `"auto"`, user 2026-12-05/06): which pads of a
+    /// pour net get their own fan-out stub + via although the fill already joins them. A *fan-out
+    /// pad* has a fill of a same-net pour below it (on a layer the pad has no copper on, covering
+    /// the pad's centre), so the via lands in it; pads without one keep the fill's join. `all`:
+    /// every fan-out pad; `at_risk`: only pads at risk (a pin row: a 3+ pad footprint with a
+    /// foreign-net pad of it closer than one via diameter + 2 clearances; or other parts' foreign-net
+    /// pads within that reach on both sides; lead 2026-12-06); `never`: none (only pads the fill does not reach
+    /// get a stub, as before); `auto`: `all` with 4+ copper layers, else `never` (user 2026-12-06,
+    /// vfy F6: on 2 layers the vias take the bottom layer's signal room, esp and wiccon-2023 got
+    /// knock-on DRC; until root-causes action 9 prices fan-out blocking;
+    /// [`crate::decompose::fanout_mode`]).
+    pub plane_fanout: Fanout,
+    /// pour-pads (`topor.toml [planes] fanout_exit_cost`, default 100): price, in `via` prices, of a
+    /// plane stub's via or stub reaching fully into a signal pad's exit rectangle (graded by depth).
+    pub plane_fanout_exit_cost: f64,
+    /// pour-pads (`topor.toml [planes] fanout_side_mm`, default 0.5): price, in mm of stub, of a
+    /// fan-out pad's via off a 2-pad part's pad along its long axis instead of off its long side
+    /// (graded by angle; fan-out pads only since r6, so not under `fanout = never`).
+    pub plane_fanout_side_mm: f64,
+    /// pour-pads (`topor.toml [planes] fanout_share_excess`, default 1): price, in `via` prices per
+    /// mm, of a fan-out pad's stub to a shared via beyond the length of its own via site's stub.
+    pub plane_fanout_share_excess: f64,
+    /// pour-pads r3 (`topor.toml [planes] fanout_course_cost`, default 0 = off since r4; action 9 decides on or delete): price, in `via` prices, of a
+    /// plane stub's via or stub lying fully on a signal pin's straight fan-out course at its pad
+    /// (graded by depth and by distance along the course).
+    pub plane_fanout_course_cost: f64,
     /// `topor.toml [output] cleanup_safe`: the written copper is made stable under KiCad's Edit ->
     /// Cleanup Tracks & Vias ([`crate::topo::tidy`]): no null, duplicate or in-pad segments, T
     /// junctions as exact vertices, collinear segments merged.
@@ -2016,6 +2045,11 @@ impl Default for Options {
             plane_share_vias: ShareVias::default(),
             plane_bga_refs: Vec::new(),
             plane_bga_share_cost: 100.0,
+            plane_fanout: Fanout::default(),
+            plane_fanout_exit_cost: 100.0,
+            plane_fanout_side_mm: 0.5,
+            plane_fanout_share_excess: 1.0,
+            plane_fanout_course_cost: 0.0,
             cleanup_safe: true,
             net_tree: NetTree::default(),
             steiner: false,

@@ -19,7 +19,7 @@
 //!
 //! Deterministic: index-ordered vectors and B-tree maps only.
 
-use super::init::TreeEnd;
+use super::init::{Conn, TreeEnd};
 use super::state::{ObsId, State, VertId, VertKind, WireId, NO_OBS};
 use crate::geom::Vec2;
 use std::collections::{BTreeMap, BTreeSet};
@@ -28,6 +28,12 @@ use std::collections::{BTreeMap, BTreeSet};
 /// smallest vertex id in it). Vertices that no alive wire touches are absent (their own
 /// component). O(wires of the net).
 pub fn components(st: &State, net: i32) -> BTreeMap<VertId, VertId> {
+    components_cut(st, net, &BTreeSet::new())
+}
+
+/// [`components`] where a wire joins nothing through its end at a vertex of `cut` (pour-pads r6:
+/// the pour terminals of far-terminal wires, see [`pour_joined_only`]). O(wires of the net x log).
+fn components_cut(st: &State, net: i32, cut: &BTreeSet<VertId>) -> BTreeMap<VertId, VertId> {
     let mut par: BTreeMap<VertId, VertId> = BTreeMap::new();
     fn find(par: &mut BTreeMap<VertId, VertId>, x: VertId) -> VertId {
         let mut r = x;
@@ -63,9 +69,12 @@ pub fn components(st: &State, net: i32) -> BTreeMap<VertId, VertId> {
         }
     }
     for wi in st.wires.iter().filter(|w| w.alive && w.net == net) {
-        union(&mut par, wi.a, wi.b);
-        for &(_, v) in &wi.turns {
-            union(&mut par, wi.a, v);
+        let mut vs = [wi.a, wi.b].into_iter().filter(|v| !cut.contains(v)).chain(wi.turns.iter().map(|t| t.1));
+        if let Some(r) = vs.next() {
+            par.entry(r).or_insert(r);
+            for v in vs {
+                union(&mut par, r, v);
+            }
         }
     }
     let keys: Vec<VertId> = par.keys().copied().collect();
@@ -75,6 +84,65 @@ pub fn components(st: &State, net: i32) -> BTreeMap<VertId, VertId> {
 /// Component id of vertex `v` in `comp` ([`components`]).
 pub fn comp_of(comp: &BTreeMap<VertId, VertId>, v: VertId) -> VertId {
     comp.get(&v).copied().unwrap_or(v)
+}
+
+/// pour-pads r6: whether `a` and `b` are one component of `net` only through the pour terminals
+/// `pour_terms` (vertices of far-terminal wires, [`components_cut`]). Two pads wired to one live
+/// pour terminal ARE joined through its fill; this test does not claim otherwise. It only lets
+/// [`search_ends`] lay such a connection pad to pad, as main did before r3 (conservative: esp
+/// +3V3 U2.8 opened when [`apart`] sent the re-laid wire to another part; `fanout = never` keeps
+/// main's copper). shortcut: in that sub-case a part of the net still apart is not searched for,
+/// so r3's open (qm ADV7511.19, JS1_1) can come back there; upgrade with root-causes action 9 /
+/// `moves.rs` try_reroute. O(wires of the net x log).
+pub fn pour_joined_only(st: &State, net: i32, a: VertId, b: VertId, pour_terms: &BTreeSet<VertId>) -> bool {
+    let (full, cut) = (components(st, net), components_cut(st, net, pour_terms));
+    comp_of(&full, a) == comp_of(&full, b) && comp_of(&cut, a) != comp_of(&cut, b)
+}
+
+/// The components a connection from component `ca` to `cb` joins `ca` to: `cb`; or, when the two
+/// are one already, every component of the net's connection pads `terms` apart from `ca` (empty:
+/// the net is joined). A connection laid again ends where the search picked when it was laid
+/// before, not at its planned pad; the tree's other wires may since have joined its planned pads
+/// at that end (pour-pads r3: qm ADV7511.19 and JS1_1 lost their only wire). O(terms log V).
+pub fn apart(comp: &BTreeMap<VertId, VertId>, ca: VertId, cb: VertId, terms: impl IntoIterator<Item = VertId>) -> Vec<VertId> {
+    if ca != cb {
+        return vec![cb];
+    }
+    let rest: BTreeSet<VertId> = terms.into_iter().map(|v| comp_of(comp, v)).filter(|&k| k != ca).collect();
+    rest.into_iter().collect()
+}
+
+/// The two end sets of a free-tree search for connection `c` (vfy pour-pads F1/F3: the core's
+/// [`plan_phase`](super::plan_phase) placing and the tests share this one decision): from `c.a`'s
+/// component to the components [`apart`] names (`terms`: the net's connection pads). `None` = the
+/// wire goes pad to pad: the net is joined, or `c`'s pads are joined only through a pour terminal
+/// of `pour_terms` ([`pour_joined_only`], r6 esp U2.8: the carve-out restores main's direct wire;
+/// a part of the net still apart is then not searched for, r3's open can come back there, see
+/// [`pour_joined_only`]). A dangling end of `dang` (exist-term) keeps its lead as the only start
+/// (its `lead_alt` points, else itself), on the destination side only while its own component is
+/// the destination (a destination moved off it has no lead to keep). O(net's wires + ends).
+pub fn search_ends(st: &State, cx: &EndsCtx, c: &Conn, pour_terms: &BTreeSet<VertId>, terms: impl IntoIterator<Item = VertId>, dang: &BTreeSet<VertId>, lead_alt: &BTreeMap<VertId, Vec<(VertId, f64)>>) -> Option<(Vec<TreeEnd>, Vec<TreeEnd>)> {
+    let comp = components(st, c.net);
+    let (ca, cb) = (comp_of(&comp, c.a), comp_of(&comp, c.b));
+    if ca == cb && pour_joined_only(st, c.net, c.a, c.b, pour_terms) {
+        return None;
+    }
+    let to = apart(&comp, ca, cb, terms);
+    if to.is_empty() {
+        return None;
+    }
+    let mut src = ends_of(st, cx, c.net, &comp, ca, c.w, c.s, [c.a, c.b]);
+    let mut dst: Vec<TreeEnd> = to.iter().flat_map(|&k| ends_of(st, cx, c.net, &comp, k, c.w, c.s, [c.a, c.b])).collect();
+    for (v, ends) in [(c.a, &mut src), (c.b, &mut dst)] {
+        if !dang.contains(&v) || (v == c.b && ca == cb) {
+            continue;
+        }
+        match lead_alt.get(&v) {
+            Some(alt) => ends.retain(|e| alt.iter().any(|x| x.0 == e.v)),
+            None => ends.retain(|e| e.v == v),
+        }
+    }
+    Some((src, dst))
 }
 
 /// What the ends of a tree search may be.

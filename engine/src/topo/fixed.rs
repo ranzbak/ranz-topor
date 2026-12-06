@@ -150,7 +150,7 @@ impl Fixed {
     /// O(projection build): the CDT over the obstacles (+ grid points), the cuts, the sheets.
     pub(super) fn build(model: &BoardModel, opts: &Options, stubs: &PlaneStubs) -> Fixed {
         let signal: Vec<u32> = model.layers.iter().filter(|l| l.routable).map(|l| l.id).collect();
-        let mut dec = decompose_with(model, opts, &signal, &stubs.signal_pads);
+        let mut dec = decompose_with(model, opts, &signal, &stubs.signal_pads, &stubs.pour_kept);
         let pairs: Pairs = if opts.diffpair_route { diffpair::plan(model, &mut dec) } else { Pairs::default() };
         let alias = (!pairs.coupled.is_empty()).then(|| diffpair::alias(model, &pairs, opts));
         let mut notes = Vec::new();
@@ -198,8 +198,9 @@ pub(super) fn exit_requests(m: &BoardModel, dec: &crate::decompose::Decompositio
     out
 }
 
-/// The pad-to-pour connections of `dec` (the plane stage's requests), as `route_round` sorts them.
-pub(super) fn plane_requests(model: &BoardModel, b: &board::Board, dec: &crate::decompose::Decomposition) -> Vec<planes::Req> {
+/// The pad-to-pour connections of `dec` (the plane stage's requests), as `route_round` sorts them;
+/// a fan-out pad ([`crate::decompose::fanout_pad`]) not in `pour_kept` is marked `fanout`.
+pub(super) fn plane_requests(model: &BoardModel, opts: &Options, b: &board::Board, dec: &crate::decompose::Decomposition, pour_kept: &BTreeSet<usize>) -> Vec<planes::Req> {
     let diff = diff_pair_nets(model);
     let mut obs_of_pad: BTreeMap<usize, ObsId> = BTreeMap::new();
     for (o, &p) in b.pad_of.iter().enumerate().filter(|(_, &p)| p != usize::MAX) {
@@ -212,7 +213,8 @@ pub(super) fn plane_requests(model: &BoardModel, b: &board::Board, dec: &crate::
         }
         if let (TermKind::Pad(pa), TermKind::Pour(zi)) = (&c.from.kind, &c.to.kind) {
             if let Some(&oa) = obs_of_pad.get(pa) {
-                out.push(planes::Req { conn: c.id, pad: *pa, obs: oa, net: c.net, w: c.width as f64, pour: *zi });
+                let fanout = !pour_kept.contains(pa) && crate::decompose::fanout_pad(model, opts, *pa);
+                out.push(planes::Req { conn: c.id, pad: *pa, obs: oa, net: c.net, w: c.width as f64, pour: *zi, fanout });
             }
         }
     }

@@ -108,6 +108,14 @@ fn neck_shared_channel_reaches_where_s_leaves() {
 /// every ADV_AVDD piece that comes within half its width of a pad's long side (alongside the pad,
 /// above its tip) lies on that pad's axis, each pad is reached on its axis, and the bar keeps
 /// the clearance below the tips.
+/// pour-pads r7 (RCA, vfy merge trial): routed with `[planes] fanout = never`, the mode it was
+/// approved under (before pour-pads). Under `auto` (4 layers: all) the clipped crop's pours give six
+/// ADV7511 GND pins no via site (tracks into the F.Cu pour instead; on the real qm they get vias),
+/// the plan joins XT4.1 to pin 34 on F.Cu, and two AVDD wires meet at pin 34's tip: another spot
+/// than the approved one. This test is about the drawing's pad entry, not fan-out. Known regression
+/// (user accepted 2026-12-06, owned by action 9): on the real qm under auto the GND fan-out via on
+/// pin 31 takes the escape room of pins 29/30/34; the approved AVDD bar is lost there (forced vias
+/// in pins 30 and 34, ADV_AVDD/ADV_DDCSDA shorts) and `exit_intrusions` stays 0 (issues-backlog).
 #[test]
 fn crop_q3_avdd_enters_along_the_pad_axis() {
     let near_row = |s: &Seg| s.a.0.min(s.b.0) > 133.8 && s.a.1.min(s.b.1) < 72.5;
@@ -119,7 +127,8 @@ fn crop_q3_avdd_enters_along_the_pad_axis() {
         (dx * dx + dy * dy).sqrt()
     };
     let taut = ("exit_taut", serde_json::json!(true));
-    for arm in [vec![], vec![taut.clone()], vec![taut.clone(), off("pad_tip_anchor")[0].clone()]] {
+    let never = ("plane_fanout", serde_json::json!("never"));
+    for arm in [vec![never.clone()], vec![never.clone(), taut.clone()], vec![never, taut.clone(), off("pad_tip_anchor")[0].clone()]] {
         let r = route("dvn_crop_q3", &arm);
         assert_eq!(r.unrouted, 0, "{arm:?}");
         let (_, l) = necked(&r, "ADV_AVDD", w, near_row);
@@ -345,6 +354,9 @@ fn neck_answers_hold_with_the_taut_exit_test() {
 /// 2026-11-28) the plan already ends C19.2 at the centre at weight 0 (0.000 mm), so the price's
 /// arms pin main's capacity model (oblique price 0, the default), and item 4 on is checked to end
 /// at the centre too.
+/// pour-pads r7 (RCA): routed with `[planes] fanout = never`, the mode it was approved under: under
+/// `auto` the crop's plan already ends C19.2 at the centre at weight 0 (0.000 mm, both weights the
+/// same copper), so the price has nothing to choose (the premise, not a regression).
 #[test]
 fn crop_q3_pad_off_centre_ends_c19_at_the_centre() {
     let arm_at = |w: f64, oblique: f64| {
@@ -359,6 +371,7 @@ fn crop_q3_pad_off_centre_ends_c19_at_the_centre() {
         // centre at weight 0 already: 0.000 mm, so the price has nothing to choose).
         val["exit_taut"] = serde_json::json!(false);
         val["oblique_price"] = serde_json::json!(oblique);
+        val["plane_fanout"] = serde_json::json!("never");
         let o = Options::from_value(val).unwrap();
         let r = topor_engine::route::route_with(&m, &o, &RunControl::new());
         let off: f64 = topor_engine::topo::tidy::pad_end_breaches(&m, &r.items).iter().filter(|h| h.hint() && h.pad == "C19.2").map(|h| h.off / MM).fold(0.0, f64::max);
