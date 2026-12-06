@@ -112,8 +112,10 @@ fn neck_shared_channel_reaches_where_s_leaves() {
 /// approved under (before pour-pads). Under `auto` (4 layers: all) the clipped crop's pours give six
 /// ADV7511 GND pins no via site (tracks into the F.Cu pour instead; on the real qm they get vias),
 /// the plan joins XT4.1 to pin 34 on F.Cu, and two AVDD wires meet at pin 34's tip: another spot
-/// than the approved one (the real qm under auto has no hook or neck here). This test is about
-/// the drawing's pad entry, not fan-out.
+/// than the approved one. This test is about the drawing's pad entry, not fan-out. Known regression
+/// (user accepted 2026-12-06, owned by action 9): on the real qm under auto the GND fan-out via on
+/// pin 31 takes the escape room of pins 29/30/34; the approved AVDD bar is lost there (forced vias
+/// in pins 30 and 34, ADV_AVDD/ADV_DDCSDA shorts) and `exit_intrusions` stays 0 (issues-backlog).
 #[test]
 fn crop_q3_avdd_enters_along_the_pad_axis() {
     let near_row = |s: &Seg| s.a.0.min(s.b.0) > 133.8 && s.a.1.min(s.b.1) < 72.5;
