@@ -1,4 +1,10 @@
-# 45 — MVP and implementation plan (milestones, tasks, agent orchestration)
+# 45 — MVP and implementation plan (milestones, tasks)
+
+> **Status (2026-12-07).** Historical plan of 2026-10-30/31. M0 to M4b were done as planned
+> ([milestone history](../progress/STATE.md)); after M4 the classic engine was replaced by the topological core.
+> Kept: the milestone ladder (§1), the task and backlog table (§3) and the complexity budget (§5a, still a review
+> rule). Removed: the target repository layout (see [CONTRIBUTING](../../CONTRIBUTING.md)), the agent
+> orchestration and token rules (§2, §4, §5), risks and execution (§6, §7).
 
 **Purpose.** Turn the feasibility study into an executable plan: a milestone ladder that first
 routes **eprom-to-kernal** DRC-clean with native arcs and then climbs to harder boards, plus
@@ -38,21 +44,6 @@ Part of the M4 gate, not an afterthought.
 
 Every milestone ends with a benchmark run `benchmarks/<date>-topor-<version>/` (same boards,
 same procedure) so progress is visible against hand routing and the Topola baseline.
-
-## 2. Repository layout (target)
-
-```
-topor/
-  engine/          Rust crate (pure library, no KiCad types) + PyO3 bindings (feature "python")
-  plugin/          Python IPC plugin: plugin.json, entry script, requirements.txt, wheels/
-  harness/         Python test/bench side: board copy, rip, read/write via pcbnew (headless), DRC, render
-  tools/           build.sh (wheel → plugin dir), bench.sh, render.sh
-  tests/           pytest (integration), fixtures/ (small synthetic boards)
-  docs/            this library; docs/progress/ for the living state (§4)
-```
-
-Engine-side tests: `cargo test` + property tests for the geometry kernel. Harness tests: pytest
-on synthetic boards; gates use the benchmark boards (copies).
 
 ## 3. Task breakdown with model tier
 
@@ -99,54 +90,6 @@ design, hardest implementations, failure diagnosis, gate reviews.
 | **Backlog (after M4)** | **"Route all, repair later": complete every remaining connection allowing violations, then legalise; optional fallback pass, default off, violations always reported** (TopoR-inspired, main session request 2026-11-01; source: TopoR on Wikipedia ([01 §D](../01-bibliography.md#d-topor-eremex))) | S (design F) | M4 | — | 44 §4 |
 | **Backlog (after M4)** | **Teardrop-style smoothing of track-to-pad transitions during routing (tapered curved neck, optional, default off)** (TopoR-inspired, main session request 2026-11-01; source: TopoR on Wikipedia ([01 §D](../01-bibliography.md#d-topor-eremex))) | S (design F) | M4 | — | 44 §4 |
 
-## 4. Orchestration: rotating coordinator, narrow workers
-
-**Roles**
-- **Coordinator (O).** Owns one milestone. Splits it into the tasks above, writes worker briefs,
-  runs gates, decides. Never reads whole source files or whole docs; works from test output,
-  `git diff --stat`, compact DRC/benchmark summaries and worker reports.
-- **Workers (H/S).** One task each, a fresh context, isolated git worktree when tasks run in
-  parallel. Return a short report and leave the code + tests behind.
-- **Expert (F).** Called only for: algorithm design notes (T1.2, T1.3, T2.3, T3.1), diagnosing a
-  failed gate, and a review at each milestone gate. Writes its design as a short note in
-  `docs/progress/notes/` that S workers implement.
-
-**Living state instead of long contexts.** `docs/progress/STATE.md` is the single source of
-truth that lets a coordinator be replaced at any time:
-current milestone and task status · decisions made · open issues · last gate results (numbers) ·
-file map (where things live) · next 3 actions. Every worker report is folded into STATE.md
-by the coordinator in ≤ 5 lines.
-
-**Coordinator rotation.** Hand over (update STATE.md, end) when either a milestone gate is
-passed, or the coordinator's context passes ~50 % of its window, or after ~15 worker
-round-trips. The successor starts with only: this plan (§1–§4), STATE.md, and the docs
-sections listed for the current tasks. Nothing else is carried over.
-
-**Worker brief template (keep ≤ 1 page)**
-1. Goal and the task ID.
-2. Exact files/directories to create or touch; what not to touch.
-3. Acceptance: the command(s) that must pass.
-4. Docs to read: section anchors only (from the table above).
-5. Constraints: Linux only; projects dir read-only (work on copies); no Topola code; integer-nm
-   output; no new dependencies without listing them.
-6. Report format: ≤ 200 words — files changed, test/gate results, open issues, nothing else.
-
-## 5. Token-efficiency rules
-
-- **Cheapest tier first**; escalate H → S → F only after a failed attempt or for tasks marked F.
-- **Tests and gates instead of reviews**: a green property test or a clean DRC summary replaces
-  reading code. Reviews (O/F) only at milestone gates and on F-designed algorithms.
-- **Compact tool output**: DRC and benchmark scripts print a ≤ 20-line summary
-  (counts by type, routed/unconnected, length, vias, arcs); full JSON stays on disk.
-- **Images only at gates**, not per iteration.
-- **Stable brief template** (prompt-cache friendly), docs referenced by anchor, never pasted.
-- **No duplicate work**: one owner per task; parallel workers only on independent tasks
-  (e.g. T0.4 ∥ T0.5 ∥ T0.7), each in its own worktree.
-- **Budget guide** (rough, per task): H ≤ 30 k tokens, S ≤ 120 k, F ≤ 200 k; exceeding it means
-  the brief was too wide → split the task.
-- **Failure handling**: after 2 failed S attempts on the same acceptance, stop and call F for a
-  diagnosis note instead of a third blind attempt.
-
 ## 5a. Complexity budget (Big-O is a review criterion)
 
 No stage may be exponential or factorial in the number of nets, pads or crossings
@@ -172,7 +115,7 @@ Enforcement:
   fail when runtime grows faster than ~m log m × constant between sizes.
 - **Benchmarks record runtime** per board; regressions are gate failures.
 - Runtime targets (4 threads): eprom-to-kernal < 2 s, wiccon-2023 < 10 s; complex boards
-  (reference: **Tanmatsu**, 4 layers ~1820 nets, and **Cyber aegg** = bornhack2026, 4 layers): **first complete-or-best-effort result within minutes, full routing
+  (reference: a private 4-layer board with ~1820 nets, and **Cyber aegg** = bornhack2026, 4 layers): **first complete-or-best-effort result within minutes, full routing
   + optimisation within ~2 hours is acceptable (slack included)** (user, 2026-10-30; TopoR-like). Long runs are
   anytime: improve (rip-up, variants, via/length optimisation) until the user's wall-clock
   budget, show progress, can be stopped with the best result kept. The polynomial-complexity
@@ -183,19 +126,3 @@ Enforcement:
   one diagnosis round (F), the coordinator **stops and escalates to the user** with numbers
   (measured scaling, where time goes, options and their quality cost). No coordinator or worker
   changes a budget on its own.
-
-## 6. Risks for the plan
-
-| Risk | Mitigation |
-|---|---|
-| Metrization (T1.3) harder than estimated | M1 isolates it on a known-good topology; F owns design; gate on eprom only |
-| Brief too vague → expensive worker loops | Acceptance command mandatory in every brief; budget guide forces splitting |
-| State drift between coordinators | STATE.md is the only handover; gates record numbers, not opinions |
-| SWIG harness removed in KiCad 11 | Harness only; engine is KiCad-free; IPC adapter in M4 |
-| Benchmarks not comparable over time | Fixed boards + fixed procedure in benchmarks/README |
-
-## 7. Execution
-
-Execution starts at M0 with a first coordinator. The plan file stays stable; progress goes
-to `docs/progress/STATE.md`. Multi-agent runs need explicit approval from the user
-(given for this plan on 2026-10-30).

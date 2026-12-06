@@ -1,7 +1,7 @@
 """M2 gate: topor's single-layer router re-routes the ripped eprom-to-kernal board.
 
-Criteria and thresholds are the plan's (docs/superpowers/plans/2026-10-31-topor-m2-router.md, Global
-Constraints "M2 gate numbers"). Nothing about the (user-edited) board is pinned: hand facts are measured
+Criteria and thresholds are the M2 plan's ("M2 gate numbers"; the plan is in the git history,
+docs/progress/STATE.md has the result). Nothing about the (user-edited) board is pinned: hand facts are measured
 on a private copy in the same run; source trees are sha256-verified before and after.
 """
 import json

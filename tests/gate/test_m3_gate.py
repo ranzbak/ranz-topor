@@ -1,6 +1,6 @@
 """M3 gate: topor's two-layer router (layers + vias) re-routes the ripped eprom-to-kernal and wiccon-2023.
 
-Thresholds are the plan's (docs/superpowers/plans/2026-10-31-topor-m3-layers-vias.md Task 12).
+Thresholds are the M3 plan's (Task 12; the plan is in the git history, docs/progress/STATE.md has the result).
 M3-R4: zero_slack_wires is printed, not asserted 0; a kept zero-slack wire must be DRC-accepted.
 M3-R5: wiccon's >= 90 % uses `connections_total`, which includes pour-completion connections; the
 signal-only ratio (to.kind != "pour") is printed as well.

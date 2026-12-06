@@ -12,7 +12,7 @@ from topor.config import Config  # noqa: E402
 from topor.findings import Finding  # noqa: E402
 from topor.ports import Decision, Progress, RunSummary  # noqa: E402
 
-NOTE = Path(__file__).resolve().parents[2] / "docs" / "progress" / "notes" / "m4-ui-wireframes.md"
+NOTE = Path(__file__).resolve().parents[2] / "docs" / "dev" / "ui-wireframes.md"
 B8_PREFIXES = ("md_", "sec_", "sum_", "outcome_")  # rows owned by the run report, not by dialogs
 
 

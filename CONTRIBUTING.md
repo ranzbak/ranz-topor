@@ -93,7 +93,7 @@ Run the full local suite (nothing skipped) with `.venv/bin/pytest -q`.
 - Copies for trying the plugin in KiCad go to `scratch/gui/<board>/`; never open a snapshot in KiCad for
   editing.
 - Benchmark and progress images go to `docs/benchmarks/` on disk only — that directory is git-ignored and never
-  committed; quote the key numbers in `docs/progress/STATE.md` or a progress note instead.
+  committed; quote the key numbers in the report or the design note instead.
 
 ## Public and private boards
 
