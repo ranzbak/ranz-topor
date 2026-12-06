@@ -60,3 +60,29 @@ fn octilinear_bands_in_conflict_are_fitted_against_the_other_bands() {
     let line = r.warnings.iter().find(|w| w.contains("runs from their ERBS")).expect("ERBS line");
     assert!(line.contains(&format!("{} octilinear forms fitted again against the other bands (reformed_octi)", e.reformed_octi)), "{line}");
 }
+
+/// Root-causes 2026-12-05 action 6: two bands in conflict are kept across a model gap only when an
+/// ERBS gap lies at the conflict spot, not when one of them has a gap elsewhere on the band.
+/// Approved fixture erbs/river_wrap (smooth, one cycle): wire 5's ERBS has gaps against its inner
+/// neighbours; its drawn conflict with wire 6 (0.028 mm at (19.99, 11.92)) lies away from every gap
+/// spot. Before: the pair was kept "across a gap" (6 pairs). Now wire 6 goes to the selector
+/// (predicted, it has no gap) and is drawn by never drop on its own ERBS: same copper, same 18
+/// violations, but the conflict is no longer hidden as a model gap. The 5 pairs at their gap stay kept.
+#[test]
+fn a_band_is_kept_across_a_gap_only_where_the_gap_is() {
+    let path = format!("{}/tests/fixtures/erbs/model-river_wrap.json", env!("CARGO_MANIFEST_DIR"));
+    let m = BoardModel::from_json(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let mut val = serde_json::to_value(Options::default()).unwrap();
+    val["runs"] = serde_json::json!(1);
+    val["topo_rounds"] = serde_json::json!(1);
+    val["draw_style"] = serde_json::json!("smooth");
+    let r = topor_engine::route::route_with(&m, &Options::from_value(val).unwrap(), &RunControl::new());
+    let e = r.erbs.as_ref().expect("erbs");
+    let viol: usize = r.connections.iter().map(|c| c.violations).sum();
+    let ctx = format!("viol {viol} {e:?}");
+    let pairs: Vec<(usize, usize)> = e.gap_kept_list.iter().map(|g| (g.wire.min(g.other_wire), g.wire.max(g.other_wire))).collect();
+    assert!(!pairs.contains(&(5, 6)), "{ctx}");
+    assert_eq!(pairs, [(4, 5), (3, 4), (2, 3), (1, 2), (0, 1)], "{ctx}");
+    assert_eq!((e.rejected_predicted, e.forced, r.routed, r.connections_total), (1, 1, 10, 10), "{ctx}");
+    assert_eq!(viol, 18, "{ctx}");
+}

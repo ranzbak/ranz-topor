@@ -186,7 +186,7 @@ impl<'a> Drawer<'a> {
             erbs: Vec<Vec2>,
             items: Vec<Item>,
             pneck: Option<(f64, [f64; super::exact::NECK_ZONES])>,
-            gap: bool,
+            gaps: Vec<Vec2>,
             octi: bool,
             n: usize,
             layer: usize,
@@ -202,7 +202,7 @@ impl<'a> Drawer<'a> {
             n: usize,
             layer: usize,
             pts: Vec<Vec2>,
-            gap: bool,
+            gaps: Vec<Vec2>,
             vs: &'a [(usize, Vec2, ViaSize)],
             pneck: std::sync::Arc<Option<super::exact::Neck>>,
         }
@@ -229,13 +229,13 @@ impl<'a> Drawer<'a> {
                 if rb.path.len() < 2 {
                     continue;
                 }
-                let gap = rb.gap;
+                let gaps = rb.gaps.clone();
                 let mut pts = rb.path.clone();
                 pts[0] = s;
                 let m = pts.len();
                 pts[m - 1] = e;
                 self.joint.bands += 1;
-                jobs.push(Job { w, r, n, layer, pts, gap, vs: vs.as_slice(), pneck: pneck.clone() });
+                jobs.push(Job { w, r, n, layer, pts, gaps, vs: vs.as_slice(), pneck: pneck.clone() });
             }
         }
         type Formed = Option<(bool, Option<Vec<Vec2>>, Vec<Item>, Option<(f64, [f64; super::exact::NECK_ZONES])>)>;
@@ -252,7 +252,7 @@ impl<'a> Drawer<'a> {
         let mut bands: Vec<Band> = Vec::with_capacity(jobs.len());
         for (j, f) in jobs.into_iter().zip(formed) {
             match f {
-                Some((octi, o, items, pn)) => bands.push(Band { w: j.w, r: j.r, pts: o.unwrap_or_else(|| j.pts.clone()), erbs: j.pts, items, pneck: pn, gap: j.gap, octi, n: j.n, layer: j.layer, plan: j.pneck }),
+                Some((octi, o, items, pn)) => bands.push(Band { w: j.w, r: j.r, pts: o.unwrap_or_else(|| j.pts.clone()), erbs: j.pts, items, pneck: pn, gaps: j.gaps, octi, n: j.n, layer: j.layer, plan: j.pneck }),
                 None => {
                     self.joint.class.insert((j.w, j.r), CutClass::Static);
                     self.joint.n_static += 1;
@@ -276,6 +276,8 @@ impl<'a> Drawer<'a> {
         // with the deepest overlap of the clearance (nm) and where it is (KiCad frame).
         let mut deep: BTreeMap<(usize, usize), Overlap> = BTreeMap::new();
         let mut stat = vec![false; bands.len()];
+        // Pairs with a violation away from every ERBS gap spot of both bands (root-causes action 6).
+        let mut off_gap: BTreeSet<(usize, usize)> = BTreeSet::new();
         // par-draw phase A: each band against the fixed index (all bands committed), on lanes.
         let this: &Self = self;
         let mut reps: Vec<_> = super::par::map(&bands, |_, b| this.checker.check_against(&this.idx, &b.items, &[]));
@@ -361,13 +363,22 @@ impl<'a> Drawer<'a> {
             for v in &rep.violations {
                 match v.against.strip_prefix("item:").and_then(|t| t.parse::<usize>().ok()).and_then(|id| of_id.get(&id)) {
                     Some(&bj) if bj != bi => {
-                        let at = match b.items.get(v.item) {
+                        let (at, at_gap) = match b.items.get(v.item) {
                             Some(Item::Track(t)) => {
                                 let (s, e) = (t.prim.start(), t.prim.end());
-                                ((s.x as i64 + e.x as i64) / 2, (s.y as i64 + e.y as i64) / 2)
+                                // The violation is the model gap only where an ERBS gap spot of either band
+                                // lies within the clearance zone of the violating track (not elsewhere on the band).
+                                // shortcut: an arc is judged by its chord; enough for the zone test, exact if arcs miss a gap.
+                                let (sf, ef) = (Vec2 { x: s.x as f64, y: -(s.y as f64) }, Vec2 { x: e.x as f64, y: -(e.y as f64) });
+                                let zone = (v.required + t.width) as f64;
+                                let at_gap = bands[bi].gaps.iter().chain(&bands[bj].gaps).any(|&g| crate::geom::dist::seg_dist(g, sf, ef) <= zone);
+                                (((s.x as i64 + e.x as i64) / 2, (s.y as i64 + e.y as i64) / 2), at_gap)
                             }
-                            _ => (0, 0),
+                            _ => ((0, 0), false),
                         };
+                        if !at_gap {
+                            off_gap.insert((bi.min(bj), bi.max(bj)));
+                        }
                         let d = v.required - v.gap;
                         let x = deep.entry((bi.min(bj), bi.max(bj))).or_insert((d, at, v.layer));
                         if d > x.0 {
@@ -391,14 +402,15 @@ impl<'a> Drawer<'a> {
                 }
             }
         }
-        // A model gap of the ERBS (`RunBand::gap`: no over-full cut predicts it; Dayan 1997 PDF
+        // A model gap of the ERBS (`RunBand::gaps`: no over-full cut predicts it; Dayan 1997 PDF
         // p. 26: bands of a routable class keep the spacing) up to `[drawing]
-        // erbs_gap_keep_max_mm` keeps both bands; the gap stays as a counted violation of the band
-        // drawn second. A deeper one, or a predicted conflict, goes to the selector.
+        // erbs_gap_keep_max_mm` keeps both bands when every violation of the pair lies at a gap
+        // spot; the gap stays as a counted violation of the band drawn second. A deeper one, one
+        // away from the gap, or a predicted conflict, goes to the selector.
         let gap_max = (self.opts.erbs_gap_keep_max_mm.max(0.0) * 1e6).round() as i64;
         let mut edges: Vec<(usize, usize)> = Vec::new();
         for (&(a, c), &(d, at, layer)) in &deep {
-            if (bands[a].gap || bands[c].gap) && d <= gap_max {
+            if (!bands[a].gaps.is_empty() || !bands[c].gaps.is_empty()) && !off_gap.contains(&(a, c)) && d <= gap_max {
                 let (ka, kc) = (key(bands[a].w), key(bands[c].w));
                 // The band that would have yielded (the later key) reports the violation.
                 let (yi, oi) = if (ka, bands[a].w, bands[a].r) > (kc, bands[c].w, bands[c].r) { (a, c) } else { (c, a) };
@@ -461,7 +473,7 @@ impl<'a> Drawer<'a> {
             let class = if stat[bi] {
                 self.joint.n_static += 1;
                 CutClass::Static
-            } else if b.gap {
+            } else if !b.gaps.is_empty() {
                 self.joint.n_gap += 1;
                 CutClass::Gap
             } else {
