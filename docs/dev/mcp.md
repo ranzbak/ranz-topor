@@ -1,4 +1,4 @@
-# MCP interface (S3c)
+# MCP interface
 
 A thin MCP server (stdio) around the headless run flow and the report JSON, for reviewing and improving routes
 with an AI client. Nothing here is required to use topor: every tool has a manual equivalent (last column below).
@@ -19,7 +19,7 @@ The MCP Python SDK is **not** a plugin requirement. Install it only where the se
 
 Tested with `mcp` 2.3.0 (`MCPServer`); `server.py` falls back to `FastMCP` of mcp 1.x. The server needs a
 `topor_engine` with the topological core: the venv's, or `TOPOR_ENGINE_SITE=<dir>` (see
-[route-board.md](route-board.md)). `TOPOR_VENV` selects the venv with pcbnew (default `<repo>/.venv`).
+[debug.md](debug.md#routing-a-board-headless-toolsroute_boardsh)). `TOPOR_VENV` selects the venv with pcbnew (default `<repo>/.venv`).
 
 ## Start
 
@@ -51,11 +51,11 @@ State: run ids are kept in `~/.cache/topor/mcp/runs.json` (`TOPOR_MCP_STATE` = a
 
 | Tool | Does | Manual equivalent |
 |---|---|---|
-| `route(board_copy, options)` | Routes a copy. Settings come from `topor.toml` next to the board (non-defaults only), then `options.set` (`{"section.key": value}`). Other options: `timeout_s`, `png` (default true), `whole_project`, `run_timeout_s`. Returns routed/connections, DRC `unconnected`, `routing_new`, `vias`, `detour`, runtime, `run_id`, `png`, and `variants` (the report's variant table, `null` while the report has none). Output goes to `<board dir>.topor-mcp/<run_id>/` (outside the board directory), the run report to `reports/` below it. | `tools/route_board.sh <pcb> <out_dir> --set section.key=value` ([route-board.md](route-board.md)) |
+| `route(board_copy, options)` | Routes a copy. Settings come from `topor.toml` next to the board (non-defaults only), then `options.set` (`{"section.key": value}`). Other options: `timeout_s`, `png` (default true), `whole_project`, `run_timeout_s`. Returns routed/connections, DRC `unconnected`, `routing_new`, `vias`, `detour`, runtime, `run_id`, `png`, and `variants` (the run's variant table, `null` when the result has none). Output goes to `<board dir>.topor-mcp/<run_id>/` (outside the board directory), the run report to `reports/` below it. | `tools/route_board.sh <pcb> <out_dir> --set section.key=value` ([debug.md](debug.md#routing-a-board-headless-toolsroute_boardsh)) |
 | `report(run_id, variant=None)` | Warnings grouped by kind (necking, ignored_rule, time_budget, capacity, planes, ...), cuts (cut / capacity / overflow / squeeze lines), failures grouped by reason with counts and example nets, non-info findings. `variant` selects a row of the variant table when the report has one, else it errors. | `report.md` and `result.json` (`route.warnings`, `route.connections`) in the run's report folder |
 | `explain(run_id, net)` | One net (name, number or unique substring): per connection status, reason and `blocking` when it failed, vias, crossings, and the heaviest factor events of its wires. | the net's rows in `report.md` "Connections"; `result.json` `route.connections` |
 | `set_factor(name, weight=None, report=None, board_copy=None)` | Writes `[factors] weight` / `report` for the factor into `topor.toml` next to the board copy (default: the last one routed; the file is created with its comments when missing). Then call `route` again. | edit `topor.toml`: `[factors]` `weight = { via = 40 }`, `report = { necking = "warning" }` ([configuration.md](../user/configuration.md#factors)) |
-| `review(run_id, spot, verdict, note="")` | Appends `{ts, run_id, board, spot, verdict, note}` to `reviews.jsonl` in the board copy's directory; `verdict` is `good`, `bad` or `neutral`. Input for the learning loop (S3b). | append a JSON line to `reviews.jsonl` by hand |
+| `review(run_id, spot, verdict, note="")` | Appends `{ts, run_id, board, spot, verdict, note}` to `reviews.jsonl` in the board copy's directory; `verdict` is `good`, `bad` or `neutral`. Input for the [learning loop](factors.md#learning-weights-from-hand-routings). | append a JSON line to `reviews.jsonl` by hand |
 | `register_run(routed_copy, input_copy, result=None, name=None)` | Registers a board routed elsewhere (real KiCad, `harness/gui_e2e.py`) for the DRC tools: the routed copy, the unrouted input it came from, optionally the plugin's `result.json` (engine connection ids). Same protected-roots rule. | - |
 | `drc(run_id, limit=200, severities=None)` | kicad-cli DRC (`--refill-zones --all-track-errors`) of the input and the routed copy with the board's `.kicad_pro`/`.kicad_dru` provably used, as a DELTA: one row per new violation that names our copper (id, type, class, nets, layers, x/y, item uuids, our tracks/vias with their engine connection ids, nearest engine violation), counts per class (input / routed / ours), `other_new`, unconnected per net. `rows` holds errors only by default (`severities=["error", "warning"]` adds warnings); `summary` / `ours_by_severity` count both. Fails with `DRC_WITHOUT_PROJECT` / `RULES_MISMATCH` instead of numbers under other rules. | `kicad-cli pcb drc --format json --refill-zones --all-track-errors` on both boards, diff by hand |
 | `drc_spots(run_id, cls=None, per_class=0, zoom=20, keep_session=True, severities=None, match_min=0.5)` | Real KiCad (Xephyr, isolated home): Inspect -> Design Rules Checker -> Run DRC once, the dialog's Warnings box unticked (errors only by default; `severities=["error", "warning"]` keeps warnings), then every wanted row (all; `cls` = one class or type; `per_class` caps each class, shorts/crossings always kept) selected as a user does; per row the dialog and the board view at the marker (yellow ring) as PNG, GUI vs kicad-cli text, `match` (text + items + selection, and `focus_score` >= `match_min`: 1 / (1 + (focus_d_mm / scale)^2), focus_d_mm = KiCad's focus point to the row's nearest geometry, scale = 1 mm + half the row's geometry extent, graded, no cutoff, and the row's marker on screen), `focus_mm`/`focus_d_mm`. KiCad centres the row's items (for track rows the middle of their bounding box, up to several mm from the marker), so the ring and the crop are put on the row's own marker from the measured view transform (`marker_px`, `marker_visible`; a marker off screen = no match, `why` says so); `focus_repeat` marks a focus point equal to the previous row's although the markers are > 1 mm apart. A row the walk cannot reach (the dialog shows other item lines: relocated by text first; a line never read keeps stepping the same way until a known line shows; a KiCad that has not moved the selection yet is waited for, not counted as a relocation) is reported and the walk goes on. One KiCad for the whole list (`kicad_starts_this_call`); a failed row is reported and the walk goes on. | DRC dialog, click each row, look |
@@ -69,19 +69,22 @@ Notes and limits:
 - `explain` derives its factor events (length, via, crossing, necking) from report fields, weighted with the
   `topor.toml` weights or the documented defaults. The engine does not emit per-wire factor costs yet; when it
   does, `explain` should read them instead.
-- The variant table is read from `variants` in `result.json` (top level or in `route`): a list of rows, each with
-  `id` and/or `name` and optionally the variant's own `route` dict. The report has no such table yet, so `route`
-  returns `variants: null` and `report(variant=...)` says so.
+- The variant table is read from `variants` in `result.json` (top level or in `route`; the engine's TopoR variant
+  table): a list of rows, each with `id` and/or `name` and optionally the variant's own `route` dict.
 - Layer roles from `topor.toml [layers]` are not passed to `route` (`harness/route_board.py` resolves roles from the
   board's KiCad layer types).
 - Tests: `pytest tests/mcp_server` (unit, no SDK, no router). The routing and stdio tests carry the `gate` marker:
   `PYTHONPATH=<mcp-site> TOPOR_ENGINE_SITE=<site> pytest -m gate tests/mcp_server`.
 
-## DRC feedback (mcp-drc)
+## DRC feedback
 
 The loop "route -> KiCad DRC -> look at each spot -> Cleanup -> what broke" (skill `drc-feedback`): `route` (or
 `register_run`) -> `drc` -> `drc_spots` -> `cleanup` -> `compare` between builds/settings; `gui_session stop` at the
-end. Design note: [design/mcp-drc.md](design/mcp-drc.md).
+end. Everything works on copies under the run's out dir (`<out>/mcp/...`).
+
+Invariants: never the user's KiCad or `~/work/kicad/projects`; every process the tools start is stopped by its own
+pid; a DRC number is only returned when the project proof passed; GUI tools never return partial success silently
+(a failed step is a loud `ToolError` naming the step, with a screenshot, never retried by improvising).
 
 - **Isolated KiCad home, always.** Every KiCad process the tools start (`kicad-cli version`, `kicad-cli pcb drc`,
   `route`'s route_board.sh with its pcbnew / kicad-cli, the GUI session) runs with HOME/XDG/KICAD_CONFIG_HOME in
@@ -111,17 +114,20 @@ end. Design note: [design/mcp-drc.md](design/mcp-drc.md).
   `scripting/plugins/` (never shipped: tools/build.sh copies no harness/, tested), active only with the session's
   socket/token env. Unix socket in the 0700 session home, 0600 token, fixed commands: `windows menu place buttons
   button checkboxes set_checkboxes list drc_state drc_rows drc_list_rect drc_selected dialog_status status
-  canvas_rect zoom finest_grid ping`; no code execution. Buttons and menu items are posted wx events (a modal dialog
-  never blocks the helper); menu events go to the item's own menu (KiCad's ACTION_MENU).
+  canvas_rect zoom finest_grid drc_marker ping`; no code execution. Buttons and menu items are posted wx events (a
+  modal dialog never blocks the helper); menu events go to the item's own menu (KiCad's ACTION_MENU). Helper not
+  loaded (e.g. a KiCad that drops legacy SWIG action plugins) = loud error; there is no pixel fallback.
 - **KiCad facts (10.0.8).** kipy 0.8 has no DRC or cleanup message: `run_action` opens the dialogs but cannot set,
   run or read them, and the modal Cleanup dialog blocks the API. A synthetic `wx.dataview` select/ensure-visible of
   a solder_mask_bridge row crashed pcbnew three times; a real click + Down keys never did. The DRC dialog's gear
   toggles live in pcbnew.json `"DRC"`: `report_all_track_errors` (= `--all-track-errors`), `crossprobe`,
-  `scroll_on_crossprobe`. "Delete tracks connecting different nets" deletes the copper of BOTH nets around a short
+  `scroll_on_crossprobe` (with the KiCad 9 `drc_dialog` keys the GUI showed 49 rows where kicad-cli showed 51). "Delete tracks connecting different nets" deletes the copper of BOTH nets around a short
   (wiccon e2e: one synthetic MOSI-SCLK short -> 4 "Remove track shorting two nets", SCLK newly unconnected).
 - **Tests.** `tests/mcp_server/test_mcp_drc.py` (recorded public wiccon fixtures in `fixtures/drc/`; no KiCad), and
   `tests/mcp_server/test_mcp_drc_gui.py` (marker `gui`: wiccon hand copy + one synthetic short + one dangling stub
   (a warning the default walk skips); drc_spots over all classes and cleanup in one pcbnew).
+- **Rejected.** The older ad-hoc scripts (`kicad_session`, `drc_records`, `drc_spots`) were not reused: fixed sleeps,
+  rows found by pixel, row order taken as report order, the board edited to zoom. Rows are matched by text instead.
 
 ### Borrowed code (provenance)
 

@@ -6,7 +6,7 @@
 # need one run), --no-png; then prints tools/prof_table.py and writes <out>/prof.json (sidecar "metrics" object) and
 # <out>/prof.md. --flame also wraps the run in `perf record -k mono -F 499 -g` and writes flame-run.svg, flame-loop.svg and
 # flame-stages.svg (root = stage) next to it; needs perf, rustfilt and inferno (cargo install inferno) on PATH, and an
-# engine built with debug info + frame pointers (docs/dev/profiling.md). Extra options go to route_board.sh, e.g.
+# engine built with debug info + frame pointers (docs/dev/debug.md "Profiling a run"). Extra options go to route_board.sh, e.g.
 # `--timeout 600 --set optimize.seed=1`. Environment as route_board.sh (TOPOR_VENV, TOPOR_ENGINE_SITE).
 # Timing numbers for decisions come from an exclusive ccx43 (hz.sh job --exclusive); locally it is a smoke test.
 set -euo pipefail

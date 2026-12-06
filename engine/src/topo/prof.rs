@@ -1,4 +1,4 @@
-//! TW0 profiling counters: where the time of one run goes (design: docs/dev/profiling.md).
+//! TW0 profiling counters: where the time of one run goes (design: docs/dev/debug.md "Profiling a run").
 //!
 //! Switch: the environment variable `TOPO_PROF` (any value; read once) or [`set_on`] (tests).
 //! Off, every hook is one relaxed load of a static flag and nothing else (no clock read, no

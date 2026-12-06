@@ -148,7 +148,7 @@ def route(board_copy: str, options: dict | None = None) -> dict:
     }
     if m.get("stop_reason") == "no engine":
         out["hint"] = ("the engine routed nothing ('no engine'): the installed topor_engine lacks the topological "
-                       "core; set TOPOR_ENGINE_SITE to a newer wheel's site directory (docs/dev/route-board.md)")
+                       "core; set TOPOR_ENGINE_SITE to a newer wheel's site directory (docs/dev/debug.md, Routing a board headless)")
     if m.get("png_error"):
         out["png_error"] = m["png_error"]
     try:

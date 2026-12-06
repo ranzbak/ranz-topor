@@ -1,4 +1,4 @@
-//! TW0 profiling counters (docs/dev/profiling.md): switched on they change nothing in the copper and
+//! TW0 profiling counters (docs/dev/debug.md "Profiling a run"): switched on they change nothing in the copper and
 //! account for the run's wall time stage by stage; switched off there is no report.
 //! One test: the switch is process-wide.
 
