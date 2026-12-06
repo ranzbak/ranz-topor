@@ -1,6 +1,7 @@
 # ho-bands (HANDOVER H2): a band's form is fitted against its neighbours' bands
 
-Status: design OK (lead 2026-12-05), implemented (joint.rs reserve_bands). Base: ho-widths 08b6ed85 (main 617dd0db + H1).
+Status: design OK (lead 2026-12-05), implemented (joint.rs reserve_bands). Rebased on main 99573d94 (H1 merged), r2 2026-12-06
+with the loser order fix and the gap add-on (root-causes 2026-12-05 action 6, below).
 RCA data: reports/ho-bands-20261205-0300.md (det s0 qm + bh26, copper = the H1 tip; dumps in hz-runs/hbr, hbr2, hbr3).
 
 ## What the RCA found (A2 on the H1 tip: qm 24 KiCad / 21 drawn, bh26 21 / 16)
@@ -51,6 +52,23 @@ segment against the wiring already transformed:
    ERBS points against the kept bands, as for any-angle losers.
 4. Pass 2 (gap_kept / selector) unchanged; a residual conflict goes the old way, counted (`reformed_octi` next to
    `necked` in result.json `erbs` and the ERBS line).
+
+## Add-on (root-causes action 6): kept across a gap only where the gap is
+
+Before: a conflict pair up to `erbs_gap_keep_max_mm` was kept when either band had an `erbs_gap` anywhere
+(`RunBand::gap`, one bool per band), so a conflict made elsewhere (an octilinear form leaving its ERBS, a neck) was
+hidden as a model gap (qm JS1_5 / JS1_9). Now:
+
+- The ERBS check hands back every place of an `erbs_gap` (`check_layer_spots`; `check_layer` keeps one worst place
+  per pair, which missed the second squeeze of a symmetric pair on erbs/gap_squeeze), on both stretches of a band pair.
+  `RunBand::gaps` holds them (empty = no gap; the loser class `gap` reads that).
+- A pair is kept across a gap only when every one of its band-band violations lies at such a place: a gap point of
+  either band within the violation's clearance zone (required clearance + the violating track's width) of the
+  violating track. Otherwise the pair goes to the selector as before. No option: a gap elsewhere on the band says
+  nothing about this conflict (Dayan 1997 PDF p. 26: the gap is a defect of the bands at that place).
+- Test `a_band_is_kept_across_a_gap_only_where_the_gap_is` (approved erbs/river_wrap, smooth): wire 5 has gaps against
+  its inner neighbours, its conflict with wire 6 (0.028 mm at (19.99, 11.92)) lies away from them. gap_kept 6 -> 5,
+  wire 6 to the selector and drawn by never drop on its own ERBS (forced 0 -> 1): same copper, 18 = 18 violations.
 
 ## Literature
 
@@ -103,7 +121,7 @@ segment against the wiring already transformed:
    The funnel goes out to a spoke tip of a long pin-row cut (erbs.rs:1268 tip radius, :1297 `Detour::From`) and comes
    back. These are the ERBS crossings behind qm JS_MOSI and bh26 JS2_2 / JS1_1. `harness.erbs_accept` now counts them
    (`spikes`, `with_spikes` in the summary; qm 329 in 42 stretches, bh26 319 in 40 on the H1 tip).
-3. gap_kept is decided by a per-band flag (joint.rs:373), not by whether the ERBS have a gap at the conflict spot.
+3. (done in r2, add-on above) gap_kept was decided by a per-band flag, not by whether the ERBS have a gap at the conflict spot.
 4. Draw order changes copper on H1's gap_middle_neck and on two wires round a corner, on the H1 tip and here alike
    (verifier's `vfy_reverse_draw_order`; reformed_octi 0 on both). The drawing's octilinear form follows whichever
    neighbour is drawn already (octi.rs `follow_x`). That is draw time, not the joint commit, so this branch does not
