@@ -156,9 +156,36 @@ fn via_force_relocate_equal_clearance() {
         let mut v = vias(&r.items);
         v.sort_by(|a, b| a.0.total_cmp(&b.0));
         assert_eq!(v.len(), 2, "{lp}: {v:?}");
+        dump("via_force_relocate_equal_clearance", &m, &r.items, &[(9.0, 7.0), (14.0, 7.0)]);
         assert!((v[0].0 - 9.0).abs() <= 0.25 && (v[1].0 - 14.0).abs() <= 0.25, "{lp}: {v:?}");
         clean(&m, &r.items);
     }
+}
+
+/// `V54_DUMP=<dir>`: writes `<name>-model.json` and `<name>-run.json` (copper, vias, `expect` =
+/// the approved via sites) for harness/via_reloc_pattern_png.py (patterns awaiting re-approval).
+fn dump(name: &str, m: &BoardModel, items: &[Item], expect: &[(f64, f64)]) {
+    let Ok(dir) = std::env::var("V54_DUMP") else { return };
+    let segs: Vec<_> = tracks_l(items).into_iter().map(|(l, net, w, a, b)| serde_json::json!([l, format!("N{net}"), w, [[a.0, a.1], [b.0, b.1]]])).collect();
+    let vs: Vec<_> = items.iter().filter_map(|i| if let Item::Via(v) = i { Some(serde_json::json!([format!("N{}", v.net), [v.at.x as f64 / MM, v.at.y as f64 / MM], v.d as f64 / MM])) } else { None }).collect();
+    std::fs::write(format!("{dir}/{name}-model.json"), serde_json::to_string(m).unwrap()).unwrap();
+    std::fs::write(format!("{dir}/{name}-run.json"), serde_json::json!({"segs": segs, "vias": vs, "expect": expect}).to_string()).unwrap();
+}
+
+/// (layer, net, width mm, a, b) of one drawn segment.
+type Seg = (u32, i32, f64, (f64, f64), (f64, f64));
+
+fn tracks_l(items: &[Item]) -> Vec<Seg> {
+    items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Track(t) => match t.prim {
+                topor_engine::geom::quant::TrackPrim::Seg { a, b } => Some((t.layer, t.net, t.width as f64 / MM, (a.x as f64 / MM, a.y as f64 / MM), (b.x as f64 / MM, b.y as f64 / MM))),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
 }
 
 fn tracks(items: &[Item]) -> Vec<((f64, f64), (f64, f64))> {
@@ -280,6 +307,7 @@ fn via_pair_slide_two_vias() {
         let mut v = vias(&r.items);
         v.sort_by(|a, b| a.0.total_cmp(&b.0));
         assert_eq!(v.len(), 2, "{lp}: {v:?}");
+        dump("via_pair_slide_two_vias", &m, &r.items, &[(5.0, 7.0), (17.0, 7.0)]);
         // Centred between the own pad and the wall (equal push), 5.0 and 17.0.
         assert!((v[0].0 - 5.0).abs() <= 0.25 && (v[1].0 - 17.0).abs() <= 0.25, "{lp}: {v:?}");
         clean(&m, &r.items);

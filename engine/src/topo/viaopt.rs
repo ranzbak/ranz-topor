@@ -297,8 +297,9 @@ pub struct ViaCtx<'a> {
 /// the loop's factors at their weights: `violation` per unit of graded deficit ([`deficit_cost`]),
 /// the packer's overflow at the loop search's weight (`overflow x max(violation / overflow, 1)`,
 /// loop_body `conn_reg`) per unit of the plan model's overflow price ([`ViaPack`]),
-/// `via_squeeze` per fully squeezed site (room left round the via below one via diameter,
-/// [`super::factors::squeeze_amount`]) and `length` per mm of wire through the via at the
+/// `via_squeeze` per site squeezed by one via diameter (room left round the via below one via diameter,
+/// [`super::factors::squeeze_amount`], graded on below a gap of 0)
+/// and `length` per mm of wire through the via at the
 /// default class, scaled by `(w + s) / ws0` (detour price by area).
 #[derive(Clone, Copy, Debug)]
 pub struct SitePrice {
@@ -949,10 +950,13 @@ pub fn relocate_vias(cx: &ViaCtx, plans: &mut BTreeMap<WireId, super::draw::Plan
             let len_w = pr.length_mm * (st.wires[v.w].w + st.wires[v.w].s) / pr.ws0 / 1e6;
             // The site's price (mm): deficit (graded only), overflow, room (via squeeze on the force
             // gap `g`: the via's own pads take room too, so the length does not pull it into them),
-            // length.
+            // length. The room keeps grading below a gap of 0 (`squeeze_amount` without its cap at
+            // 1): a site already in deficit must not lose to length alone (qm JS_INTA_5V moved onto
+            // its own pad centre for 0.023 mm, vfy-via-reloc-pack F3).
+            let room = |g: f64| if rv > 0.0 { ((2.0 * rv - g) / (2.0 * rv)).max(0.0) } else { 0.0 };
             let cost = |k: usize, p: Vec2, sites: &[Site], g: f64| -> f64 {
                 let def = if cx.graded { pr.viol_mm * deficit_cost(cx, &tracks, &v.near, sites, (v.w, v.i), net, rv, c, k, p) } else { 0.0 };
-                def + pr.over_mm * over_of(k).unwrap_or(0.0) + pr.squeeze_mm * super::factors::squeeze_amount(g, 2.0 * rv) + len_w * ((p - prev).len() + (next - p).len())
+                def + pr.over_mm * over_of(k).unwrap_or(0.0) + pr.squeeze_mm * room(g) + len_w * ((p - prev).len() + (next - p).len())
             };
             let eval = |s: f64, sites: &[Site]| -> Option<(f64, f64, usize, Vec2, f64)> {
                 let k = tr.trav(s);

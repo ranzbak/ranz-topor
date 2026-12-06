@@ -669,6 +669,7 @@ fn bent_relocated_site(price: topor_engine::topo::viaopt::SitePrice) -> ((f64, f
     let mut cm = CapModel::new(&st, &packer, &dirs, &evl, 1, 1.0);
     let mut pl = topor_engine::topo::draw::plan(&evl[w], 2);
     (pl.vias, pl.at) = (cm.via_iv[w].clone(), cm.via_k[w].clone());
+    let k_plan = cm.via_k[w][0];
     let rule = m.rules.net_rule(1);
     let (rv, c) = (0.5 * rule.via_d as f64, m.rules.clearance_of(1) as f64);
     let (via_r, clear, via_via, alt_r, via_via_k) = (|_: i32| rv, |_: i32| c, |_: i32, _: i32| 2.0 * rv + c, |_: i32| Vec::new(), |_: i32, _: usize, _: i32| 2.0 * rv + c);
@@ -677,6 +678,9 @@ fn bent_relocated_site(price: topor_engine::topo::viaopt::SitePrice) -> ((f64, f
     let mut pk = Pk(&mut cm, &evl);
     let (sites, _) = relocate_vias(&cx, &mut plans, &evl, Some(&mut pk));
     let p = sites[&(w, 0)].1;
+    // vfy M6: the model follows the moved via (Gauss-Seidel take)
+    assert_ne!(sites[&(w, 0)].0, k_plan, "the fixture moves the via to another traversal");
+    assert_eq!(cm.via_k[w][0], sites[&(w, 0)].0, "the model holds the via where the relocation put it");
     ((p.x / MM, -p.y / MM), (1.0, 10.0), (15.0, 10.0))
 }
 
@@ -742,6 +746,51 @@ fn the_relocation_overflow_price_is_the_models_and_leaves_it_unchanged() {
         cm.set_via_ks(w, &evl[w], &k0);
     }
     assert_eq!(cm.total().to_bits(), t0.to_bits());
+}
+
+/// M4 (verifier vfy-via-reloc-pack F2): as above with the packer's via squeeze on: the table leaves the squeeze change out.
+#[test]
+fn the_relocation_overflow_price_leaves_the_via_squeeze_out() {
+    use topor_engine::topo::pack::Packer;
+    use topor_engine::topo::refine::CapModel;
+    let pads = [("W1", 1, 1.0, 10.0, 1.0, 1.0, 99), ("W2", 1, 29.0, 10.0, 1.0, 1.0, 99), ("X1", 2, 12.0, 1.0, 1.0, 1.4, 99), ("X2", 2, 12.0, 19.0, 1.0, 1.4, 99), ("Y1", 3, 16.0, 1.0, 1.0, 1.4, 99), ("Y2", 3, 16.0, 19.0, 1.0, 1.4, 99), ("Z1", 4, 14.0, 9.1, 1.0, 1.0, 99), ("Z2", 4, 14.0, 10.9, 1.0, 1.0, 99)];
+    let mut m = board_layers(30.0, 20.0, 4, &pads, 2);
+    m.rules.default.via_d = 600_000;
+    m.rules.default.via_drill = 300_000;
+    let b = board::build(&m, &BuildOpts { existing_vias: true, keepouts: true, copper_shapes: true, ..BuildOpts::default() }).unwrap();
+    let wt = InitWeights::default();
+    let mut st = State::new(&b.proj);
+    for (net, ra, rb) in [(2, "X1", "X2"), (3, "Y1", "Y2"), (1, "W1", "W2")] {
+        st.route_conn(&conn(&m, &b, net, ra, rb), &wt, 1.0).expect("routed");
+    }
+    let smd = |o: usize| b.smd_layer(o);
+    let base = layers::assign(&st, &smd, &LayerParams { via_between: true, ..LayerParams::default() });
+    let w = (0..st.wires.len()).find(|&w| st.wires[w].alive && st.wires[w].net == 1).expect("W");
+    let mut evl = base.events.clone();
+    let ev = &base.events[w];
+    evl[w] = vec![(ev[0].0, ev[0].1, 0), (ev[ev.len() - 1].0, ev[ev.len() - 1].1, 1)];
+    let mut packer = Packer::for_model(&m, &Options::default(), &b.proj);
+    packer.via_squeeze = 5.0;
+    let dirs = packer.taut_dirs(&st);
+    let mut cm = CapModel::new(&st, &packer, &dirs, &evl, 1, 1.0);
+    let over = |cm: &CapModel| cm.total() - cm.squeeze() - cm.nosite() as f64;
+    let (t0, of0, k0) = (cm.total(), cm.overfull_list(), cm.via_k[w].clone());
+    let (ka, kb) = cm.via_iv[w][0];
+    let tab = cm.via_k_over(w, &evl[w], 0, ka, kb);
+    assert_eq!((cm.total().to_bits(), cm.overfull_list(), cm.via_k[w].clone()), (t0.to_bits(), of0, k0.clone()), "the model is left as it was");
+    assert!(tab.iter().flatten().count() > 1 && tab.iter().flatten().any(|&x| x > 0.0), "a priced interval: {tab:?}");
+    let o0 = over(&cm);
+    let q0 = cm.squeeze();
+    let mut sq_moved = false;
+    for (j, x) in tab.iter().enumerate() {
+        let Some(x) = *x else { continue };
+        cm.set_via_at(w, &evl[w], 0, ka + j);
+        sq_moved |= (cm.squeeze() - q0).abs() > 1e-6;
+        assert!((over(&cm) - o0 - x).abs() < 1e-6, "traversal {}: table {x}, model {}", ka + j, over(&cm) - o0);
+        cm.set_via_ks(w, &evl[w], &k0);
+    }
+    assert_eq!(cm.total().to_bits(), t0.to_bits());
+    assert!(sq_moved, "some traversal changes the via squeeze (the split is exercised)");
 }
 
 /// CH-9 fix 2 (verifier V1): the loop's first measure reuses the layer refinement's final capacity

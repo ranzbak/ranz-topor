@@ -33,6 +33,9 @@ pub(super) fn relocate_plan_vias(model: &BoardModel, opts: &Options, st: &State,
     let via_hole = |net: i32, k: usize| crate::vias::via_sizes(&model.rules, net, opts).get(k).map_or(f64::NEG_INFINITY, |&s| crate::vias::via_hole_need(&model.rules, s, margin));
     let cx = super::super::viaopt::ViaCtx { st, margin, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: opts.via_pair_room, grid: super::super::gridsnap::via_grid(opts), site_slack: if packer.site_planned { packer.site_slack } else { 0.0 }, window_taut: packer.site_window_taut, graded: opts.via_relocate_cost == ViaRelocateCost::Graded, alt_r: &alt_r, via_via_k: &via_via_k, pair_net: &pair_net, via_hole: &via_hole, price: super::super::viaopt::SitePrice::of(reg, (model.rules.default.width + model.rules.default.clearance) as f64) };
     let planned: BTreeSet<(usize, usize)> = cm.overfull_list().into_iter().collect();
+    // I3: the no-site counts are repriced per moved wire against the others' vias, so they depend
+    // on the restore order: they come back as they were, like the traversals
+    let (nosite0, total0) = (cm.nosite.clone(), cm.total());
     let mut pk = PlanPack { cm, ev: &lr.events, orig: BTreeMap::new() };
     let (mut sites, rr) = super::super::viaopt::relocate_vias(&cx, plans, &lr.events, Some(&mut pk));
     // I1: the edge-layers the plan packed that the relocated vias leave over-full
@@ -41,8 +44,9 @@ pub(super) fn relocate_plan_vias(model: &BoardModel, opts: &Options, st: &State,
     for (w, ks) in orig {
         cm.set_via_ks(w, &lr.events[w], &ks);
     }
-    // I3: the plan's model is the plan again (plan_vs_draw and the compass read it)
-    debug_assert_eq!(cm.overfull_list().into_iter().collect::<BTreeSet<_>>(), planned);
+    cm.nosite = nosite0;
+    // I3: the plan's model is the plan again, bit for bit (plan_vs_draw and the compass read it)
+    debug_assert_eq!(cm.total().to_bits(), total0.to_bits());
     // grid-snap r2: a via moved onto the grid must not change the plan's pour cut-offs (the
     // pour term the plan priced, [`super::super::pourplan`]): with the grid moves the plan copper
     // cuts off no more than without them, else the moves of the vias on the wires that bound a

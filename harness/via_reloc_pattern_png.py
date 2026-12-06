@@ -1,6 +1,7 @@
 """PNG of a via-reloc-pack crop pattern (engine/tests/topo_via_reloc_pack.rs, PROPOSED, needs the user's OK): the
-model's pads, then one panel per engine run (the JSON the test writes with VRP_DUMP=<file>): copper of every net
-(F.Cu solid, B.Cu hatched), the focus net strong, the others grey; vias yellow; violations ringed yellow.
+model's pads, then one panel per engine run (the JSON the test writes with VRP_DUMP=<file>, or topo_vias54's
+V54_DUMP=<dir>): copper of every net (F.Cu solid, B.Cu hatched), the focus net strong, the others grey; vias yellow;
+violations ringed yellow; the run's `expect` via sites (approved answer) dashed green.
 
     python -m harness.via_reloc_pattern_png OUT.png MODEL.json NET "title" label=run.json [label=run.json ...]
 """
@@ -42,6 +43,8 @@ def _panel(ax, model, focus, d, title):
         ax.add_patch(Polygon(list(g.exterior.coords), closed=True, fc=col, ec="k", lw=0.2, alpha=0.5 if back else 0.9, hatch="////" if back else None, zorder=3 if back else 4))
     for net, at, dia in d["vias"]:
         ax.add_patch(Circle(at, dia / 2, fc="#dddd66" if net == focus else "#eeeecc", ec="k", lw=0.8 if net == focus else 0.3, zorder=5))
+    for x, y in d.get("expect", []):  # the approved via sites, dashed
+        ax.add_patch(Circle((x, y), 0.4, fc="none", ec="#2ca02c", lw=1.6, ls="--", zorder=8))
     for v in d.get("violations", []):
         ax.plot(*v["at"], "o", ms=14, mfc="none", mec="#e6c700", mew=2.5, zorder=9)
     flen = sum(LineString(pts).length for _, net, _, pts in d["segs"] if net == focus)
