@@ -316,3 +316,28 @@ fn a_pad_flanked_by_a_diff_pair_gets_no_fanout() {
     m.rules.diff_pairs = vec![serde_json::from_value(serde_json::json!({"p": 2, "n": 3, "p_name": "A", "n_name": "B"})).expect("pair rule")];
     assert!(pour_conns(&m, &opts(Fanout::All)).is_empty());
 }
+
+/// vfy-pour-pads V11 (r6 carve-out; the core's placing derives `pour_terms` from the
+/// far-terminal connections): GND pads C2..C5 lie off the pours, each planned to the far terminal
+/// of the B.Cu pour z1 (`never`, 2 layers; C1 sits in the F.Cu fill z2, z0 is a small F.Cu piece).
+/// When C5.1's wire is laid again, C5.1 and the terminal are one part only through the far-terminal
+/// wires, so the carve-out keeps it from the search for a part still apart: its reported ends are
+/// C5.1 > C2.1. With no pour terminals in the derivation (V11) that search sends it to the
+/// terminal's part (C5.1 > pour:z1). Measured with a probe of the variants: the pad ends `x.a` as
+/// the set (V12) give C5.1 > C2.1 as well (see reports/test-gaps-7-10-*.md).
+#[test]
+fn a_wire_joined_only_through_a_pour_terminal_is_laid_pad_to_pad() {
+    let pads = [("C1", "1", 1, 6.12, 5.12, 1.0, 1.0), ("C2", "1", 1, 3.62, 12.20, 1.0, 1.0), ("C3", "1", 1, 6.24, 16.30, 1.0, 1.0), ("C4", "1", 1, 12.40, 10.56, 1.0, 1.0), ("C5", "1", 1, 5.74, 13.07, 1.0, 1.0)];
+    let m = board(20.0, 20.0, &pads, &[(1, 0, 11.62, 1.49, 15.05, 3.07, &[]), (1, 2, 6.53, 4.71, 13.07, 9.15, &[]), (1, 0, 5.82, 3.84, 13.02, 8.52, &["C1.1"])]);
+    let mut val = serde_json::to_value(opts(Fanout::Never)).unwrap();
+    val["runs"] = serde_json::json!(1);
+    val["topo_rounds"] = serde_json::json!(1);
+    let o = Options::from_value(val).unwrap();
+    let planned: BTreeSet<String> = decompose(&m, &o, &[0, 2]).connections.iter().map(|c| format!("{}>{}", c.from.label, c.to.label)).collect();
+    assert_eq!(planned, ["C2.1", "C3.1", "C4.1", "C5.1"].iter().map(|p| format!("{p}>pour:z1")).collect(), "setup: four far-terminal wires");
+    let r = route_with(&m, &o, &RunControl::new());
+    let ends: BTreeSet<String> = r.connections.iter().map(|c| format!("{}>{}", c.from.label, c.to.label)).collect();
+    assert_eq!(r.failed + r.partial, 0, "{ends:?}");
+    assert!(ends.contains("C5.1>C2.1"), "C5.1 is laid pad to pad: {ends:?}");
+}
+
