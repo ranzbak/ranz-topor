@@ -106,9 +106,9 @@ fn a_fill_joined_pad_over_a_pour_gets_its_own_connection() {
     assert!(d.connections.is_empty(), "{:?}", d.connections.len());
 }
 
-/// "at_risk": a pin-row pad, with a foreign pad of its (3+ pad) footprint within one via diameter
-/// + 2 clearances (U1.2 between U1.1 / U1.3 at 0.5 mm pitch); a lone 2-pad part's GND pad (C1, 3
-/// mm apart) is not at risk, but gets its via under "all".
+/// "at_risk": a pin-row pad, with a foreign pad of its (3+ pad) footprint within one via
+/// diameter plus 2 clearances (U1.2 between U1.1 / U1.3 at 0.5 mm pitch); a lone 2-pad part's GND
+/// pad (C1, 3 mm apart) is not at risk, but gets its via under "all".
 #[test]
 fn at_risk_names_pin_row_pads_only() {
     let pads = [
