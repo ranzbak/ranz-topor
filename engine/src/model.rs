@@ -1300,14 +1300,17 @@ pub struct Options {
     /// every fan-out pad; `at_risk`: only pads at risk (a pin row: a 3+ pad footprint with a
     /// foreign-net pad of it closer than one via diameter + 2 clearances; or other parts' foreign-net
     /// pads within that reach on both sides; lead 2026-12-06); `never`: none (only pads the fill does not reach
-    /// get a stub, as before); `auto`: `all` with 4+ copper layers, else `at_risk` (on 2 layers the
-    /// vias take the bottom layer's signal room, esp 2026-12-06).
+    /// get a stub, as before); `auto`: `all` with 4+ copper layers, else `never` (user 2026-12-06,
+    /// vfy F6: on 2 layers the vias take the bottom layer's signal room, esp and wiccon-2023 got
+    /// knock-on DRC; until root-causes action 9 prices fan-out blocking;
+    /// [`crate::decompose::fanout_mode`]).
     pub plane_fanout: Fanout,
     /// pour-pads (`topor.toml [planes] fanout_exit_cost`, default 100): price, in `via` prices, of a
     /// plane stub's via or stub reaching fully into a signal pad's exit rectangle (graded by depth).
     pub plane_fanout_exit_cost: f64,
-    /// pour-pads (`topor.toml [planes] fanout_side_mm`, default 0.5): price, in mm of stub, of a via
-    /// off a 2-pad part's pad along its long axis instead of off its long side (graded by angle).
+    /// pour-pads (`topor.toml [planes] fanout_side_mm`, default 0.5): price, in mm of stub, of a
+    /// fan-out pad's via off a 2-pad part's pad along its long axis instead of off its long side
+    /// (graded by angle; fan-out pads only since r6, so not under `fanout = never`).
     pub plane_fanout_side_mm: f64,
     /// pour-pads (`topor.toml [planes] fanout_share_excess`, default 1): price, in `via` prices per
     /// mm, of a fan-out pad's stub to a shared via beyond the length of its own via site's stub.

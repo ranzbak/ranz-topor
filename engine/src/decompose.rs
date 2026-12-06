@@ -277,10 +277,23 @@ pub fn decompose(model: &BoardModel, opts: &Options, layers: &[u32]) -> Decompos
     decompose_with(model, opts, layers, &BTreeSet::new(), &BTreeSet::new())
 }
 
+/// pour-pads (`[planes] fanout`): the mode in effect on `model`. `auto` = `all` with 4+ copper
+/// layers, else `never` (user 2026-12-06, vfy F6: no fan-out vias on 2 copper layers until
+/// root-causes action 9 prices fan-out blocking; esp and wiccon-2023 got knock-on DRC from them).
+pub fn fanout_mode(model: &BoardModel, opts: &Options) -> crate::model::Fanout {
+    use crate::model::Fanout;
+    match opts.plane_fanout {
+        Fanout::Auto if model.layers.len() >= 4 => Fanout::All,
+        Fanout::Auto => Fanout::Never,
+        f => f,
+    }
+}
+
 /// pour-pads (`[planes] fanout`, user 2026-12-05): whether pad `pi` gets its own pad-to-pour
-/// connection (a fan-out stub + via) although the fill of its net's pour joins it. Only a pad with
+/// connection (a fan-out stub + via) although the fill of its net's pour joins it, under
+/// [`fanout_mode`]. Only a pad with
 /// a fill of a same-net pour below it, on a layer the pad has no copper on and covering the pad's
-/// centre, so the via lands in it; `at_risk` (and `auto` below 4 copper layers) also needs the
+/// centre, so the via lands in it; `at_risk` also needs the
 /// pad to be at risk (lead 2026-12-06): a pin row (a footprint of 3+ pads with a foreign-net pad of
 /// it closer than one via diameter + 2 clearances), or foreign-net pads of other parts within that
 /// reach on both sides. A 2-pad part's own other pad does not count. A pad flanked by the two pins
@@ -289,7 +302,8 @@ pub fn decompose(model: &BoardModel, opts: &Options, layers: &[u32]) -> Decompos
 pub fn fanout_pad(model: &BoardModel, opts: &Options, pi: usize) -> bool {
     use crate::model::Fanout;
     let p = &model.pads[pi];
-    if opts.plane_fanout == Fanout::Never {
+    let mode = fanout_mode(model, opts);
+    if mode == Fanout::Never {
         return false;
     }
     let c = p.center.to_vec2();
@@ -312,9 +326,7 @@ pub fn fanout_pad(model: &BoardModel, opts: &Options, pi: usize) -> bool {
     let flanked = model.rules.diff_pairs.iter().any(|dp| {
         near.iter().filter(|q| q.net == dp.p).any(|a| near.iter().filter(|q| q.net == dp.n).any(|b| side(a).dot(side(b)) < 0.0))
     });
-    // auto (user 2026-12-06): every pad with 4+ copper layers, pads at risk only on 2 layers
-    let all = opts.plane_fanout == Fanout::All || (opts.plane_fanout == Fanout::Auto && model.layers.len() >= 4);
-    !flanked && (all || at_risk(model, p, &near, reach))
+    !flanked && (mode == Fanout::All || at_risk(model, p, &near, reach))
 }
 
 /// pour-pads `at_risk` (lead 2026-12-06): pad `p` sits in a pin row (its footprint has 3+ pads and

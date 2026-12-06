@@ -53,16 +53,20 @@ fn tree_route(st: &mut State, c: &Conn, pads: &BTreeMap<i32, Vec<(VertId, usize)
     tree_route_in(st, c, pads, rad, reward, true)
 }
 
-/// [`tree_route`] with branch points on traces allowed or not; the destination components as
-/// the core picks them ([`tree::apart`] over the net's pads).
+/// The search ends of `c` as the core's placing picks them ([`tree::search_ends`] over the net's
+/// pads; `pour_terms` and the dangling ends `dang` as given, no lead choices).
+fn ends(st: &State, c: &Conn, pads: &BTreeMap<i32, Vec<(VertId, usize)>>, rad: &[f64], junctions: bool, pour_terms: &[VertId], dang: &[VertId]) -> Option<(Vec<TreeEnd>, Vec<TreeEnd>)> {
+    let smd = vec![false; st.proj.obstacles.len()];
+    let cx = EndsCtx { pads, rad, junctions, reward: 0.0, smd_cost: 0.0, smd: &smd, pad_nm: 1.0 * MM };
+    tree::search_ends(st, &cx, c, &pour_terms.iter().copied().collect(), pads[&c.net].iter().map(|p| p.0), &dang.iter().copied().collect(), &BTreeMap::new())
+}
+
+/// [`tree_route`] with branch points on traces allowed or not; the ends as the core picks them
+/// ([`tree::search_ends`] over the net's pads).
 fn tree_route_in(st: &mut State, c: &Conn, pads: &BTreeMap<i32, Vec<(VertId, usize)>>, rad: &[f64], reward: f64, junctions: bool) -> usize {
     let smd = vec![false; st.proj.obstacles.len()];
     let cx = EndsCtx { pads, rad, junctions, reward, smd_cost: 0.0, smd: &smd, pad_nm: 1.0 * MM };
-    let comp = tree::components(st, c.net);
-    let (ca, cb) = (tree::comp_of(&comp, c.a), tree::comp_of(&comp, c.b));
-    let to = tree::apart(&comp, ca, cb, pads[&c.net].iter().map(|p| p.0));
-    let src = tree::ends_of(st, &cx, c.net, &comp, ca, c.w, c.s, [c.a, c.b]);
-    let dst: Vec<TreeEnd> = to.iter().flat_map(|&k| tree::ends_of(st, &cx, c.net, &comp, k, c.w, c.s, [c.a, c.b])).collect();
+    let (src, dst) = tree::search_ends(st, &cx, c, &Default::default(), pads[&c.net].iter().map(|p| p.0), &Default::default(), &BTreeMap::new()).expect("a part of the net apart");
     let ((path, tris), i, j) = st.search_tree(c, &src, &dst, &InitWeights::default(), 1.0, None).expect("a path");
     let (sa, sb): (TreeEnd, TreeEnd) = (src[i], dst[j]);
     for e in [sa, sb] {
@@ -177,4 +181,47 @@ fn a_join_through_a_pour_terminal_alone_does_not_count() {
     assert_eq!(tree::comp_of(&comp, va), tree::comp_of(&comp, vb), "setup: A and B joined through T");
     assert!(tree::pour_joined_only(&st, 1, va, vb, &std::collections::BTreeSet::from([vt])), "joined only through the pour terminal");
     assert!(!tree::pour_joined_only(&st, 1, va, vb, &std::collections::BTreeSet::new()), "T is no pour terminal: a real join");
+}
+
+/// vfy pour-pads F1 (mutant V5: the carve-out of [`tree::search_ends`] off): A and B are wired to
+/// T, the terminal of a pour piece (two far-terminal wires); D is apart. A-B laid again with T a
+/// pour terminal goes pad to pad (no tree ends, main's wire, esp +3V3 U2.8); with T a plain pad
+/// it joins D, the part of the net still apart (r3).
+#[test]
+fn a_connection_joined_only_through_a_pour_terminal_goes_pad_to_pad() {
+    let m = board(&[(1, 10.0, 20.0), (1, 30.0, 20.0), (1, 20.0, 32.0), (1, 45.0, 8.0)]);
+    let (b, rad) = setup(&m);
+    let mut st = State::new(&b.proj);
+    let mut pads: BTreeMap<i32, Vec<(VertId, usize)>> = BTreeMap::new();
+    pads.insert(1, (0..4).map(|o| (b.centre[o].unwrap(), o)).collect());
+    let (vt, vd) = (b.centre[2].unwrap(), b.centre[3].unwrap());
+    tree_route_in(&mut st, &conn(&b, 0, 2), &pads, &rad, 0.0, false);
+    tree_route_in(&mut st, &conn(&b, 1, 2), &pads, &rad, 0.0, false);
+    let ab = conn(&b, 0, 1);
+    assert!(ends(&st, &ab, &pads, &rad, false, &[vt], &[]).is_none(), "joined only through the pour terminal: pad to pad");
+    let (_, dst) = ends(&st, &ab, &pads, &rad, false, &[], &[]).expect("T a plain pad: D is apart");
+    assert!(!dst.is_empty() && dst.iter().all(|e| e.v == vd), "the part still apart: {:?}", dst.iter().map(|e| e.v).collect::<Vec<_>>());
+}
+
+/// vfy pour-pads F3 (mutant V7: the lead of a dangling destination kept although the destination
+/// moved): B is a dangling end (exist-term). While B is apart the search ends on B alone (its lead);
+/// with A and B joined (through C) and D apart, A-B laid again joins D, so B's lead is not kept
+/// (keeping it would leave no destination and the search would fail).
+#[test]
+fn a_dangling_destination_already_joined_keeps_no_lead() {
+    let m = board(&[(1, 10.0, 20.0), (1, 30.0, 20.0), (1, 20.0, 32.0), (1, 45.0, 8.0)]);
+    let (b, rad) = setup(&m);
+    let mut st = State::new(&b.proj);
+    let mut pads: BTreeMap<i32, Vec<(VertId, usize)>> = BTreeMap::new();
+    pads.insert(1, (0..4).map(|o| (b.centre[o].unwrap(), o)).collect());
+    let (vb, vd) = (b.centre[1].unwrap(), b.centre[3].unwrap());
+    let ab = conn(&b, 0, 1);
+    tree_route_in(&mut st, &conn(&b, 1, 3), &pads, &rad, 0.0, false);
+    let (_, dst) = ends(&st, &ab, &pads, &rad, true, &[], &[vb]).expect("B apart");
+    assert!(dst.iter().map(|e| e.v).eq([vb]), "B apart: its lead alone, not D or the B-D trace: {:?}", dst.iter().map(|e| e.v).collect::<Vec<_>>());
+    let mut st = State::new(&b.proj);
+    tree_route_in(&mut st, &conn(&b, 0, 2), &pads, &rad, 0.0, false);
+    tree_route_in(&mut st, &conn(&b, 2, 1), &pads, &rad, 0.0, false);
+    let (_, dst) = ends(&st, &ab, &pads, &rad, false, &[], &[vb]).expect("D apart");
+    assert!(!dst.is_empty() && dst.iter().all(|e| e.v == vd), "joined: D's ends, B's lead dropped: {:?}", dst.iter().map(|e| e.v).collect::<Vec<_>>());
 }

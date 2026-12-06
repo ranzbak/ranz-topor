@@ -42,7 +42,7 @@ pub(super) fn place_plane_stubs(model: &BoardModel, opts: &Options, ctl: &RunCon
     // ([`exit_requests`], the geometry of `[search] pad_exit_stubs`), so a stub via or stub reaching
     // into one pays `[planes] fanout_exit_cost` ([`planes::SiteCost::fanout_price`]). Taken from a
     // board of their own: in the stage's board they would be copper, a keep-out (lead D2: priced).
-    let exits = if opts.plane_fanout == crate::model::Fanout::Never {
+    let exits = if crate::decompose::fanout_mode(model, opts) == crate::model::Fanout::Never {
         Vec::new()
     } else {
         let mut d0 = decompose_with(model, opts, &signal, &BTreeSet::new(), &BTreeSet::new());

@@ -1,6 +1,6 @@
 //! pour-pads (root-causes action 10, docs/dev/design/pour-pads.md; user 2026-12-05): a pad of a
 //! pour net with a fill of a same-net pour below it gets its own fan-out stub + via
-//! (`[planes] fanout`, default "auto": "all" with 4+ copper layers, else "at_risk"), also where the fill already joins it by its spokes; without
+//! (`[planes] fanout`, default "auto": "all" with 4+ copper layers, else "never"), also where the fill already joins it by its spokes; without
 //! a via site it stays joined by its spokes (a warning, no violation); a plane stub keeps out of
 //! the signal pads' exits by price; on a 2-pad part the via goes off the pad's long side.
 
@@ -125,7 +125,8 @@ fn at_risk_names_pin_row_pads_only() {
 
 /// "at_risk" (lead 2026-12-06): a 2-pad part's own other pad is no foreign pad (C1, 0402-like, 0.5
 /// mm gap, inside the reach: not at risk); a 2-pad part's GND pad between pads of two other parts
-/// on opposite sides is (R1.1), one such pad on one side only is not (R2.1).
+/// on opposite sides is (R1.1), one such pad on one side only is not (R2.1: X3 opposite its own
+/// other pad R2.2, both inside the reach; vfy F5, mutant V3 counts R2.2 as foreign).
 #[test]
 fn at_risk_skips_a_two_pad_part_unless_squeezed_from_both_sides() {
     let pads = [
@@ -136,18 +137,18 @@ fn at_risk_skips_a_two_pad_part_unless_squeezed_from_both_sides() {
         ("X1", "1", 2, 10.0, 14.3, 0.4, 0.4),
         ("X2", "1", 3, 10.0, 15.7, 0.4, 0.4),
         ("R2", "1", 1, 15.0, 5.0, 0.5, 0.5),
-        ("R2", "2", 2, 16.5, 5.0, 0.5, 0.5),
-        ("X3", "1", 2, 15.0, 4.3, 0.4, 0.4),
+        ("R2", "2", 2, 16.0, 5.0, 0.5, 0.5),
+        ("X3", "1", 2, 14.3, 5.0, 0.4, 0.4),
     ];
     let m = board(20.0, 20.0, &pads, &[(1, 0, 0.5, 0.5, 19.5, 19.5, &["C1.1", "R1.1", "R2.1"]), (1, 2, 0.5, 0.5, 19.5, 19.5, &[])]);
     assert_eq!(pour_conns(&m, &opts(Fanout::AtRisk)), BTreeSet::from(["R1.1".to_string()]));
     assert_eq!(pour_conns(&m, &opts(Fanout::All)), BTreeSet::from(["C1.1".to_string(), "R1.1".to_string(), "R2.1".to_string()]));
 }
 
-/// "auto" (user 2026-12-06): the 2-layer board gets "at_risk" (U1.2 only), the same board with
-/// 4 copper layers gets "all" (U1.2 and C1.1).
+/// "auto" (user 2026-12-06, vfy F6): the 2-layer board gets "never" (no fan-out, not even the pin
+/// row's U1.2, which "at_risk" names), the same board with 4 copper layers gets "all" (U1.2 and C1.1).
 #[test]
-fn auto_is_at_risk_on_two_layers_and_all_on_four() {
+fn auto_is_never_on_two_layers_and_all_on_four() {
     let pads = [
         ("U1", "1", 2, 9.5, 10.0, 0.3, 1.2),
         ("U1", "2", 1, 10.0, 10.0, 0.3, 1.2),
@@ -157,7 +158,8 @@ fn auto_is_at_risk_on_two_layers_and_all_on_four() {
     ];
     let mut m = board(20.0, 20.0, &pads, &[(1, 0, 0.5, 0.5, 19.5, 19.5, &["U1.2", "C1.1"]), (1, 2, 0.5, 0.5, 19.5, 19.5, &[])]);
     assert_eq!(Options::default().plane_fanout, Fanout::Auto);
-    assert_eq!(pour_conns(&m, &Options::default()), BTreeSet::from(["U1.2".to_string()]));
+    assert!(pour_conns(&m, &Options::default()).is_empty());
+    assert_eq!(pour_conns(&m, &opts(Fanout::AtRisk)), BTreeSet::from(["U1.2".to_string()]), "at_risk stays an explicit mode");
     for (id, name) in [(4, "In1.Cu"), (6, "In2.Cu")] {
         m.layers.push(topor_engine::model::Layer { id, name: name.into(), kind: "signal".into(), routable: true });
     }
@@ -198,7 +200,7 @@ fn a_pad_with_no_via_room_stays_joined_by_its_spokes() {
 #[test]
 fn a_two_pad_part_gets_its_via_off_the_outer_long_side() {
     let m = board(20.0, 20.0, &[("C1", "1", 1, 9.05, 10.0, 1.0, 1.45), ("C1", "2", 2, 10.95, 10.0, 1.0, 1.45)], &[(1, 0, 0.5, 0.5, 19.5, 19.5, &["C1.1"]), (1, 2, 0.5, 0.5, 19.5, 19.5, &[])]);
-    // "all": on this 2-layer board "auto" (at_risk) gives a lone 2-pad part no fan-out
+    // "all": on this 2-layer board "auto" (never) gives it no fan-out
     let r = route_with(&m, &opts(Fanout::All), &RunControl::new());
     let v = vias(&r.items);
     assert_eq!(v.len(), 1, "{:?}", r.warnings);
@@ -220,8 +222,9 @@ fn the_fanout_via_lands_in_the_pour_below() {
 /// A 0.55 mm pin row U1 (A, GND, B; pads 0.3 x 1.2 mm) whose signals leave upwards (KiCad frame,
 /// to TP pads 4 mm up): U1.2's fan-out via stays out of their exit rectangles and off their straight
 /// fan-out courses: it goes down (r3, `fanout_course_cost = 2`). Control, the default 0 (r4): the equally
-/// near site up wins the tie, between A's and B's courses (counted). The exits alone (0.45 mm,
-/// in line with the pads) never reach a legal site: no intrusion either way.
+/// near site up wins the tie, between A's and B's courses, with no course count or warning (the
+/// term is off; vfy F2). The exits alone (0.45 mm, in line with the pads) never reach a legal
+/// site: no intrusion either way.
 #[test]
 fn the_fanout_via_keeps_out_of_the_signal_exits() {
     let pads = [
@@ -237,13 +240,70 @@ fn the_fanout_via_keeps_out_of_the_signal_exits() {
         let v = vias(&r.items);
         assert_eq!(v.len(), 1, "{:?}", r.warnings);
         let c = &r.counters.as_ref().expect("counters").plane_stubs;
+        let warned = r.warnings.iter().any(|w| w.contains("fanout_course_cost"));
+        assert_eq!(warned, c.course_intrusions > 0, "a course warning per counted stub: {:?}", r.warnings);
         (v[0], c.exit_intrusions, c.course_intrusions)
     };
     let (v, n, k) = gnd(&Options { plane_fanout_course_cost: 2.0, ..opts(Fanout::All) });
     assert!(n == 0 && k == 0 && v.1 > 10.0 + 0.6, "via {v:?} down, off the courses ({n} {k})");
     // the default since r4 (course price off until action 9)
     let (v0, n0, k0) = gnd(&opts(Fanout::All));
-    assert!(n0 == 0 && k0 == 1 && v0.1 < 10.0 - 0.6, "control: unpriced, the site up between the courses ({v0:?} {n0} {k0})");
+    assert!(n0 == 0 && k0 == 0 && v0.1 < 10.0 - 0.6, "control: unpriced and uncounted, the site up between the courses ({v0:?} {n0} {k0})");
+}
+
+/// vfy F6: on 2 layers "auto" is "never" in the plane stage too (no exit or course prices for the
+/// plane stubs main places). The row of the test above with no F.Cu GND fill: U1.2 gets main's
+/// plane stub. With the course price on, "all" moves its via down off A's and B's courses;
+/// "auto" leaves it at main's site, up, as "never" does.
+#[test]
+fn auto_on_two_layers_prices_the_plane_stubs_as_never() {
+    let pads = [
+        ("U1", "1", 2, 9.45, 10.0, 0.3, 1.2),
+        ("U1", "2", 1, 10.0, 10.0, 0.3, 1.2),
+        ("U1", "3", 3, 10.55, 10.0, 0.3, 1.2),
+        ("TA", "1", 2, 9.45, 6.0, 0.6, 0.6),
+        ("TB", "1", 3, 10.55, 6.0, 0.6, 0.6),
+    ];
+    let m = board(20.0, 20.0, &pads, &[(1, 2, 0.5, 0.5, 19.5, 19.5, &[])]);
+    let via = |f: Fanout| {
+        let r = route_with(&m, &Options { plane_fanout_course_cost: 2.0, ..opts(f) }, &RunControl::new());
+        let v = vias(&r.items);
+        assert_eq!(v.len(), 1, "{f:?}: {:?}", r.warnings);
+        v[0]
+    };
+    let (auto, never, all) = (via(Fanout::Auto), via(Fanout::Never), via(Fanout::All));
+    assert!(never.1 < 10.0 - 0.6, "main's site, up: {never:?}");
+    assert_eq!(auto, never, "auto on 2 layers = never");
+    assert!(all.1 > 10.0 + 0.6, "control: all prices the courses, down: {all:?}");
+}
+
+/// vfy pour-pads F4 (mutant V8: the resite's via test by the owner's pours on any layer): three
+/// fan-out GND pads round (12, 12), 1.5 mm out at 120 degrees, joined by the F.Cu GND fill; the
+/// B.Cu GND fill below them has a slot (x 11.5-12.5) from the bottom edge up to y 11.4, so the
+/// pads' Weber point stands on F.Cu fill only. Shares are free (`fanout_share_excess = 0`): the
+/// pads share, and the resite moves the shared via toward the centre only as far as every
+/// member's via test allows: it stays in the B.Cu fill, off the slot.
+#[test]
+fn a_shared_fanout_via_stays_over_the_pour_below_its_members() {
+    let a = |deg: f64| {
+        let r = deg.to_radians();
+        (12.0 + 1.5 * r.cos(), 12.0 + 1.5 * r.sin())
+    };
+    let (p1, p2, p3) = (a(-90.0), a(30.0), a(150.0));
+    let pads = [("R1", "1", 1, p1.0, p1.1, 1.0, 1.0), ("R2", "1", 1, p2.0, p2.1, 1.0, 1.0), ("R3", "1", 1, p3.0, p3.1, 1.0, 1.0)];
+    let mut m = board(24.0, 24.0, &pads, &[(1, 0, 0.5, 0.5, 23.5, 23.5, &["R1.1", "R2.1", "R3.1"]), (1, 2, 0.5, 0.5, 23.5, 23.5, &[])]);
+    // the model's frame has y up (KiCad's y negated)
+    let pt = |x: f64, y: f64| topor_engine::model::Pt { x: (x * MM) as i64, y: -(y * MM) as i64 };
+    m.pours[1].fills[0].outer = [(0.5, 0.5), (23.5, 0.5), (23.5, 23.5), (12.5, 23.5), (12.5, 11.4), (11.5, 11.4), (11.5, 23.5), (0.5, 23.5)].iter().map(|&(x, y)| pt(x, y)).collect();
+    let r = route_with(&m, &Options { plane_fanout_share_excess: 0.0, ..opts(Fanout::All) }, &RunControl::new());
+    let v = vias(&r.items);
+    assert!(!v.is_empty() && v.len() < 3, "the pads share (premise): {v:?} {:?}", r.warnings);
+    let c = r.counters.as_ref().expect("counters").plane_stubs.clone();
+    assert!(c.shared > 0, "{c:?}");
+    // the via disc (0.3 mm or less) clear of the slot
+    for &(x, y) in &v {
+        assert!(!(x > 11.5 - 0.3 && x < 12.5 + 0.3 && y > 11.4 - 0.3), "via ({x:.3}, {y:.3}) over the slot: no B.Cu fill below");
+    }
 }
 
 /// A GND pin flanked by the two pins of one diff pair (A = P left, B = N right; lead 2026-12-05,

@@ -247,7 +247,8 @@ impl SiteCost<'_> {
         }
         let mut course = 0.0;
         let half = r.max(0.5 * rq.w);
-        for &(_, a, e, hw) in self.courses.iter().filter(|x| x.0 != rq.net) {
+        // off (cost 0, the default): no term, so no course warning or counter (vfy F2, rule 13)
+        for &(_, a, e, hw) in self.courses.iter().filter(|x| self.course_cost > 0.0 && x.0 != rq.net) {
             if seg_dist(a, c, p) > COURSE_REACH + half + hw {
                 continue;
             }
@@ -1512,6 +1513,9 @@ mod tests {
         let (pr, _, on) = at(&cost, 0, -1.2, -1.5);
         assert!((on - 0.75).abs() < 1e-6 && (pr - 2.0 * 0.75 * cost.via()).abs() < 1e-6, "on the course {pr} {on}");
         assert_eq!(at(&cost, 0, 1.2, 0.0).2, 0.0, "off the course");
+        cost.course_cost = 0.0;
+        assert_eq!(at(&cost, 0, -1.2, -1.5).2, 0.0, "the term off (vfy F2): no depth, so no warning or counter");
+        cost.course_cost = 2.0;
         cost.courses = vec![(2, pin, pin + Vec2 { x: 0.0, y: 0.4e6 }, 325_000.0)];
         assert_eq!(at(&cost, 0, -1.2, 0.0).2, 0.0, "past the course's end");
         cost.courses = vec![(1, pin, pin + Vec2 { x: 0.0, y: COURSE_REACH }, 325_000.0)];

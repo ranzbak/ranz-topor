@@ -133,6 +133,14 @@ opposite sides; a part's own other pad never counts.
   via close to a 2-pad part: after action 9, the side term goes on for all plane stubs (lead backlog 2026-12-06).
 - **tree::apart and pour joins (r6).** esp `never` lost +3V3 U2.8: C2.1 and U2.8 were one plan component only through
   the pour terminal both are wired to (far terminals), so `apart` sent the re-laid C2.1-U2.8 wire to another part.
-  A pour join counts only where the fill reaches the pad; a far-terminal pad is one it does not reach. So planned pads
-  joined only through pour terminals (`tree::pour_joined_only`) get the pad-to-pad wire again, as before r3. Test
-  `a_join_through_a_pour_terminal_alone_does_not_count`.
+  Planned pads joined only through pour terminals (`tree::pour_joined_only`) get the pad-to-pad wire again, as before
+  r3. r7 (vfy F10): two pads wired to one live pour terminal ARE joined through its fill; the carve-out does not claim
+  otherwise, it only restores main's direct wire (conservative, `never` = main copper). In that sub-case a part still
+  apart is not searched for, so r3's open can come back there: follow-up with action 9 / `moves.rs` try_reroute.
+  The decision lives in `tree::search_ends` (core and tests share it). Tests
+  `a_join_through_a_pour_terminal_alone_does_not_count`, `a_connection_joined_only_through_a_pour_terminal_goes_pad_to_pad`.
+
+**r7: `auto` = `never` on 2 layers (user 2026-12-06, vfy F6/F7).** wiccon-2023 (2 layers, DRC-free on main) went 0 → 4
+clearance + 1 mask bridge under `auto` = `at_risk` (3 fan-out vias, all knock-on), esp 8 → 59 with a new VBUS open. User:
+no fan-out vias on 2 copper layers until action 9 prices fan-out blocking; `at_risk` stays an explicit mode
+(`decompose::fanout_mode`). The esp VBUS open under an explicit 2-layer fan-out mode is a known item owned by action 9.

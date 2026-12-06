@@ -263,33 +263,17 @@ impl Placer<'_> {
         let ecx = self.ecx();
         // D7: a pair's wire runs pad pair to pad pair (no branch onto the pair's own copper).
         if tree_free && !pairs.width.contains_key(&c.net) {
-            let comp = tree::components(st, c.net);
-            let (ca, cb) = (tree::comp_of(&comp, c.a), tree::comp_of(&comp, c.b));
-            // r6: planned pads joined only through a pour terminal are not joined (the fill does
-            // not reach a far-terminal pad): the wire goes pad to pad, as before r3 (esp U2.8)
+            // r6: the pour terminals of the net's far-terminal wires ([`tree::search_ends`])
             let pour_terms: BTreeSet<VertId> = conns.iter().zip(conn_of).filter(|(x, &i)| x.net == c.net && matches!(dec.connections[i].to.kind, crate::decompose::TermKind::Pour(_))).map(|(x, _)| x.b).collect();
-            let to = if ca == cb && tree::pour_joined_only(st, c.net, c.a, c.b, &pour_terms) { Vec::new() } else { tree::apart(&comp, ca, cb, conns.iter().filter(|x| x.net == c.net).flat_map(|x| [x.a, x.b])) };
-            if !to.is_empty() {
-                let mut src = tree::ends_of(st, &ecx, c.net, &comp, ca, c.w, c.s, [c.a, c.b]);
-                let mut dst: Vec<super::super::init::TreeEnd> = to.iter().flat_map(|&k| tree::ends_of(st, &ecx, c.net, &comp, k, c.w, c.s, [c.a, c.b])).collect();
-                // exist-term: a connection whose planned end is a dangling end (the decomposition
-                // picked it as the cluster's nearest port) continues that end: the search starts
-                // at its lead alone, not at another vertex of the cluster that may be cheaper
-                // (test a_dangling_end_the_decomposition_picked_stays_the_root_behind_a_wall).
-                // tw4 T3 (`dangling_lead_choice`): at any start point its lead offers. The lead up to
-                // it is not priced (as the fixed lead: it continues the hand track); the search
-                // prices the length from it and the `dangling_turn` there, so a lead pointing
-                // past its target is cut where going on costs more than turning.
-                for (v, ends) in [(c.a, &mut src), (c.b, &mut dst)] {
-                    // a destination moved off the planned pad's component has no lead to keep
-                    if !exist_dang.contains(&v) || (v == c.b && ca == cb) {
-                        continue;
-                    }
-                    match lead_alt.get(&v) {
-                        Some(alt) => ends.retain(|e| alt.iter().any(|x| x.0 == e.v)),
-                        None => ends.retain(|e| e.v == v),
-                    }
-                }
+            // exist-term: a connection whose planned end is a dangling end (the decomposition
+            // picked it as the cluster's nearest port) continues that end: the search starts
+            // at its lead alone, not at another vertex of the cluster that may be cheaper
+            // (test a_dangling_end_the_decomposition_picked_stays_the_root_behind_a_wall).
+            // tw4 T3 (`dangling_lead_choice`): at any start point its lead offers. The lead up to
+            // it is not priced (as the fixed lead: it continues the hand track); the search
+            // prices the length from it and the `dangling_turn` there, so a lead pointing
+            // past its target is cut where going on costs more than turning.
+            if let Some((src, dst)) = tree::search_ends(st, &ecx, c, &pour_terms, conns.iter().filter(|x| x.net == c.net).flat_map(|x| [x.a, x.b]), exist_dang, lead_alt) {
                 // The branch reward, the SMD assembly cost and the junction angle are priced in the
                 // search (social factors): a sharp or costly branch loses to a separate path.
                 if crate::dbg::on("TOPO_TREEDBG") {
