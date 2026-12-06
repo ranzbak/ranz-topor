@@ -26,8 +26,9 @@ term. Two prices are added to the price the sweep already compares (`cost`, the 
    track goes north round the pin row, but on the other layer the drawn band goes straight, so a site 1.28 mm north
    adds 2.6 mm.
 
-3. **Room** (lead 2026-12-05): the `via_squeeze` factor at the site, `squeeze_amount(g, via diameter)`: linear
-   from one via diameter of room (free) to none, `g` = the force gap (the smallest gap to any copper, the via's own
+3. **Room** (lead 2026-12-05; r2: no cap below a gap of 0, vfy F3): the `via_squeeze` factor at the site,
+   `max(0, (2rv - g) / 2rv)`: linear from one via diameter of room (free) to none and on growing below a gap of 0,
+   so a site already in deficit does not lose to length alone, `g` = the force gap (the smallest gap to any copper, the via's own
    pads included, so length does not pull a via into its own pad). Length and room trade off smoothly: a legal site
    does not win by being legal by a hair.
 
