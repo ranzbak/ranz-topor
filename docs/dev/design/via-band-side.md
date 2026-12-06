@@ -120,6 +120,17 @@ In core.rs:8625-8628, when a wire fails in the main pass, its **track** ids are 
 This replaces a silent loss (a neighbour takes the room, then the forced via shorts) with a priced, visible one.
 Option: `[drawing] keep_failed_vias = true`. **Removed in FF-2 (2026-12-04, user "clean slate"):** never drop places
 the failed wire's vias once and draws it once by force; no kept vias, no trial drawings.
+**keep-legal-vias (2026-12-05, root-causes action 8; lead: the plan owns the via point):** a wire whose main-pass
+drawing fails keeps the vias phase 1 placed at the plan's site (rung `planned`); they stay in the copper and never drop
+draws the wire once on them by force. Its searched (or forced) vias go with the failed drawing and never drop places them
+again, as before. FF-2's re-placement of a plan-site via was a new decision after the other wires were drawn: qm ADV_CEC
+(det s0, main eb8950d5) lost its plan-site via (129.573, 71.385) to a site 0.7 mm east, and its via at U3 went onto pad
+15 (short); its forced run lost its band (`no_band`). A searched via is not kept: it may stand on the wrong side of a
+neighbour's planned run (verifier r1: ADV_CEC's searched via 4 east of ADV_DDCSCL's run forced DDCSCL into a short).
+DR-6 (draw.rs `run_ladder`): a kept via is a live via of a wire not drawn yet, so never drop meets its walls; a forced
+attempt across such a wall is a candidate priced as a short against it (its wire has to cross the run), never a legal
+run and never a hard refusal. Tests: `topo_via_band_side::a_failed_wire_keeps_its_legal_via`,
+`a_wire_the_hook_fails_keeps_its_legal_via`.
 
 ### E. Relocation prices the deficit (graded, very high); no hard refusal
 
@@ -158,7 +169,7 @@ one scale. It is small and is done only if B–D do not already clear esp IO9 (m
 | `erbs_via_through_the_band_keeps_the_plan_side` (radii.rs) | unit | a via the band runs through is sided (not `through`), the centreline keeps r + clearance + w/2 on the plan side, no violation against it; option off = main (through, straight) |
 | `octilinear_keeps_the_side_of_a_foreign_via` (exact.rs) | unit | the octilinear DP keeps the plan side of a foreign via (C walls); option off loses it |
 | `deficit_price_is_graded_and_convex` (viaopt.rs) | unit | E's price: 0 with room, strictly growing, convex, 2 at one clearance |
-| `topo_via_band_side.rs` (4 tests, engine/tests) | integration on the pattern's model | default on; pattern clean at graded; a wire failed in the main pass (test hook "fail via wire in main pass") is redrawn by never drop on its kept via (same via, 0 violations); a wire whose redraw fails too has its kept vias released (no orphan via) |
+| `topo_via_band_side.rs` (7 tests, engine/tests) | integration on the pattern's model | default on; pattern clean at graded; a wire failed in the main pass (test hooks "fail via wire in main pass", "fail wire drawing") is redrawn by never drop on its via kept at the plan's site (same via, 0 violations; with a 0.4/0.2 via besides the class via, main moved it); a wire whose redraw fails too, or that a cut skips, has its vias released (no orphan via) |
 
 ## 5. Acceptance (as briefed by the lead, 2026-11-27)
 

@@ -546,10 +546,11 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
     stage_snap(ri, &book, "draw_main");
     // ---- Never drop (M-B1): every wire still without copper (its drawing found no legal
     // geometry) is drawn once more, in force mode, against all copper drawn so far: its vias
-    // placed once (legal sites first, else the least violating one) and the wire drawn once on its
+    // placed once (the ones its failed drawing kept at the plan's site as they are, keep-legal-vias;
+    // the others legal sites first, else the least violating one) and the wire drawn once on its
     // best geometry; the rules it breaks are recorded with it and priced by the `violation` factor
-    // (costly, not failed). FF-2 (user 2026-12-03 "clean slate"): no probe drawings, no kept vias,
-    // no second drawing; a wire this one drawing cannot place stays unrouted.
+    // (costly, not failed). FF-2 (user 2026-12-03 "clean slate"): no probe drawings, no second
+    // drawing; a wire this one drawing cannot place stays unrouted.
     let (n_forced, forced_list) = never_drop(&cx, &mut book, &mut dr, &live);
     book.check(&dr, "never_drop");
     stage_snap(ri, &book, "never_drop");
@@ -1293,7 +1294,21 @@ fn place_all_vias(cx: &DrawCx, book: &mut DrawBook, dr: &mut Drawer, draw_order:
 /// junction that does not draw: once more without it); a cut wire's vias go. Returns how many
 /// wires were drawn.
 fn draw_main(cx: &DrawCx, book: &mut DrawBook, dr: &mut Drawer, live: &[WireId], timed_out: &mut bool) -> usize {
-    let RoundIn { ctl, rstop, nconn, t0, .. } = *cx.ri;
+    let RoundIn { opts, ctl, rstop, nconn, t0, .. } = *cx.ri;
+    // keep-legal-vias: a failed wire's copper goes; with never drop to come, its vias at the plan's
+    // site stay (the plan owns the via point; a re-placement after the wires drawn next is a new
+    // decision: qm ADV_CEC's via went from its plan site onto U3 pad 15), the searched ones go.
+    let fail_drawing = |book: &mut DrawBook, dr: &mut Drawer, w: WireId, ids: Vec<usize>| {
+        let ids = if opts.allow_violations {
+            let n = book.placed()[&w].len().min(ids.len());
+            let mut gone = dr.keep_plan_vias(w, &book.placed()[&w], &ids[..n]);
+            gone.extend_from_slice(&ids[n..]);
+            gone
+        } else {
+            ids
+        };
+        book.unplace(dr, w, ids);
+    };
     let DrawCx { conn_of, wire_conn, .. } = *cx;
     let mut drawn_ok = 0usize;
     cx.dline(format!("drawing {} wires", live.len()));
@@ -1315,7 +1330,7 @@ fn draw_main(cx: &DrawCx, book: &mut DrawBook, dr: &mut Drawer, live: &[WireId],
         if ctl.test_point("fail wire drawing") {
             // test-only fault: this wire's drawing fails (no feedback diagnosis), so never drop meets it
             dr.release_bands(w);
-            book.unplace(dr, w, ids);
+            fail_drawing(book, dr, w, ids);
             book.fail_as(ci, FailKind::Drawing, "drawing: injected by the test hook");
             continue;
         }
@@ -1330,8 +1345,8 @@ fn draw_main(cx: &DrawCx, book: &mut DrawBook, dr: &mut Drawer, live: &[WireId],
             drawn_ok += 1;
             book.accept(ci, w, wo, None, vh);
         } else {
-            // its copper and placed vias go (no copper without a drawn wire)
-            book.unplace(dr, w, ids);
+            // its copper and placed vias go (no copper without a drawn wire), but the kept ones
+            fail_drawing(book, dr, w, ids);
             book.fail_as(ci, FailKind::Drawing, wo.reason);
         }
         if drawn_ok.is_multiple_of(50) {
@@ -1348,7 +1363,8 @@ fn draw_main(cx: &DrawCx, book: &mut DrawBook, dr: &mut Drawer, live: &[WireId],
     drawn_ok
 }
 
-/// Never drop (M-B1): every wire of `live` still without copper is drawn once more, by force;
+/// Never drop (M-B1): every wire of `live` still without copper is drawn once more, by force, on
+/// the vias its failed drawing kept at the plan's site (keep-legal-vias) and the others placed again;
 /// returns how many were and each one's (connection, violations).
 fn never_drop(cx: &DrawCx, book: &mut DrawBook, dr: &mut Drawer, live: &[WireId]) -> (usize, Vec<(usize, usize)>) {
     let RoundIn { opts, ctl, rstop, .. } = *cx.ri;
@@ -1365,6 +1381,10 @@ fn never_drop(cx: &DrawCx, book: &mut DrawBook, dr: &mut Drawer, live: &[WireId]
                 continue;
             }
             let ci = conn_of[wire_conn[w]];
+            // a wire never drop skips (the cut, or an outcome that is no drawing failure) lets its kept vias go
+            if rstop.expired() || book.out()[ci].kind != FailKind::Drawing {
+                dr.release_kept(w);
+            }
             if rstop.expired() {
                 // the cut skips it: the reason says so (Cancel's or the limit's) and keeps why its own
                 // drawing failed (user 2026-11-14: report both)
@@ -1385,6 +1405,7 @@ fn never_drop(cx: &DrawCx, book: &mut DrawBook, dr: &mut Drawer, live: &[WireId]
                 for id in ids {
                     dr.uncommit(id);
                 }
+                dr.release_kept(w);
                 dr.via_viol.remove(&w);
                 continue;
             };
