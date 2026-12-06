@@ -195,10 +195,9 @@ fn a_failed_wire_stays_unrouted_when_never_drop_is_cut() {
     val["via_disc_height"] = serde_json::json!(true);
     val["timeout_mode"] = serde_json::json!("hard");
     // as topo_m2_draw_once's cut test: the limit counts the final drawing too (the default
-    // "optimizing" keeps it off the clock), one loop cycle
+    // "optimizing" keeps it off the clock); the default rounds and runs (with one of each phase 1
+    // places A's via by search, not at the plan's site, and nothing is kept)
     val["timeout_scope"] = serde_json::json!("all");
-    val["topo_rounds"] = serde_json::json!(1);
-    val["runs"] = serde_json::json!(1);
     let o = Options::from_value(val).unwrap();
     let mut ctl = RunControl::new();
     ctl.limit.init(o.wall_clock_s);
