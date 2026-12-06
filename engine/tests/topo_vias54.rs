@@ -137,8 +137,8 @@ fn final_via_counters_sum_to_the_vias_written() {
 }
 
 /// via_force_relocate: A must pass under the F.Cu wall W at x = 12 on B.Cu, between the B.Cu
-/// strips N1 (x = 6) and N3 (x = 16): two vias, centred in their free intervals (9.0 and 14.0,
-/// +-0.25).
+/// strips N1 (x = 6) and N3 (x = 16): two vias, at 9.0 and 14.725 (+-0.25). Re-approved by the user
+/// 2026-12-06 (action 7, length pulls a free via toward the pad exit; was 9.0 and 14.0).
 #[test]
 fn via_force_relocate_equal_clearance() {
     let pads: Vec<P> = vec![
@@ -156,8 +156,8 @@ fn via_force_relocate_equal_clearance() {
         let mut v = vias(&r.items);
         v.sort_by(|a, b| a.0.total_cmp(&b.0));
         assert_eq!(v.len(), 2, "{lp}: {v:?}");
-        dump("via_force_relocate_equal_clearance", &m, &r.items, &[(9.0, 7.0), (14.0, 7.0)]);
-        assert!((v[0].0 - 9.0).abs() <= 0.25 && (v[1].0 - 14.0).abs() <= 0.25, "{lp}: {v:?}");
+        dump("via_force_relocate_equal_clearance", &m, &r.items, &[(9.0, 7.0), (14.725, 7.0)]);
+        assert!((v[0].0 - 9.0).abs() <= 0.25 && (v[1].0 - 14.725).abs() <= 0.25, "{lp}: {v:?}");
         clean(&m, &r.items);
     }
 }
@@ -295,7 +295,8 @@ fn via_pair_redundant_zero_vias() {
 }
 
 /// via_pair_slide: two F.Cu walls (x = 8, 14) edge to edge: one B.Cu stretch under both, 2 vias,
-/// in [2.825, 7.175] and [14.825, 19.175] (relocation centres them: 5.0, 17.0).
+/// at the pad exits 2.75 and 19.25 (re-approved by the user 2026-12-06, action 7: length pulls a free
+/// via toward the pad exit; was centred at 5.0 and 17.0).
 #[test]
 fn via_pair_slide_two_vias() {
     let pads: Vec<P> = vec![(1, 2.0, 7.0, 0.8, 0.8, 0), (1, 20.0, 7.0, 0.8, 0.8, 0), (2, 8.0, 7.0, 0.8, 13.0, 0), (3, 14.0, 7.0, 0.8, 13.0, 0)];
@@ -307,9 +308,9 @@ fn via_pair_slide_two_vias() {
         let mut v = vias(&r.items);
         v.sort_by(|a, b| a.0.total_cmp(&b.0));
         assert_eq!(v.len(), 2, "{lp}: {v:?}");
-        dump("via_pair_slide_two_vias", &m, &r.items, &[(5.0, 7.0), (17.0, 7.0)]);
-        // Centred between the own pad and the wall (equal push), 5.0 and 17.0.
-        assert!((v[0].0 - 5.0).abs() <= 0.25 && (v[1].0 - 17.0).abs() <= 0.25, "{lp}: {v:?}");
+        dump("via_pair_slide_two_vias", &m, &r.items, &[(2.75, 7.0), (19.25, 7.0)]);
+        // Pulled to the pad exits, 2.75 and 19.25.
+        assert!((v[0].0 - 2.75).abs() <= 0.25 && (v[1].0 - 19.25).abs() <= 0.25, "{lp}: {v:?}");
         clean(&m, &r.items);
     }
 }
