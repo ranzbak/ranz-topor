@@ -611,9 +611,9 @@ fn drill_relocated_site(holes: Vec<(topor_engine::geom::Vec2, f64)>) -> (BoardMo
     let (rv, c) = (0.5 * rule.via_d as f64, m.rules.clearance_of(1) as f64);
     let (via_r, clear, via_via, alt_r, via_via_k) = (|_: i32| rv, |_: i32| c, |_: i32, _: i32| 2.0 * rv + c, |_: i32| Vec::new(), |_: i32, _: usize, _: i32| 2.0 * rv + c);
     let vh = 0.5 * rule.via_drill as f64 + m.rules.hole_to_hole as f64;
-    let cx = ViaCtx { st: &st, margin: 0.0, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: false, grid: None, site_slack: 0.0, window_taut: false, graded: true, alt_r: &alt_r, via_via_k: &via_via_k, pair_net: &|_| false, via_hole: &|_, _| vh };
+    let cx = ViaCtx { st: &st, margin: 0.0, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: false, grid: None, site_slack: 0.0, window_taut: false, graded: true, alt_r: &alt_r, via_via_k: &via_via_k, pair_net: &|_| false, via_hole: &|_, _| vh, price: topor_engine::topo::viaopt::SitePrice::of(&topor_engine::topo::factors::Registry::standard(), (m.rules.default.width + m.rules.default.clearance) as f64) };
     let mut plans = std::collections::BTreeMap::from([(w, pl)]);
-    let (sites, rep) = relocate_vias(&cx, &mut plans, &evl);
+    let (sites, rep) = relocate_vias(&cx, &mut plans, &evl, None);
     (m, sites[&(w, 0)].1, rep.tight.contains(&(w, 0)))
 }
 
@@ -629,6 +629,168 @@ fn the_relocation_keeps_hole_to_hole_from_a_board_drill() {
     let (m, p1, tight) = drill_relocated_site(vec![(p0, 0.15e6)]);
     let need = 0.15e6 + 0.5 * m.rules.default.via_drill as f64 + m.rules.hole_to_hole as f64;
     assert!(!tight && (p1 - p0).len() >= need - 1.0, "the via keeps hole_to_hole from the drill: {:.4} mm (need {:.4}), tight {tight}", (p1 - p0).len() / 1e6, need / 1e6);
+}
+
+/// via-reloc-pack: W's relocated via (net 1, layer 0 then 1 over its whole length) where W bends
+/// round the pad Z (net 4, both layers) between the crossers X and Y, at the factor prices
+/// `price`; with the plan's capacity model as the relocation's packer (`over` = it is read).
+/// Returns the site, W's ends and Z's centre (mm).
+fn bent_relocated_site(price: topor_engine::topo::viaopt::SitePrice) -> ((f64, f64), (f64, f64), (f64, f64)) {
+    use topor_engine::topo::pack::Packer;
+    use topor_engine::topo::refine::CapModel;
+    use topor_engine::topo::viaopt::{relocate_vias, ViaCtx, ViaPack};
+    struct Pk<'m, 'a>(&'m mut CapModel<'a>, &'m [Vec<(usize, f64, i32)>]);
+    impl ViaPack for Pk<'_, '_> {
+        fn over(&mut self, w: WireId, i: usize, ka: usize, kb: usize) -> Vec<Option<f64>> {
+            self.0.via_k_over(w, &self.1[w], i, ka, kb)
+        }
+        fn take(&mut self, w: WireId, i: usize, k: usize) {
+            self.0.set_via_at(w, &self.1[w], i, k);
+        }
+    }
+    let pads = [("W1", 1, 1.0, 10.0, 1.0, 1.0, 99), ("W2", 1, 29.0, 10.0, 1.0, 1.0, 99), ("X1", 2, 9.0, 1.0, 1.0, 1.4, 99), ("X2", 2, 9.0, 19.0, 1.0, 1.4, 99), ("Y1", 3, 21.0, 1.0, 1.0, 1.4, 99), ("Y2", 3, 21.0, 19.0, 1.0, 1.4, 99), ("Z", 4, 15.0, 10.0, 3.0, 3.0, 99)];
+    let mut m = board_layers(30.0, 20.0, 4, &pads, 2);
+    m.rules.default.via_d = 600_000;
+    m.rules.default.via_drill = 300_000;
+    let b = board::build(&m, &BuildOpts { existing_vias: true, keepouts: true, copper_shapes: true, ..BuildOpts::default() }).unwrap();
+    let wt = InitWeights::default();
+    let mut st = State::new(&b.proj);
+    for (net, ra, rb) in [(2, "X1", "X2"), (3, "Y1", "Y2"), (1, "W1", "W2")] {
+        st.route_conn(&conn(&m, &b, net, ra, rb), &wt, 1.0).expect("routed");
+    }
+    let smd = |o: usize| b.smd_layer(o);
+    let base = layers::assign(&st, &smd, &LayerParams { via_between: true, ..LayerParams::default() });
+    let w = (0..st.wires.len()).find(|&w| st.wires[w].alive && st.wires[w].net == 1).expect("W");
+    let mut evl = base.events.clone();
+    let n = st.wires[w].passes.len();
+    evl[w] = vec![(0, 0.0, 0), (n, 1.0, 1)];
+    let packer = Packer::for_model(&m, &Options::default(), &b.proj);
+    let dirs = packer.taut_dirs(&st);
+    let mut cm = CapModel::new(&st, &packer, &dirs, &evl, 1, 1.0);
+    let mut pl = topor_engine::topo::draw::plan(&evl[w], 2);
+    (pl.vias, pl.at) = (cm.via_iv[w].clone(), cm.via_k[w].clone());
+    let k_plan = cm.via_k[w][0];
+    let rule = m.rules.net_rule(1);
+    let (rv, c) = (0.5 * rule.via_d as f64, m.rules.clearance_of(1) as f64);
+    let (via_r, clear, via_via, alt_r, via_via_k) = (|_: i32| rv, |_: i32| c, |_: i32, _: i32| 2.0 * rv + c, |_: i32| Vec::new(), |_: i32, _: usize, _: i32| 2.0 * rv + c);
+    let cx = ViaCtx { st: &st, margin: 0.0, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: false, grid: None, site_slack: 0.0, window_taut: false, graded: true, alt_r: &alt_r, via_via_k: &via_via_k, pair_net: &|_| false, via_hole: &|_, _| f64::NEG_INFINITY, price };
+    let mut plans = std::collections::BTreeMap::from([(w, pl)]);
+    let mut pk = Pk(&mut cm, &evl);
+    let (sites, _) = relocate_vias(&cx, &mut plans, &evl, Some(&mut pk));
+    let p = sites[&(w, 0)].1;
+    // vfy M6: the model follows the moved via (Gauss-Seidel take)
+    assert_ne!(sites[&(w, 0)].0, k_plan, "the fixture moves the via to another traversal");
+    assert_eq!(cm.via_k[w][0], sites[&(w, 0)].0, "the model holds the via where the relocation put it");
+    ((p.x / MM, -p.y / MM), (1.0, 10.0), (15.0, 10.0))
+}
+
+/// via-reloc-pack: the length and the room in the relocation's price. W bends round Z; its via may
+/// stand anywhere on it. Priced by length alone the via goes where the wire through it is
+/// shortest (the straight legs W1 -> via -> W2): into its own pad W1; the room (`via_squeeze`,
+/// own pads included) keeps it off the pad; without the length it stays where the room is largest.
+#[test]
+fn the_relocation_prices_length_and_room() {
+    use topor_engine::topo::factors::Registry;
+    use topor_engine::topo::viaopt::SitePrice;
+    let std = SitePrice::of(&Registry::standard(), 450_000.0);
+    let legs = |p: (f64, f64)| ((p.0 - 1.0).hypot(p.1 - 10.0)) + ((29.0 - p.0).hypot(10.0 - p.1));
+    let (p_def, ..) = bent_relocated_site(std);
+    let (p_nolen, ..) = bent_relocated_site(SitePrice { length_mm: 0.0, ..std });
+    let (p_noroom, ..) = bent_relocated_site(SitePrice { squeeze_mm: 0.0, ..std });
+    eprintln!("default {p_def:?} {:.4} | no length {p_nolen:?} {:.4} | no room {p_noroom:?} {:.4}", legs(p_def), legs(p_nolen), legs(p_noroom));
+    // measured: default (2.600, 9.840) 28.0085 mm, no length (24.600, 9.450) 28.0407, no room (1.000, 10.000) 28.0000
+    assert!(legs(p_def) < legs(p_nolen) - 0.02, "length pulls the via towards the chord: {p_def:?} vs {p_nolen:?}");
+    assert!((p_noroom.0 - 1.0).hypot(p_noroom.1 - 10.0) < 0.05, "length alone pulls it into its own pad W1: {p_noroom:?}");
+    assert!(p_def.0 > 1.5 + 0.3 + 0.2, "the room keeps it off W1 (pad edge 1.5 mm, via radius 0.3, clearance 0.2): {p_def:?}");
+}
+
+/// via-reloc-pack (root-causes action 7): the relocation's overflow price of a traversal
+/// (`CapModel::via_k_over`) is exactly the change of the model's overflow price with the via
+/// there (the squeeze and the no-site count left out), and asking leaves the model bit for bit
+/// as it was (I3). W's via of the drill fixture, between the crossers X and Y, with the crossers'
+/// pads narrowed so the via's disc over-fills the gap next to them (some traversals priced > 0).
+#[test]
+fn the_relocation_overflow_price_is_the_models_and_leaves_it_unchanged() {
+    use topor_engine::topo::pack::Packer;
+    use topor_engine::topo::refine::CapModel;
+    let pads = [("W1", 1, 1.0, 10.0, 1.0, 1.0, 99), ("W2", 1, 29.0, 10.0, 1.0, 1.0, 99), ("X1", 2, 12.0, 1.0, 1.0, 1.4, 99), ("X2", 2, 12.0, 19.0, 1.0, 1.4, 99), ("Y1", 3, 16.0, 1.0, 1.0, 1.4, 99), ("Y2", 3, 16.0, 19.0, 1.0, 1.4, 99), ("Z1", 4, 14.0, 9.1, 1.0, 1.0, 99), ("Z2", 4, 14.0, 10.9, 1.0, 1.0, 99)];
+    let mut m = board_layers(30.0, 20.0, 4, &pads, 2);
+    m.rules.default.via_d = 600_000;
+    m.rules.default.via_drill = 300_000;
+    let b = board::build(&m, &BuildOpts { existing_vias: true, keepouts: true, copper_shapes: true, ..BuildOpts::default() }).unwrap();
+    let wt = InitWeights::default();
+    let mut st = State::new(&b.proj);
+    for (net, ra, rb) in [(2, "X1", "X2"), (3, "Y1", "Y2"), (1, "W1", "W2")] {
+        st.route_conn(&conn(&m, &b, net, ra, rb), &wt, 1.0).expect("routed");
+    }
+    let smd = |o: usize| b.smd_layer(o);
+    let base = layers::assign(&st, &smd, &LayerParams { via_between: true, ..LayerParams::default() });
+    let w = (0..st.wires.len()).find(|&w| st.wires[w].alive && st.wires[w].net == 1).expect("W");
+    let mut evl = base.events.clone();
+    let ev = &base.events[w];
+    evl[w] = vec![(ev[0].0, ev[0].1, 0), (ev[ev.len() - 1].0, ev[ev.len() - 1].1, 1)];
+    let packer = Packer::for_model(&m, &Options::default(), &b.proj);
+    let dirs = packer.taut_dirs(&st);
+    let mut cm = CapModel::new(&st, &packer, &dirs, &evl, 1, 1.0);
+    let over = |cm: &CapModel| cm.total() - cm.squeeze() - cm.nosite() as f64;
+    let (t0, of0, k0) = (cm.total(), cm.overfull_list(), cm.via_k[w].clone());
+    let (ka, kb) = cm.via_iv[w][0];
+    let tab = cm.via_k_over(w, &evl[w], 0, ka, kb);
+    assert_eq!((cm.total().to_bits(), cm.overfull_list(), cm.via_k[w].clone()), (t0.to_bits(), of0, k0.clone()), "the model is left as it was");
+    assert!(tab.iter().flatten().count() > 1 && tab.iter().flatten().any(|&x| x > 0.0), "a priced interval: {tab:?}");
+    let o0 = over(&cm);
+    for (j, x) in tab.iter().enumerate() {
+        let Some(x) = *x else { continue };
+        cm.set_via_at(w, &evl[w], 0, ka + j);
+        assert!((over(&cm) - o0 - x).abs() < 1e-6, "traversal {}: table {x}, model {}", ka + j, over(&cm) - o0);
+        cm.set_via_ks(w, &evl[w], &k0);
+    }
+    assert_eq!(cm.total().to_bits(), t0.to_bits());
+}
+
+/// M4 (verifier vfy-via-reloc-pack F2): as above with the packer's via squeeze on: the table leaves the squeeze change out.
+#[test]
+fn the_relocation_overflow_price_leaves_the_via_squeeze_out() {
+    use topor_engine::topo::pack::Packer;
+    use topor_engine::topo::refine::CapModel;
+    let pads = [("W1", 1, 1.0, 10.0, 1.0, 1.0, 99), ("W2", 1, 29.0, 10.0, 1.0, 1.0, 99), ("X1", 2, 12.0, 1.0, 1.0, 1.4, 99), ("X2", 2, 12.0, 19.0, 1.0, 1.4, 99), ("Y1", 3, 16.0, 1.0, 1.0, 1.4, 99), ("Y2", 3, 16.0, 19.0, 1.0, 1.4, 99), ("Z1", 4, 14.0, 9.1, 1.0, 1.0, 99), ("Z2", 4, 14.0, 10.9, 1.0, 1.0, 99)];
+    let mut m = board_layers(30.0, 20.0, 4, &pads, 2);
+    m.rules.default.via_d = 600_000;
+    m.rules.default.via_drill = 300_000;
+    let b = board::build(&m, &BuildOpts { existing_vias: true, keepouts: true, copper_shapes: true, ..BuildOpts::default() }).unwrap();
+    let wt = InitWeights::default();
+    let mut st = State::new(&b.proj);
+    for (net, ra, rb) in [(2, "X1", "X2"), (3, "Y1", "Y2"), (1, "W1", "W2")] {
+        st.route_conn(&conn(&m, &b, net, ra, rb), &wt, 1.0).expect("routed");
+    }
+    let smd = |o: usize| b.smd_layer(o);
+    let base = layers::assign(&st, &smd, &LayerParams { via_between: true, ..LayerParams::default() });
+    let w = (0..st.wires.len()).find(|&w| st.wires[w].alive && st.wires[w].net == 1).expect("W");
+    let mut evl = base.events.clone();
+    let ev = &base.events[w];
+    evl[w] = vec![(ev[0].0, ev[0].1, 0), (ev[ev.len() - 1].0, ev[ev.len() - 1].1, 1)];
+    let mut packer = Packer::for_model(&m, &Options::default(), &b.proj);
+    packer.via_squeeze = 5.0;
+    let dirs = packer.taut_dirs(&st);
+    let mut cm = CapModel::new(&st, &packer, &dirs, &evl, 1, 1.0);
+    let over = |cm: &CapModel| cm.total() - cm.squeeze() - cm.nosite() as f64;
+    let (t0, of0, k0) = (cm.total(), cm.overfull_list(), cm.via_k[w].clone());
+    let (ka, kb) = cm.via_iv[w][0];
+    let tab = cm.via_k_over(w, &evl[w], 0, ka, kb);
+    assert_eq!((cm.total().to_bits(), cm.overfull_list(), cm.via_k[w].clone()), (t0.to_bits(), of0, k0.clone()), "the model is left as it was");
+    assert!(tab.iter().flatten().count() > 1 && tab.iter().flatten().any(|&x| x > 0.0), "a priced interval: {tab:?}");
+    let o0 = over(&cm);
+    let q0 = cm.squeeze();
+    let mut sq_moved = false;
+    for (j, x) in tab.iter().enumerate() {
+        let Some(x) = *x else { continue };
+        cm.set_via_at(w, &evl[w], 0, ka + j);
+        sq_moved |= (cm.squeeze() - q0).abs() > 1e-6;
+        assert!((over(&cm) - o0 - x).abs() < 1e-6, "traversal {}: table {x}, model {}", ka + j, over(&cm) - o0);
+        cm.set_via_ks(w, &evl[w], &k0);
+    }
+    assert_eq!(cm.total().to_bits(), t0.to_bits());
+    assert!(sq_moved, "some traversal changes the via squeeze (the split is exercised)");
 }
 
 /// CH-9 fix 2 (verifier V1): the loop's first measure reuses the layer refinement's final capacity

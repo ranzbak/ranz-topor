@@ -117,7 +117,7 @@ fn the_neck_fixture_necks() {
 #[test]
 fn seed0_copper_is_pinned() {
     // (name, board, pinned hash, item count)
-    let pins: [(&str, BoardModel, u64, usize); 3] = [("vias", vias(), 0x79f29a2f37ae9a5f, 24), ("tree", tree(), 0x323a9b5b5f1ea461, 10), ("neck", neck(), 0xcc63a3b8c613f8f5, 3)];
+    let pins: [(&str, BoardModel, u64, usize); 3] = [("vias", vias(), 0xb0b886fca484735e, 24), ("tree", tree(), 0x323a9b5b5f1ea461, 10), ("neck", neck(), 0xcc63a3b8c613f8f5, 3)];
     let print = std::env::var("COPPER_PIN_PRINT").is_ok();
     let mut bad = Vec::new();
     for (name, m, pin, n) in &pins {
