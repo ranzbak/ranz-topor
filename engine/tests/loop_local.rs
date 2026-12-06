@@ -806,3 +806,48 @@ fn loop_first_measure_reuses_the_final_cap_model() {
     judge_line(&m, &loop_opts(r#""loop_judge": "local""#));
     assert_eq!(topor_engine::topo::refine::meter::REUSE_PTR_MISS.load(Relaxed), before, "a measure saw the final model of another packer");
 }
+
+/// vfy-via-reloc-pack V1 (F3, root-causes action 7): the room keeps grading below a gap of 0. W's
+/// via window is the first 0.6 of its first traversal, all inside its own 3 x 3 mm pad W1
+/// (centre x 2.5, edge x 4.0): every site is in deficit against it (an own pad is no rule
+/// deficit, only room). Length alone pulls the via to the pad centre (the straight legs to W1 and
+/// W2 are shortest there); the room, growing deeper into the pad, keeps it at the window's end
+/// nearest the pad edge. With the room capped at 1 (`squeeze_amount`) every site pays the same
+/// room and length takes it to the centre (qm JS_INTA_5V onto its own U6 pad).
+#[test]
+fn the_relocation_room_keeps_grading_inside_the_own_pad() {
+    use topor_engine::topo::factors::Registry;
+    use topor_engine::topo::viaopt::{relocate_vias, SitePrice, ViaCtx};
+    let pads = [("W1", 1, 2.5, 10.0, 3.0, 3.0, 99), ("W2", 1, 29.0, 10.0, 1.0, 1.0, 99), ("X1", 2, 9.0, 1.0, 1.0, 1.4, 99), ("X2", 2, 9.0, 19.0, 1.0, 1.4, 99), ("Y1", 3, 21.0, 1.0, 1.0, 1.4, 99), ("Y2", 3, 21.0, 19.0, 1.0, 1.4, 99), ("Z", 4, 15.0, 10.0, 3.0, 3.0, 99)];
+    let mut m = board_layers(30.0, 20.0, 4, &pads, 2);
+    m.rules.default.via_d = 600_000;
+    m.rules.default.via_drill = 300_000;
+    let b = board::build(&m, &BuildOpts { existing_vias: true, keepouts: true, copper_shapes: true, ..BuildOpts::default() }).unwrap();
+    let wt = InitWeights::default();
+    let mut st = State::new(&b.proj);
+    for (net, ra, rb) in [(2, "X1", "X2"), (3, "Y1", "Y2"), (1, "W1", "W2")] {
+        st.route_conn(&conn(&m, &b, net, ra, rb), &wt, 1.0).expect("routed");
+    }
+    let smd = |o: usize| b.smd_layer(o);
+    let mut evl = layers::assign(&st, &smd, &LayerParams { via_between: true, ..LayerParams::default() }).events;
+    let w = (0..st.wires.len()).find(|&w| st.wires[w].alive && st.wires[w].net == 1).expect("W");
+    evl[w] = vec![(0, 0.0, 0), (0, 0.6, 1)];
+    let mut pl = topor_engine::topo::draw::plan(&evl[w], 2);
+    (pl.vias, pl.at) = (vec![(0, 0)], vec![0]);
+    let rule = m.rules.net_rule(1);
+    let (rv, c) = (0.5 * rule.via_d as f64, m.rules.clearance_of(1) as f64);
+    let (via_r, clear, via_via, alt_r, via_via_k) = (|_: i32| rv, |_: i32| c, |_: i32, _: i32| 2.0 * rv + c, |_: i32| Vec::new(), |_: i32, _: usize, _: i32| 2.0 * rv + c);
+    let std = SitePrice::of(&Registry::standard(), 450_000.0);
+    let site = |price: SitePrice| {
+        let cx = ViaCtx { st: &st, margin: 0.0, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: false, grid: None, site_slack: 0.0, window_taut: false, graded: true, alt_r: &alt_r, via_via_k: &via_via_k, pair_net: &|_| false, via_hole: &|_, _| f64::NEG_INFINITY, price };
+        let (sites, _) = relocate_vias(&cx, &mut std::collections::BTreeMap::from([(w, pl.clone())]), &evl, None);
+        let p = sites[&(w, 0)].1;
+        (p.x / MM, -p.y / MM)
+    };
+    let (p_def, p_noroom) = (site(std), site(SitePrice { squeeze_mm: 0.0, ..std }));
+    eprintln!("default {p_def:?} | no room {p_noroom:?}");
+    // measured: default (3.456, 9.887), no room (2.500, 10.000)
+    assert!((p_noroom.0 - 2.5).hypot(p_noroom.1 - 10.0) < 0.05, "length alone pulls the via to W1's centre: {p_noroom:?}");
+    assert!(p_def.0 + 0.3 + 0.2 < 4.0, "the window lies inside W1 (pad edge x 4.0, via radius 0.3, clearance 0.2): {p_def:?}");
+    assert!(p_def.0 > 3.3, "the room keeps the via at the window's end nearest W1's edge: {p_def:?}");
+}

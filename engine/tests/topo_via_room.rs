@@ -183,6 +183,29 @@ fn via_pair_room_at_defaults() {
     assert!(got.iter().all(|c| c.1 <= 8.4 + 0.15), "no detour: {got:?}");
 }
 
+/// The figure `key` of the round's layers line (`plan handed to the drawing: N over-full
+/// edge-layers, N vias without a site`) or the relocation line (`N vias, N moved`).
+fn count(r: &RouteResult, line: &str, key: &str) -> usize {
+    let l = r.warnings.iter().find(|w| w.contains(line)).unwrap_or_else(|| panic!("no line {line:?}: {:?}", r.warnings));
+    let n = l.split(line).nth(1).and_then(|t| t.split(key).next()).and_then(|t| t.rsplit(' ').next()).unwrap_or_else(|| panic!("{key:?} in {l}"));
+    n.parse().unwrap_or_else(|_| panic!("{key:?} in {l}"))
+}
+
+/// vfy-via-reloc-pack V2 (F1, invariant I3): the via relocation prices its moves in the plan's
+/// capacity model and hands the plan back as it was, the no-site counts included (they are
+/// repriced per moved wire against the other wires' vias, so restoring the traversals wire by
+/// wire leaves them depending on the order). via_pair_room at the det s0 defaults: the relocation
+/// moves both vias; the plan handed to the drawing has as many vias without a site as with the
+/// relocation off (0; with the counts not restored, 1, and the debug build's I3 assert trips).
+#[test]
+fn the_relocation_hands_back_the_plans_no_site_count() {
+    let m = model("via_pair_room");
+    let (on, off) = (run_defaults(&m, &[]), run_defaults(&m, &[("via_relocate", serde_json::json!(false))]));
+    assert!(count(&on, "via relocation (", " moved in their free interval") >= 1, "the relocation moves a via: {:?}", on.warnings);
+    let plan = "plan handed to the drawing: ";
+    assert_eq!(count(&on, plan, " vias without a site"), count(&off, plan, " vias without a site"));
+}
+
 /// via-site-truth r10 board: 30 x 20 mm, two net-1 SMD pads, a net-1 THT pad T at (15, 10) mm
 /// (round 1.2 mm, drill 0.8 mm, its hole in `holes`), net-class via 0.4 / 0.3 mm, clearance 0.2,
 /// hole clearance `hc`, hole to hole `h2h` (mm).
