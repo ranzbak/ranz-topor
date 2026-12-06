@@ -31,9 +31,9 @@ fn run(m: &BoardModel) -> RouteResult {
 
 /// Expected answer PENDING the lead's / user's look at the PNG (wt-ho-bands-runs/png/usb_crop.png).
 ///
-/// Both octilinear bands in conflict are fitted again against the other bands (`reformed_octi`),
-/// so no pair is kept across a model gap (2 on the H1 tip); routed and violations as on the H1 tip
-/// (the 2 left are GND by D6 / the J1-PadA5 via, no band of this branch).
+/// The octilinear bands in conflict are fitted again against the other bands (`reformed_octi`),
+/// so no pair is kept across a model gap (2 on the H1 tip). On main 82785fe6 (pour-pads) one such
+/// band is left in the crop (reformed_octi 1) and the 2 GND violations of the H1 tip are gone: 0.
 #[test]
 fn octilinear_bands_in_conflict_are_fitted_against_the_other_bands() {
     let path = format!("{}/tests/fixtures/esp-rust-board-usb-crop.json", env!("CARGO_MANIFEST_DIR"));
@@ -54,9 +54,9 @@ fn octilinear_bands_in_conflict_are_fitted_against_the_other_bands() {
     }
     let ctx = format!("violations {:?}\nerbs {e:?}", r.violations);
     assert_eq!((r.routed, r.connections_total), (109, 109), "{ctx}");
-    assert!(e.reformed_octi >= 2, "{ctx}");
+    assert!(e.reformed_octi >= 1, "{ctx}");
     assert_eq!(e.gap_kept, 0, "{ctx}");
-    assert!(r.violations.len() <= 2, "{ctx}");
+    assert!(r.violations.is_empty(), "{ctx}");
     let line = r.warnings.iter().find(|w| w.contains("runs from their ERBS")).expect("ERBS line");
     assert!(line.contains(&format!("{} octilinear forms fitted again against the other bands (reformed_octi)", e.reformed_octi)), "{line}");
 }
