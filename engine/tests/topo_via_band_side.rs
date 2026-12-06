@@ -89,13 +89,14 @@ fn a_failed_wire_is_drawn_once_by_never_drop() {
     no_orphan_vias(&r);
 }
 
-/// keep-legal-vias (root-causes 2026-12-05 action 8; the qm ADV_CEC via of the det s0 run, the class of
-/// ho-via-point's MAX_SCLK: phase 1 placed the via legally at the plan's site, the wire's drawing failed,
-/// and never drop placed it afresh after the other wires were drawn, at another site with violations).
+/// keep-legal-vias (root-causes 2026-12-05 action 8; the qm ADV_CEC via of the det s0 run: phase 1
+/// placed the via legally at the plan's site, the wire's drawing failed, and never drop placed it
+/// afresh after the other wires were drawn, at another site with violations).
 /// With a 0.4/0.2 mm via besides the class via, phase 1 puts A's via at the plan's site in the small
 /// size; A's drawing fails in the main pass (hook). Never drop draws A on that via: no forced or
-/// searched via, A's via where the clean route has it, no violation. Main: never drop's search moved
-/// the via to (6.64, 3.98) and A was drawn with 2 violations.
+/// searched via, A's via where the clean route has it, no violation, and the kept via keeps why it
+/// is smaller than the class via (the shrunk-vias line as in the clean route). Main: never drop's
+/// search moved the via to (6.64, 3.98) and A was drawn with 2 violations.
 #[test]
 fn a_failed_wire_keeps_its_legal_via() {
     let m = model(true);
@@ -107,6 +108,9 @@ fn a_failed_wire_keeps_its_legal_via() {
     assert_eq!((c.forced, c.searched), (0, 0), "{c:?} {}", summary(&r));
     assert_eq!(vias(&r), vias(&clean), "{}", summary(&r));
     assert_eq!(violations(&r), 0, "{}", summary(&r));
+    let shrunk = |r: &RouteResult| r.warnings.iter().find(|w| w.starts_with("vias smaller than the net class via")).cloned();
+    assert!(shrunk(&clean).is_some_and(|l| !l.contains(topor_engine::topo::draw::SHRINK_OTHER)), "{:?}", clean.warnings);
+    assert_eq!(shrunk(&r), shrunk(&clean));
     no_orphan_vias(&r);
 }
 
@@ -180,12 +184,12 @@ fn a_wire_never_drop_cannot_draw_stays_unrouted_without_vias() {
     no_orphan_vias(&r);
 }
 
-/// The limit passes before never drop reaches the failed wire: it stays unrouted, its vias went
-/// with its failed drawing (no via without its wire).
+/// The limit passes before never drop reaches the failed wire: it stays unrouted, and the via its
+/// failed drawing kept at the plan's site (the small-via pattern, keep-legal-vias) is released by
+/// the cut (no via without its wire).
 #[test]
 fn a_failed_wire_stays_unrouted_when_never_drop_is_cut() {
-    let path = format!("{}/tests/fixtures/drcpat/model-via_band_side.json", env!("CARGO_MANIFEST_DIR"));
-    let m = BoardModel::from_json(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let m = model(true);
     let mut val = serde_json::to_value(Options::default()).unwrap();
     val["via_site_price"] = serde_json::json!("graded");
     val["via_disc_height"] = serde_json::json!(true);
@@ -215,4 +219,39 @@ fn a_failed_wire_stays_unrouted_when_never_drop_is_cut() {
     no_orphan_vias(&r);
 }
 
+
+
+/// keep-legal-vias, CB-1 DR-6 in force mode: a forced run that passes a kept via of a wire not
+/// drawn yet on the wrong side is a candidate priced as a short, never legal. The small-via
+/// pattern with S's upper pad at x = 4.0 mm: S's straight line passes A's via (4.65, 4.10) on its
+/// left, across A's B.Cu chord to A2; the plan bends S round the via's right. Every wire's main
+/// drawing fails (hook) and the draw order is reversed, so never drop draws Q, then S while A's
+/// plan-site via stands undrawn; "forced straight run" leaves S only that straight line (no
+/// plan-side geometry: the funnel follows the sleeve and the exact paths respect the walls, so
+/// without it no fixture reached the rule). Expected: S drawn, with a short against "via of a
+/// wire not drawn yet". A refusal (no candidate) leaves S unrouted; a crossing taken as legal
+/// draws S with the via overlap alone.
+#[test]
+fn a_forced_run_across_a_kept_via_wall_is_priced_as_a_short() {
+    let path = format!("{}/tests/fixtures/drcpat/model-via_band_side.json", env!("CARGO_MANIFEST_DIR"));
+    let mut j: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    j["rules"]["predefined_vias"] = serde_json::json!([[400_000, 200_000]]);
+    j["rules"]["min_via_drill"] = serde_json::json!(200_000);
+    for p in j["pads"].as_array_mut().unwrap() {
+        if p["ref"] == "S" && p["number"] == "2" {
+            p["center"][0] = serde_json::json!(4_000_000);
+        }
+    }
+    let m = BoardModel::from_json(&j.to_string()).unwrap();
+    // the smooth style and no taut pull: the forced run stays the ladder's pick (the octilinear form
+    // and the pull re-shape it and are priced on their own)
+    let r = route_on(&m, &[("draw_style", serde_json::json!("smooth")), ("draw_pull_taut", serde_json::json!(false))], &["reverse draw order", "fail wire drawing", "forced straight run"]);
+    assert!(forced_line(&r).is_some_and(|l| l.find("S (") < l.find("A (")), "S forced before A: {}", summary(&r));
+    assert_eq!(vias(&r), [(4.65, 4.095302)], "A's via at the plan's site: {}", summary(&r));
+    let s = r.connections.iter().find(|c| c.name.starts_with("S")).unwrap_or_else(|| panic!("S: {}", summary(&r)));
+    assert_eq!(s.status, "routed", "{}", summary(&r));
+    let wall: Vec<_> = r.violations.iter().filter(|v| v.conn == s.id && v.kind == "short" && v.against.contains("via of a wire not drawn yet")).collect();
+    assert!(!wall.is_empty(), "{:?}\n{}", r.violations, summary(&r));
+    no_orphan_vias(&r);
+}
 

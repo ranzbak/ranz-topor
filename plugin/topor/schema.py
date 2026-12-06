@@ -573,7 +573,7 @@ REMOVED = {
     ("vias", "pair_one_side"): "the one-side pair move (off by default, never promoted) is gone",
     ("vias", "pair_hold"): "it held the removed one-side pair move's run",
     # FF-2 (user 2026-12-03 "clean slate": the default-on drawing repairs are gone; the drawing realises the plan once).
-    ("drawing", "keep_failed_vias"): "a trace whose drawing fails no longer keeps its vias for a second drawing: never drop ([optimize] allow_violations) places its vias and draws it once by force, without trial drawings",
+    ("drawing", "keep_failed_vias"): "a trace whose drawing fails no longer keeps its vias for a second drawing: never drop ([optimize] allow_violations) draws it once by force, without trial drawings; since 2026-12-05 the vias placed at the plan's own site stay on the board for it, the others are placed again",
     ("drawing", "forced_shrink"): "the drawing no longer narrows a trace the plan did not narrow: a trace drawn with violations (never drop) or two bands kept across a gap keep the plan's width and the violation is reported (it narrowed 7 forced traces and 9 bands on qmtech, 3 and 1 on esp-rust-board, det seed 0); the plan's own necks stay",
     ("vias", "reduce_after_drawing"): "the via reduction after the drawing is gone: the drawing changes no layer and removes no via, the vias are the plan's (it removed 2 vias on qmtech, 0 on esp-rust-board, det seed 0)",
     # CB-3 (insert-price-one, 2026-12-04): one via price everywhere.

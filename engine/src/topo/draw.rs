@@ -1386,6 +1386,11 @@ pub struct TestHooks {
     /// draw order ([`Drawer::reserve_bands`]), so bands it rejects reach the octilinear rescue
     /// against the kept ones.
     pub joint_conflict: bool,
+    /// "forced straight run": in force mode a run's only attempts are the straight segment between
+    /// its ends at the funnel rungs (3..5), with no [`Drawer::forced_cands`]: a forced run that
+    /// passes a kept via on the wrong side (keep-legal-vias; the plan-site vias' walls are not met
+    /// otherwise: no fixture found one, verifier r2 and fix round 3).
+    pub forced_straight: bool,
 }
 
 impl TestHooks {
@@ -1398,6 +1403,7 @@ impl TestHooks {
             fail_via_wire: ctl.test_point("fail via wire"),
             fail_via_wire_main: ctl.test_point("fail via wire in main pass"),
             joint_conflict: ctl.test_point("joint conflict"),
+            forced_straight: ctl.test_point("forced straight run"),
         }
     }
 }
@@ -4689,6 +4695,9 @@ impl<'a> Drawer<'a> {
     /// `None`: the rung has no path for this run. O(the rung's path search).
     fn attempt_pts(&mut self, w: WireId, run: &Run, rt: &RunTry, attempt: isize) -> Option<Vec<Vec2>> {
         let Run { k0, k1, s, e, layer, pneck, ref band, .. } = *run;
+        if self.force && self.test.forced_straight {
+            return (3..ERBS_KEPT).contains(&attempt).then(|| vec![s, e]);
+        }
         let pts = match attempt {
             ERBS_KEPT => rt.kept.as_ref().map(|k| k.2.clone()).unwrap_or_default(),
             ..=-1 => match band {
@@ -5157,6 +5166,9 @@ impl<'a> Drawer<'a> {
         let wi = &st.wires[w];
         let Run { k0, k1, s, e, layer, lid, pneck, .. } = *run;
         let mut cands: Vec<ForcedCand> = Vec::new();
+        if self.test.forced_straight {
+            return cands;
+        }
         let full = self.model.rules.clearance_of(wi.net) as f64 + 0.5 * wi.w + self.eps;
         let base0 = self.base_polyline(w, k0, k1, s, e, 0);
         // bundle-turn (2): the clearance is relaxed only to the bottleneck's objects
