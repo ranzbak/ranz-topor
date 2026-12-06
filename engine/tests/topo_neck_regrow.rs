@@ -1,4 +1,4 @@
-//! neck-regrow (docs/dev/design/neck-regrow.md): a neck only where room is missing, decided in the
+//! neck-regrow (docs/dev/design/necks.md): a neck only where room is missing, decided in the
 //! plan, and never narrow-wide-narrow (user 2026-11-07, 2026-11-26).
 
 mod topo_d6b;

@@ -1,4 +1,4 @@
-//! TW6 part B, the search term (`[factors] via_site_social`, docs/dev/design/tw6-via-sites.md B):
+//! TW6 part B, the search term (`[factors] via_site_social`, docs/dev/design/via-sites.md B):
 //! a crossing of another net's stretch costs weight x min(own site amount, crossed wire's site
 //! amount); 0 where either wire has a via site, so the path round (0 vias, longer) competes with
 //! a crossing that predicts a via without a site (Polubasov 2010 «Перекладка проводников», fig. 4).

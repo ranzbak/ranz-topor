@@ -1,4 +1,4 @@
-//! tw4-r2 (1), T1 part 2 (`[capacity] pad_exits`, docs/dev/design/tw4-r2.md (1)): the pad exit
+//! tw4-r2 (1), T1 part 2 (`[capacity] pad_exits`, docs/dev/design/tw4-eval.md r2 (1)): the pad exit
 //! as a plan object.
 //!
 //! **Why.** Between fine-pitch neighbours (another net's copper beside the pad closer than the

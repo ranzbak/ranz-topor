@@ -1,4 +1,4 @@
-//! TW6 parts A + C (`[vias] site_price`, docs/dev/design/tw6-via-sites.md A, C): one site room
+//! TW6 parts A + C (`[vias] site_price`, docs/dev/design/via-sites.md A, C): one site room
 //! (`Packer::site_room`) read by the plan, the drawing and the pad exits' via term; a via without a
 //! site pays its count plus the graded deficit `(r - room) / (d + s)`; a layer change at a
 //! continued dangling end's lead end takes the lead's via end as its site.

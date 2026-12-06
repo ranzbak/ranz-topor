@@ -1396,7 +1396,7 @@ pub struct Options {
     /// plugin resolves its own `"auto"` (logical cores - 2) to a number before it gets here.
     #[serde(with = "lanes_opt")]
     pub threads: usize,
-    /// `[optimize] refine_lanes` (par-refine, docs/design/47-parallel-refine.md): how many lanes
+    /// `[optimize] refine_lanes` (par-refine, docs/dev/design/par-refine.md): how many lanes
     /// evaluate the layer refinement's candidate moves at once. JSON `"auto"` (default; 0 in Rust)
     /// = one plus the engine's spare compute slots at that moment, a number = that many lanes. Every count keeps the same moves in the same
     /// order (the plans and copper do not depend on it); only the time does.
@@ -1536,7 +1536,7 @@ pub struct Options {
     /// necked copper (`(class width - drawn width) x length`, every drawn segment at its own width).
     pub neck_mm_per_mm2: f64,
     /// Topological core (`topor.toml [optimize] nosite_depth`, graded-nosite-pick,
-    /// docs/dev/design/graded-nosite-pick.md): k, the weight of a planned via's shortfall when it
+    /// docs/dev/design/via-sites.md "Graded no-site depth"): k, the weight of a planned via's shortfall when it
     /// has no site: it counts `1 + k x deficit / (via diameter + clearance)` in the TopoR loop's
     /// predicted errors (measure, moves, pick). 0 = each counts 1 (main before 2026-12-03).
     pub nosite_depth: f64,
@@ -1547,7 +1547,7 @@ pub struct Options {
     /// Topological core (S3, `topor.toml [optimize] moves`): the P4 move descent (reroute,
     /// attachment, merge, channel swap, joint move, double-crossing swap; crossing flip, via
     /// shift, segment lifting) after the negotiated rip-up-and-reroute. Off by default: on the
-    /// gate boards it routed more on tanmatsu but fewer on hackerhotel2027 and bornhack2026.
+    /// gate boards it routed more on one board but fewer on two others (bornhack2026 among them).
     pub moves: bool,
     /// Topological core (S3, `topor.toml [optimize] max_moves`): most move evaluations of the
     /// descent per whole route (each label sweep has the same cap). A work cap.
@@ -1841,7 +1841,7 @@ pub struct Options {
     /// traced plan vs drawing without a re-route. On by default; measurement only (its time,
     /// well under a second on qmtech, counts as router time), never changes the routing.
     pub plan_report: bool,
-    /// stage-snapshots (`[debug] stage_snapshots`, docs/dev/design/stage-snapshots.md): one picture
+    /// stage-snapshots (`[debug] stage_snapshots`, docs/dev/design/copper-trace.md "Stage snapshots"): one picture
     /// per engine stage of every run (`RouteResult::stages`, [`crate::control::RunControl::stage_snap`]).
     /// Off by default: nothing is built; never changes the routing, its time is outside the limit.
     pub stage_snapshots: bool,
@@ -1856,7 +1856,7 @@ pub struct Options {
     /// two edges its own wire crosses / on static cuts within reach). Default true since the tw4
     /// equal-time A/B (2026-11-19: esp 5 seeds + qmtech at wall 300 s, KiCad DRC -23 % / -28 %).
     pub via_cuts: bool,
-    /// tw4-r2 (`[capacity] via_best_point`, docs/dev/design/tw4-r2.md (2)): with via_cuts, a
+    /// tw4-r2 (`[capacity] via_best_point`, docs/dev/design/tw4-eval.md r2 (2)): with via_cuts, a
     /// planned via's gap and via-to-via cuts are priced at the least-over of its triangle's site
     /// points with static room (`topo::pack::tri_site_points`), not at the first one: Maley 1987
     /// pp. 32-33 (routable iff no critical cut is over-full) holds for the via at *some*
@@ -1879,7 +1879,7 @@ pub struct Options {
     /// the room model under-predicts what the drawing realises (bh26: drawing_loss 21 -> 31, new
     /// detours); a redesign follows, design note first.
     pub oblique_price: f64,
-    /// tw4-r2 (2b) (`[capacity] via_disc_height`, docs/dev/design/tw4-r2.md (2b)): with via_cuts,
+    /// tw4-r2 (2b) (`[capacity] via_disc_height`, docs/dev/design/tw4-eval.md r2 (2b)): with via_cuts,
     /// a planned via's disc packs on the two edges its wire crosses round it at the via point's
     /// height off each edge line, not on the line: against a track crossing at sin θ and leaning
     /// c towards it, `max(0, (R + h c) / sin θ)`; against another disc, `sqrt(max(0, R^2 - Δh^2))`
@@ -1887,19 +1887,19 @@ pub struct Options {
     /// holds what lies on it). The drawing's packing keeps the disc on the line. false (default) =
     /// the disc on the edge line (as before).
     pub via_disc_height: bool,
-    /// TW6 part A (`[vias] site_price`, docs/dev/design/tw6-via-sites.md A): "graded" = a planned
+    /// TW6 part A (`[vias] site_price`, docs/dev/design/via-sites.md A): "graded" = a planned
     /// via without a site pays, besides its count, the graded deficit of its room at its point
     /// (`(r - room) / (d + s)` at the violation weight, `topo::pack::Packer::site_room`, one
     /// measure for the plan, the drawing and the pad exits' via term, which it then replaces), and
     /// among site-less traversals the plan takes the one with the least deficit. "off" (default)
     /// = the count alone (as before).
     pub via_site_price: ViaSitePrice,
-    /// TW6 part D (`[vias] pair_room`, docs/dev/design/tw6-via-sites.md D): the via relocation
+    /// TW6 part D (`[vias] pair_room`, docs/dev/design/via-sites.md D): the via relocation
     /// keeps two consecutive vias of a wire far enough apart for the other nets' wires that cross
     /// between them, and moves a via whose site predicts a violation only for a larger smallest
     /// gap. false (default) = as before.
     pub via_pair_room: bool,
-    /// tw4-r2 (1) (`[capacity] pad_exits`, docs/dev/design/tw4-r2.md (1)): with via_cuts, every
+    /// tw4-r2 (1) (`[capacity] pad_exits`, docs/dev/design/tw4-eval.md r2 (1)): with via_cuts, every
     /// wire end at a fine-pitch pad (another net's copper beside it closer than the wire could
     /// pass) holds its planned exit, read from the plan (the leaving pass, the pad side it leaves
     /// by, the widest stub width that keeps the clearance, at worst the neck floor), and the

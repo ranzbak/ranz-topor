@@ -268,7 +268,7 @@ pub struct Sketches {
     pub(super) stages: Mutex<Vec<StageSnap>>,
 }
 
-/// stage-snapshots (docs/dev/design/stage-snapshots.md): the picture of one stage boundary of a run:
+/// stage-snapshots (docs/dev/design/copper-trace.md "Stage snapshots"): the picture of one stage boundary of a run:
 /// its stage name, its counts and the sketch (plan paths while planning, drawn copper once drawn).
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
 pub struct StageSnap {

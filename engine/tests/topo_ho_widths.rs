@@ -1,4 +1,4 @@
-//! ho-widths (HANDOVER H1, docs/dev/design/ho-widths.md): a band the plan necked is drawn necked
+//! ho-widths (HANDOVER H1, docs/dev/design/necks.md §2): a band the plan necked is drawn necked
 //! where its neighbour band was spaced for the neck (the joint commit re-forms a conflicting band at
 //! the plan's neck), and full width where no neighbour needs the room.
 //!

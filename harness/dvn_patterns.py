@@ -1,4 +1,4 @@
-"""PROPOSED test patterns for draw-via-neck (docs/dev/design/draw-via-neck.md): the metric stage (ERBS drawing) shifts a
+"""PROPOSED test patterns for draw-via-neck (docs/dev/design/necks.md §2, pad-centre.md §3-4): the metric stage (ERBS drawing) shifts a
 jammed via before it necks a neighbour, necks only where the room ends, and enters a pad along its axis.
 
 NOT in the test suite: the user approves patterns first (AGENT_RULES). Built like harness/tw6_patterns.py (reference

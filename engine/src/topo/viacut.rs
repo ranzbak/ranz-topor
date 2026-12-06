@@ -1,4 +1,4 @@
-//! CM1 (cm1-room, docs/dev/design/cm1-room.md): a planned via is a feature of the capacity
+//! CM1 (cm1-room, docs/dev/design/via-room.md "Via cuts"): a planned via is a feature of the capacity
 //! test, so the plan counts the room a via takes in a narrow place that other wires pass too.
 //!
 //! **Why.** The per-edge packer packs a via disc only on the two edges its own wire crosses
@@ -300,7 +300,7 @@ pub fn pair_over(g: &ViaGeom, a: Item, q: Vec2, b: Item, norm: Norm, ramp: f64, 
     worst
 }
 
-/// via-room-split PAIR (docs/dev/design/via-room-split.md, from via-site-truth): the via-to-via cut between a via `a` at
+/// via-room-split PAIR (docs/dev/design/via-room.md "Via-to-via cut", from via-site-truth): the via-to-via cut between a via `a` at
 /// `p` and another planned via `b` at `q` with nothing crossing it (where [`pair_over`] has no
 /// items): Maley's cut between two islands (p. 32), capacity `|pq| - d_a / 2 - d_b / 2`
 /// (Euclidean: two discs), need the larger clearance; r11 (KiCad Board Setup -> Constraints

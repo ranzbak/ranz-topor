@@ -1,4 +1,4 @@
-//! via-room-split (docs/dev/design/via-room-split.md): the plan's and the relocation's via room
+//! via-room-split (docs/dev/design/via-room.md "Static room"): the plan's and the relocation's via room
 //! is KiCad's binding rule: copper clearance (a custom clearance region's where one matches,
 //! layer-bound ones too), the drill's hole clearance (the via reach), hole_to_hole to every board
 //! drill (any net, the own net's too) and the copper-to-edge clearance. The approved patterns

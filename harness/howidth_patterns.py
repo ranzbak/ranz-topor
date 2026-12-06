@@ -1,4 +1,4 @@
-"""Test pattern for ho-widths (HANDOVER H1, docs/dev/design/ho-widths.md): the plan's neck is drawn where the neighbour
+"""Test pattern for ho-widths (HANDOVER H1, docs/dev/design/necks.md §2): the plan's neck is drawn where the neighbour
 band was spaced for it. PROPOSED (awaiting approval).
 
 Built like harness/neckrg_patterns.py (reference copper first, pads around it, a shapely clearance check, KiCad DRC with

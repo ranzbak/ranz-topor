@@ -1,4 +1,4 @@
-//! tw4-r2 (2b) (`[capacity] via_disc_height`, docs/dev/design/tw4-r2.md (2b)): a planned via's
+//! tw4-r2 (2b) (`[capacity] via_disc_height`, docs/dev/design/tw4-eval.md r2 (2b)): a planned via's
 //! disc packs on an edge at its height off the edge line. The pair rule against a track (crossing
 //! at sin θ = 1 / infl, leaning `c`): `max(0, (R + h c) / sin θ)`; against a disc at signed
 //! heights: `sqrt(max(0, R^2 - (h1 - h2)^2))`; the end margin at the offset centre. Each number is

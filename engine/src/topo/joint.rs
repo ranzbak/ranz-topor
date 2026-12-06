@@ -275,7 +275,7 @@ impl<'a> Drawer<'a> {
         // par-draw phase A: each band against the fixed index (all bands committed), on lanes.
         let this: &Self = self;
         let mut reps: Vec<_> = super::par::map(&bands, |_, b| this.checker.check_against(&this.idx, &b.items, &[]));
-        // ho-widths (HANDOVER H1, docs/dev/design/ho-widths.md): a band in conflict with another
+        // ho-widths (HANDOVER H1, docs/dev/design/necks.md §2): a band in conflict with another
         // band whose wire the plan necked is formed again at its plan neck, at the widest width the
         // other bands' wide forms (all committed now) leave; computed against this one index for all
         // (order-free), then swapped in. Its form lies inside its wide form, so it adds no conflict.

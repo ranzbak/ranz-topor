@@ -1,4 +1,4 @@
-"""TW4 round 2 pattern proposals (branch tw4-r2, docs/dev/design/tw4-r2.md): PNG + text for the user's approval,
+"""TW4 round 2 pattern proposals (branch tw4-r2, docs/dev/design/tw4-eval.md r2): PNG + text for the user's approval,
 not in the test suite before.
 
 1. `via_gap_best_point` (item 2, CM1 via gap): a via must change layer inside a pad gap that two other wires pass

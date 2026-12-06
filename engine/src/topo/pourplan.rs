@@ -1,4 +1,4 @@
-//! tw4-r2 (3) (`[capacity] pour_cuts`, docs/dev/design/tw4-r2.md): the plan's graded pour-cut
+//! tw4-r2 (3) (`[capacity] pour_cuts`, docs/dev/design/tw4-eval.md r2): the plan's graded pour-cut
 //! term. Planes are terminals (user rule 2026-11-10): a pad that reaches its net only through a
 //! pour (`decompose` gives it no connection) is cut off when the plan's copper of other nets
 //! rings it, and KiCad then reports a missing connection the stitching after the drawing may not
@@ -126,7 +126,7 @@ pub fn pour_cuts(model: &BoardModel, items: &[Item], base: &PourBase) -> (usize,
     (n, g)
 }
 
-/// TW7 E (detection; docs/dev/design/tw7-moves.md E, tw4-r2.md (3)): one component of a pour
+/// TW7 E (detection; docs/dev/design/tw7-moves.md E, tw4-eval.md r2 (3)): one component of a pour
 /// net cut off from its main copper by the plan, the pads in it that were not cut off before
 /// routing, its islands `(pour, layer, island)`, and the plan wires of other nets whose copper
 /// bounds it (the movers of the pour repair move).

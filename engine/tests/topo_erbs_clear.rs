@@ -1,4 +1,4 @@
-//! erbs-clear (action 5, docs/dev/design/erbs-clear.md): the ERBS check judges a band at the width the drawing draws.
+//! erbs-clear (action 5, docs/dev/design/erbs.md §3): the ERBS check judges a band at the width the drawing draws.
 //! A crop of the public qmtech board round U7 (window 149..156 x 61..67 mm; `harness.abstract_crop --name u7pvss`,
 //! model by `harness.radii_patterns.model_fixture`). The band of Net-(U7-PVSS) leaves its pad U7:22 at the corner
 //! towards U7:21 (net 7): it is held there by the over-full cut between U7:22 and a via. On main 86ca588e radii necked

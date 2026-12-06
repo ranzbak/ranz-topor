@@ -1,4 +1,4 @@
-"""PROPOSED test patterns for TW6 VIA-SITES (docs/dev/design/tw6-via-sites.md, section "Tests").
+"""PROPOSED test patterns for TW6 VIA-SITES (docs/dev/design/via-sites.md, section "Tests").
 
 NOT in the test suite: the user approves patterns first (AGENT_RULES). Built like harness/tw5_patterns.py (reference copper
 first, pads around it, a shapely clearance check, KiCad DRC with --drc). Two layers, net class 0.25 / 0.2, via 0.6 / 0.3.

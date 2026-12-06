@@ -1,4 +1,4 @@
-//! M3 step a (shopping list 6.2, Q1; design note `docs/progress/notes/m3-radii-spokes-design.md`
+//! M3 step a (shopping list 6.2, Q1; design note `docs/dev/design/radii-spokes.md`
 //! §4.1): the topological order of the items on every sheet cut, and the attachment stacks.
 //!
 //! The rubber bands of [`super::cutflow::band`] are taut, so bands that wrap one vertex, or run
@@ -739,7 +739,7 @@ pub fn radii_layer(sh: &LayerSheet, sts: &[Stretch], mine: &[usize], o: &mut Lay
 pub fn radii_layer_m(sh: &LayerSheet, sts: &[Stretch], mine: &[usize], o: &mut LayerOrder, pairwise: bool, margin: f64, regime: &dyn Fn(Vec2) -> Option<f64>) {
     let mut halves: BTreeMap<usize, f64> = BTreeMap::new();
     let mut half = |f: usize| *halves.entry(f).or_insert_with(|| half_at(sh, f, sts, mine));
-    // erbs-clear (action 5, docs/dev/design/erbs-clear.md): a tip is never narrower than the plan's
+    // erbs-clear (action 5, docs/dev/design/erbs.md §3): a tip is never narrower than the plan's
     // width at the cut (`x.w`, the nearest pass's `pass_w`; the floor where the plan necked). A cut
     // that fits only below it is over-full (a predicted squeeze): the ERBS was otherwise checked
     // clean at a width the drawing never draws (DR-11: the drawing decides no neck; NECK-PLAN).

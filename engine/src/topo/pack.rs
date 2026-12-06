@@ -342,7 +342,7 @@ pub(super) enum Nb {
     NoVia(usize),
 }
 
-/// CB-2 (via-room-one, docs/dev/design/via-room-one.md): the free radius (nm) of a via centre `q`
+/// CB-2 (via-room-one, docs/dev/design/via-room.md "Static room"): the free radius (nm) of a via centre `q`
 /// at clearance `s` (`hk`, `rv` as in [`site_room_of`]) against one static neighbour `nb`, before
 /// the margin: the one static via term of the plan ([`via_free_at`]), the relocation
 /// (`viaopt::gap_at`, `deficit_cost_k`) and the drawing ([`super::draw::Drawer::point_room`]).

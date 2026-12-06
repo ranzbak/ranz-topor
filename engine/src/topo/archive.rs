@@ -87,7 +87,7 @@ pub struct Criteria {
     pub warnings: usize,
     /// Occupied area (mm²) for the `area` objective.
     pub area_mm2: f64,
-    /// graded-nosite-pick (docs/dev/design/graded-nosite-pick.md): of a plan, the shortfall part
+    /// graded-nosite-pick (docs/dev/design/via-sites.md "Graded no-site depth"): of a plan, the shortfall part
     /// of its vias without a site ([`super::optimise::MeasureParts::nosite`]): each such via
     /// counts `1 + k x deficit / (d + s)` in [`Criteria::ranked`], its 1 being in `errors`.
     /// 0 for drawn copper (its violations are counted, not predicted).

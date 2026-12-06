@@ -983,7 +983,7 @@ impl<'a> Frame<'a> {
         st.tri_trav[t].iter().any(|&(o, ko)| o != w && st.wires[o].net != net && m.via_k(o).contains(&ko)) && st.proj.inradius(t) < 2.0 * self.need_r(w)
     }
 
-    /// plan-via-overlap (docs/dev/design/plan-via-overlap.md): the room (nm, as
+    /// plan-via-overlap (docs/dev/design/via-room.md "Plan report"): the room (nm, as
     /// [`Packer::site_room`]: the largest radius a via disc of `w` at `p` in triangle `t` can
     /// have) the other wires' planned vias leave it: per such via at `q`, `d_w / 2 - (need -
     /// |pq|)` with `need` the larger of the two discs' half reaches plus the clearance (other nets
@@ -2815,7 +2815,7 @@ impl<'a> CapModel<'a> {
         self.nosite.iter().sum()
     }
 
-    /// graded-nosite-pick (docs/dev/design/graded-nosite-pick.md): the shortfall part of the vias
+    /// graded-nosite-pick (docs/dev/design/via-sites.md "Graded no-site depth"): the shortfall part of the vias
     /// without a site, `Σ deficit / (d + s)` over the rows of [`CapModel::via_report`] without a
     /// site (its deficit: the static one or the depth another net's planned via overlaps it, the
     /// deeper; `d` the via diameter, `s` the wire's clearance, the pitch of

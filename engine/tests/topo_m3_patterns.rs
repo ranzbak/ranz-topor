@@ -1,5 +1,5 @@
 //! M3: the four approved judge patterns (`harness/radii_patterns.py`; design note
-//! `docs/progress/notes/m3-radii-spokes-design.md` §10) drawn with `[drawing] realise = "erbs"`:
+//! `docs/dev/design/radii-spokes.md` §10) drawn with `[drawing] realise = "erbs"`:
 //! every connection at its ERBS length (the optimum the judge expects, `tools/judge.py`), no
 //! violation. A drawing that ignores the ERBS (or takes another layer's) is longer
 //! (channel_fit S1/S3 10.37 mm, nested_wraps A/B 18.14/17.32 mm sequentially).

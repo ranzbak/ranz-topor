@@ -140,7 +140,7 @@ impl Factor for OffGrid {
     }
 }
 
-/// pad-centre-price (docs/dev/design/pad-centre-price.md, user 2026-11-26): a trace end that
+/// pad-centre-price (docs/dev/design/pad-centre.md §5, user 2026-11-26): a trace end that
 /// KiCad's Cleanup leaves inside its pad off the pad's centre (KiCad keeps it, its push-and-shove
 /// router links a pad only at the centre: loose for drag). Priced by the drawing where it chooses a
 /// pad end: the octilinear DP's first / last leg that Cleanup deletes (the run then starts at the
