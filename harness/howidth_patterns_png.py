@@ -17,6 +17,7 @@ import matplotlib.pyplot as plt  # noqa: E402
 
 from harness.fx_survivors_png import _panel  # noqa: E402
 from harness.howidth_patterns import PATTERNS, STATUS  # noqa: E402
+from harness.patkit import ring  # noqa: E402
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -39,7 +40,7 @@ def main(argv: list[str] | None = None) -> int:
         necked = sum(1 for _, net, w, _ in segs if net == "PWR" and w < 0.5 - 1e-6)
         _panel(ax[k], pat, segs, [], f"{label}: {len(vs)} violations, PWR necked pieces {necked}", view)
         for v in vs:
-            ax[k].plot(*v["at"], "o", ms=14, mfc="none", mec="#e6c700", mew=2.5, zorder=9)
+            ring(ax[k], v["at"])
     fig.suptitle(f"{name}: {pat.title}\n[{STATUS[name]}]  B.Cu closed. SIG1/SIG2 0.25 mm Default (no neck), PWR 0.5 mm POWER, "
                  "neck floor 0.25 (board min track width); grey pads = unconnected walls; yellow rings = violations", fontsize=11)
     fig.tight_layout()

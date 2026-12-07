@@ -23,7 +23,7 @@ import harness  # noqa: F401  (KiCad isolated before pcbnew)
 import pcbnew
 
 from harness.fixtures import write_project_file
-from harness.patkit import plen, r4 as _r
+from harness.patkit import pad_geom, plen, r4 as _r
 
 STATUS = "PROPOSED (awaiting approval)"
 MM = 1_000_000
@@ -116,22 +116,6 @@ class Pat:
 
 
 # ------------------------------------------------------------------------------------------------ geometry (shapely)
-def pad_geom(p: Pad):
-    from shapely.geometry import Point, box
-
-    x, y = p.pos
-    w, h = p.size
-    if p.shape == "circle":
-        return Point(x, y).buffer(w / 2, quad_segs=64)
-    if p.shape == "oval":
-        r = min(w, h) / 2
-        return box(x - w / 2 + r, y - h / 2 + r, x + w / 2 - r, y + h / 2 - r).buffer(r, quad_segs=64) if w != h else Point(x, y).buffer(r, quad_segs=64)
-    if p.shape == "roundrect":
-        r = p.rr * min(w, h)
-        return box(x - w / 2 + r, y - h / 2 + r, x + w / 2 - r, y + h / 2 - r).buffer(r, quad_segs=64)
-    return box(x - w / 2, y - h / 2, x + w / 2, y + h / 2)
-
-
 def items(pat: Pat, *, ref: bool = True):
     """(net, label, layers, geometry) of every copper item: pads, kept copper and (ref) the reference copper."""
     from shapely.geometry import LineString, Point

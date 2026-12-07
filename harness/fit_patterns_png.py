@@ -12,7 +12,8 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 from matplotlib.patches import Circle, Polygon, Rectangle  # noqa: E402
-from shapely.geometry import LineString  # noqa: E402
+
+from harness.patkit import draw_pads, draw_tracks, draw_vias  # noqa: E402
 
 NET_COLORS = ["#1f77b4", "#2ca02c", "#9467bd", "#ff7f0e", "#17becf", "#8c564b", "#e377c2", "#bcbd22"]
 LAYER_STYLE = {"F.Cu": dict(alpha=0.85), "In1.Cu": dict(alpha=0.55, hatch="////"), "B.Cu": dict(alpha=0.5)}
@@ -39,19 +40,8 @@ def _pads(ax, pat, layers):
     for f in pat.fps:
         if not any(p.drill is not None or p.layer in layers for p in f.pads):
             continue
-        for p in f.pads:
-            on = p.drill is not None or p.layer in layers
-            if not on:
-                continue
-            col = _color(pat, p.net) if p.net else "#6b6b6b"
-            x, y = p.pos
-            if p.shape == "circle":
-                ax.add_patch(Circle((x, y), p.size[0] / 2, fc=col, ec="k", lw=0.5, alpha=0.75, zorder=2))
-            else:
-                w, h = p.size
-                ax.add_patch(Rectangle((x - w / 2, y - h / 2), w, h, fc=col, ec="k", lw=0.5, alpha=0.75, zorder=2))
-            if p.drill:
-                ax.add_patch(Circle((x, y), p.drill / 2, fc="white", ec="k", lw=0.4, zorder=3))
+        draw_pads(ax, f.pads, lambda p: dict(fc=_color(pat, p.net) if p.net else "#6b6b6b", ec="k", lw=0.5, alpha=0.75,
+                                             zorder=2) if p.drill is not None or p.layer in layers else None)
         x0 = min(p.pos[0] for p in f.pads)
         y0 = min(p.pos[1] - p.size[1] / 2 for p in f.pads)
         if f.role != "wall" or len(f.pads) < 3:
@@ -81,12 +71,9 @@ def _frame(ax, pat, layers, title):
 
 def _kept(ax, pat, layers):
     """Existing copper of the problem (a hand-started track, tw4 T3), hatched, on both panels."""
-    for t in getattr(pat, "kept_tracks", ()):
-        if t.layer not in layers:
-            continue
-        poly = LineString(t.pts).buffer(t.width / 2, cap_style="round", join_style="round", quad_segs=16)
-        ax.add_patch(Polygon(list(poly.exterior.coords), closed=True, fc=_color(pat, t.net), ec="k", lw=0.4,
-                             alpha=0.6, hatch="xx", zorder=4, label=f"existing (hand) track {t.net}"))
+    draw_tracks(ax, [(t.layer, t.net, t.width, t.pts) for t in getattr(pat, "kept_tracks", ())],
+                lambda layer, net, _w: dict(fc=_color(pat, net), ec="k", lw=0.4, alpha=0.6, hatch="xx", zorder=4,
+                                            label=f"existing (hand) track {net}") if layer in layers else None)
 
 
 def _lead_note(ax, pat, *, detail: bool):
@@ -114,16 +101,13 @@ def _lead_note(ax, pat, *, detail: bool):
 
 
 def _tracks(ax, pat, layers):
-    for t in pat.ref_tracks:
-        if t.layer not in layers:
-            continue
-        poly = LineString(t.pts).buffer(t.width / 2, cap_style="round", join_style="round", quad_segs=16)
-        st = LAYER_STYLE.get(t.layer, {})
-        ax.add_patch(Polygon(list(poly.exterior.coords), closed=True, fc=_color(pat, t.net), ec="k", lw=0.3,
-                             alpha=st.get("alpha", 0.8), hatch=st.get("hatch"), zorder=4))
-    for v in pat.ref_vias:
-        ax.add_patch(Circle(v.pos, v.dia / 2, fc=_color(pat, v.net), ec="k", lw=0.5, zorder=5))
-        ax.add_patch(Circle(v.pos, v.drill / 2, fc="white", ec="k", lw=0.3, zorder=5))
+    def style(layer, net, _w):
+        st = LAYER_STYLE.get(layer, {})
+        return dict(fc=_color(pat, net), ec="k", lw=0.3, alpha=st.get("alpha", 0.8), hatch=st.get("hatch"),
+                    zorder=4) if layer in layers else None
+
+    draw_tracks(ax, [(t.layer, t.net, t.width, t.pts) for t in pat.ref_tracks], style)
+    draw_vias(ax, [(*v.pos, v.dia, v.net, v.drill) for v in pat.ref_vias], lambda n: _color(pat, n))
 
 
 def _ratsnest(ax, pat):
@@ -272,17 +256,10 @@ def _detail(ax, pat, doc, layers, octi):
         lt = [(t.width, t.pts) for t in pat.ref_tracks if t.layer in layers]
         what = "reference"
     else:
-        lt = []
-        for net, (layer, pts) in pat.witness.items():
-            if layer not in layers:
-                continue
-            w = class_w(pat, net)
-            if pat.extra.get("neck"):
-                w = min(w, pat.extra["neck"]["floor"])
-            poly = LineString(pts).buffer(w / 2, cap_style="round", join_style="round", quad_segs=16)
-            ax.add_patch(Polygon(list(poly.exterior.coords), closed=True, fc=_color(pat, net), ec="k", lw=0.3,
-                                 alpha=0.45, zorder=4))
-            lt.append((w, pts))
+        planned = [(layer, net, min(class_w(pat, net), pat.extra["neck"]["floor"]) if pat.extra.get("neck") else
+                    class_w(pat, net), pts) for net, (layer, pts) in pat.witness.items() if layer in layers]
+        draw_tracks(ax, planned, lambda _l, net, _w: dict(fc=_color(pat, net), ec="k", lw=0.3, alpha=0.45, zorder=4))
+        lt = [(w, pts) for _l, _n, w, pts in planned]
         what = ("planned wire drawn at the neck floor" if pat.extra.get("neck") else
                 "planned wires drawn at full width")
     from harness.fit_patterns import cut_values

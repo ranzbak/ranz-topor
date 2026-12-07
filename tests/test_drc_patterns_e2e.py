@@ -48,7 +48,7 @@ def test_via_in_fanin_matches_expected(tmp_path):
     r = judge(pat, segs, vias, m, _drc_new(out, name))
     assert r["verdict"] == "matches expected", json.dumps(r, default=str)
     assert r["free_angle_segments"] == 0, r
-    (x, y, _d, net), = vias
+    (x, y, _d, net, _drill), = vias
     assert net == "VX" and y >= pat.expect["via_y_min"] - 1e-3, (x, y, net)
     assert any(t.GetClass() == "PCB_VIA" for t in pcbnew.LoadBoard(str(pcb)).GetTracks())
 

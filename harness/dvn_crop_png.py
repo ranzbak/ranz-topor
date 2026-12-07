@@ -5,33 +5,29 @@ title; vias grey. Needs KiCad's pcbnew module (run where KiCad is installed: the
 usage: python -m harness.dvn_crop_png spec.json   (keys: ref, today, branch, out, view [x0,y0,x1,y1], focus [nets],
        nominal {net: mm}, marks [[x,y]], title, today_label, branch_label, expected)"""
 import json
-import math
 import sys
 
 import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
+import harness  # noqa: E402,F401  (KiCad isolated before pcbnew)
 import pcbnew  # noqa: E402
-from matplotlib.patches import Circle  # noqa: E402
 from matplotlib.patches import Polygon as MPoly  # noqa: E402
-from shapely.geometry import LineString  # noqa: E402
+
+from harness.patkit import VIOLATION, draw_tracks, draw_vias, plen, read_copper  # noqa: E402
 
 MM = 1e6
-COL = {pcbnew.F_Cu: "#c83737", pcbnew.B_Cu: "#4a7fc1"}
+COL = {"F.Cu": "#c83737", "B.Cu": "#4a7fc1"}
 
 
-def necked(b, nominal):
+def necked(segs, nominal):
     """Necked length (mm) and narrowest width per net of `nominal`."""
     out = {n: [0.0, None] for n in nominal}
-    for t in b.GetTracks():
-        if t.GetClass() == "PCB_VIA" or t.GetNetname() not in nominal:
-            continue
-        w = t.GetWidth() / MM
-        if w < nominal[t.GetNetname()] - 1e-4:
-            s, e = t.GetStart(), t.GetEnd()
-            o = out[t.GetNetname()]
-            o[0] += math.hypot(e.x - s.x, e.y - s.y) / MM
+    for _layer, net, w, pts in segs:
+        if net in nominal and w < nominal[net] - 1e-4:
+            o = out[net]
+            o[0] += plen(pts)
             o[1] = w if o[1] is None else min(o[1], w)
     return out
 
@@ -40,7 +36,7 @@ def draw(ax, pcb, spec, title):
     b = pcbnew.LoadBoard(pcb)
     x0, y0, x1, y1 = spec["view"]
     focus, nominal = set(spec["focus"]), spec["nominal"]
-    for L in (pcbnew.B_Cu, pcbnew.F_Cu):
+    for L, name in ((pcbnew.B_Cu, "B.Cu"), (pcbnew.F_Cu, "F.Cu")):
         for fp in b.GetFootprints():
             for p in fp.Pads():
                 if not p.IsOnLayer(L):
@@ -50,28 +46,20 @@ def draw(ax, pcb, spec, title):
                     o = sp.Outline(i)
                     pts = [(o.CPoint(j).x / MM, o.CPoint(j).y / MM) for j in range(o.PointCount())]
                     hi = p.GetNetname() in focus
-                    ax.add_patch(MPoly(pts, closed=True, fc=COL[L], ec="k" if hi else "none", lw=1.2 if hi else 0,
-                                       alpha=0.55 if L == pcbnew.B_Cu else 0.85))
-        for t in b.GetTracks():
-            if t.GetClass() == "PCB_VIA" or t.GetLayer() != L:
-                continue
-            s, e = t.GetStart(), t.GetEnd()
-            w = t.GetWidth() / MM
-            g = LineString([(s.x / MM, s.y / MM), (e.x / MM, e.y / MM)]).buffer(w / 2)
-            net = t.GetNetname()
-            thin = net in nominal and w < nominal[net] - 1e-4
-            ax.add_patch(MPoly(list(g.exterior.coords), closed=True, fc=COL[L],
-                               ec="#ffd400" if thin else ("k" if net in focus else "none"), lw=2.2 if thin else 0.8,
-                               alpha=0.95 if net in focus else 0.6, zorder=3 if net in focus else 2))
-    for t in b.GetTracks():
-        if t.GetClass() != "PCB_VIA":
-            continue
-        c = (t.GetPosition().x / MM, t.GetPosition().y / MM)
-        ax.add_patch(Circle(c, t.GetWidth(pcbnew.F_Cu) / 2 / MM, fc="#9a9a9a", ec="k", lw=0.5, zorder=4))
-        ax.add_patch(Circle(c, t.GetDrillValue() / 2 / MM, fc="white", ec="none", zorder=5))
+                    ax.add_patch(MPoly(pts, closed=True, fc=COL[name], ec="k" if hi else "none", lw=1.2 if hi else 0,
+                                       alpha=0.55 if name == "B.Cu" else 0.85))
+    segs, vias = read_copper(pcb)
+
+    def style(layer, net, w):
+        thin = net in nominal and w < nominal[net] - 1e-4
+        return dict(fc=COL[layer], ec=VIOLATION if thin else ("k" if net in focus else "none"), lw=2.2 if thin else 0.8,
+                    alpha=0.95 if net in focus else 0.6, zorder=3 if net in focus else 2) if layer in COL else None
+
+    draw_tracks(ax, segs, style)
+    draw_vias(ax, vias, "#9a9a9a", zorder=4)
     for (x, y) in spec.get("marks", []):
         ax.plot([x], [y], marker="x", ms=11, mew=2.2, color="#ff00ff", zorder=8)
-    nk = necked(b, nominal)
+    nk = necked(segs, nominal)
     line = "; ".join(f"{n} necked {v[0]:.2f} mm" + (f" (min {v[1]:.3f})" if v[1] else "") for n, v in nk.items())
     ax.set_xlim(x0, x1)
     ax.set_ylim(y1, y0)
