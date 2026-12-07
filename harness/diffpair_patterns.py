@@ -228,24 +228,10 @@ def pad_pair(ref, nets_pos, u, L, Wd, walls, layer="F.Cu"):
     return Fp(ref, pads, "terminal")
 
 
-def pad_end(pos, u, L):
-    return add(pos, mul(u, L / 2))
-
-
 def block(ref, x0, y0, x1, y1):
     """A through-hole component body: one big rect pad with a drill = copper on BOTH layers, no net."""
     c = ((x0 + x1) / 2, (y0 + y1) / 2)
     return Fp(ref, [Pad("1", None, c, (x1 - x0, y1 - y0), drill=0.8)], "obstacle")
-
-
-def assemble(segs, net, width_of):
-    """segs = [(layer, pts)] in order, consecutive ones sharing the via point; returns tracks and via positions."""
-    tracks, vias = [], []
-    for k, (ly, pts) in enumerate(segs):
-        tracks.append(Track(net, ly, width_of(ly, k), [(r4(x), r4(y)) for x, y in pts]))
-        if k + 1 < len(segs):
-            vias.append(segs[k + 1][1][0])
-    return tracks, vias
 
 
 def clean(pts):
@@ -846,11 +832,6 @@ def hand_uturn(pat: DPat) -> dict:
     c2 = 0.3 + 0.5 * SQ2 + 5.0 + 0.5 * SQ2 + 0.65
     pad = 0.6 + 0.075 * SQ2
     return {"mean_track": pad + (6.0 - D_FAN - ST_VIA - 3.675) + 2 * _via_fan() + c2 + pad, "c2": c2}
-
-
-def vias_ok(sol: Sol) -> dict:
-    ds = {(v.dia, v.drill) for v in sol.vias}
-    return {"sizes": sorted(ds), "pi_drill": r4(math.pi * VIA_DRILL)}
 
 
 def check(pat: DPat) -> dict:

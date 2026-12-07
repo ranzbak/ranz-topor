@@ -24,5 +24,5 @@ What it was (one line each, with what was measured):
 
 Finding kept: the generated `inner_layer_room` board is no valid routing test as generated (its KiCad layer types are
 all "signal", so the 4-layer default roles make In1.Cu a plane, while the expected answer needs In1 routed; runs need
-`--declared-layers`). The D8 pattern proposals (Polubasov 2010 figs. 8-11) stay in `harness/tw5_patterns.py`, not in
-the suite.
+`--declared-layers`). The D8 pattern proposals (Polubasov 2010 figs. 8-11) were never added to
+the suite (their generator was removed 2026-12-07, in git history).

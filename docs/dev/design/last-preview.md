@@ -35,7 +35,7 @@ Code: `control/progress.rs` (`Sketch`, `Sketches`), `topo/runs.rs` (`SketchBook`
 `engine/tests/last_preview.rs` (copper equal with sketches on/off at every thread count; plan sketches in the KiCad
 frame follow the loop; the cycle count never goes back; the pick sketch is the pick at every hook point);
 `tests/plugin/test_last_preview.py` (option, poll at the interval, each sketch handed over once, `live_svg`, predicted
-score rows, the toggle); cost probe `harness/preview_cost.py`.
+score rows, the toggle).
 
 ## Not built: Accept writes the highlighted one of the four bests (user 2026-11-19, waits for the lead)
 The user asked that the score panel list the four kept bests (overall, fewest errors, shortest + fewest errors, fewest

@@ -76,12 +76,6 @@ def _closed_bcu(W, H):
     return [Keepout(["B.Cu"], _strip(W, 0.0, H))]
 
 
-def _bump(xl: float, xr: float, y: float, sign: int = -1):
-    """Octilinear bump of a level wire at height y over a span [xl, xr] of foreign copper whose face is on y: legs on the
-    chamfer lines at distance R from the corners, flat at y + sign R. Returns the five inner points."""
-    return [(xl - R * SQ2, y), (xl - R * SQ2 + R, y + sign * R), (xr + R * SQ2 - R, y + sign * R), (xr + R * SQ2, y)]
-
-
 T = 0.25  # terminal pad size: the wire's end must lie inside it, so it can leave the pad centre by 0.12 mm at most
 ATT = 0.12
 

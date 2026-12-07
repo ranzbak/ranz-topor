@@ -175,8 +175,7 @@ def test_default_options_lists_every_field(engine, root):
 
 
 def test_direct_engine_calls_have_the_overrun_cap_by_default(engine):
-    """User 2026-11-13: a direct engine call (route / route_async: the harness's route_router, bench.py, the M4 gate,
-    classic_ref.py) gets the soft limit's overrun cap by default: timeout_overrun_s = "auto" = wall_clock_s. 0 (what
+    """User 2026-11-13: a direct engine call (route / route_async: the harness's route_router, bench.py, the M4 gate) gets the soft limit's overrun cap by default: timeout_overrun_s = "auto" = wall_clock_s. 0 (what
     the plugin passes in the KiCad dialog) or "none" = no cap."""
     d = json.loads(engine.default_options())
     assert d["timeout_overrun_s"] == "auto"

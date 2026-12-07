@@ -52,11 +52,6 @@ unrouted connection get no tree row. Read both: the per-connection ratio over-st
 of its net (wiccon GPIO0 4.53 per connection, tree 1.68), the tree ratio hides a single wandering branch (qmtech JS2_5
 5.69 per connection, tree 2.79).
 
-`tools/classic_reference.sh <out_dir> [--timeout S] [board ...]` builds the classic router (main @ 64b3979,
-`CLASSIC_COMMIT`) in a temporary worktree, runs it on the gate boards with `route_board.sh` (`TOPOR_TREE`), writes
-`classic-reference.{md,json}` and removes the worktree. The two USB crops are engine models without a `.kicad_pcb`, so
-they run engine-only (no KiCad DRC).
-
 ## Is the run valid? (`harness.validity`)
 
 A pattern or board run can only judge the router when the router worked to exactly the rules the expected answer was
@@ -138,8 +133,7 @@ Runs the engine's `route()` on a model JSON (from `harness.g0 export <board> <ou
 [`TOPOR_DUMP_ENGINE_INPUT`](#the-engine-input-of-a-plugin-run-topor_dump_engine_input)); no Python, no KiCad. Prints
 routed / failed / vias / runtime and stop reason, the failure reasons grouped, and the detour ratios. `--options`
 takes the options file of an engine-input dump; `--opt` sets any engine option (`--opt moves=false`); `--out` writes
-the `RouteResult` JSON. `python3 tools/samelayer.py result.json` is an independent count of different-net crossings
-on one layer.
+the `RouteResult` JSON.
 
 The plugin's fail-fast probe on a model: `cargo run --release --example probe -- model.json [--options options.json]`
 (next section).

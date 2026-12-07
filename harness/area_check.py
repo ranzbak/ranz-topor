@@ -207,41 +207,6 @@ class Copper:
         cu._finish()
         return cu
 
-    @staticmethod
-    def from_model(model: dict, run: dict) -> "Copper":
-        """Engine model (pads, rules) + a topo_route run's items (patterns of the judge). nm -> mm."""
-        cu = Copper()
-        names = {n["code"]: n["name"] for n in model["nets"]}
-        lname = {l["id"]: l["name"] for l in model["layers"]}
-        cu.layers = [lname[l["id"]] for l in model["layers"]]
-        r = model.get("rules", {})
-        cu.default_clear = r.get("default", {}).get("clearance", 200000) / 1e6
-        for k, v in (r.get("per_net") or {}).items():
-            cu.clear[names.get(int(k), k)] = v.get("clearance", 200000) / 1e6
-        for it in run.get("items", []):
-            pr = it["prim"]
-            if pr["kind"] == "seg":
-                cu.objs.append(dict(kind="track", layer=lname.get(it["layer"], str(it["layer"])), net=names.get(it["net"], str(it["net"])),
-                                    a=(pr["a"][0] / 1e6, pr["a"][1] / 1e6), b=(pr["b"][0] / 1e6, pr["b"][1] / 1e6), w=it["width"] / 1e6, uuid=None))
-            elif pr["kind"] == "via":
-                for lay in cu.layers:
-                    cu.objs.append(dict(kind="via", layer=lay, net=names.get(it["net"], str(it["net"])), c=(pr["at"][0] / 1e6, pr["at"][1] / 1e6), w=it.get("width", 600000) / 1e6, uuid=None))
-        for pd in model["pads"]:
-            cx, cy = pd["center"][0] / 1e6, pd["center"][1] / 1e6
-            rot = pd.get("rotation_deg") or 0.0
-            for lid, sh in pd["shapes"].items():
-                w, h = sh.get("w", 0) / 1e6, sh.get("h", 0) / 1e6
-                if not w:
-                    continue
-                if sh.get("kind") == "circle":
-                    g = Point(cx, cy).buffer(w / 2, 16)
-                else:
-                    cs = [_rot(x, y, rot) for x, y in ((-w / 2, -h / 2), (w / 2, -h / 2), (w / 2, h / 2), (-w / 2, h / 2))]
-                    g = Polygon([(cx + x, cy + y) for x, y in cs])
-                cu.objs.append(dict(kind="pad", layer=lname.get(int(lid), lid), net=names.get(pd["net"], "") if pd["net"] else "", geom=g, c=(cx, cy), uuid=pd.get("uuid"), label=f"{pd['ref']}.{pd['number']}"))
-        cu._finish()
-        return cu
-
     def _finish(self):
         for i, o in enumerate(self.objs):
             o["i"] = i

@@ -124,7 +124,7 @@ moves ([tw7-moves.md](tw7-moves.md)); `pourplan::cut_components` still serves th
 `refine::viacheck::FOCUS_ON` and `optimise::neckcheck::LAST` are process-global atomics: tests that set or read them
 run in their own test binary (or serialised), never beside another test of the same binary that routes with via cuts.
 
-## Patterns (proposed by tw4-r2, `harness/tw4r2_patterns.py`)
+## Patterns (proposed by tw4-r2; generator removed 2026-12-07, in git history)
 - `via_gap_best_point`: a pin north of a gap whose width grows from need - 0.02 to need + 0.05 mm within 0.4 mm, two
   crossers through it, the target straight south on B.Cu. Expected: the via in the gap where it fits, 0 predicted.
 - `pour_ring`: a VCC tree of three pads that can join round three pour-served GND pads (shorter by ~1 mm, cuts them
