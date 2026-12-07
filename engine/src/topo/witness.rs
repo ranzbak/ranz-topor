@@ -1604,18 +1604,6 @@ pub fn crossings_report(
                             out.mismatch_contact += 1;
                         }
                     }
-                    let touching = geo[i].is_empty() || geo[j].is_empty() || geo[i].iter().any(|&(p, q, _)| {
-                        geo[j].iter().any(|&(r, u, _)| seg_dist(r, p, q).min(seg_dist(u, p, q)).min(seg_dist(p, r, u)).min(seg_dist(q, r, u)) < 1.0)
-                    });
-                    if !near && !touching && crate::dbg::on("R0_DEBUG") {
-                        let f = |g: &Pieces| g.iter().map(|s| format!("({:.4},{:.4})->({:.4},{:.4})L{}", s.0.x / MM, -s.0.y / MM, s.1.x / MM, -s.1.y / MM, s.2)).collect::<Vec<_>>().join(" ");
-                        let cs = pr.tris[t].map(|v| format!("({:.4},{:.4})", pr.pos[v].x / MM, -pr.pos[v].y / MM)).join(" ");
-                        eprintln!("  tri corners {cs}; chords A {cha:?} B {chb:?}; turns A {:?} B {:?}; wire a/b {:?}/{:?} k {ka}/{kb} of {}/{}", st.wires[wa].turns, st.wires[wb].turns, (st.wires[wa].a, st.wires[wa].b), (st.wires[wb].a, st.wires[wb].b), st.wires[wa].passes.len(), st.wires[wb].passes.len());
-                        for (nm, c) in [("A", ca), ("B", cb)] {
-                            eprintln!("  chain {nm}: {}", chains[c].pts.iter().zip(&chains[c].meta).map(|(p, m)| format!("({:.3},{:.3})L{}{}", p.x / MM, -p.y / MM, m.layer, if m.virt { "v" } else { "" })).collect::<Vec<_>>().join(" "));
-                        }
-                        eprintln!("mismatch tri {t} nets {}/{} topo {n_topo} geo {n_geo} geo_same {geo_same}: A {} | B {}", st.wires[wa].net, st.wires[wb].net, f(&geo[i]), f(&geo[j]));
-                    }
                 }
                 if n_topo == 0 {
                     continue;

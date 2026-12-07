@@ -10,7 +10,7 @@
 //! [`radii`], [`octi`], [`exact`]) or the sequential [`draw`], then the steps after the drawing
 //! (fuse, [`stitch`], [`tidy`]). [`cutflow`] / [`sheet`] (the per-layer cut test) feed the plan's
 //! via-room measure ([`pack`], [`refine`], [`viaopt`]) and the drawing ([`erbs`]). Measurement
-//! only: [`compass`], [`witness`], [`dwitness`], [`learn`], [`stats`].
+//! only: [`compass`], [`witness`].
 pub mod board;
 pub mod compass;
 pub mod archive;
@@ -23,14 +23,12 @@ pub mod demand;
 pub mod diffpair;
 pub mod draw;
 pub mod erbs;
-pub mod dwitness;
 pub mod exact;
 pub mod factors;
 pub mod funnel;
 pub mod gridsnap;
 pub mod init;
 pub mod layers;
-pub mod learn;
 pub mod planes;
 pub mod plandump;
 pub mod pourplan;
@@ -56,7 +54,6 @@ pub mod fusepour;
 pub mod netconn;
 pub mod tidy;
 pub mod trace;
-pub mod stats;
 pub mod tree;
 pub mod viacut;
 pub mod viaopt;
