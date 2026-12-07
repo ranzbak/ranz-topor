@@ -520,13 +520,24 @@ fn stub_legal(dr: &Drawer, octi: bool, net: i32, layer: u32, w: f64, c: Vec2, p:
     let k = d.x.abs().min(d.y.abs());
     let axis = Vec2 { x: d.x.signum() * (d.x.abs() - k), y: d.y.signum() * (d.y.abs() - k) };
     let mids = if !octi || on_grid(d) { vec![None] } else { vec![Some(c + axis), Some(p - axis)] };
-    mids.into_iter().find_map(|m| {
-        let st: Vec<Item> = match m {
+    let legal: Vec<Vec<Item>> = mids
+        .into_iter()
+        .map(|m| match m {
             None => vec![track_item(net, layer, w, c, p, None)],
             Some(m) => vec![track_item(net, layer, w, c, m, None), track_item(net, layer, w, m, p, None)],
-        };
-        st.iter().all(|t| dr.check_ok(t) && dr.stub_own_ok(t, pad, vias)).then_some(st)
-    })
+        })
+        .filter(|st| st.iter().all(|t| dr.check_ok(t) && dr.stub_own_ok(t, pad, vias)))
+        .collect();
+    if legal.len() < 2 {
+        return legal.into_iter().next();
+    }
+    // An elbow leg wholly inside a pad of the net is deleted by KiCad's Cleanup (tidy step 2a), which leaves
+    // the stub's end off that pad's centre: the order without such a leg wins (both orders legal only here).
+    let reach = (p - c).len() + 5.0e6;
+    let near: Vec<usize> = (0..dr.model.pads.len()).filter(|&i| dr.model.pads[i].net == net && (dr.model.pads[i].center.to_vec2() - c).len() < reach).collect();
+    let in_pad = |st: &Vec<Item>| st.iter().any(|t| matches!(t, Item::Track(t) if near.iter().any(|&i| super::tidy::track_in_pad(dr.model, i, layer, t.prim.start(), t.prim.end(), t.width as f64))));
+    let k = legal.iter().position(|st| !in_pad(st)).unwrap_or(0);
+    legal.into_iter().nth(k)
 }
 
 /// Length of the stub whose end is `d` from its pad: both legs of the elbow in the octilinear style.

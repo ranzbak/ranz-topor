@@ -8,12 +8,16 @@ use topor_engine::route::route;
 const MM: f64 = 1e6;
 
 fn model() -> BoardModel {
+    strip_model(std::f64::consts::PI / 8.0, 500_000, 0.8, 0.6)
+}
+
+/// A GND pad (square, side `side` nm) at (10, 10) mm whose only fill is a strip along angle `a`, from `s0` to 5 mm out,
+/// `half` mm either side of its axis.
+fn strip_model(a: f64, side: i64, s0: f64, half: f64) -> BoardModel {
     let (cx, cy) = (10.0 * MM, 10.0 * MM);
-    let a = std::f64::consts::PI / 8.0;
     let (u, n) = ((a.cos(), a.sin()), (-a.sin(), a.cos()));
-    // strip from 0.8 to 5 mm along u, 1.2 mm wide
-    let pt = |s: f64, t: f64| format!("[{}, {}]", (cx + s * MM * u.0 + t * MM * n.0) as i64, (cy + s * MM * u.1 + t * MM * n.1) as i64);
-    let ring = format!("[{}, {}, {}, {}]", pt(0.8, -0.6), pt(5.0, -0.6), pt(5.0, 0.6), pt(0.8, 0.6));
+        let pt = |s: f64, t: f64| format!("[{}, {}]", (cx + s * MM * u.0 + t * MM * n.0) as i64, (cy + s * MM * u.1 + t * MM * n.1) as i64);
+    let ring = format!("[{}, {}, {}, {}]", pt(s0, -half), pt(5.0, -half), pt(5.0, half), pt(s0, half));
     let fill = |l: u32| format!(r#"{{ "layer": {l}, "outer": {ring} }}"#);
     let s = format!(
         r#"{{ "layers": [ {{ "id": 0, "name": "F.Cu" }}, {{ "id": 31, "name": "B.Cu" }} ],
@@ -21,7 +25,7 @@ fn model() -> BoardModel {
           "outline": [ {{ "kind": "seg", "a": [0, 0], "b": [20000000, 0] }}, {{ "kind": "seg", "a": [20000000, 0], "b": [20000000, 20000000] }},
             {{ "kind": "seg", "a": [20000000, 20000000], "b": [0, 20000000] }}, {{ "kind": "seg", "a": [0, 20000000], "b": [0, 0] }} ],
           "pads": [ {{ "uuid": "P", "ref": "P", "number": "1", "net": 1, "attr": "smd", "center": [{}, {}], "layers": [0],
-                       "shapes": {{ "0": {{ "kind": "rect", "w": 500000, "h": 500000 }} }} }} ],
+                       "shapes": {{ "0": {{ "kind": "rect", "w": {side}, "h": {side} }} }} }} ],
           "pours": [ {{ "uuid": "zz", "net": 1, "layers": [0, 31], "pads": [], "vias": [], "clearance": 200000, "min_thickness": 254000,
             "thermal_gap": 500000, "spoke_width": 500000, "pad_connection": 2, "fills": [ {}, {} ] }} ],
           "rules": {{ "default": {{ "clearance": 200000, "width": 250000 }}, "min_clearance": 0 }} }}"#,
@@ -96,4 +100,18 @@ fn a_stub_keeps_off_another_pad_of_its_net_at_min_connection_zero() {
         }
     }
     assert!(a_stubs > 0, "A has a stub: {:?}", r.items);
+}
+
+/// A thin strip fill at 60 degrees: the axis-first elbow's axis leg (about 0.25 mm) lies wholly inside the 0.8 mm pad, and
+/// KiCad's Cleanup (tidy) deletes it, leaving the stub's end off the pad centre. The diagonal-first order wins
+/// (stub-angles r6c): a stub track still touches the pad centre after the tidy, on the grid.
+#[test]
+fn an_elbow_leg_inside_the_pad_loses_to_the_other_order() {
+    let o = Options::from_json(r#"{"wall_clock_s": 86400.0, "topo_rounds": 1, "runs": 1}"#).expect("options");
+    let r = route(&strip_model(60f64.to_radians(), 800_000, 0.7, 0.2), &o);
+    assert_eq!(r.counters.as_ref().expect("counters").plane_stubs.stub_off_grid, 0);
+    let at_centre = |p: topor_engine::geom::quant::IVec2| (f64::from(p.x) - 10.0 * MM).abs() < 2e3 && (f64::from(p.y).abs() - 10.0 * MM).abs() < 2e3;
+    let tracks: Vec<_> = r.items.iter().filter_map(|i| match i { topor_engine::model::Item::Track(t) => Some(t), _ => None }).collect();
+    assert!(!tracks.is_empty(), "a stub: {:?}", r.warnings);
+    assert!(tracks.iter().any(|t| at_centre(t.prim.start()) || at_centre(t.prim.end())), "a stub touches the pad centre: {:?}", r.items);
 }

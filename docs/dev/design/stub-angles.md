@@ -7,7 +7,10 @@ straight track from the pad centre to its site, and nothing redrew it later.
 ## What
 - `[drawing] style = "octilinear"` (the default; `SiteCost::octi`): every plane stub is one segment when its end lies on
   the 45 degree grid, or else an elbow of two (`planes::stub_legal`): the axis leg off the pad then the diagonal, or the
-  other way round when the first order is not legal. Each leg passes `check_ok` and `stub_own_ok`. The sites stay
+  other way round when the first order is not legal. Each leg passes `check_ok` and `stub_own_ok`. When both orders
+  are legal, an order with a leg wholly inside a pad of the net (`tidy::track_in_pad`) comes second (r6c). KiCad's
+  Cleanup deletes such a leg, so the stub's end would sit off the pad centre. On r6b this happened to 19 qm and 16
+  bh26 stub pads; main had 0. The sites stay
   those of all 32 directions, so a site is never lost to the grid; only the stub's shape changes.
 - The rule covers every stub rung: own via, share, the resite of a shared via (a resite that does not move keeps its
   placed stub), the track into an own-layer fill (`best_track` / `place_track`), and the join stub to a passive pad
