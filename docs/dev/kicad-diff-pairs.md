@@ -401,7 +401,7 @@ in `harness/diffpair_patterns.py` (user rules 2026-11-08 .. 2026-11-10).
 | Coupled clearance override (`isCoupledDiffPair`) | built: the checker judges P against N by the pair gap |
 | Via pair pitch = via diameter + `EffectiveDiffPairViaGap` | built, base = netclass `diff_pair_via_gap` (3.4; `[diffpair] via_gap_mm` overrides); pair via = smallest legal via (`[diffpair] via = "smallest"`, user 2026-11-12) |
 | Gap tolerance +-10 um for "coupled" | built: `[diffpair] gap_tolerance_mm = 0.01` |
-| Gateway catalogue at pads (3.2) | partly: the drawing searches the zip point (TopoR's movable split, 6.3 manual p. 171) along the centre line within `[diffpair] zip_max_mm` (3.0); KiCad's 1.5 x pad fan distance is used to price a pin between the partners (`diffpair::singles_cheaper`) |
+| Gateway catalogue at pads (3.2) | partly: the drawing searches the zip point (TopoR's movable split, 6.3 manual p. 171) along the centre line within `[diffpair] zip_max_mm` (3.0); KiCad's 1.5 x pad fan distance is used to price a pin between the partners (`diffpair::singles_terms`) |
 | Name detection with trailing digits/`_`, full name | built (1.3) |
 | Narrower start gap within 4 x gap (BGA neckdown) | not built |
 | Pair-aware walkaround/optimiser | no equivalent: topor plans topologically, the pair is one wire |

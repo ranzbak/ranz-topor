@@ -53,5 +53,5 @@ to `job.pause()` / `job.resume()` at each poll and logs one line per Pause and R
   paused within the cancel-latency bound. control.rs unit tests for the clock algebra.
 - `tests/plugin/test_pause.py` (ScriptedUi + real engine): router time leaves the pause out; Accept and Cancel work
   while paused; the label toggles.
-- Probe: `engine/examples/pause_probe.rs` (how soon a Pause frees the CPU). GUI check in Xephyr :6:
+- GUI check in Xephyr :6:
   `harness/gui_e2e.py --pause-at S --resume-after S`.

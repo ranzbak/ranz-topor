@@ -91,7 +91,7 @@ pub struct Pairs {
     pub lead_nets: BTreeSet<i32>,
     /// Connection pairs `(P conn, N conn, rule index, why)` routed as two single tracks: P and N swap
     /// sides between their ends ([`SWAP`]), or a pin between the partners leaves too little to couple
-    /// ([`PIN_BETWEEN`], [`singles_cheaper`]).
+    /// ([`PIN_BETWEEN`], [`singles_terms`]).
     pub single: Vec<(usize, usize, usize, &'static str)>,
     pub notes: Vec<String>,
     /// copper-trace: per connection of a pair (P and N), the coupled-or-singles decision and its terms.
@@ -439,14 +439,10 @@ pub fn pin_between(model: &BoardModel, a: usize, b: usize) -> bool {
 /// to the pitch `p`, `(d - p) / 2`, plus at a pin-between end KiCad's straight fan distance out of the
 /// pads, 1.5 x their long side (`DP_GATEWAYS::BuildFromPrimitivePair`, pns_diff_pair.cpp:489-579,
 /// docs/dev/kicad-diff-pairs.md 3.2); `X` per pin-between end: both legs, `(d - p)(sqrt 2 - 1)`.
-/// Graded both ways, the cheaper wins; no pin between: false. O(pads).
+/// Graded both ways, the cheaper wins; no pin between: false (empty text, no price compared). Returns
+/// the verdict and its terms as text. O(pads).
 /// shortcut: factor weights at their defaults (dp_uncoupled and length 1 per mm), upgrade if a board
 /// sets them.
-pub fn singles_cheaper(model: &BoardModel, r: &DiffPairRule, ends: [(usize, usize); 2]) -> bool {
-    singles_terms(model, r, ends).0
-}
-
-/// [`singles_cheaper`] and its terms as text (empty without a pin between: no price compared).
 pub fn singles_terms(model: &BoardModel, r: &DiffPairRule, ends: [(usize, usize); 2]) -> (bool, String) {
     use super::factors::{Event, Factor, Uncoupled};
     let p = (r.width + r.gap) as f64;

@@ -1313,7 +1313,7 @@ fn erbs_stretch(sh: &LayerSheet, ctx: &LayerCtx, s: &Stretch, si: usize, o: &Lay
             let (sp, sq) = (via_side_of(c.fp), via_side_of(c.fq));
             let (la, lb) = (sp.unwrap_or(a_left), sq.unwrap_or(!a_left));
             let gi = gates.len();
-            gates.push(Gate { a, b, w: x.w_tip, src: GateSrc::Cut(ci), p: c.p, q: c.q, p_left: la });
+            gates.push(Gate { a, b, w: x.w, src: GateSrc::Cut(ci), p: c.p, q: c.q, p_left: la });
             // The band crosses the spoke `p a` (its crossing before `a` along the cut) or `b q`
             // (after `b`): the rough path goes round that tip from the crossing.
             // A tip at a feature of an over-full cut this stretch is on (`skip`: the cut's squeeze
@@ -1329,15 +1329,15 @@ fn erbs_stretch(sh: &LayerSheet, ctx: &LayerCtx, s: &Stretch, si: usize, o: &Lay
             // tips keep the spoke detour of any cut (r6, lead 2026-11-28: the r2 `Detour::Auto` at
             // the via end gave no fixture difference and cost the boards, det qm 97 -> 114 DRC).
             if x.kind == 0 && sp.is_none() && sq.is_none() {
-                crossings.push((band_pos(band, xb), cu.cut, a, b, a_left, xb, x.w_tip));
+                crossings.push((band_pos(band, xb), cu.cut, a, b, a_left, xb, x.w));
             }
             // A tip at its cut's end on one of the stretch's own terminal pads holds no room (no
             // item before it, no clearance to its own copper): the wire may pass over that pad.
             if !((a - c.p).len() < 1.0 && in_pad(c.p)) {
-                cand.push((a, la, gi, x.w_tip, da, c.p));
+                cand.push((a, la, gi, x.w, da, c.p));
             }
             if !((c.q - b).len() < 1.0 && in_pad(c.q)) {
-                cand.push((b, lb, gi, x.w_tip, db, c.q));
+                cand.push((b, lb, gi, x.w, db, c.q));
             }
         }
     }

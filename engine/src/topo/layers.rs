@@ -1090,11 +1090,6 @@ pub fn neighbourhood(st: &State, free: &[bool]) -> Vec<bool> {
 /// tw4-r2 (1) (`exits`, `[capacity] pad_exits`): a planned pad exit's terms read the traversers
 /// of its outside triangle's vertex star ([`super::padexit`]); so for every wire of S also the
 /// traversers of the vertex star of its pad-end triangles ([`super::padexit::end_tris`]).
-pub fn via_neighbourhood(st: &State, free: &[bool], events: &[Vec<(usize, f64, i32)>]) -> (Vec<bool>, Vec<bool>) {
-    via_neighbourhood_x(st, free, events, false)
-}
-
-/// [`via_neighbourhood`], with the pad exits' crossers when `exits`.
 pub fn via_neighbourhood_x(st: &State, free: &[bool], events: &[Vec<(usize, f64, i32)>], exits: bool) -> (Vec<bool>, Vec<bool>) {
     let pr = st.proj;
     let mut out = vec![false; st.wires.len()];

@@ -257,12 +257,6 @@ pub fn with_crossers(st: &State, packer: &Packer, s: &ViaGeom, net: i32) -> ViaG
     ViaGeom { at: s.at, cuts, chords, reach: s.reach, tris: s.tris.clone(), wires }
 }
 
-/// The gap cuts of a via of `net` at `at` in triangle `t` with their crossers ([`via_static`] +
-/// [`with_crossers`]).
-pub fn via_geom(st: &State, packer: &Packer, t: TriId, net: i32, at: Vec2, norm: Norm) -> ViaGeom {
-    with_crossers(st, packer, &via_static(st.proj, packer, t, net, at, norm), net)
-}
-
 /// The via-to-via cut between this via (`g`, item `a`) and another planned via at `q` (item
 /// `b`): Maley's cut between two islands, capacity `|pq| - d_a / 2 - d_b / 2` (p. 32), its items
 /// the other nets' chords of the neighbourhood that cross it (neither via's net). `on(w, k)`: the
