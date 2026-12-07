@@ -2,8 +2,8 @@
 
 use topor_engine::topo::pack::{layer_items, pair_req, PackItem};
 use topor_engine::topo::refine::{pass_layers, pass_layers_at, via_intervals};
-
-const MM: f64 = 1e6;
+mod common;
+use common::MM;
 
 fn track(net: i32, infl: f64) -> PackItem {
     PackItem { net, w: 0.25 * MM, s: 0.2 * MM, infl, disc: [0.0; 3], lean: 0.0 }

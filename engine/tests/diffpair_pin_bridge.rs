@@ -9,8 +9,8 @@ use topor_engine::geom::Vec2;
 use topor_engine::model::{BoardModel, Item, Options};
 use topor_engine::route::route;
 use topor_engine::topo::{diffpair, draw::track_item};
-
-const MM: f64 = 1e6;
+mod common;
+use common::MM;
 
 /// J1 (connector row, 0.3 x 2.6 mm pads) at y 3 and U1 (chip row, 0.3 x 1.475 mm) at y 3 + `len`,
 /// both P (x 9.5) - pin (x 10) - N (x 10.5) on F.Cu. `pin`: the middle pads' layer (Some(0) F.Cu,

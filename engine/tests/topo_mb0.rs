@@ -2,12 +2,10 @@
 //! dialog's loop past it, and the best of N seeded runs (eprom-to-kernal, routed with its tracks ripped).
 
 use topor_engine::control::RunControl;
-use topor_engine::model::{BoardModel, Options};
+use topor_engine::model::Options;
 use topor_engine::route::{route, route_with, RouteResult};
-
-fn eprom() -> BoardModel {
-    BoardModel::from_json(include_str!("fixtures/eprom-to-kernal-ripped.json")).expect("fixture parses")
-}
+mod common;
+use common::eprom;
 
 fn opts(json: &str) -> Options {
     Options::from_json(json).expect("options parse")

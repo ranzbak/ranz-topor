@@ -11,10 +11,8 @@ use std::time::{Duration, Instant};
 use topor_engine::control::RunControl;
 use topor_engine::model::{BoardModel, Options};
 use topor_engine::route::{route_with, RouteResult};
-
-fn eprom() -> BoardModel {
-    BoardModel::from_json(include_str!("fixtures/eprom-to-kernal-ripped.json")).expect("fixture parses")
-}
+mod common;
+use common::eprom;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Clock {

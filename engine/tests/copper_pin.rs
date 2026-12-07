@@ -8,8 +8,9 @@
 use topor_engine::control::RunControl;
 use topor_engine::model::{BoardModel, Options};
 use topor_engine::route::route_with;
+mod common;
+use common::MM;
 
-const MM: f64 = 1e6;
 type P = (&'static str, i32, f64, f64, f64, f64, u32);
 
 /// Two-layer board `w` x `h` mm, SMD rect pads `(ref, net, x, y, w, h, layer)` (layer 0 = F.Cu, 2 = B.Cu, 99 = both).

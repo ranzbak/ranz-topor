@@ -7,8 +7,8 @@
 use topor_engine::control::RunControl;
 use topor_engine::model::{BoardModel, Item, Options};
 use topor_engine::route::route_with;
-
-const MM: f64 = 1e6;
+mod common;
+use common::MM;
 
 /// `(net, layer id, x0, y0, x1, y1, island_removal)`: a pour filled over its rectangle.
 type PourSpec = (i32, u32, f64, f64, f64, f64, i32);

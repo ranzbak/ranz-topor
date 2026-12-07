@@ -31,8 +31,9 @@
 use topor_engine::check::Checker;
 use topor_engine::geom::quant::TrackPrim;
 use topor_engine::model::{BoardModel, Item, Options, TrackItem};
+mod common;
+use common::MM;
 
-const MM: f64 = 1_000_000.0;
 const A: i32 = 1;
 const B: i32 = 2;
 const C: i32 = 3;

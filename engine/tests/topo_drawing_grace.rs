@@ -12,8 +12,8 @@ use std::sync::Arc;
 use topor_engine::control::RunControl;
 use topor_engine::model::{BoardModel, Options};
 use topor_engine::route::{route_with, RouteResult};
-
-const MM: f64 = 1e6;
+mod common;
+use common::MM;
 
 /// 12 x 12 mm, two layers (F.Cu 0, B.Cu 2), THT pads `(net, x, y)` 1.4 mm at the board edge, nets 1-3
 /// signals, net 4 GND with two pads and a pour on F.Cu over the whole board.

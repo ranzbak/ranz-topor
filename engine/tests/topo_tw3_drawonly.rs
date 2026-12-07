@@ -6,10 +6,8 @@
 use topor_engine::control::RunControl;
 use topor_engine::model::{BoardModel, Options, TestOpts};
 use topor_engine::route::{route_with, RouteResult};
-
-fn eprom() -> BoardModel {
-    BoardModel::from_json(include_str!("fixtures/eprom-to-kernal-ripped.json")).expect("fixture parses")
-}
+mod common;
+use common::eprom;
 
 /// The TopoR method's settings, headless; `extra` adds keys (`, "key": value ...`).
 fn topor(extra: &str) -> Options {
@@ -50,7 +48,6 @@ fn a_row_drawn_in_a_draw_only_round_is_the_same_copper() {
     assert_eq!(copper(&own), copper(&only));
     assert_eq!(own.bests[0]["drawn"], only.bests[0]["drawn"]);
 }
-
 
 /// TW3-R5 (tw5 r3 finding 4): the applied variant drawn in a draw-only round carries the loop's
 /// real counters in result.json's warnings (the loop judge line), not the

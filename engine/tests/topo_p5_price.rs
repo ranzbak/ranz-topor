@@ -20,8 +20,9 @@ use topor_engine::topo::optimise::{criteria_of, evaluation, layers_now, reroute_
 use topor_engine::topo::pack::Packer;
 use topor_engine::topo::refine::CapModel;
 use topor_engine::topo::state::{State, Wire, WireId};
+mod common;
+use common::MM;
 
-const MM: f64 = 1e6;
 const WS0: f64 = 450_000.0;
 
 /// Two-layer board, `outline` (x0, y0, x1, y1) mm, pads (net, x, y, th, size) mm, KiCad frame.
@@ -95,7 +96,7 @@ fn a_crossing_is_priced_by_the_vias_it_implies_against_the_present_layer() {
     let reg = Registry::standard();
     let via_mm = reg.price(&Event::Via { wire: 0, count: 1, at: None }, &WireCtx::default());
     assert_eq!(via_mm, 25.0);
-    let b = board::build(&m, &BuildOpts { steiner_mm: 0.0, ..BuildOpts::default() }).unwrap();
+    let b = board::build(&m, &BuildOpts::for_options(&Options::default())).unwrap();
     let conns = b.connections(&m);
     let (c1, c2) = (conn_of(&conns, 1), conn_of(&conns, 2));
     let mut st = State::new(&b.proj);
@@ -226,7 +227,7 @@ fn through_door(st: &State, w: WireId) -> bool {
 #[test]
 fn a_reroute_pays_exactly_the_archives_violation_measure_and_gains_it_back() {
     let m = door();
-    let b = board::build(&m, &BuildOpts { steiner_mm: 0.0, ..BuildOpts::default() }).unwrap();
+    let b = board::build(&m, &BuildOpts::for_options(&Options::default())).unwrap();
     let conns = b.connections(&m);
     let reg = Registry::standard();
     let viol_mm = reg.price(&Event::Violation { kind: String::new(), at: Default::default(), layer: String::new(), depth_nm: 0.0, len_nm: 0.0, against: String::new(), cause: String::new() }, &WireCtx::default());

@@ -7,8 +7,8 @@
 use topor_engine::control::RunControl;
 use topor_engine::geom::quant::TrackPrim;
 use topor_engine::model::{BoardModel, Item, Options};
-
-const MM: f64 = 1e6;
+mod common;
+use common::MM;
 
 struct Seg {
     net: String,
@@ -189,16 +189,10 @@ fn guards_keep_their_answers() {
 /// options this file pinned on; at the defaults (they were off, now deleted) V routes round X,
 /// 22.64 mm with the via at (10.98, 10.36), as measured when the pins went in (via-shift-free).
 /// The drawing checks (no unrouted, no violation, one via, no neck) still run; the 18.24 mm length
-/// bound waits for the detour RCA (plan DVN-SLIVER-DETOUR), so only that part is ignored.
+/// bound waits for the detour RCA (plan DVN-SLIVER-DETOUR; its ignored pin was deleted, code-health D4).
 #[test]
 fn guard_via_interval_sliver_draws_clean() {
     guards(&[("via_interval_sliver", 1, f64::INFINITY)]);
-}
-
-#[test]
-#[ignore = "DVN-SLIVER-DETOUR: default copper is a 22.64 mm detour; 18.24 needed the deleted TW5/TW7 options"]
-fn guard_via_interval_sliver() {
-    guards(&[("via_interval_sliver", 1, 18.2368)]);
 }
 
 fn guards(cases: &[(&str, usize, f64)]) {

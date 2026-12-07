@@ -13,8 +13,8 @@ use topor_engine::control::RunControl;
 use topor_engine::model::{BoardModel, Options};
 use topor_engine::route::{route_with, RouteResult};
 
-/// The smallest fixture whose TopoR loop has cycles with moves (the qmtech crop with the cut model took
-/// ~130 s a run in release).
+/// The eprom crop: the smallest fixture whose TopoR loop has cycles with moves (the qmtech crop, used
+/// before, took ~130 s a run in release with the cut model).
 fn crop() -> BoardModel {
     BoardModel::from_json(include_str!("fixtures/eprom-to-kernal-ripped.json")).expect("fixture parses")
 }

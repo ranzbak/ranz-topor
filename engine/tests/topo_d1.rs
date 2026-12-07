@@ -6,8 +6,9 @@ use topor_engine::topo::board::{self, BuildOpts};
 use topor_engine::topo::init::InitWeights;
 use topor_engine::topo::pack::{infl_dir, infl_of, Packer};
 use topor_engine::topo::state::State;
+mod common;
+use common::MM;
 
-const MM: f64 = 1e6;
 const WS0: f64 = 400_000.0;
 
 /// Two-layer board, `outline` (x0, y0, x1, y1) mm, pads (net, x, y, th, size) mm, KiCad frame.
@@ -47,7 +48,6 @@ fn board(outline: (f64, f64, f64, f64), pads: &[(i32, f64, f64, bool, f64)]) -> 
     BoardModel::from_json(&s).unwrap()
 }
 
-
 /// A straight wire up a corridor between staggered pads of two sizes (each pad its own net):
 /// the CDT edges it crosses run at changing angles, so the evenly spread pass points zig-zag
 /// around x = 5 mm while the wire itself can run straight from (5, 1) to (5, 15).
@@ -65,7 +65,8 @@ fn corridor() -> BoardModel {
 #[test]
 fn oblique_factor_follows_the_taut_path_not_the_spread_pass_points() {
     let m = corridor();
-    let b = board::build(&m, &BuildOpts::default()).unwrap();
+    // D1: needs the Steiner grid ([search] steiner = true), so the spread pass points zig-zag far off the taut line (production's coarse projection: 0.18 overstatement, not > 0.5) (finding in the ch-d-tests report)
+    let b = board::build(&m, &BuildOpts::for_options(&Options { steiner: true, ..Options::default() })).unwrap();
     let conns = b.connections(&m);
     assert_eq!(conns.len(), 1);
     let mut st = State::new(&b.proj);
@@ -130,7 +131,7 @@ fn a_via_does_not_dip_into_its_own_pad() {
     use topor_engine::vias::ViaSize;
     let mut m = board((0.0, 0.0, 10.0, 10.0), &[(1, 5.0, 5.0, false, 0.8), (1, 2.0, 2.0, false, 0.4)]);
     m.rules.min_connection = 127_000;
-    let b = board::build(&m, &BuildOpts::default()).unwrap();
+    let b = board::build(&m, &BuildOpts::for_options(&Options::default())).unwrap();
     let st = State::new(&b.proj);
     let opts = Options::default();
     let checker = Checker::new(&m, &opts);
@@ -178,13 +179,13 @@ fn via_clearance_covers_the_hole_clearance() {
 #[test]
 fn pad_obstacles_grow_by_their_sagitta_only() {
     let m = board((0.0, 0.0, 20.0, 20.0), &[(1, 5.0, 5.0, false, 4.0), (2, 15.0, 15.0, false, 0.4)]);
-    let b = board::build(&m, &BuildOpts::default()).unwrap();
+    let b = board::build(&m, &BuildOpts::for_options(&Options::default())).unwrap();
     let rect = b.proj.obstacles.iter().find(|o| (o.center.x - 5.0 * MM).abs() < 1.0).unwrap();
     assert_eq!(rect.sag, 0.0, "a rectangle is exact");
     // The board builder makes square pads; check a round skeleton through a via-sized circle.
     let mut m2 = m.clone();
     m2.pads[1].shapes = m2.pads[1].shapes.keys().map(|k| (*k, topor_engine::model::PadShape::Circle { d: 400_000 })).collect();
-    let b2 = board::build(&m2, &BuildOpts::default()).unwrap();
+    let b2 = board::build(&m2, &BuildOpts::for_options(&Options::default())).unwrap();
     let round = b2.proj.obstacles.iter().find(|o| (o.center.x - 15.0 * MM).abs() < 1.0).unwrap();
     let want = 200_000.0 * (1.0 - (std::f64::consts::PI / 16.0).cos());
     assert!((round.sag - want).abs() < 1.0, "{} vs {want}", round.sag);

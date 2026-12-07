@@ -1,7 +1,7 @@
 use topor_engine::cdt::Cdt;
 use topor_engine::geom::Vec2;
-
-const MM: f64 = 1_000_000.0;
+mod common;
+use common::MM;
 
 fn pts(p: &[(f64, f64)]) -> Vec<Vec2> {
     p.iter()

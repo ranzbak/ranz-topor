@@ -18,8 +18,8 @@ use topor_engine::control::RunControl;
 use topor_engine::geom::quant::TrackPrim;
 use topor_engine::model::{BoardModel, Item, Options};
 use topor_engine::route::RouteResult;
-
-const MM: f64 = 1e6;
+mod common;
+use common::MM;
 
 fn run(m: &BoardModel) -> RouteResult {
     let mut val = serde_json::to_value(Options::default()).unwrap();

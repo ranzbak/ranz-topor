@@ -3,8 +3,8 @@
 
 use topor_engine::model::{BoardModel, Options};
 use topor_engine::route::route;
-
-const MM: f64 = 1e6;
+mod common;
+use common::MM;
 
 /// J1 (F.Cu) left, J2 (B.Cu) right, a pair USB+/USB- (pads 0.65 mm apart); net-rule width `w` mm, pair rule width
 /// `pw` mm, net-rule via 0.6 mm, pair via 0.45 mm. `pair` false: two plain nets without a pair rule.

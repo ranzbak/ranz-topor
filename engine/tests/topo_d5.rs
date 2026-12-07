@@ -2,14 +2,14 @@
 //! of a net, a pad already on a trace is a through-pad junction, and a branch point on a trace
 //! makes the trunk turn there.
 
-use topor_engine::model::BoardModel;
+use topor_engine::model::{BoardModel, Options};
 use topor_engine::topo::board::{self, BuildOpts};
 use topor_engine::topo::init::{Conn, InitWeights, TreeEnd};
 use topor_engine::topo::state::{State, VertId, Wire, NO_OBS};
 use topor_engine::topo::tree::{self, EndsCtx};
 use std::collections::BTreeMap;
-
-const MM: f64 = 1e6;
+mod common;
+use common::MM;
 
 /// Two-layer board 60 x 40 mm with through-hole pads (net, x, y) mm of 1.5 mm, KiCad frame.
 fn board(pads: &[(i32, f64, f64)]) -> BoardModel {
@@ -79,7 +79,11 @@ fn tree_route_in(st: &mut State, c: &Conn, pads: &BTreeMap<i32, Vec<(VertId, usi
 }
 
 fn setup(m: &BoardModel) -> (board::Board, Vec<f64>) {
-    let b = board::build(m, &BuildOpts::default()).unwrap();
+    setup_with(m, &BuildOpts::for_options(&Options::default()))
+}
+
+fn setup_with(m: &BoardModel, o: &BuildOpts) -> (board::Board, Vec<f64>) {
+    let b = board::build(m, o).unwrap();
     let rad: Vec<f64> = (0..b.proj.pos.len()).map(|v| b.proj.free_radius(b.proj.pos[v], i32::MIN)).collect();
     (b, rad)
 }
@@ -112,7 +116,8 @@ fn a_pad_already_on_the_tree_is_a_junction() {
 #[test]
 fn a_side_pad_joins_the_trunk_at_a_branch_point() {
     let m = board(&[(1, 5.0, 10.0), (1, 55.0, 10.0), (1, 30.0, 32.0)]);
-    let (b, rad) = setup(&m);
+    // D1: needs the Steiner grid ([search] steiner = true), for a free vertex in the open space the trunk runs through (production: the branch does not end on the trunk) (finding in the ch-d-tests report)
+    let (b, rad) = setup_with(&m, &BuildOpts::for_options(&Options { steiner: true, ..Options::default() }));
     let mut st = State::new(&b.proj);
     let mut pads: BTreeMap<i32, Vec<(VertId, usize)>> = BTreeMap::new();
     pads.insert(1, (0..3).map(|o| (b.centre[o].unwrap(), o)).collect());

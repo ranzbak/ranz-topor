@@ -5,10 +5,8 @@ use std::time::{Duration, Instant};
 use topor_engine::control::RunControl;
 use topor_engine::model::{BoardModel, Options};
 use topor_engine::route::{route_with, RouteResult};
-
-fn eprom() -> BoardModel {
-    BoardModel::from_json(include_str!("fixtures/eprom-to-kernal-ripped.json")).expect("fixture parses")
-}
+mod common;
+use common::eprom;
 
 /// The dialog's run (no stop at stable) that never ends by itself: only Cancel ends it.
 fn opts(extra: &str) -> Options {

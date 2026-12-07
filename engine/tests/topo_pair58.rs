@@ -10,8 +10,8 @@ use topor_engine::control::RunControl;
 use topor_engine::model::{BoardModel, Item, ObjectiveKind, Options};
 use topor_engine::route::route_with;
 use topor_engine::geom::quant::TrackPrim;
-
-const MM: f64 = 1e6;
+mod common;
+use common::MM;
 
 /// One pad: net code, centre (mm, KiCad frame), size (w, h) mm, copper layer id (0 F.Cu, 2 B.Cu).
 type P = (i32, f64, f64, f64, f64, u32);
@@ -111,7 +111,7 @@ fn net_len(items: &[Item], net: i32) -> f64 {
 }
 
 /// The TopoR loop with the pair move, steiner off: no via,
-/// A straight (67.125 mm), the copper clean. Without it the loop stays in the local minimum: A
+/// A straight (pad to pad, 67.125 mm), the copper clean. Without it the loop stays in the local minimum: A
 /// keeps its two vias (the rails stay straight).
 #[test]
 fn pair_move_frees_the_short_wire() {
@@ -122,7 +122,9 @@ fn pair_move_frees_the_short_wire() {
             let r = route_with(&m, &opts58(false, true, seed), &RunControl::new());
             assert_eq!(r.failed, 0, "{tag}: {:?}", r.warnings);
             assert!(vias(&r.items).is_empty(), "{tag}: {:?} {:?}", vias(&r.items), r.warnings);
-            assert!((net_len(&r.items, 1) - 67.125).abs() < 0.05, "{tag}: A {}", net_len(&r.items, 1));
+            let (a0, a1) = (m.pads[0].center, m.pads[1].center);
+            let straight = ((a1.x - a0.x) as f64).hypot((a1.y - a0.y) as f64) / MM;
+            assert!((net_len(&r.items, 1) - straight).abs() < 0.05, "{tag}: A {} vs straight {straight}", net_len(&r.items, 1));
             assert!(r.warnings.iter().any(|w| w.contains("[vias] pair_move") && !w.contains("): 0 of")), "{tag}: {:?}", r.warnings);
             clean(&m, &r.items, &tag);
             let r0 = route_with(&m, &opts58(false, false, seed), &RunControl::new());

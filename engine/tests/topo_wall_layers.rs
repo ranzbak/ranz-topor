@@ -5,12 +5,12 @@
 //! "edges"`); the wall triangle restricts no layer, its crossing is priced as foreign copper
 //! (Q14b) elsewhere.
 
-use topor_engine::model::BoardModel;
+use topor_engine::model::{BoardModel, Options};
 use topor_engine::topo::board::{self, BuildOpts};
 use topor_engine::topo::layers::{self, LayerParams};
 use topor_engine::topo::state::{State, Wire};
-
-const MM: f64 = 1e6;
+mod common;
+use common::MM;
 
 /// Board 20 x 10 mm with `layers` copper layers (KiCad ids), net 1 pads at x 2 and 18 (y 5) and
 /// a column of overlapping net 2 PTH pads across the board at x 10: no legal path for net 1.
@@ -62,7 +62,7 @@ fn walled(layers: &[(i32, &str)]) -> BoardModel {
 fn a_wire_placed_through_a_wall_is_layered_without_a_panic() {
     for layers in [&[(0, "F.Cu"), (2, "B.Cu")][..], &[(0, "F.Cu"), (4, "In1.Cu"), (6, "In2.Cu"), (2, "B.Cu")][..]] {
         let m = walled(layers);
-        let b = board::build(&m, &BuildOpts::default()).unwrap();
+        let b = board::build(&m, &BuildOpts::for_options(&Options::default())).unwrap();
         let c = b.connections(&m).into_iter().find(|c| c.net == 1).expect("net 1 connection");
         let mut st = State::new(&b.proj);
         let (path, tris) = st.any_path(&c).expect("any_path crosses the wall");

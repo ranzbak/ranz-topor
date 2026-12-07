@@ -43,7 +43,7 @@ fn route(p: &str) -> Run {
         }
     }
     let _ = std::fs::remove_dir_all(&dir);
-    Run { len: r.connections.iter().map(|c| c.length_nm as f64 / 1e6).sum(), viol: r.connections.iter().map(|c| c.violations as usize).sum(), dumps }
+    Run { len: r.connections.iter().map(|c| c.length_nm as f64 / 1e6).sum(), viol: r.connections.iter().map(|c| c.violations).sum(), dumps }
 }
 
 fn n_failed(r: &Run) -> usize {

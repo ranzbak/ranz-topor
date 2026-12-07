@@ -6,8 +6,8 @@ use topor_engine::check::Checker;
 use topor_engine::control::RunControl;
 use topor_engine::model::{BoardModel, Item, Options};
 use topor_engine::route::route_with;
-
-const MM: f64 = 1e6;
+mod common;
+use common::MM;
 
 /// Two-layer board, `outline` (x0, y0, x1, y1) mm, pads (net, x, y, th, size) mm, KiCad frame.
 fn board(outline: (f64, f64, f64, f64), pads: &[(i32, f64, f64, bool, f64)], per_net: &str) -> BoardModel {
@@ -49,7 +49,6 @@ fn board(outline: (f64, f64, f64, f64), pads: &[(i32, f64, f64, bool, f64)], per
     );
     BoardModel::from_json(&s).unwrap()
 }
-
 
 /// The test boards put pads against the outline, so the copper-to-edge rule is off.
 fn run(m: &BoardModel) -> topor_engine::route::RouteResult {

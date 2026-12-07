@@ -15,8 +15,8 @@ use topor_engine::topo::init::{Conn, InitWeights, TreeEnd};
 use topor_engine::topo::layers::Omega;
 use topor_engine::topo::moves::{insert_price, Topo, PRICE_MISS};
 use topor_engine::topo::state::State;
-
-const MM: f64 = 1e6;
+mod common;
+use common::MM;
 
 /// `PRICE_MISS` is one counter for the whole test binary: the tests that read it take turns.
 static MISS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -136,7 +136,7 @@ fn relay_keeps_by_the_search_price() {
 /// S2c: an over-room pass is priced once, at the `overflow` weight inside the path's price. The
 /// gap is 0.6 mm (no neck floor: a 0.25 mm trace with its clearances over-fills it; the search
 /// prices its passes at 4 x `overflow`); with `overflow` at 3 mm the search goes through it
-/// (25.5 mm + 12) rather than round the wall (38.8 mm), and the reroute keeps that. On S2b the keep added `over_mm` per over-room or unsafe pass on
+/// (the straight 24 mm + 12) rather than round the wall (38.8 mm), and the reroute keeps that. On S2b the keep added `over_mm` per over-room or unsafe pass on
 /// top of the price and refused it.
 #[test]
 fn an_overflow_pass_is_priced_once() {
@@ -157,7 +157,9 @@ fn an_overflow_pass_is_priced_once() {
     let wt = InitWeights::from_registry(&reg, &Default::default());
     let path = st.detach(w);
     let (_, cost) = st.search_priced(&c, &wt, 1.0).expect("a path");
-    assert!((cost - 37.5).abs() < 0.1, "set-up: through the gap, 4 overflow prices: {cost}");
+    // the straight A-B line (the pads' distance) plus 4 overflow prices at 3 mm, each once
+    let straight = (m.pads[0].center.x - m.pads[1].center.x).abs() as f64 / MM;
+    assert!((cost - (straight + 4.0 * 3.0)).abs() < 0.1, "set-up: through the gap, 4 overflow prices once each: {cost} vs {straight} + 12");
     st.reattach(w, &path);
     let mut topo = Topo::new(reg, vec![c], vec![3], vec![0], vec![0], c.w + c.s, 2_000_000);
     let nw = topo.try_reroute(&mut st, w).expect("the keep takes the path the search prefers");

@@ -14,8 +14,8 @@ use topor_engine::topo::optimise::foreign_copper;
 use topor_engine::topo::pack::Packer;
 use topor_engine::topo::refine::CapModel;
 use topor_engine::topo::state::{State, VertKind};
-
-const MM: f64 = 1e6;
+mod common;
+use common::MM;
 
 /// A no-tracks rule area on B.Cu (KiCad layer 2) over the rectangle `x0..x1` x `y0..y1` (mm,
 /// KiCad frame; the loaded model is in the math frame, y up, as `BoardModel::from_json` flips it).
@@ -156,7 +156,8 @@ fn a_planned_traversal_through_a_foreign_pad_is_a_graded_violation() {
             ("WS", 3, 15.0, 15.8, size, 7.4, 99),
         ];
         let m = board(30.0, 20.0, 3, &pads);
-        let b = tb::build(&m, &opts()).unwrap();
+        // D1: needs the Steiner grid ([search] steiner = true), for triangles inside pad P the B.Cu way under it runs through (production: the wire's triangles miss P) (finding in the ch-d-tests report)
+        let b = tb::build(&m, &tb::BuildOpts::for_options(&Options { steiner: true, ..Options::default() })).unwrap();
         let mut st = State::new(&b.proj);
         let w = st.route_conn(&conn(&m, &b, 1, "A", "B"), &InitWeights::default(), 1.0).expect("placed").0;
         let pad = ob(&m, &b, "P");
@@ -177,7 +178,6 @@ fn a_planned_traversal_through_a_foreign_pad_is_a_graded_violation() {
     }
     assert!(graded[1] > graded[0], "a longer run through the pad costs more: {graded:?}");
 }
-
 
 /// Q14b and the shorts criterion (`[optimize] pick_shorts`): a wire through a no-tracks rule area
 /// (no net) is a predicted violation when its layering puts it on the closed layer there, but no

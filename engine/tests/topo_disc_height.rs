@@ -11,8 +11,9 @@ use topor_engine::topo::init::InitWeights;
 use topor_engine::topo::pack::{disc_margin, lean_dir, pair_req, signed_height, PackItem, Packer};
 use topor_engine::topo::refine::CapModel;
 use topor_engine::topo::state::{State, VertKind};
+mod common;
+use common::MM;
 
-const MM: f64 = 1e6;
 const GAP: f64 = 0.2 * MM;
 const D: f64 = 0.6 * MM;
 const W: f64 = 0.25 * MM;
@@ -159,7 +160,7 @@ fn board() -> BoardModel {
 #[test]
 fn the_end_margin_is_tested_at_the_offset_centre() {
     let m = board();
-    let b = board::build(&m, &BuildOpts::default()).unwrap();
+    let b = board::build(&m, &BuildOpts::for_options(&Options::default())).unwrap();
     let pr0 = &b.proj;
     // The longest edge with an obstacle vertex at end 0.
     let e = (0..pr0.edges.len())
@@ -261,7 +262,7 @@ fn the_capacity_model_writes_the_heights_of_the_planned_via_points() {
         segs.join(",")
     );
     let m = BoardModel::from_json(&s).unwrap();
-    let b = board::build(&m, &BuildOpts::default()).unwrap();
+    let b = board::build(&m, &BuildOpts::for_options(&Options::default())).unwrap();
     let conns = b.connections(&m);
     let mut st = State::new(&b.proj);
     for c in &conns {
@@ -306,7 +307,7 @@ fn the_capacity_model_writes_the_heights_of_the_planned_via_points() {
 #[test]
 fn heights_and_leans_have_the_edge_frame_signs() {
     let m = board();
-    let b = board::build(&m, &BuildOpts::default()).unwrap();
+    let b = board::build(&m, &BuildOpts::for_options(&Options::default())).unwrap();
     let pr = &b.proj;
     let e = 0;
     let [p, q] = pr.edges[e];

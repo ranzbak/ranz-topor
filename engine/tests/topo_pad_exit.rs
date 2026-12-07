@@ -43,7 +43,7 @@ fn opts(pad_exits: bool) -> Options {
 #[test]
 fn the_exit_is_read_from_the_plan_not_the_straight_line() {
     let (m, _) = fixture("exit_tip_from_plan");
-    let b = board::build(&m, &BuildOpts::default()).unwrap();
+    let b = board::build(&m, &BuildOpts::for_options(&Options::default())).unwrap();
     let conns = b.connections(&m);
     assert_eq!(conns.len(), 1);
     let mut st = State::new(&b.proj);
@@ -139,7 +139,7 @@ fn pad_exits_are_opt_in() {
 #[test]
 fn the_exit_terms_measure_the_row() {
     let (m, _) = fixture("exit_tip_from_plan");
-    let b = board::build(&m, &BuildOpts::default()).unwrap();
+    let b = board::build(&m, &BuildOpts::for_options(&Options::default())).unwrap();
     let conns = b.connections(&m);
     let mut st = State::new(&b.proj);
     st.route_conn(&conns[0], &InitWeights::default(), (conns[0].w + conns[0].s) / 400_000.0).expect("routes");

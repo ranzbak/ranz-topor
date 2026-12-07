@@ -11,8 +11,8 @@ use topor_engine::topo::draw::{track_item, Drawer};
 use topor_engine::topo::init::{Conn, InitWeights, TreeEnd};
 use topor_engine::topo::pack::Packer;
 use topor_engine::topo::state::{point_in_poly, State};
-
-const MM: f64 = 1e6;
+mod common;
+use common::MM;
 
 /// Two-layer board 40 x 25 mm (KiCad frame) with SMD rect pads `(ref, net, x, y, w, h, layer)`,
 /// and extra JSON members (`copper_shapes`, `keepouts`) in `extra`.
@@ -56,7 +56,7 @@ fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> String {
 }
 
 fn opts() -> BuildOpts {
-    BuildOpts { existing_vias: true, keepouts: true, copper_shapes: true, ..BuildOpts::default() }
+    BuildOpts::for_options(&Options::default())
 }
 
 #[test]
@@ -100,7 +100,8 @@ fn extra_copper_is_an_obstacle_after_the_pads() {
 fn no_via_keepout_closes_the_via_sites_over_it() {
     let ko = format!(r#","keepouts":[{{"name":"k","layers":[2],"poly":{},"no_tracks":false,"no_vias":true}}]"#, rect(10.0, 5.0, 30.0, 20.0));
     let m = board(&[("A1", 1, 3.0, 3.0, 1.0, 1.0, 0), ("B1", 1, 37.0, 22.0, 1.0, 1.0, 0)], &ko);
-    let b = board::build(&m, &opts()).unwrap();
+    // D1: needs the Steiner grid ([search] steiner = true), for a triangle wholly inside the keepout (production: the triangle at (20, 12.5) reaches out of it and keeps a site) (finding in the ch-d-tests report)
+    let b = board::build(&m, &BuildOpts::for_options(&Options { steiner: true, ..Options::default() })).unwrap();
     assert_eq!(b.proj.no_via.len(), 1, "a B.Cu-only no-via keepout still closes through vias");
     let pk = Packer::for_model(&m, &Options::default(), &b.proj);
     let tri_at = |x: f64, y: f64| {

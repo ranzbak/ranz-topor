@@ -5,15 +5,16 @@
 //! that cannot be placed again never leaves its wire out.
 
 use topor_engine::geom::Vec2;
-use topor_engine::model::BoardModel;
+use topor_engine::model::{BoardModel, Options};
 use topor_engine::topo::board::{self, BuildOpts};
 use topor_engine::topo::factors::{events, Event, Move, Registry, WireCtx};
 use topor_engine::topo::init::{route_all_once, Conn, InitWeights};
 use topor_engine::topo::layers::{self, LayerParams};
 use topor_engine::topo::optimise::{reroute_set, Rerouter};
 use topor_engine::topo::state::{State, Wire, WireId};
+mod common;
+use common::MM;
 
-const MM: f64 = 1e6;
 const WS0: f64 = 450_000.0;
 
 /// Two-layer board, `outline` (x0, y0, x1, y1) mm, pads (net, x, y, th, size) mm, KiCad frame.
@@ -54,8 +55,7 @@ fn board(outline: (f64, f64, f64, f64), pads: &[(i32, f64, f64, bool, f64)]) -> 
 }
 
 fn opts(steiner: bool) -> BuildOpts {
-    let d = BuildOpts::default();
-    BuildOpts { steiner_mm: if steiner { d.steiner_mm } else { 0.0 }, ..d }
+    BuildOpts::for_options(&Options { steiner, ..Options::default() })
 }
 
 /// The price of wire `w` where it lies: its insert events with itself taken out (own and social

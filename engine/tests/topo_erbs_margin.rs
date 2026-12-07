@@ -41,34 +41,6 @@ fn count(warn: &[String], key: &str) -> usize {
 const REJECTED: &str = " by the sequential attempts after the check rejected the ERBS";
 const FROM_ERBS: &str = " runs from their ERBS";
 
-/// Probe (slow set, VM): every approved pattern fixture (m3 judge, fx, ERBS showcase) in both
-/// styles with `realise = "erbs"`: runs from their ERBS, check fallbacks, violations, length.
-#[test]
-#[ignore]
-fn erbs_fallback_probe() {
-    let sets: [(&str, &[&str]); 3] = [
-        ("m3", &["channel_fit", "three_diagonals", "nested_wraps", "distant_radius", "shortcut_across"]),
-        ("fx", &["collinear_row", "diag_exit", "qfn_two_ends", "via_fold"]),
-        ("erbs", &["river_wrap", "nested_u", "corner_turn", "gap_squeeze", "qfn_fan", "swap_vias", "serpentine_maze", "serpentine_bundle"]),
-    ];
-    for (dir, ps) in sets {
-        for p in ps {
-            for style in ["octilinear", "smooth"] {
-                let t = std::time::Instant::now();
-                let (c, w, routed, total) = route(dir, p, style, "erbs");
-                let v: usize = c.iter().map(|x| x.2).sum();
-                let len: f64 = c.iter().map(|x| x.1).sum();
-                println!(
-                    "PROBE {dir}/{p} {style}: erbs_ok {} fallback {} violations {v} routed {routed}/{total} length {len:.3} mm ({:.1} s)",
-                    count(&w, FROM_ERBS),
-                    count(&w, REJECTED),
-                    t.elapsed().as_secs_f64()
-                );
-            }
-        }
-    }
-}
-
 /// The route's copper against a checker that asks `margin` nm more than every rule: the
 /// violations (none when everything keeps the rule plus that margin).
 fn short_of_margin(dir: &str, p: &str, style: &str, margin: i64) -> Vec<topor_engine::check::Violation> {

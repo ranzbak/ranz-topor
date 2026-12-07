@@ -72,6 +72,18 @@ impl Default for BuildOpts {
     }
 }
 
+impl BuildOpts {
+    /// The projection a route builds from its options (the same in every round, so edge ids stay
+    /// comparable): `[search] steiner` adds the Steiner grid (4.2). Tests use this preset, so they
+    /// run on the projection production builds (code-health D1).
+    // shortcut: core.rs `build_opts` still holds a copy of this body (core.rs is in flight on
+    // plan-owns-via); after action 9 merges it becomes `BuildOpts::for_options(opts)`.
+    pub fn for_options(opts: &crate::model::Options) -> BuildOpts {
+        let d = BuildOpts::default();
+        BuildOpts { steiner_mm: if opts.steiner { d.steiner_mm } else { 0.0 }, existing_vias: true, keepouts: true, plane_layers: opts.plane_signals != crate::model::Permit::Forbidden, copper_shapes: true, kept_tracks: true, lead_margin_nm: opts.margin_nm.max(0) as f64 + super::pack::DRAW_TOL_NM, lead_choice: opts.dangling_lead_choice, ..d }
+    }
+}
+
 /// Copper placed before the topology that the projection must see (D6a: the plane stubs and
 /// their vias). A via is drilled (a wall on every layer for other nets); a track is a
 /// rectangle `a`-`b` of `width` on model layer `layer` (the caller trims it to the part outside

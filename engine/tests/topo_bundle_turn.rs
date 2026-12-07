@@ -8,8 +8,8 @@ use topor_engine::model::{BoardModel, Item, Options};
 use topor_engine::topo::board::{self, BuildOpts};
 use topor_engine::topo::core::straighten_line;
 use topor_engine::topo::pack::{PackItem, Packer};
-
-const MM: f64 = 1e6;
+mod common;
+use common::MM;
 
 /// A 10 x 10 mm two-layer board with two through pads of one net: some CDT edges to pack on.
 fn tiny() -> BoardModel {
@@ -54,7 +54,7 @@ fn worst(pk: &Packer, e: usize, items: &[PackItem], d: f64) -> f64 {
 #[test]
 fn oblique_overage_is_a_price_and_over_full_only_when_it_does_not_fit_square() {
     let m = tiny();
-    let b = board::build(&m, &BuildOpts::default()).unwrap();
+    let b = board::build(&m, &BuildOpts::for_options(&Options::default())).unwrap();
     // Item 4 is opt-in (user 2026-11-28, default 0): the "on" arm sets the measured price 1.
     let on = Packer::for_model(&m, &Options { oblique_price: 1.0, ..Options::default() }, &b.proj);
     let off = Packer::for_model(&m, &Options::default(), &b.proj);

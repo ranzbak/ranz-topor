@@ -2,7 +2,7 @@
 //! layer is priced where it happens: a via when one of them can leave that layer there, an
 //! overflow-priced violation when neither can).
 
-use topor_engine::model::BoardModel;
+use topor_engine::model::{BoardModel, Options};
 use topor_engine::topo::board::{self, Board, BuildOpts};
 use topor_engine::topo::init::{Conn, InitWeights};
 use topor_engine::topo::layers::{self, LayerParams};
@@ -53,7 +53,7 @@ pub fn board(w: f64, h: f64, nets: usize, pads: &[(&str, i32, f64, f64, f64, f64
 }
 
 pub fn opts() -> BuildOpts {
-    BuildOpts { existing_vias: true, keepouts: true, copper_shapes: true, ..BuildOpts::default() }
+    BuildOpts::for_options(&Options::default())
 }
 
 /// The obstacle of pad `r`.
@@ -197,7 +197,8 @@ fn label_at(ev: &[(usize, f64, i32)], k: usize, s: f64, bottom: i32) -> i32 {
 #[test]
 fn the_tee_is_one_layer_domain_in_p3() {
     let m = board(60.0, 40.0, 1, &[("T1", 1, 5.0, 10.0, 1.5, 1.5, 99), ("T2", 1, 55.0, 10.0, 1.5, 1.5, 99), ("C", 1, 30.0, 32.0, 1.0, 1.0, 0)]);
-    let b = board::build(&m, &opts()).unwrap();
+    // D1: needs the Steiner grid ([search] steiner = true), for a free vertex on the trunk where the branch can end (production: none, no junction) (finding in the ch-d-tests report)
+    let b = board::build(&m, &BuildOpts::for_options(&Options { steiner: true, ..Options::default() })).unwrap();
     let mut st = State::new(&b.proj);
     let trunk = tree_route(&mut st, &b, &conn(&m, &b, 1, "T1", "T2"));
     let br = tree_route(&mut st, &b, &conn(&m, &b, 1, "C", "T1"));

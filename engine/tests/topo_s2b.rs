@@ -5,8 +5,8 @@ use topor_engine::check::Checker;
 use topor_engine::control::RunControl;
 use topor_engine::model::{BoardModel, Item, Options};
 use topor_engine::route::route_with;
-
-const MM: f64 = 1e6;
+mod common;
+use common::MM;
 
 /// Board with `layers` signal layers (ids 0, 1, .., n-2 inner, last = 2 as the bottom layer id of
 /// KiCad's frame), through-hole pads `(net, x, y)` mm of 1.6 mm, outline 10 x 10 mm.

@@ -7,8 +7,8 @@ use topor_engine::control::RunControl;
 use topor_engine::model::{BoardModel, Options};
 use topor_engine::route::route_with;
 use topor_engine::topo::pack::Packer;
-
-const MM: f64 = 1e6;
+mod common;
+use common::MM;
 
 #[test]
 fn site_price_is_opt_in_and_parses() {
@@ -114,7 +114,7 @@ fn the_point_free_memo_returns_the_computed_bits_and_keeps_the_copper() {
     use topor_engine::topo::board::{self, BuildOpts};
     use topor_engine::topo::cutflow::point_free;
     let m = pads_board();
-    let b = board::build(&m, &BuildOpts { existing_vias: true, keepouts: true, copper_shapes: true, ..BuildOpts::default() }).unwrap();
+    let b = board::build(&m, &BuildOpts::for_options(&Options::default())).unwrap();
     let pk = Packer::for_model(&m, &Options::default(), &b.proj);
     let pts = [(10.0, 9.0), (10.0, 8.2), (12.5, 10.0), (20.0, 20.0)].map(|(x, y)| topor_engine::geom::Vec2 { x: x * MM, y: -y * MM });
     let keys: Vec<(topor_engine::geom::Vec2, i32, f64)> = pts.iter().flat_map(|&q| [(q, 1, 0.2 * MM), (q, 2, 0.2 * MM), (q, 2, 0.5 * MM)]).collect();
