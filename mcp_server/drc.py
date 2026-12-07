@@ -20,7 +20,6 @@ import collections
 import hashlib
 import json
 import math
-import os
 import re
 import shutil
 import subprocess
@@ -31,6 +30,9 @@ from harness.kicad_env import isolated_env
 from topor.postrun import drc_without_project
 from topor.run import PROJECT_EXTS, _variant, project_missing, project_snapshot  # drc-project-fix (one copy)
 from toporlib import pcbfile
+from toporlib.drc import drc_cmd, net_name, nets_of  # noqa: F401 - net_name / nets_of: this module's API too
+from toporlib.kicad_cli import kicad_cli
+from toporlib.units import MM
 CLEARANCE_LIKE = {"clearance", "hole_clearance", "shorting_items", "tracks_crossing", "hole_to_hole",
                   "solder_mask_bridge", "copper_edge_clearance", "items_not_allowed"}
 KIND_ORDER = {"track": 0, "via": 1, "pad": 2, "zone": 3, "hole": 4}
@@ -67,7 +69,7 @@ def _cli_env(home: Path, keep_display: bool = False) -> dict:
 
 
 def kicad_cli_path() -> str:
-    return os.environ.get("KICAD_CLI", "/usr/bin/kicad-cli")
+    return str(kicad_cli())
 
 
 _VERSION: dict = {}
@@ -87,8 +89,7 @@ def kicad_cli_version(home: Path) -> str:
 
 def run_kicad_cli(pcb: Path, out_json: Path, home: Path, timeout_s: float = KICAD_CLI_TIMEOUT_S) -> None:
     """The fixed DRC command (as toporlib.drc.run_drc): JSON, zones refilled, every track error; exit 0 / 5 = ran."""
-    cmd = [kicad_cli_path(), "pcb", "drc", "--format", "json", "--refill-zones", "--all-track-errors",
-           "--exit-code-violations", "-o", str(out_json), str(pcb)]
+    cmd = drc_cmd(pcb, out_json)
     try:
         cp = subprocess.run(cmd, capture_output=True, text=True, env=_cli_env(home), timeout=timeout_s,
                             stdin=subprocess.DEVNULL)
@@ -193,16 +194,6 @@ _PTS = re.compile(r"\((start|mid|end|at)\s+(-?[\d.]+)\s+(-?[\d.]+)")
 _W = re.compile(r"\((?:width|size)\s+([\d.]+)\)")
 
 
-_ESC = {"slash": "/", "backslash": "\\", "colon": ":", "dblquote": '"', "quote": "'", "lt": "<", "gt": ">",
-        "bar": "|", "tab": "\t", "return": "\n", "space": " ", "brace": "{"}
-
-
-def net_name(s) -> str:
-    """A net name as KiCad SHOWS it (DRC text): the board file, the plugin's result.json and the engine keep
-    KiCad's escaped form ("D out{slash}in" for "D out/in"). Every net comparison here goes through this. O(len)."""
-    return re.sub(r"\{(\w+)\}", lambda m: _ESC.get(m.group(1), m.group(0)), s) if s else (s or "")
-
-
 _TSTAMP = re.compile(r'\(tstamp\s+"?([0-9A-Za-z\-]+)"?\s*\)')
 _NET_TABLE = re.compile(r'^\s*\(net\s+(\d+)\s+"((?:[^"\\]|\\.)*)"\)', re.M)
 
@@ -238,10 +229,6 @@ def kind_of(desc: str) -> str:
         if re.search(pat, d):
             return k
     return d.split(" ")[0] if d else "?"
-
-
-def nets_of(desc: str) -> list:
-    return [n for n in re.findall(r"\[([^\]]+)\]", desc or "") if n != "<no net>"]
 
 
 def layers_of(desc: str) -> list:
@@ -354,7 +341,7 @@ def components(items: dict, uuids) -> dict:
 
 def _conn_end(c: dict, which: str):
     at = (c.get(which) or {}).get("at")
-    return (at[0] / 1e6, at[1] / 1e6) if at else None
+    return (at[0] / MM, at[1] / MM) if at else None
 
 
 def conn_map(items: dict, ours: set, connections: list) -> dict:
@@ -396,7 +383,7 @@ def engine_violations(result: dict | None) -> list:
     for v in route.get("violations") or []:
         at = v.get("at") or [None, None]
         if at[0] is not None:
-            ev.append({**v, "x": at[0] / 1e6, "y": at[1] / 1e6})
+            ev.append({**v, "x": at[0] / MM, "y": at[1] / MM})
     return ev
 
 

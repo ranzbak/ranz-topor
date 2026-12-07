@@ -41,7 +41,9 @@ import re
 from collections import Counter, defaultdict
 from pathlib import Path
 
-MM = 1_000_000
+from .drc import as_dict, net_name, nets_of
+from .units import MM, mm_to_nm
+
 DETOUR_FLAG = 1.5  # the user's no-detours mark (memory no-detours): a flag in the table, never a gate
 
 ORDER = ("planner_overfull", "overfull_nearby", "shrinkage", "neck_loss", "via_site", "unlayerable", "foreign_copper",
@@ -130,32 +132,29 @@ def classify_violation(v: dict, mine: list, others: list, reach_nm: float) -> tu
 
 def _drc_points(v) -> list:
     """Item positions (nm) of a DRC violation (a toporlib.drc.Violation or its JSON dict)."""
-    items = v.items if hasattr(v, "items") and not isinstance(v, dict) else (v.get("items") or [])
     out = []
-    for it in items:
+    for it in as_dict(v).get("items") or []:
         p = it.get("pos") or {}
         if "x" in p and "y" in p:
-            out.append((p["x"] * MM, p["y"] * MM))
+            out.append((mm_to_nm(p["x"]), mm_to_nm(p["y"])))
     return out
 
 
-_NET = re.compile(r"\[([^\]]+)\]")
 _LAYER = re.compile(r"\b([A-Za-z0-9_]+\.Cu)\b")
 
 
 def _drc_nets_layers(v) -> tuple:
     """Net names (``[NET]``) and copper layers (``on F.Cu``) named by a DRC violation's item descriptions."""
-    items = v.items if hasattr(v, "items") and not isinstance(v, dict) else (v.get("items") or [])
     nets, layers = set(), set()
-    for it in items:
+    for it in as_dict(v).get("items") or []:
         d = it.get("description") or ""
-        nets.update(n for n in _NET.findall(d) if n != "<no net>")
+        nets.update(nets_of(d))
         layers.update(_LAYER.findall(d))
     return nets, layers
 
 
 def _drc_type(v) -> str:
-    return v.type if hasattr(v, "type") and not isinstance(v, dict) else v.get("type", "")
+    return as_dict(v).get("type", "")
 
 
 def build(route: dict, drc_new=None, unconnected_new: int | None = None, *, reach_mm: float = 0.5,
@@ -214,7 +213,7 @@ def build(route: dict, drc_new=None, unconnected_new: int | None = None, *, reac
             nets, layers = _drc_nets_layers(dv) if join_nets else (set(), set())
             best = None
             for r in drawn_rows:
-                if nets and r.get("name") not in nets:
+                if nets and net_name(r.get("name")) not in nets:
                     continue
                 if layers and r.get("layer") not in layers and r.get("layer") != "all layers":
                     continue

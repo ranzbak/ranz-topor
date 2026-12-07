@@ -11,7 +11,7 @@ key or a `.kicad_pcb` path (only read, never written).
 |---|---|
 | [`tools/route_board.sh`](#routing-a-board-headless-toolsroute_boardsh) | What does the plugin flow do with this board (strip, route, DRC, metrics, PNG)? |
 | [`harness.validity`](#is-the-run-valid-harnessvalidity) | Did the router work to the rules the expected answer assumes? |
-| [`topor.app --headless`](#headless-runs) | Does the plugin flow (pre-flight, DRC loop, report) work on this board without KiCad? |
+| [`topor.app --headless`](#headless-runs) | Does the plugin flow (pre-flight, DRC, report) work on this board without KiCad? |
 | [`harness.bench`](#benchmark-a-board-harnessbench), [`harness.measure`](#board-facts-harnessmeasure) | Rip and route a snapshot; what is on this board? |
 | [`topo_route`, `probe`](#engine-only-topo_route-probe) | What does the engine alone do with this model and these options? |
 | [`tools/prof_run.sh`](#profiling-a-run-toolsprof_runsh) | Where does the time go? |
@@ -77,7 +77,7 @@ carry `valid` / `validity`, the scorecard lists invalid runs under its table. Ro
 ## Headless runs
 
 The plugin flow without KiCad and without a window: `FakeBoard` (a `.kicad_pcb` file instead of the IPC API) and
-`ScriptedUi` (answers the dialogs). Pre-flight, the `kicad-cli` DRC loop, the report folder and the exit code are the
+`ScriptedUi` (answers the dialogs). Pre-flight, the `kicad-cli` DRC, the report folder and the exit code are the
 real ones.
 
 ```bash

@@ -26,12 +26,12 @@ O(pixels).
 from __future__ import annotations
 
 import json
-import math
 import re
 from pathlib import Path
 
 from toporlib import geom
 from toporlib.kicad_cli import kicad_cli, run_cli
+from toporlib.units import MM
 
 PREVIEW_HIGHLIGHT_RGB = (0, 139, 139)
 #: open connections (KiCad DRC unconnected items after the zone refill), as the harness PNGs draw them
@@ -54,7 +54,6 @@ _LAYER_RGB = {0: (200, 52, 52), 2: (77, 127, 196)}
 _INNER_RGB = (127, 200, 127)
 
 SVG_LAYERS = ("F.Cu", "B.Cu", "Edge.Cuts")
-MM = 1_000_000
 
 
 # ---------------------------------------------------------------- geometry (pure)
@@ -121,7 +120,7 @@ def _hex(rgb) -> str:
 
 def overlay_svg(svg_text: str, items: list, origin_nm: tuple, tint, *, layer_rgb: dict | None = None) -> str:
     """Append the new copper to `svg_text` (the board-area export): halo + layer-coloured core per item,
-    coordinates ``(nm - origin) / 1e6`` mm. O(items)."""
+    coordinates ``(nm - origin) / MM`` mm. O(items)."""
     ox, oy = origin_nm
     col = {**_LAYER_RGB, **(layer_rgb or {})}
 
@@ -199,7 +198,7 @@ def error_dot_radius(board_mm: float, per_board: float = 120.0) -> float:
 
 def error_dots(points: list, origin_nm: tuple, *, r_mm: float = ERROR_DOT_R_MM) -> str:
     """SVG elements: one filled yellow dot with a dark outline per point (nm, KiCad frame), at
-    ``(nm - origin) / 1e6`` mm. O(points)."""
+    ``(nm - origin) / MM`` mm. O(points)."""
     if not points:
         return ""
     ox, oy = origin_nm

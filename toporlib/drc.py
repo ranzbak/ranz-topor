@@ -52,6 +52,12 @@ class DrcReport:
     by_type: dict[str, int]
 
 
+def drc_cmd(pcb: Path, out_json: Path, *, save_board: bool = False) -> list[str]:
+    """The fixed kicad-cli DRC command (JSON, zones refilled, every track error); exit 0 and 5 both mean it ran. O(1)."""
+    return [str(kicad_cli()), "pcb", "drc", "--format", "json", "--refill-zones", "--all-track-errors",
+            "--exit-code-violations", *(["--save-board"] if save_board else []), "-o", str(out_json), str(pcb)]
+
+
 def run_drc(pcb: Path, out_json: Path, *, save_board: bool = False, timeout_s: float | None = None,
             on_poll=None, env: dict | None = None) -> DrcReport:
     """Run the fixed kicad-cli DRC command; exit 0 and 5 both count as successful runs. `save_board` adds
@@ -62,12 +68,7 @@ def run_drc(pcb: Path, out_json: Path, *, save_board: bool = False, timeout_s: f
     out_json = Path(out_json)
     if not pcb.is_file():
         raise RuntimeError(f"DRC input not found: {pcb}")
-    cmd = [
-        str(kicad_cli()), "pcb", "drc",
-        "--format", "json", "--refill-zones", "--all-track-errors", "--exit-code-violations",
-        *(["--save-board"] if save_board else []),
-        "-o", str(out_json), str(pcb),
-    ]
+    cmd = drc_cmd(pcb, out_json, save_board=save_board)
     t0 = time.monotonic()
     proc = run_cli(cmd, timeout_s=timeout_s, on_poll=on_poll, env=env)
     seconds = time.monotonic() - t0
@@ -223,12 +224,29 @@ def summarise(board: str, report: DrcReport, baseline: DrcReport | None = None,
     return "\n".join(lines[:SUMMARY_MAX_LINES])
 
 
+# -------------------------------------------------------------- reading KiCad's DRC text (one reader, code-health B3)
 _BRACKET = re.compile(r"\[([^\]]*)\]")
+_ESC = {"slash": "/", "backslash": "\\", "colon": ":", "dblquote": '"', "quote": "'", "lt": "<", "gt": ">",
+        "bar": "|", "tab": "\t", "return": "\n", "space": " ", "brace": "{"}
 
 
-def _net_of(desc: str) -> str:
-    m = _BRACKET.search(desc or "")
-    return m.group(1) if m else "?"
+def net_name(s) -> str:
+    """A net name as KiCad SHOWS it in DRC text: the board file, the engine model and result.json keep KiCad's escaped
+    form ("D out{slash}in" for "D out/in"). Compare a model / board net with :func:`nets_of` through this. O(len)."""
+    return re.sub(r"\{(\w+)\}", lambda m: _ESC.get(m.group(1), m.group(0)), s) if s else (s or "")
+
+
+def nets_of(desc: str) -> list[str]:
+    """The nets a DRC item description names in brackets ("Track [A13] on B.Cu ..."), as KiCad shows them (see
+    :func:`net_name`); "<no net>" and empty brackets are left out. O(len)."""
+    return [n for n in _BRACKET.findall(desc or "") if n and n != "<no net>"]
+
+
+def as_dict(v) -> dict:
+    """A DRC violation as a dict: a :class:`Violation` or the JSON entry. O(items)."""
+    if isinstance(v, dict):
+        return v
+    return {"type": v.type, "severity": v.severity, "description": v.description, "items": list(v.items)}
 
 
 def ratsnest_marks(unconnected) -> dict:
@@ -247,7 +265,7 @@ def ratsnest_marks(unconnected) -> dict:
         its = [i for i in u.get("items", []) if "pos" in i]
         zone = [str(i.get("description", "")).startswith("Zone") for i in its]
         if len(its) == 2 and all(zone):
-            n = _net_of(its[0].get("description", ""))
+            n = (nets_of(its[0].get("description", "")) or ["?"])[0]
             out["islands"][n] = out["islands"].get(n, 0) + 1
         elif any(zone):
             for i, z in zip(its, zone):

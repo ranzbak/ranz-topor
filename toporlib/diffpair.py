@@ -33,6 +33,7 @@ import fnmatch
 import math
 
 from .dru import DruRule, match_condition, parse_dru
+from .units import MM, mm_to_nm
 
 _SKIP = set("0123456789_")
 _POL = {"+": (1, "-"), "-": (-1, "+"), "P": (1, "N"), "N": (-1, "P")}
@@ -82,7 +83,7 @@ def _class_field(classes_pro: dict, ncname: str, field: str):
         v = c.get(field)
         try:
             if v is not None and float(v) > 0:
-                return int(round(float(v) * 1e6))
+                return mm_to_nm(v)
         except (TypeError, ValueError):
             continue
     return None
@@ -199,7 +200,7 @@ def resolve_pairs(names_codes: dict, *, pro: dict, dru_text: str | None, netclas
             w = _class_field(classes_pro, nc, "diff_pair_width")
             width, src["width"] = (w, f"netclass '{nc}' diff_pair_width") if w else (min_w, "board minimum track width")
         if width < min_w:
-            src["width"] += f" (raised to the board minimum {min_w / 1e6:g} mm)"
+            src["width"] += f" (raised to the board minimum {min_w / MM:g} mm)"
             width = min_w
         g = _class_field(classes_pro, nc, "diff_pair_gap")
         gap, src["gap"] = (g, f"netclass '{nc}' diff_pair_gap") if g else (min_cl, "board minimum clearance")
@@ -221,13 +222,13 @@ def resolve_pairs(names_codes: dict, *, pro: dict, dru_text: str | None, netclas
             if "skew" in c and not rule_skew and c["skew"].get("max"):
                 skew, rule_skew = c["skew"]["max"], r.name
         if st["gap_mm"]:
-            gap, src["gap"] = int(round(float(st["gap_mm"]) * 1e6)), "[diffpair] gap_mm"
+            gap, src["gap"] = mm_to_nm(st["gap_mm"]), "[diffpair] gap_mm"
         if gap < min_cl:
-            src["gap"] += f" (raised to the board minimum clearance {min_cl / 1e6:g} mm)"
+            src["gap"] += f" (raised to the board minimum clearance {min_cl / MM:g} mm)"
             gap = min_cl
         # KiCad's DRC checks the rule's minimum gap (diff_pair_gap_out_of_range; CB-6 fixture clearance_floor DPGAP)
         if gap < gap_min:
-            src["gap"] += f" (raised to rule '{rule_gap}' minimum gap {gap_min / 1e6:g} mm)"
+            src["gap"] += f" (raised to rule '{rule_gap}' minimum gap {gap_min / MM:g} mm)"
             gap = gap_min
         via_d = int(nr.get("via_d") or 0)
         via_drill = int(nr.get("via_drill") or 0)
@@ -238,8 +239,8 @@ def resolve_pairs(names_codes: dict, *, pro: dict, dru_text: str | None, netclas
                    max(int(nr.get("via_drill_min") or 0), int(nrn.get("via_drill_min") or 0)))
         if st["via"] != "net_class":
             via_d, via_drill, src["via"] = smallest_via(
-                rules, width, (via_d, via_drill), drill_grid_nm=int(round(float(st["drill_grid_mm"] or 0) * 1e6)),
-                allowed_drills_nm=[int(round(float(x) * 1e6)) for x in st["allowed_drills_mm"] or []],
+                rules, width, (via_d, via_drill), drill_grid_nm=mm_to_nm(st["drill_grid_mm"] or 0),
+                allowed_drills_nm=[mm_to_nm(x) for x in st["allowed_drills_mm"] or []],
                 net_min=net_min)
         elif net_min != (0, 0):  # the class via raised to the minimums (diameter keeps the annular ring)
             via_drill = max(via_drill, net_min[1])
@@ -252,24 +253,24 @@ def resolve_pairs(names_codes: dict, *, pro: dict, dru_text: str | None, netclas
         via_gap = max(base, h2h - 2 * ann, c2h - ann)
         src["via_gap"] = f"{base_src}, floored by hole-to-hole and copper-to-hole (KiCad EffectiveDiffPairViaGap)"
         if st["via_gap_mm"]:
-            via_gap, src["via_gap"] = int(round(float(st["via_gap_mm"]) * 1e6)), "[diffpair] via_gap_mm"
+            via_gap, src["via_gap"] = mm_to_nm(st["via_gap_mm"]), "[diffpair] via_gap_mm"
         if st["max_uncoupled_mm"]:
-            unc, rule_unc = int(round(float(st["max_uncoupled_mm"]) * 1e6)), "[diffpair] max_uncoupled_mm"
+            unc, rule_unc = mm_to_nm(st["max_uncoupled_mm"]), "[diffpair] max_uncoupled_mm"
         if st["skew_max_mm"]:
-            skew, rule_skew = int(round(float(st["skew_max_mm"]) * 1e6)), "[diffpair] skew_max_mm"
+            skew, rule_skew = mm_to_nm(st["skew_max_mm"]), "[diffpair] skew_max_mm"
         out.append({
             "p": int(names_codes[p_name]), "n": int(names_codes[n_name]), "p_name": p_name, "n_name": n_name,
             "netclass": nc, "width": int(width), "gap": int(gap), "via_gap": int(via_gap),
             "via_d": via_d, "via_drill": via_drill,
             "gap_min": int(gap_min), "gap_max": int(gap_max),
-            "tolerance": int(round(float(st["gap_tolerance_mm"]) * 1e6)),
+            "tolerance": mm_to_nm(st["gap_tolerance_mm"]),
             "max_uncoupled": int(unc), "max_skew": int(skew),
             "rule_gap": rule_gap if (gap_min or gap_max) else "",
             "rule_uncoupled": rule_unc, "rule_skew": rule_skew, "sources": src,
         })
-        notes.append(f"diff pair {p_name} / {n_name}: width {width / 1e6:g} mm ({src['width']}), gap "
-                     f"{gap / 1e6:g} mm ({src['gap']}), via {via_d / 1e6:g} / {via_drill / 1e6:g} mm ({src['via']}), "
-                     f"via gap {via_gap / 1e6:g} mm, max uncoupled "
-                     + (f"{unc / 1e6:g} mm ({rule_unc})" if unc else "none") + ", max skew "
-                     + (f"{skew / 1e6:g} mm ({rule_skew})" if skew else "none"))
+        notes.append(f"diff pair {p_name} / {n_name}: width {width / MM:g} mm ({src['width']}), gap "
+                     f"{gap / MM:g} mm ({src['gap']}), via {via_d / MM:g} / {via_drill / MM:g} mm ({src['via']}), "
+                     f"via gap {via_gap / MM:g} mm, max uncoupled "
+                     + (f"{unc / MM:g} mm ({rule_unc})" if unc else "none") + ", max skew "
+                     + (f"{skew / MM:g} mm ({rule_skew})" if skew else "none"))
     return out, notes

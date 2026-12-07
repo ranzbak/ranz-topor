@@ -1,5 +1,5 @@
 """The run flow (B5): ``save_as`` copy -> rules -> model -> pre-flight -> rip plan -> route (progress, cancel) ->
-DRC loop on the copy -> SVG preview -> Accept = one commit / Reject = nothing -> report folder.
+one DRC round on the copy -> SVG preview -> Accept = one commit / Reject = nothing -> report folder.
 
 ``run(port, ui, cfg, engine, *, tmp_root)`` never touches the live board except in the Accept branch, which is
 exactly one ``port.commit`` (= one undo step), followed only on request by ``refill_zones``
@@ -14,15 +14,15 @@ Seams (plug-in points for the later tasks; each is a plain function here):
     * ``rip_plan`` / ``filter_model``   B7: scope-aware rip list (scope, priorities, do_not_touch) and the model
                                     filtered by it.
     * ``build_options``             B7: net_priority / exclude_nets / ignore_pads / scope are added here (only
-                                    keys the engine's ``default_options`` knows are passed).
+                                    an option the engine's ``default_options`` lacks stops the run).
     * ``report.RunReport``          B8: the full report (the run fills ``report.facts``; ``write`` is the only
                                     call made on it besides ``summary_lines`` / ``set_outcome``).
     * ``apply_accepted_findings``   B6: persists accepted PAD_OUTSIDE_BOARD / DRILL_OUTSIDE_FILTER choices.
     * ``apply_via_fallback``        Q-b / ruling C27: VIA_NOT_SET_UP -> ``vias.fallback_*`` written into the
                                     engine's via rules (before read_model, and into the model's own rules).
 
-Complexity: O(1) rounds of kicad-cli (original DRC, ripped DRC when copper is ripped, one DRC per router round
-(<= drc_loop_cap), two SVG exports) around one engine run; the python glue is O(len(board text) + items) per
+Complexity: O(1) rounds of kicad-cli (original DRC, ripped DRC when copper is ripped, one DRC of the routed copy, two SVG
+exports) around one engine run; the python glue is O(len(board text) + items) per
 round (pcbfile edits, JSON). Progress polling is O(run time / 0.25 s).
 """
 
@@ -49,6 +49,7 @@ from toporlib.drc import classify, new_routing, run_drc
 from toporlib.drcloop import DrcJudgement
 from toporlib import kicad_cli
 from toporlib.kicad_cli import KicadCliCancelled, KicadCliTimeout
+from toporlib.units import MM, mm_to_nm
 
 from . import grid as grid_mod
 from . import messages
@@ -60,18 +61,16 @@ from . import probe as probe_mod
 from .config import (CONFIG_NAME, PINNED_LINE_CODES, Config, cache_root, comment_out_key, load_config, toml_value,
                      update_config)
 from .findings import Finding
-from .layers import resolve_layer_roles
 from .pourreach import dangling_ends, pour_reach
 from .priority import net_priorities
 from .ports import BoardPort, CommitRequest, CommitResult, Decision, Progress, RunSummary, Selection, UiPort
 from .report import RunReport, _num, before_stats_from_model, build_report, limit_text, time_limit_text, wait_log_text
-from .schema import CURRENT_VERSION, SETTINGS_BY_KEY
+from .schema import CURRENT_VERSION, SETTINGS, SETTINGS_BY_KEY
 from .scope import connections_by_scope, do_not_touch_nets, rip_plan, scope_from_selection
 
 ACTION_CLEANUP = "pcbnew.GlobalEdit.cleanupTracksAndVias"
 ACTION_TEARDROPS = "pcbnew.GlobalEdit.editTeardrops"
 POLL_S = 0.25
-NO_BUDGET_S = 1.0e9  # timeout_s = 0: the DRC loop gets no budget cut; drc_loop_cap still bounds it
 _ROUTE_OVERRIDES = ("scope_mode", "existing_copper", "respect_locked", "timeout_s", "timeout_clock", "drawing_style",
                     "grid_snap", "stage_snapshots")
 #: pre-flight override -> (section, key) in topor.toml; the others are [run] keys of the same name
@@ -81,6 +80,14 @@ _OVERRIDE_KEY = {"drawing_style": ("drawing", "style"), "grid_snap": ("drawing",
 
 class BoardChanged(RuntimeError):
     """The board's fingerprint differs from the start of the run (-> BOARD_CHANGED_DURING_RUN, nothing committed)."""
+
+
+class RunStop(RuntimeError):
+    """A run input topor cannot use (fail fast, before the DRC and the dialog): ``run`` shows `finding`."""
+
+    def __init__(self, finding: Finding):
+        super().__init__(finding.message)
+        self.finding = finding
 
 
 @dataclass
@@ -270,15 +277,23 @@ def refill_pours(model: dict, refilled_text: str) -> dict:
 
 
 def build_options(cfg: Config, engine, *, plan=None, model=None, priorities=None) -> dict:
-    """Engine options: ``cfg.engine_options()`` restricted to keys the engine knows, plus the plugin's own
-    additions: ``scope`` (``plan.engine_scope``, scope.py; the plugin does the ripping itself) and, when the engine knows the key,
+    """Engine options: ``cfg.engine_options()`` (every key must be one the engine lists), plus the plugin's own
+    additions: ``scope`` (``plan.engine_scope``, scope.py; the plugin does the ripping itself),
     ``net_priority`` (net name -> 1..3; the numbers are the engine tiers 1:1: 1 is routed first and pays the
     most per via, 3 is the normal tier, the plugin never produces 4), ``exclude_nets`` (``do_not_touch``
     expanded against `model`), ``ignore_pads`` (``REF.PAD`` strings exactly as stored in topor.toml, the
     engine's ``PadRef`` format) and ``pour_served`` (net name -> bool; non-boolean entries are dropped).
+    An option the engine does not list raises :class:`RunStop` (ENGINE_VERSION, naming the topor.toml key).
     O(#nets) for the expansion."""
     known = json.loads(engine.default_options())
-    opts = {k: v for k, v in cfg.engine_options().items() if k in known}
+    opts = cfg.engine_options()
+    unknown = sorted(set(opts) - set(known))
+    if unknown:  # the wheel ships with the plugin: a mismatch is a broken install, never a dropped setting
+        keys = [f"{s.section}.{s.key}" for s in SETTINGS if s.engine_field and s.engine_field.split(".")[0] in unknown]
+        raise RunStop(Finding("ENGINE_VERSION", "error",
+                              f"The routing engine does not know the option(s) {', '.join(unknown)} "
+                              f"(topor.toml {', '.join(keys)}): the engine and the plugin are from different builds.",
+                              messages.fix_for("ENGINE_VERSION"), tuple(keys)))
     if isinstance(known.get("scope"), dict) and plan is not None:
         opts["scope"] = {**known["scope"], **plan.engine_scope}
     excluded = sorted(do_not_touch_nets(model, cfg)) if model is not None else list(cfg.get("nets", "do_not_touch"))
@@ -286,7 +301,7 @@ def build_options(cfg: Config, engine, *, plan=None, model=None, priorities=None
                      ("net_priority", dict(priorities or {})),
                      ("pour_served", {str(k): v for k, v in dict(cfg.get("nets", "pour_served") or {}).items()
                                       if isinstance(v, bool)})):
-        if key in known and val:
+        if val:
             opts[key] = val
     return opts
 
@@ -304,8 +319,8 @@ def apply_via_fallback(rules: dict, cfg: Config) -> tuple:
     (``engine/src/vias.rs`` ``via_sizes``) applies under the same condition (no pre-defined via, class at the
     factory size): the engine is the single place of truth, this function only makes the report and the
     ``NetRule`` sizes agree with it. Returns ``(new_rules, info)``; `rules` is not modified. O(#per-net rules)."""
-    want_d = int(round(float(cfg.get("vias", "fallback_diameter_mm")) * 1_000_000))
-    want_r = int(round(float(cfg.get("vias", "fallback_drill_mm")) * 1_000_000))
+    want_d = mm_to_nm(cfg.get("vias", "fallback_diameter_mm"))
+    want_r = mm_to_nm(cfg.get("vias", "fallback_drill_mm"))
     d = max(want_d, int(rules.get("min_via_diameter") or 0))
     r = max(want_r, int(rules.get("min_via_drill") or 0))
     default = dict(rules.get("default") or {})
@@ -325,7 +340,7 @@ def apply_via_fallback(rules: dict, cfg: Config) -> tuple:
 
 def via_fallback_text(info: dict) -> str:
     """Report line for an applied via fallback. O(1)."""
-    return (f"via fallback {info['diameter_nm'] / 1e6:g} / {info['drill_nm'] / 1e6:g} mm (diameter / drill) "
+    return (f"via fallback {info['diameter_nm'] / MM:g} / {info['drill_nm'] / MM:g} mm (diameter / drill) "
             f"applied to the default rule and {info['per_net']}/{info['per_net_total']} net rules (VIA_NOT_SET_UP"
             + (", raised to the board minimums" if info.get("clamped") else "") + ")")
 
@@ -396,20 +411,43 @@ def widths_before(text: str) -> dict:
         chunk = text[s.start:s.end]
         w, n = _WIDTH.search(chunk), _NET.search(chunk)
         if w and n:
-            by.setdefault(n.group(1), []).append(int(round(float(w.group(1)) * 1_000_000)))
+            by.setdefault(n.group(1), []).append(mm_to_nm(w.group(1)))
     return {n: _W(int(statistics.median(v))) for n, v in by.items()}
 
 
-def resolve_rules(port: BoardPort, pcb_copy: Path, copy_text: str, cfg: Config | None = None) -> dict:
-    """Rules from the copy's .kicad_pro + .kicad_dru and the port's net classes (toporlib.rules: the board's KiCad
+def read_project_files(pcb_copy: Path) -> tuple[dict, str | None]:
+    """The save_as copy's parsed .kicad_pro ({} when there is none) and .kicad_dru text (None when there is none). A
+    file that is there but cannot be read or parsed raises :class:`RunStop` (PROJECT_FILE_UNREADABLE, naming it):
+    never the fab fallbacks for every rule or a run without the custom rules. O(file size)."""
+    pro_p, dru_p = pcb_copy.with_suffix(".kicad_pro"), pcb_copy.with_suffix(".kicad_dru")
+
+    def bad(p: Path, why: str) -> RunStop:
+        return RunStop(Finding("PROJECT_FILE_UNREADABLE", "error",
+                               f"The project file {p.name} could not be read ({why}; the run's copy is {p}).",
+                               messages.fix_for("PROJECT_FILE_UNREADABLE"), (str(p),)))
+    pro, dru = {}, None
+    try:
+        if pro_p.is_file():
+            pro = json.loads(pro_p.read_text())
+    except (OSError, ValueError) as e:  # ValueError: JSONDecodeError, UnicodeDecodeError
+        raise bad(pro_p, f"{type(e).__name__}: {e}") from e
+    if not isinstance(pro, dict):
+        raise bad(pro_p, "not a JSON object")
+    try:
+        if dru_p.is_file():
+            dru = dru_p.read_text()
+    except (OSError, ValueError) as e:
+        raise bad(dru_p, f"{type(e).__name__}: {e}") from e
+    return pro, dru
+
+
+def resolve_rules(port: BoardPort, pro: dict, dru: str | None, copy_text: str, cfg: Config | None = None) -> dict:
+    """Rules from the copy's .kicad_pro + .kicad_dru (:func:`read_project_files`) and the port's net classes (toporlib.rules: the board's KiCad
     configuration is the authority, a reported fallback only for a field it does not provide), under ``[rules]
     fab_profile`` of `cfg` (None: the default, ``"board"``). The ``per_net``
     keys use the port's ONE net-code table (``port.net_codes()``, the same the model is exported with; gate
     review MINOR 13); a port without one (FakeBoard: its model carries codes and rules) lets the resolver derive
     them from the net classes. O(N * R)."""
-    pro_p, dru_p = pcb_copy.with_suffix(".kicad_pro"), pcb_copy.with_suffix(".kicad_dru")
-    pro = json.loads(pro_p.read_text()) if pro_p.is_file() else {}
-    dru = dru_p.read_text() if dru_p.is_file() else None
     classes, of = port.netclasses()
     codes = port.net_codes() if hasattr(port, "net_codes") else None
     cu = pcbfile.parse_layers(copy_text)
@@ -495,11 +533,6 @@ def _unique(path: Path) -> Path:
         if not cand.exists():
             return cand
     return path
-
-
-def _zone_reach(model: dict) -> float:
-    r = [p.get("clearance", 0) + p.get("min_thickness", 0) for p in model.get("pours", [])]
-    return 2.0 * max(r) if r else 1_000_000.0
 
 
 def _profile_facts(out: RunOutcome) -> dict | None:
@@ -627,6 +660,8 @@ def run(port: BoardPort, ui: UiPort, cfg: Config | None = None, engine=None, *, 
             out.error = Finding("KICAD_CLI_TIMEOUT", "error", str(e), messages.fix_for("KICAD_CLI_TIMEOUT"))
         elif isinstance(e, BoardChanged):  # MINOR 11: nothing was committed
             out.error = Finding("BOARD_CHANGED_DURING_RUN", "error", str(e), messages.fix_for("BOARD_CHANGED_DURING_RUN"))
+        elif isinstance(e, RunStop):  # fail fast: an input topor cannot use, named in the finding
+            out.error = e.finding
         else:  # incl. the engine panic: RouteJob.wait raises RuntimeError("routing thread panicked: ...")
             out.error = Finding("INTERNAL", "error", f"{type(e).__name__}: {e}", messages.fix_for("INTERNAL"))
         code = out.error.code
@@ -733,7 +768,7 @@ def grid_run_options(cfg, known: dict, port, copy_text: str) -> tuple[dict, list
     via = opts["grid_via_nm"] if min(opts["grid_via_nm"]) > 0 else opts["grid_track_nm"]
     if stitch and min(via) > 0:
         for i, axis in enumerate(("x", "y")):
-            p, g = float(cfg.get("planes", f"stitch_pitch_{axis}_mm")), via[i] / 1e6
+            p, g = float(cfg.get("planes", f"stitch_pitch_{axis}_mm")), via[i] / MM
             r = max(1, round(p / g)) * g
             if abs(r - p) > 1e-6:
                 lines.append(f"warning: stitching vias: stitch_pitch_{axis}_mm {p:g} is not a multiple of the via grid "
@@ -788,6 +823,7 @@ class _RunFlow:
         self.findings = out.findings
         self.report_dir = out.report_dir
         self.st = RunState()
+        self.trace = None  # copper-trace: (trace, items, index) of the last engine result that carried one
 
     def run(self) -> RunOutcome:
         self.emit("setup")  # a window / progress before the first slow call (save_as, IPC model export)
@@ -811,8 +847,7 @@ class _RunFlow:
     def discard_pressed(self) -> bool:
         """The user pressed Cancel (``ui.stop_discards``, sticky; headless UIs have none): nothing is taken. Never
         true once the commit happened (the board was changed then; Cancel has nothing left to undo)."""
-        f = getattr(self.ui, "stop_discards", None)
-        return self.out.commit is None and callable(f) and bool(f())
+        return self.out.commit is None and self.ui.stop_discards()
 
     def check_discard(self) -> None:
         if self.discard_pressed():
@@ -821,8 +856,7 @@ class _RunFlow:
     def pause_wanted(self) -> bool:
         """pause-button: the user has the run paused (``ui.pause_wanted``; headless UIs have none). Never after a
         stop request: Accept and Cancel end a pause. O(1)."""
-        f = getattr(self.ui, "pause_wanted", None)
-        return callable(f) and not self.st.cancel and bool(f())
+        return not self.st.cancel and self.ui.pause_wanted()
 
     def emit(self, phase: str, pausable: bool = False) -> None:
         # pause-button: a kicad-cli step can pause (its poll, `pausable`); the engine poll sets its own progress
@@ -843,10 +877,9 @@ class _RunFlow:
         recorded in ``out.time_limit``. <= 0 = no limit; a limit below the optimizing time spent becomes the time
         spent (the run stops at its next check and keeps the best result). True when the limit changed. O(1)."""
         st, out = self.st, self.out
-        req = getattr(self.ui, "time_limit_request", None)
-        if st.limit is None or not callable(req):  # before the routing's limit exists: left for later
+        if st.limit is None:  # before the routing's limit exists: left for later
             return False
-        new = req()
+        new = self.ui.time_limit_request()
         if new is None:
             return False
         clock = out.time_limit["clock"]
@@ -935,18 +968,14 @@ class _RunFlow:
         self.copy_text = copy_text = pcb_copy.read_text()
         self.proj_snap = project_snapshot(pcb_copy)  # read once; every DRC copy gets these bytes (drc-project-fix)
         log.line(f"save_as copy: {pcb_copy} ({len(copy_text)} bytes)")
-        rules = resolve_rules(port, pcb_copy, copy_text, cfg)
+        pro, dru = read_project_files(pcb_copy)  # fail fast: an unreadable file stops here, named
+        self.pro = pro
+        rules = resolve_rules(port, pro, dru, copy_text, cfg)
         report.facts["floors_applied"] = list(rules.get("floors_applied") or [])  # report.md Settings (F I-4)
         report.facts["fab_profile"] = rules.get("profile")
         report.facts["rule_fallbacks"] = [rules_mod.fallback_text(r) for r in rules.get("fallbacks") or []]
         for line in report.facts["rule_fallbacks"]:
             log.line(line)
-        pro_p = pcb_copy.with_suffix(".kicad_pro")
-        try:
-            pro = json.loads(pro_p.read_text()) if pro_p.is_file() else {}
-        except ValueError:
-            pro = {}
-        self.pro = pro
         # VIA_NOT_SET_UP (ruling C27): the fallback via size goes into the rules the engine receives
         via_fb = preflight_mod.via_setup_missing(pro, cfg)
         if via_fb:
@@ -1082,7 +1111,7 @@ class _RunFlow:
         self.eng_model = eng_model
         return None
 
-    # -- 4. route + DRC loop
+    # -- 4. route + DRC
     def setup_limits(self) -> None:
         """The engine options and the time limit of the routing (clock, mode, overrun cap, out.time_limit)."""
         cfg, engine, ui, st, log = self.cfg, self.engine, self.ui, self.st, self.log
@@ -1096,11 +1125,11 @@ class _RunFlow:
             for line in glines:
                 log.line(line)
             self.report.facts["grid"] = glines
-        if getattr(ui, "waits_for_ok", False):
+        if ui.waits_for_ok:
             # M-B0: with the progress dialog the user ends the run (Accept / Cancel, or the time limit); headless runs
             # (harness, MCP) stop at "Routes stable" + [optimize] stable_patience by themselves
             opts.update(stop_when_stable=False)
-        self.budget = budget = float(opts.get("wall_clock_s", 600.0))
+        budget = float(opts["wall_clock_s"])  # run.timeout_s (config.engine_options)
         # run.timeout_clock = "cpu": timeout_s counts CPU seconds of the engine jobs (time.process_time deltas, all
         # threads summed); the plugin cancels the job when it is reached and the engine's own wall limit is off.
         # The limit is live (st.limit, 0 = none): the progress dialog may change it while the router runs
@@ -1108,14 +1137,13 @@ class _RunFlow:
         # poll loop compares against it.
         self.cpu_clock = cpu_clock = cfg.get("run", "timeout_clock") == "cpu"
         self.soft_limit = soft_limit = str(opts.get("timeout_mode", "soft")) != "hard"  # M2.TL
-        self.no_budget = budget <= 0 or cpu_clock
         st.limit = max(0.0, budget)
         # F3 run.timeout_overrun_s (user 2026-11-13): seconds past the soft limit, on the limit's clock, before the run
         # acts as with the hard limit. auto = timeout_s headless (harness, MCP, scripts), no cap in the KiCad dialog
         # (Cancel works there); 0 = no cap. The wall clock's cap is the engine's (timeout_overrun_s), the CPU clock's
         # the poll loop's (RouteJob.harden). Never changes the limit itself.
         raw_cap = cfg.get("run", "timeout_overrun_s")
-        gui = bool(getattr(ui, "waits_for_ok", False))
+        gui = ui.waits_for_ok
         cap = (0.0 if gui else st.limit) if raw_cap == "auto" else max(0.0, float(raw_cap or 0.0))
         if not soft_limit or st.limit <= 0:
             cap = 0.0
@@ -1127,9 +1155,9 @@ class _RunFlow:
                                # time-limit-fix r2: what the limit counts (run.timeout_scope): optimizing (default) | all
                                "scope": str(opts.get("timeout_scope", "optimizing"))}
         self.geometry = cfg.get("output", "geometry")
-        self.max_err = int(self.rules.get("max_error") or 5000)
-        self.layer_names = {int(l["id"]): l["name"] for l in self.model.get("layers", [])}
-        self.net_names = {int(n["code"]): n["name"] for n in self.model.get("nets", [])}
+        self.max_err = int(self.rules["max_error"])
+        self.layer_names = {int(l["id"]): l["name"] for l in self.model["layers"]}
+        self.net_names = {int(n["code"]): n["name"] for n in self.model["nets"]}
         self.routed_dir = self.work / "routed"
 
     def engine_limit(self, router_before: float) -> float:
@@ -1196,7 +1224,7 @@ class _RunFlow:
             res["profile"]["python"] = {"before_s": round(poll.job_t0 - self.t0, 3),
                                         "job_s": round(time.monotonic() - poll.job_t0, 3)}
         self.note_limit(res)
-        items = res.get("items") or []
+        items = res["items"]
         index = list(range(len(items)))  # copper-trace: the engine item each written item comes from
         if self.geometry == "segments":
             tagged = preview_mod.arcs_to_segments([{**it, "_ti": i} for i, it in enumerate(items)], self.max_err)
@@ -1205,7 +1233,7 @@ class _RunFlow:
         self.debug_files(res, items, index, m)
         # exist-term r2: hand tracks the engine's tidy merged into a new collinear segment (KiCad's Cleanup "merge
         # co-linear tracks"); drc_fn and the commit remove them with the new copper
-        st.last_result = {"items": items, "remove_uuids": list(res.get("remove_uuids") or []), "report": res}
+        st.last_result = {"items": items, "remove_uuids": list(res["remove_uuids"]), "report": res}
         return st.last_result
 
     def debug_files(self, res, items, index, m):
@@ -1248,7 +1276,7 @@ class _RunFlow:
             return j
         self.emit("drc")
         st.rounds += 1
-        # every call starts from the UNROUTED copy text (drcloop contract)
+        # starts from the UNROUTED copy text
         text = pcbfile.remove_items(self.ripped_text, list(remove_uuids))
         with_ids = [{**it, "uuid": str(_uuid.uuid4())} for it in items]
         text = pcbfile.append_items(text, with_ids, layer_names=self.layer_names, net_names=self.net_names)
@@ -1269,21 +1297,16 @@ class _RunFlow:
         return j
 
     def route(self) -> None:
-        """The route + DRC loop and what the engine's stop means for the run (stop reason, cancelled, times)."""
-        st, out, rules = self.st, self.out, self.rules
-        clearance = float(max(rules.get("min_clearance", 0), (rules.get("default") or {}).get("clearance", 0)))
-        self.loop = loop = drcloop.route_with_drc_loop(
-            self.eng_model, self.opts, route_fn=self.route_fn, drc_fn=self.drc_fn, base_drc=self.base_drc,
-            orig_drc=self.orig_drc,
-            # The topological core takes no DRC feedback (no pins, no DRC spots): a re-route would repeat the same
-            # result, and since M-B1 (never drop) the violations it reports are written on purpose. One DRC round.
-            budget_s=NO_BUDGET_S if self.no_budget else self.budget, loop_cap=0,
-            reach_nm=_zone_reach(self.model), clearance_nm=clearance)
+        """One route + one DRC round and what the engine's stop means for the run (stop reason, cancelled, times). The
+        topological core takes no DRC feedback: a re-route would repeat the same result, and since M-B1 (never drop)
+        the violations it reports are written on purpose."""
+        st, out = self.st, self.out
+        self.loop = loop = drcloop.route_once(self.eng_model, self.opts, route_fn=self.route_fn, drc_fn=self.drc_fn)
         rr = loop.router_report or {}
         out.profile = rr.get("profile")
         out.items = [{**it, "group": it.get("group") or "topor"} for it in loop.items]
         out.replaced = list(loop.remove_uuids)
-        out.routed, out.total = int(rr.get("routed", 0)), int(rr.get("connections_total", 0))
+        out.routed, out.total = int(rr["routed"]), int(rr["connections_total"])
         out.stop_reason = rr.get("stop_reason")
         out.router_cpu_s = st.router_cpu_s
         out.optimize_s, out.optimize_cpu_s, out.draw_s = st.opt_s, st.opt_cpu_s, st.draw_s
@@ -1321,7 +1344,7 @@ class _RunFlow:
         # time-limit-fix: one clock for the router time: the wall seconds of the engine jobs as the poll loop measured
         # them (job start to result), what the wall limit counts (engine_limit), the progress dialog shows (Router time)
         # and the summary prints; the DRC loop's own figure also held the JSON and arc work around the job
-        out.rounds, out.router_s = loop.rounds, (st.router_s if st.router_s > 0 else loop.router_s)
+        out.rounds, out.router_s = st.rounds, (st.router_s if st.router_s > 0 else loop.router_s)
         self.rr = rr
 
     def judge(self) -> Finding | None:
@@ -1362,15 +1385,18 @@ class _RunFlow:
                 drc_radius_mm=float(cfg.get("output", "compass_join_mm")), join_nets=bool(cfg.get("output", "compass_join_nets")))
         except Exception as e:  # noqa: BLE001
             out.compass = {"available": False, "error": f"{type(e).__name__}: {e}"}
+            findings.append(Finding("COMPASS_FAILED", "warning", f"The compass could not be built: {out.compass['error']}",
+                                    messages.fix_for("COMPASS_FAILED")))
+            log.line(f"warning: compass failed: {out.compass['error']}")
         inc = classified["incomplete"]
-        self.partial = int(rr.get("partial", 0))
+        self.partial = int(rr["partial"])
         sel = self.sel
         scope_info = {"mode": cfg.get("run", "scope_mode") if (sel.footprints or sel.pads) else "whole board",
                       "ignored_pads": list(cfg.get("nets", "ignore_pads")),
                       "accepted_codes": list(self.decision.accepted_codes),
                       "fallbacks": [via_fallback_text(out.via_fallback)] if out.via_fallback else []}
         build_report({**rr, "items": out.items}, classified, cfg, findings, scope_info, self.before_stats,
-                     {"router_s": out.router_s, "router_cpu_s": out.router_cpu_s, "drc_rounds": loop.rounds,
+                     {"router_s": out.router_s, "router_cpu_s": out.router_cpu_s, "drc_rounds": out.rounds,
                       "optimize_s": out.optimize_s, "optimize_cpu_s": out.optimize_cpu_s, "draw_s": out.draw_s,
                       # not router time, shown apart in the summary: the engine's measurements outside the limit and
                       # the whole run so far (pre-flight, KiCad's DRC and the rest on top of the router time)
@@ -1378,11 +1404,10 @@ class _RunFlow:
                       "run_s": time.monotonic() - self.t0}, report=report,
                      facts={"layers": report.facts.get("layers"), "versions": report.facts.get("versions"),
                             "time_limit": out.time_limit, "compass": out.compass,
-                            "notes": [f"geometry: {self.geometry}", f"DRC rounds: {loop.rounds}"] + (
-                                ["time budget exhausted"] if loop.budget_exhausted else [])})
+                            "notes": [f"geometry: {self.geometry}", f"DRC rounds: {out.rounds}"]})
         log.line(f"routed {out.routed}/{out.total}, stop {out.stop_reason}, router {out.router_s:.1f} s (optimizing "
                  f"{out.optimize_s:.1f} s, CPU {out.optimize_cpu_s:.1f} s; drawing {out.draw_s:.1f} s), CPU {out.router_cpu_s:.1f} s, "
-                 f"{rr.get('threads_used', '?')} threads, {rr.get('iterations', '?')} cycles (picked run), rounds {loop.rounds}, "
+                 f"{rr.get('threads_used', '?')} threads, {rr.get('iterations', '?')} cycles (picked run), rounds {out.rounds}, "
                  f"routing_new {classified['routing_new']}, unconnected_new {inc['unconnected_new']}, {time_limit_text(out.time_limit)}")
         self.drc_src = self.routed_dir / "drc-routed.json"
         return mismatch
@@ -1495,7 +1520,7 @@ class _RunFlow:
         req = CommitRequest(remove_uuids=list(ripped) + [u for u in out.replaced if u not in set(ripped)], items=out.items,
                             message=f"Topor: routed {out.routed}/{out.total}", group=True, zone_fills=fills)
         out.commit = port.commit(req)
-        tr = getattr(self, "trace", None)
+        tr = self.trace
         if tr and len(out.commit.created_ids) == len(out.items) == len(tr[1]):
             try:  # copper-trace: the KiCad uuid of every written item
                 debugout.write_trace(report.dir, tr[0], debugout.out_rows(tr[1], tr[2], list(out.commit.created_ids)))
@@ -1578,13 +1603,11 @@ class EngineJobPoll:
         self.f, self.st, self.ui, self.job, self.log = flow, st, ui, job, flow.log
         # last-preview: the progress dialog's board image ([run] progress_preview); a UI without it (headless) never
         # asks, so the engine builds none
-        wanted = getattr(ui, "preview_wanted", None)
-        self.sketching = callable(wanted) and wanted() is not None and callable(getattr(ui, "sketch", None))
+        self.sketching = ui.preview_wanted() is not None
         if self.sketching:
             job.enable_sketches()
-            if callable(getattr(ui, "set_board", None)):
-                ui.set_board(m)
-            self.interval = max(POLL_S, float(getattr(ui, "preview_interval_s", lambda: 2.0)()))
+            ui.set_board(m)
+            self.interval = max(POLL_S, float(ui.preview_interval_s()))
         self.sk = {"asked": -1e9, "seq": -1, "kind": None, "sent": None}  # last request, progress seq / kind fetched, sent
         self.job_t0, self.router_before = time.monotonic(), st.router_s
         self.cpu_t0, self.cpu_before = time.process_time(), st.router_cpu_s

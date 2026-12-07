@@ -105,6 +105,11 @@ def coerce(s: Setting, raw):
             err = "must be a string"
         elif s.choices and raw not in s.choices:
             err = "must be one of " + ", ".join(s.choices)
+        elif s.key in ("power_pattern", "ground_pattern"):
+            try:
+                re.compile(raw)
+            except re.error as e:
+                err = f"is not a valid regular expression ({e})"
     elif s.type == "list":
         if not isinstance(raw, list):
             err = "must be a list"

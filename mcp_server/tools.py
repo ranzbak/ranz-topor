@@ -25,6 +25,8 @@ for _p in (REPO / "plugin", REPO):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
+from toporlib.units import MM  # noqa: E402
+
 VERDICTS = ("good", "bad", "neutral")
 REPORT_LEVELS = ("off", "info", "warning")
 # Per-unit defaults (docs/user/configuration.md [factors]); used only to rank derived factor events in `explain`.
@@ -290,7 +292,7 @@ def explain(run_id: str, net: str) -> dict:
             continue
         ev = _factor_events(c, weights)
         d = {"from": (c.get("from") or {}).get("label"), "to": (c.get("to") or {}).get("label"),
-             "status": c.get("status"), "length_mm": round((c.get("length_nm") or 0) / 1e6, 3), "vias": c.get("vias"),
+             "status": c.get("status"), "length_mm": round((c.get("length_nm") or 0) / MM, 3), "vias": c.get("vias"),
              "factors": ev}
         if c.get("status") != "routed":
             d["reason"] = c.get("reason")
@@ -304,7 +306,7 @@ def explain(run_id: str, net: str) -> dict:
 
 def _factor_events(c: dict, weights: dict) -> list:
     ev = []
-    mm = (c.get("length_outside_pads_nm") or 0) / 1e6
+    mm = (c.get("length_outside_pads_nm") or 0) / MM
     if mm:
         ev.append(("length", mm))
     if c.get("vias"):

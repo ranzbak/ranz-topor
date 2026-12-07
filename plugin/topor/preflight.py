@@ -25,19 +25,18 @@ check is O(L * pours); regex scans of `pcb_text` are O(len(pcb_text)).
 from __future__ import annotations
 
 import fnmatch
-import math
 import re
 from pathlib import Path
 
 from toporlib import geom, pcbfile
 from toporlib.kicad_cli import kicad_cli
 from toporlib.rules import via_setup_missing as rules_via_setup_missing
+from toporlib.units import MM, mm_to_nm
 
 from .findings import Finding
 from .layers import resolve_layer_roles
 from .messages import MESSAGES
 
-_NM = 1_000_000.0
 _TOL = 1000  # nm: outline endpoints closer than this are the same point
 _GND_FLAGS = re.IGNORECASE
 
@@ -49,7 +48,7 @@ def _mk(code: str, message: str, items=(), severity: str | None = None, fix: str
 
 
 def _mm(nm) -> str:
-    return f"{float(nm) / _NM:g}"
+    return f"{float(nm) / MM:g}"
 
 
 def _is_ground(name: str, pat) -> bool:
@@ -60,18 +59,11 @@ def _is_power(name: str, gpat, ppat) -> bool:
     return bool(name) and bool(ppat.search(name)) and not gpat.search(name)
 
 
-def _compile(pattern: str, flags=0):
-    try:
-        return re.compile(pattern, flags)
-    except re.error:
-        return re.compile(r"(?!)")  # never matches; the bad pattern is the config's CFG_VALUE business
-
-
 # ------------------------------------------------------------------ stackup (M4-R7)
 def _plane_findings(model: dict, cfg, layers: list) -> list:
     nets = {int(n["code"]): n["name"] for n in model.get("nets", [])}
-    gpat = _compile(cfg.get("nets", "ground_pattern"), _GND_FLAGS)
-    ppat = _compile(cfg.get("nets", "power_pattern"))
+    gpat = re.compile(cfg.get("nets", "ground_pattern"), _GND_FLAGS)  # validated at load (config.coerce, CFG_VALUE)
+    ppat = re.compile(cfg.get("nets", "power_pattern"))
     grounds = [n for c, n in sorted(nets.items()) if _is_ground(n, gpat)]
     powers = [n for c, n in sorted(nets.items()) if _is_power(n, gpat, ppat)]
     filled: dict[int, list[str]] = {}  # layer id -> names of nets with a filled zone there
@@ -154,10 +146,10 @@ def _via_findings(model: dict, rules: dict, cfg, pcb_text: str | None, pro: dict
     if via_setup_missing(pro, cfg):
         d, r = cfg.get("vias", "fallback_diameter_mm"), cfg.get("vias", "fallback_drill_mm")
         # the fallback as run.apply_via_fallback writes it (the board's minimums still apply)
-        d_nm = max(int(round(d * _NM)), int(rules.get("min_via_diameter") or 0))
-        r_nm = max(int(round(r * _NM)), int(rules.get("min_via_drill") or 0))
+        d_nm = max(mm_to_nm(d), int(rules.get("min_via_diameter") or 0))
+        r_nm = max(mm_to_nm(r), int(rules.get("min_via_drill") or 0))
         extra = smaller_profile_vias(rules, d_nm, r_nm,
-                                     [int(round(float(x) * _NM)) for x in cfg.get("vias", "allowed_drills_mm")])
+                                     [mm_to_nm(x) for x in cfg.get("vias", "allowed_drills_mm")])
         more = ("; where space requires, also the smaller pre-defined via(s) "
                 + ", ".join(f"{_mm(a)} / {_mm(b)} mm" for a, b in extra)) if extra else ""
         out.append(_mk("VIA_NOT_SET_UP",
@@ -171,7 +163,7 @@ def _via_findings(model: dict, rules: dict, cfg, pcb_text: str | None, pro: dict
         for r in [rules.get("default") or {}, *(rules.get("per_net") or {}).values()]:
             if r.get("via_drill"):
                 used.add(int(r["via_drill"]))
-        bad = sorted(d for d in used if not any(abs(d / _NM - a) < 0.001 for a in allowed))
+        bad = sorted(d for d in used if not any(abs(d / MM - a) < 0.001 for a in allowed))
         if bad:
             out.append(_mk("DRILL_OUTSIDE_FILTER",
                            f"Via drill(s) {', '.join(_mm(d) for d in bad)} mm are not in vias.allowed_drills_mm "
@@ -302,7 +294,7 @@ def _rule_fallback_findings(rules: dict) -> list:
     texts = [fallback_text(r) for r in rows]
     return [_mk("RULE_FALLBACK", f"{len(rows)} design rule(s) not set by the board (or outside KiCad's range), "
                 "fallback used: "
-                + "; ".join(f"{r['label']} {r['value'] / _NM:g} mm" for r in rows) + ".", texts)]
+                + "; ".join(f"{r['label']} {r['value'] / MM:g} mm" for r in rows) + ".", texts)]
 
 
 def _custom_rule_findings(rules: dict) -> list:

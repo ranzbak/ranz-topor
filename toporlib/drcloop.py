@@ -1,4 +1,6 @@
-"""The DRC re-route loop (plan T1.4) with the board writes and the DRC behind a callable. Pure; no pcbnew.
+"""One route + one DRC round (`route_once`, the plugin's run) and the DRC re-route loop (plan T1.4, harness.bench
+only) with the board writes and the DRC behind a callable. Pure; no pcbnew. The topological core reads no DRC
+feedback (``drc_spots`` / ``pinned``): the loop is to be retired with the harness batch (code-health B4).
 
 `route_with_drc_loop` is the loop that used to live inside `harness.bench.run_bench`: route, let
 `drc_fn` apply the routed items to a board copy and judge it (kicad-cli DRC), derive DRC spots /
@@ -12,17 +14,16 @@ drc_pins). The loop adds no search of its own.
 from __future__ import annotations
 
 import math
-import re
 import time
 from dataclasses import dataclass, field
 from typing import Callable
 
-from toporlib.drc import DrcReport, classify, new_routing
+from toporlib.drc import DrcReport, net_name, nets_of, new_routing
+from toporlib.units import MM, mm_to_nm
 
 ENGINE_WALL_CLOCK_S = 600.0  # engine/src/model.rs Options::default().wall_clock_s
 MIN_RERUN_BUDGET_S = 1.0  # a DRC-loop re-route needs at least this much budget left
 
-_NET_RE = re.compile(r"\[([^\]]*)\]")
 
 
 @dataclass
@@ -31,6 +32,33 @@ class DrcJudgement:
     items keyed by the uuid of each created board item (uuid -> engine item dict)."""
     report: DrcReport
     created: dict = field(default_factory=dict)
+
+
+@dataclass
+class Routed:
+    """One route + one DRC round: the router report (None for a bare item list), the items, the hand copper they
+    replace, the DRC of the board with them written and the written items by uuid, the router's wall seconds."""
+    router_report: dict | None
+    items: list
+    remove_uuids: list
+    routed_drc: DrcReport
+    created: dict
+    router_s: float
+
+
+def route_once(model: dict, options: dict, *, route_fn: Callable[[dict, dict], "list[dict] | dict"],
+               drc_fn: Callable[..., DrcJudgement]) -> Routed:
+    """`route_fn(model, options)` (a dict {"items", "remove_uuids", "report"} or a bare item list), then
+    `drc_fn(items)` (``drc_fn(items, remove_uuids=[...])`` when the router replaces hand copper). O(route + DRC)."""
+    t = time.monotonic()
+    routed = route_fn(model, options)
+    router_s = time.monotonic() - t
+    if isinstance(routed, dict):
+        items, remove_uuids, report = list(routed.get("items") or []), list(routed.get("remove_uuids") or []), routed.get("report")
+    else:
+        items, remove_uuids, report = list(routed), [], None
+    judged = drc_fn(items, remove_uuids=remove_uuids) if remove_uuids else drc_fn(items)
+    return Routed(report, items, remove_uuids, judged.report, judged.created, router_s)
 
 
 @dataclass
@@ -86,18 +114,18 @@ def drc_spots(violations, created: dict, model: dict, reach_nm: float,
             continue
         hits = [created[i["uuid"]] for i in v.items if i.get("uuid") in created]
         if not hits:
-            nets = {m for i in v.items for m in _NET_RE.findall(i.get("description", ""))}
+            nets = {m for i in v.items for m in nets_of(i.get("description", ""))}
             for i in v.items:
-                p = (i["pos"]["x"] * 1e6, i["pos"]["y"] * 1e6)
+                p = (mm_to_nm(i["pos"]["x"]), mm_to_nm(i["pos"]["y"]))
                 hits += [it for it in created.values()
-                         if it.get("prim") is not None and names.get(it["net"]) not in nets
+                         if it.get("prim") is not None and net_name(names.get(it["net"])) not in nets
                          and _dist_to_prim(p, it["prim"]) <= reach_nm]
         if not hits:
             continue
         # KiCad's item order varies between runs: name the lowest non-zone position.
         pos = [i for i in v.items if not i.get("description", "").startswith("Zone")] or v.items
         x, y = min((i["pos"]["x"], i["pos"]["y"]) for i in pos)
-        at = [round(x * 1e6), round(y * 1e6)]
+        at = [mm_to_nm(x), mm_to_nm(y)]
         for net in sorted({h["net"] for h in hits}):
             mine = [h for h in hits if h["net"] == net]
             r = (reach_nm if v.type == "connection_width"
@@ -127,12 +155,12 @@ def drc_pins(violations, created: dict, wires: list[dict], net_names: dict,
         direct = {created[i["uuid"]].get("wire") for i in v.items if i.get("uuid") in created}
         hits = {w for w in direct if w is not None}
         if not direct:
-            nets = {m for i in v.items for m in _NET_RE.findall(i.get("description", ""))}
+            nets = {m for i in v.items for m in nets_of(i.get("description", ""))}
             for i in v.items:
-                p = (i["pos"]["x"] * 1e6, i["pos"]["y"] * 1e6)
+                p = (mm_to_nm(i["pos"]["x"]), mm_to_nm(i["pos"]["y"]))
                 hits |= {it["wire"] for it in created.values()
                          if it.get("wire") is not None and it.get("prim") is not None
-                         and net_names.get(it["net"]) not in nets
+                         and net_name(net_names.get(it["net"])) not in nets
                          and _dist_to_prim(p, it["prim"]) <= radius_nm}
         if not v.items:
             continue
@@ -156,7 +184,7 @@ def route_with_drc_loop(
     orig_drc: DrcReport | None,
     budget_s: float,
     loop_cap: int,
-    reach_nm: float = 1_000_000.0,
+    reach_nm: float = float(MM),
     clearance_nm: float = 0.0,
     min_rerun_budget_s: float = MIN_RERUN_BUDGET_S,
 ) -> LoopResult:
@@ -185,21 +213,14 @@ def route_with_drc_loop(
 
     while True:
         rounds += 1
-        t_route = time.monotonic()
         opts = {**options,
                 **({"wall_clock_s": max(0.0, budget_s - router_s)} if rounds > 1 else {}),
                 **({"pinned": pinned} if pinned else {}),
                 **({"drc_spots": spots} if spots else {})}
-        routed = route_fn(model, opts)
-        router_s += time.monotonic() - t_route
-        if isinstance(routed, dict):
-            items = list(routed.get("items") or [])
-            remove_uuids = list(routed.get("remove_uuids") or [])
-            router_report = routed.get("report")
-        else:
-            items, remove_uuids, router_report = list(routed), [], None
-        judged = drc_fn(items, remove_uuids=remove_uuids) if remove_uuids else drc_fn(items)
-        routed_drc, created = judged.report, judged.created
+        r = route_once(model, opts, route_fn=route_fn, drc_fn=drc_fn)
+        router_s += r.router_s
+        items, remove_uuids, router_report = r.items, r.remove_uuids, r.router_report
+        routed_drc, created = r.routed_drc, r.created
         if router_report is None or rounds > loop_cap:
             break
         if "connections" in router_report:  # topor: DRC spots for the offending nets

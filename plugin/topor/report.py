@@ -23,6 +23,7 @@ from toporlib.compass import summary_line as compass_summary_line
 from toporlib.compass import table_md as compass_table_md
 from toporlib import plandump
 from toporlib.detour import detour_line, detour_stats
+from toporlib.units import MM
 
 from .messages import CUT_TEXT
 from .postrun import POSTRUN_CODES, TIME_HIT
@@ -200,7 +201,6 @@ def time_budget_line(f: dict) -> str:
 
 SUMMARY_MAX_LINES = 20
 _FINDING_ITEMS = 25  # places listed per post-run finding in report.md
-MM = 1_000_000
 
 #: RunOutcome.status -> wording of the ``Outcome:`` line (wireframe section 5).
 OUTCOME_TEXT = {
@@ -541,11 +541,6 @@ class RunReport:
         self.facts["plan_file"] = self._plan_info if self._plan_info.get("file") else None
         result["plan_file"] = self._plan_info
         return result
-
-
-def write_report(report: RunReport, *, result: dict | None = None, drc_src: Path | None = None) -> Path:
-    report.write(result=result, drc_src=drc_src)
-    return report.dir / "report.md"
 
 
 def _prim_len(prim: dict) -> float:

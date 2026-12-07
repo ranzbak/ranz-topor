@@ -81,10 +81,7 @@ def net_priorities(nets, netclass_of: dict, cfg: Config) -> tuple:
     with different priorities), POWER_BY_NAME (info: nets treated as power by name guess). O(N * (len + P))."""
     nets = list(nets)
     table = cfg.get("nets", "priority")
-    try:
-        power_re = re.compile(cfg.get("nets", "power_pattern"))
-    except re.error:
-        power_re = None
+    power_re = re.compile(cfg.get("nets", "power_pattern"))  # validated at load (config.coerce, CFG_VALUE)
     prio: dict = {}
     ignored, conflicts, power_by_name = [], [], []
     for n in nets:
@@ -98,7 +95,7 @@ def net_priorities(nets, netclass_of: dict, cfg: Config) -> tuple:
                 conflicts.append(n)
         elif any("power" in c.lower() for c in cls.split(",")):
             prio[n] = 2
-        elif power_re is not None and all(c.strip() == "Default" for c in cls.split(",")) and power_re.search(n):
+        elif all(c.strip() == "Default" for c in cls.split(",")) and power_re.search(n):
             prio[n] = 2
             power_by_name.append(n)
     findings: list = []

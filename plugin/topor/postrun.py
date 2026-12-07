@@ -47,6 +47,9 @@ from __future__ import annotations
 import re
 from collections import Counter
 
+from toporlib.drc import as_dict, net_name, nets_of
+from toporlib.units import MM, UNIT_NM
+
 from .findings import Finding
 from .messages import MESSAGES
 
@@ -97,8 +100,8 @@ def _violation_text(v: dict) -> str:
     connection's first failed check (per connection: why its drawing found no legal geometry, not this item)."""
     at = v.get("at") or [0, 0]
     return (f"{v.get('name') or '?'} {v.get('from', '?')} -> {v.get('to', '?')}: {v.get('kind')} at "
-            f"({at[0] / 1e6:.3f}, {at[1] / 1e6:.3f}) mm on {v.get('layer')}, {int(v.get('depth_nm') or 0) / 1e6:.3f} mm "
-            f"below the rule over {int(v.get('length_nm') or 0) / 1e6:.3f} mm against {v.get('against')}; "
+            f"({at[0] / MM:.3f}, {at[1] / MM:.3f}) mm on {v.get('layer')}, {int(v.get('depth_nm') or 0) / MM:.3f} mm "
+            f"below the rule over {int(v.get('length_nm') or 0) / MM:.3f} mm against {v.get('against')}; "
             f"first failed check of the connection: {v.get('cause')}")
 
 
@@ -119,7 +122,7 @@ def route_findings(result: dict | None) -> list:
     dps = result.get("diff_pairs") or []
     if dps:
         lines = [str(x) for x in result.get("warnings") or [] if str(x).startswith("diff pair ")]
-        worst = max(abs(int(d.get("skew_nm") or 0)) for d in dps) / 1e6
+        worst = max(abs(int(d.get("skew_nm") or 0)) for d in dps) / MM
         cpl = sorted(float(d.get("coupled_pct") or 0) for d in dps)
         out.append(_mk("DIFF_PAIRS",
                        f"{len(dps)} differential-pair connection(s) routed as coupled pairs: coupled at the gap "
@@ -314,17 +317,8 @@ DRC_PLACES_SHOWN = 3
 #: follows the locale kicad-cli runs in)
 _CLEARANCE = re.compile(r"clearance\s+([0-9]+(?:[.,][0-9]+)?)\s*(mm|mils?|in)\b.*?actual\s+([0-9]+(?:[.,][0-9]+)?)\s*"
                         r"(mm|mils?|in)\b", re.I)
-_UNIT_NM = {"mm": 1_000_000, "mil": 25_400, "mils": 25_400, "in": 25_400_000}
-_NET_IN_ITEM = re.compile(r"\[([^\]]*)\]")
 #: KiCad prints a value with 4 decimals (0.1 um); a required clearance up to this much above the engine's is equal
 MISMATCH_TOLERANCE_NM = 500
-
-
-def _vd(v) -> dict:
-    """A DRC violation as a dict (``toporlib.drc.Violation`` or the JSON entry). O(items)."""
-    if isinstance(v, dict):
-        return v
-    return {"type": v.type, "severity": v.severity, "description": v.description, "items": list(v.items)}
 
 
 def required_clearance_nm(description: str) -> tuple[int, int] | None:
@@ -335,17 +329,15 @@ def required_clearance_nm(description: str) -> tuple[int, int] | None:
         return None
 
     def nm(num, unit):
-        return int(round(float(num.replace(",", ".")) * _UNIT_NM[unit.lower()]))
+        return int(round(float(num.replace(",", ".")) * UNIT_NM[unit.lower()]))
 
     return nm(m.group(1), m.group(2)), nm(m.group(3), m.group(4))
 
 
 def item_net(item: dict) -> str | None:
     """Net name of a DRC item from its description ("Track [A13] on B.Cu ..." -> "A13"); None without a net. O(1)."""
-    m = _NET_IN_ITEM.search(str(item.get("description", "")))
-    if not m or m.group(1).startswith("<"):  # "<no net>"
-        return None
-    return m.group(1)
+    nets = nets_of(str(item.get("description", "")))
+    return nets[0] if nets else None
 
 
 def _place_text(v: dict, at) -> str:
@@ -367,7 +359,7 @@ def drc_new_findings(new_violations, tracks: dict | None = None) -> list:
     Accept: costly, not failed. [] without new violations. O(V x pieces per item)."""
     from toporlib.drc import violation_marks  # noqa: PLC0415
 
-    vs = [_vd(v) for v in new_violations or ()]
+    vs = [as_dict(v) for v in new_violations or ()]
     if not vs:
         return []
     by = Counter(v.get("type", "?") for v in vs)
@@ -394,7 +386,7 @@ def _engine_clearances(model: dict) -> tuple[dict, dict, int]:
     for n in model.get("nets") or ():
         r = per_net.get(str(int(n.get("code", 0))))
         if r is not None and n.get("name"):
-            by_name[n["name"]] = int(r.get("clearance") or 0)
+            by_name[net_name(n["name"])] = int(r.get("clearance") or 0)  # keyed as the DRC text names it
     local = {p["uuid"]: int(p["local_clearance"]) for p in model.get("pads") or ()
              if p.get("uuid") and p.get("local_clearance")}
     local.update({z["uuid"]: int(z["clearance"]) for z in model.get("pours") or ()
@@ -419,10 +411,10 @@ def rules_mismatch(new_violations, model: dict) -> "Finding | None":
     routed to the wrong rule. Pairs of the two nets of a differential pair are skipped (their gap is the
     clearance between them, by design). None when every violation agrees. O(V)."""
     by_name, local, default = _engine_clearances(model or {})
-    pairs = {frozenset((d.get("p_name"), d.get("n_name")))
+    pairs = {frozenset((net_name(d.get("p_name")), net_name(d.get("n_name"))))
              for d in ((model or {}).get("rules") or {}).get("diff_pairs") or ()}
     worst: dict = {}  # (nets) -> (required, given, actual)
-    for v in (_vd(x) for x in new_violations or ()):
+    for v in (as_dict(x) for x in new_violations or ()):
         if v.get("type") != "clearance":
             continue
         req = required_clearance_nm(v.get("description", ""))
@@ -447,8 +439,8 @@ def rules_mismatch(new_violations, model: dict) -> "Finding | None":
                 worst[key] = (req[0], given, req[1])
     if not worst:
         return None
-    rows = [f"{' – '.join(n)}: KiCad requires {r / 1e6:.4f} mm, topor routed with {g / 1e6:.4f} mm "
-            f"(actual {a / 1e6:.4f} mm)" for n, (r, g, a) in sorted(worst.items())]
+    rows = [f"{' – '.join(n)}: KiCad requires {r / MM:.4f} mm, topor routed with {g / MM:.4f} mm "
+            f"(actual {a / MM:.4f} mm)" for n, (r, g, a) in sorted(worst.items())]
     return _mk("RULES_MISMATCH",
                f"topor read the design rules wrong — please report this. KiCad's DRC requires a larger clearance than "
                f"the router was given for {len(rows)} net pair{'s' if len(rows) != 1 else ''}: "

@@ -26,6 +26,7 @@ from dataclasses import dataclass
 
 from .custom_rules import CustomRules, canonical_layers, canonical_name
 from .dru import DruRule, _disallow_areas, parse_dru
+from .units import MM, mm_to_nm
 
 #: JLCPCB standard rigid, 1 oz copper (docs/kicad/30-kicad-constraints.md, retrieved 2026-10-30), nm. Used for the
 #: :data:`RULE_FALLBACK` values and by the opt-in floor mode ``[rules] fab_profile = "jlcpcb_1oz"``; never sent to
@@ -90,7 +91,7 @@ KICAD_RANGE_NM = {
     "min_hole_to_hole": (0, 10_000_000, 250_000),
     "min_copper_edge_clearance": (-10_000, 25_000_000, 500_000),
     "min_connection": (0, 100_000_000, 0),
-    "max_error": (100, 1_000_000, 5_000),  # ARC_HIGH_DEF
+    "max_error": (100, MM, 5_000),  # ARC_HIGH_DEF
 }
 #: KiCad's values of a net class field nobody set (common/netclass.cpp:36-41 DEFAULT_CLEARANCE / TRACK_WIDTH /
 #: VIA_DIAMETER / VIA_DRILL), nm.
@@ -140,12 +141,12 @@ def fallback_text(row: dict) -> str:
     :func:`reset_row`). O(1)."""
     if "reset_from" in row:
         lo, hi = row["range"]
-        return (f"rule fallback: {row['label']} {row['reset_from'] / 1e6:g} mm is outside KiCad's range "
-                f"[{lo / 1e6:g}, {hi / 1e6:g}] mm -> {row['value'] / 1e6:g} mm used (KiCad resets it to this on "
+        return (f"rule fallback: {row['label']} {row['reset_from'] / MM:g} mm is outside KiCad's range "
+                f"[{lo / MM:g}, {hi / MM:g}] mm -> {row['value'] / MM:g} mm used (KiCad resets it to this on "
                 f"load and its DRC uses it); set it in {row['setting']}")
-    src = (f"JLCPCB 1 oz {row['jlcpcb'] / 1e6:g} mm, KiCad's own {row['kicad'] / 1e6:g} mm, the stricter"
+    src = (f"JLCPCB 1 oz {row['jlcpcb'] / MM:g} mm, KiCad's own {row['kicad'] / MM:g} mm, the stricter"
            if row.get("jlcpcb") is not None else "KiCad's own value; JLCPCB gives none")
-    return (f"rule fallback: {row['label']} is not set by the board -> {row['value'] / 1e6:g} mm used ({src}); "
+    return (f"rule fallback: {row['label']} is not set by the board -> {row['value'] / MM:g} mm used ({src}); "
             f"set it in {row['setting']}")
 
 
@@ -173,9 +174,6 @@ class NetClassVals:
     via_drill: int | None = None
 
 
-def _nm(mm) -> int:
-    return int(round(float(mm) * 1e6))
-
 
 def net_codes_by_name(names) -> dict[str, int]:
     """Deterministic net codes for a board that has none: sorted unique non-empty names -> 1..N. The IPC
@@ -199,7 +197,7 @@ def predefined_vias_from_pro(pro: dict) -> list[list[int]]:
         try:
             if not isinstance(v, dict) or float(v.get("diameter") or 0) <= 0:
                 continue
-            e = [_nm(v["diameter"]), _nm(v.get("drill") or 0)]
+            e = [mm_to_nm(v["diameter"]), mm_to_nm(v.get("drill") or 0)]
         except (TypeError, ValueError, KeyError):
             continue
         if e not in out:
@@ -213,7 +211,7 @@ def via_setup_missing_from(predefined: list, classes: dict) -> bool:
     as factory). The engine's ``via_sizes`` applies its via fallback exactly then (ruling C27 / C33). O(C)."""
     if predefined:
         return False
-    factory = tuple(int(round(v * 1e6)) for v in FACTORY_VIA_MM)
+    factory = tuple(mm_to_nm(v) for v in FACTORY_VIA_MM)
     for c in classes.values():
         d, r = c.via_diameter, c.via_drill
         if d is None and r is None:
@@ -234,7 +232,7 @@ def classes_from_pro(pro: dict) -> dict[str, NetClassVals]:
     """``net_settings.classes`` of a .kicad_pro as ``{name: NetClassVals}`` (a missing key -> None). O(C)."""
     out: dict[str, NetClassVals] = {}
     for c in (pro.get("net_settings") or {}).get("classes") or []:
-        vals = {k: (_nm(c[k]) if c.get(k) is not None else None) for k in _CLASS_FIELDS}
+        vals = {k: (mm_to_nm(c[k]) if c.get(k) is not None else None) for k in _CLASS_FIELDS}
         out[str(c["name"])] = NetClassVals(str(c["name"]), **vals)
     return out
 
@@ -286,7 +284,7 @@ def board_rule_values(pro: dict, resets: dict | None = None) -> tuple[dict[str, 
     for k in KICAD_ABSENT_NM:
         v = rules.get(k, ds.get(k) if k == "max_error" else None)
         try:
-            out[k] = _nm(v)
+            out[k] = mm_to_nm(v)
         except (TypeError, ValueError):
             out[k] = RULE_FALLBACK[k]["value"]
             missing.append(k)
@@ -297,11 +295,6 @@ def board_rule_values(pro: dict, resets: dict | None = None) -> tuple[dict[str, 
                 resets[k] = out[k]
             out[k] = reset
     return out, missing
-
-
-def rule_values_from_pro(pro: dict) -> dict[str, int]:
-    """The values of :func:`board_rule_values` (fallbacks filled in). O(1)."""
-    return board_rule_values(pro)[0]
 
 
 def ignored_checks_from_pro(pro: dict) -> list[str]:
@@ -390,7 +383,7 @@ def resolve_rules_from_project(
             return max(design, 0)
         if design < floor:
             floors_applied.append({"name": name, "design": design, "floor": floor})
-            warnings.append(f"floor: {name} {design / 1e6:g} -> {floor / 1e6:g} mm")
+            warnings.append(f"floor: {name} {design / MM:g} -> {floor / MM:g} mm")
             return floor
         return design
 
@@ -458,7 +451,7 @@ def resolve_rules_from_project(
             clearance = cu.clearance  # KiCad: the matching custom rule wins, also below the board minimum
         elif cu is not None and cu.clearance is not None:
             if cu.clearance < floors["min_clearance"]:
-                cr.notes.add(f"floor: custom clearance {cu.clearance / 1e6:g} -> {floors['min_clearance'] / 1e6:g} mm "
+                cr.notes.add(f"floor: custom clearance {cu.clearance / MM:g} -> {floors['min_clearance'] / MM:g} mm "
                              f"(fab minimum, [rules] fab_profile)", net_name)
             clearance = max(cu.clearance, floors["min_clearance"])
         custom_w = cu.width if cu is not None else None
@@ -481,7 +474,7 @@ def resolve_rules_from_project(
             if cu.max_width is not None and width > cu.max_width:
                 width, src = max(cu.max_width, cu.min_width), "custom_rule"
         if cu is not None and src == "custom_rule" and width < floors["min_track_width"] and not board_auth:
-            cr.notes.add(f"floor: custom track width {width / 1e6:g} -> {floors['min_track_width'] / 1e6:g} mm "
+            cr.notes.add(f"floor: custom track width {width / MM:g} -> {floors['min_track_width'] / MM:g} mm "
                          f"(fab minimum, [rules] fab_profile)", net_name)
         if not (board_auth and src == "custom_rule"):  # KiCad: a custom width wins over the board minimum
             width = max(width, floors["min_track_width"])
