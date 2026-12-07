@@ -245,7 +245,9 @@ fn the_fanout_via_keeps_out_of_the_signal_exits() {
         (v[0], c.exit_intrusions, c.course_intrusions)
     };
     let (v, n, k) = gnd(&Options { plane_fanout_course_cost: 2.0, ..opts(Fanout::All) });
-    assert!(n == 0 && k == 0 && v.1 > 10.0 + 0.6, "via {v:?} down, off the courses ({n} {k})");
+    // fanout-via-size: the rings start at the pad edge (0.6 mm up and down), so the site up at the
+    // courses' end (2 mm, course weight 0) is on the ring and ties with the nearest one down
+    assert!(n == 0 && k == 0 && (v.1 > 10.0 + 0.6 || v.1 <= 10.0 - 2.0 + 1e-6), "via {v:?} off the courses: down, or up past their 2 mm ({n} {k})");
     // the default since r4 (course price off until action 9)
     let (v0, n0, k0) = gnd(&opts(Fanout::All));
     assert!(n0 == 0 && k0 == 0 && v0.1 < 10.0 - 0.6, "control: unpriced and uncounted, the site up between the courses ({v0:?} {n0} {k0})");
@@ -253,7 +255,8 @@ fn the_fanout_via_keeps_out_of_the_signal_exits() {
 
 /// vfy F6: on 2 layers "auto" is "never" in the plane stage too (no exit or course prices for the
 /// plane stubs main places). The row of the test above with no F.Cu GND fill: U1.2 gets main's
-/// plane stub. With the course price on, "all" moves its via down off A's and B's courses;
+/// plane stub. With the course price on, "all" moves its via off A's and B's courses (down, or up
+/// past their 2 mm);
 /// "auto" leaves it at main's site, up, as "never" does.
 #[test]
 fn auto_on_two_layers_prices_the_plane_stubs_as_never() {
@@ -274,7 +277,7 @@ fn auto_on_two_layers_prices_the_plane_stubs_as_never() {
     let (auto, never, all) = (via(Fanout::Auto), via(Fanout::Never), via(Fanout::All));
     assert!(never.1 < 10.0 - 0.6, "main's site, up: {never:?}");
     assert_eq!(auto, never, "auto on 2 layers = never");
-    assert!(all.1 > 10.0 + 0.6, "control: all prices the courses, down: {all:?}");
+    assert!(all != never && (all.1 > 10.0 + 0.6 || all.1 <= 10.0 - 2.0 + 1e-6), "control: all prices the courses, off them (down, or up past their 2 mm): {all:?} vs {never:?}");
 }
 
 /// vfy pour-pads F4 (mutant V8: the resite's via test by the owner's pours on any layer): three
@@ -341,3 +344,115 @@ fn a_wire_joined_only_through_a_pour_terminal_is_laid_pad_to_pad() {
     assert!(ends.contains("C5.1>C2.1"), "C5.1 is laid pad to pad: {ends:?}");
 }
 
+
+/// fanout-via-size: net class via 0.8 / 0.4 mm and one smaller Board Setup via 0.45 / 0.25 mm.
+fn two_sizes(m: &mut BoardModel) {
+    m.rules.default.via_d = 800_000;
+    m.rules.default.via_drill = 400_000;
+    m.rules.min_via_drill = 250_000;
+    m.rules.predefined_vias = vec![[450_000, 250_000], [800_000, 400_000]];
+}
+
+/// The own via of the route's one stub (x, y, diameter) and the plane stub counters.
+fn own_via(m: &BoardModel, o: &Options) -> ((f64, f64, f64), topor_engine::route::PlaneRungs) {
+    let r = route_with(m, o, &RunControl::new());
+    let v: Vec<(f64, f64, f64)> = r.items.iter().filter_map(|i| if let Item::Via(v) = i { Some((v.at.x as f64 / MM, v.at.y as f64 / MM, v.d as f64 / MM)) } else { None }).collect();
+    assert_eq!(v.len(), 1, "{v:?} {:?}", r.warnings);
+    (v[0], r.counters.expect("counters").plane_stubs)
+}
+
+/// A 0.5 mm pin row U1 (pads 0.25 x 1.2 mm, GND in the middle) with a pair of foreign pads 1.3 mm
+/// past the pin tips on both sides, 0.7 mm apart (user 2026-12-07, review marks 03.2 / 09.4): the
+/// 0.8 mm class via (crowd disc + clearance) fits only beyond them, 3.3 mm out; the 0.45 mm via fits
+/// between the pin tips and them, 1.2 mm out, and wins (1.2 + 2 x 0.35 < 3.3). Before: the class via
+/// far out (the first size with a site won).
+#[test]
+fn a_smaller_via_wins_where_the_class_via_fits_only_far_out() {
+    let mut pads: Vec<PadSpec> = Vec::new();
+    let names = ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
+    for (k, n) in names.iter().enumerate() {
+        pads.push(("U1", n, if k == 4 { 1 } else { 2 + (k % 2) as i32 }, 8.0 + 0.5 * k as f64, 10.0, 0.25, 1.2));
+    }
+    for (r, y) in [("X1", 12.2), ("X2", 7.8)] {
+        pads.push((r, "1", 2, 9.35, y, 0.6, 0.6));
+        pads.push((r, "2", 3, 10.65, y, 0.6, 0.6));
+    }
+    let mut m = board(20.0, 20.0, &pads, &[(1, 0, 0.5, 0.5, 19.5, 19.5, &["U1.5"]), (1, 2, 0.5, 0.5, 19.5, 19.5, &[])]);
+    two_sizes(&mut m);
+    let ((x, y, d), c) = own_via(&m, &opts(Fanout::All));
+    let dist = (x - 10.0).hypot(y - 10.0);
+    assert!(d < 0.5 && (x - 10.0).abs() < 0.05 && dist < 1.4, "small via between the pin tips and X1/X2: ({x:.3}, {y:.3}) d {d}");
+    assert_eq!(c.via_sizes.keys().collect::<Vec<_>>(), vec!["0.45/0.25"], "{c:?}");
+    assert_eq!(c.stub_um_max, (dist * 1e3).round() as u64);
+    // the class via alone (no smaller Board Setup via): beyond X1 / X2
+    m.rules.predefined_vias.clear();
+    let ((_, y0, d0), _) = own_via(&m, &opts(Fanout::All));
+    assert!(d0 > 0.7 && (y0 - 10.0).abs() > 3.0, "class via beyond X1/X2: y {y0:.3}");
+}
+
+/// Open space: a 0.5 x 0.5 mm GND pad. The 0.45 mm via would stand 0.1-0.2 mm closer, less than
+/// its price (2 x 0.35 mm): the class via wins. With `small_via_mm = 0` the closer small via wins.
+/// A 1.0 x 1.0 mm pad: pi x 0.25 = 0.79 mm < its narrow side, so the small via is not allowed even
+/// at price 0 (user rule pi x drill >= pad width).
+#[test]
+fn the_class_via_wins_in_open_space_and_on_a_wide_pad() {
+    let at = |w: f64, small: f64| {
+        let mut m = board(20.0, 20.0, &[("C1", "1", 1, 10.0, 10.0, w, w)], &[(1, 0, 0.5, 0.5, 19.5, 19.5, &["C1.1"]), (1, 2, 0.5, 0.5, 19.5, 19.5, &[])]);
+        two_sizes(&mut m);
+        let ((x, y, d), c) = own_via(&m, &Options { plane_small_via_mm: small, ..opts(Fanout::All) });
+        (d, (x - 10.0).hypot(y - 10.0), c)
+    };
+    let (d, dist, c) = at(0.5, 2.0);
+    assert!(d > 0.7 && dist < 0.8, "class via next to the pad: d {d} at {dist:.3}");
+    assert_eq!(c.via_sizes.get("0.80/0.40"), Some(&1));
+    let (d, dist, _) = at(0.5, 0.0);
+    assert!(d < 0.5 && dist < 0.65, "price 0: the closer small via: d {d} at {dist:.3}");
+    let (d, _, _) = at(1.0, 0.0);
+    assert!(d > 0.7, "1 mm pad: pi x 0.25 mm < 1 mm, class via only: d {d}");
+}
+
+/// The ring starts at the pad edge: a 0.25 x 1.2 mm pad alone gets its via beside its narrow
+/// side (0.125 + 0.4 mm from the centre, on the 0.1 mm step), not past its circumradius (0.61 mm).
+#[test]
+fn the_site_ring_starts_at_the_pad_edge() {
+    let m = board(20.0, 20.0, &[("C1", "1", 1, 10.0, 10.0, 0.25, 1.2)], &[(1, 0, 0.5, 0.5, 19.5, 19.5, &["C1.1"]), (1, 2, 0.5, 0.5, 19.5, 19.5, &[])]);
+    let ((x, y, _), _) = own_via(&m, &opts(Fanout::All));
+    let dist = (x - 10.0).hypot(y - 10.0);
+    assert!(dist < 0.61, "via beside the narrow side: ({x:.3}, {y:.3}) at {dist:.3}");
+}
+
+/// User 2026-12-07 (b): the GND pin U1.5 of a 0.5 mm row has no via site (the B.Cu GND fill below
+/// it is a 0.3 mm strip, the rest of the fill lies past its decoupling cap C1, where every straight
+/// stub from the pin is blocked by the neighbour pins or by C1 itself) and no via to share in a
+/// straight line. It joins C1.1's via by a stub from its centre to C1.1's centre (traces end at pad
+/// centre). Before: a track into the F.Cu fill (RCA A1); with the fix alone: spokes only.
+#[test]
+fn a_fanout_pad_with_no_site_joins_its_decoupling_caps_via() {
+    let mut pads: Vec<PadSpec> = Vec::new();
+    let names = ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
+    for (k, n) in names.iter().enumerate() {
+        pads.push(("U1", n, if k == 4 { 1 } else { 2 + (k % 2) as i32 }, 8.0 + 0.5 * k as f64, 10.0, 0.25, 1.2));
+    }
+    pads.push(("C1", "1", 1, 10.0, 8.0, 0.6, 0.5));
+    pads.push(("C1", "2", 3, 10.0, 7.0, 0.6, 0.5));
+    let mut m = board(20.0, 20.0, &pads, &[(1, 0, 0.5, 0.5, 19.5, 19.5, &["U1.5", "C1.1"]), (1, 2, 0.5, 0.5, 19.5, 19.5, &[])]);
+    let pt = |x: f64, y: f64| topor_engine::model::Pt { x: (x * MM) as i64, y: -(y * MM) as i64 };
+    m.pours[1].fills[0].outer = [(0.5, 0.5), (19.5, 0.5), (19.5, 8.25), (10.15, 8.25), (10.15, 10.5), (9.85, 10.5), (9.85, 8.25), (0.5, 8.25)].iter().map(|&(x, y)| pt(x, y)).collect();
+    let r = route_with(&m, &opts(Fanout::All), &RunControl::new());
+    let c = r.counters.as_ref().expect("counters").plane_stubs.clone();
+    assert_eq!((c.own_via, c.pad_join, c.track, c.none), (1, 1, 0, 0), "{c:?} {:?}", r.warnings);
+    assert!(r.warnings.iter().any(|w| w.contains("pour pad U1.5") && w.contains("joined to the via of C1.1")), "{:?}", r.warnings);
+    // the join stub: C1.1's centre to U1.5's centre (KiCad frame)
+    let joined = r.items.iter().any(|i| match i {
+        Item::Track(t) => {
+            let topor_engine::geom::quant::TrackPrim::Seg { a, b } = t.prim else { return false };
+            // track primitives are in the model frame (y up): compare |y|
+            let k = |p: topor_engine::geom::quant::IVec2| (f64::from(p.x) / MM, f64::from(p.y).abs() / MM);
+            let (a, b) = (k(a), k(b));
+            let near = |p: (f64, f64), q: (f64, f64)| (p.0 - q.0).abs() < 1e-3 && (p.1 - q.1).abs() < 1e-3;
+            (near(a, (10.0, 8.0)) && near(b, (10.0, 10.0))) || (near(b, (10.0, 8.0)) && near(a, (10.0, 10.0)))
+        }
+        _ => false,
+    });
+    assert!(joined, "{:?}", r.items);
+}

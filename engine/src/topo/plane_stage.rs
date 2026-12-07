@@ -104,6 +104,7 @@ pub(super) fn place_plane_stubs(model: &BoardModel, opts: &Options, ctl: &RunCon
         courses,
         course_cost: opts.plane_fanout_course_cost.max(0.0),
         two_pad: by_ref.values().filter(|v| v.len() == 2).flatten().copied().collect(),
+        small_via_mm: opts.plane_small_via_mm.max(0.0),
     };
     // A pad whose stub finds no via site inside the pour's fill is joined by a signal connection
     // instead; the decomposition then changes (connection ids), so place again until no new pad
@@ -155,6 +156,8 @@ pub(super) fn place_plane_stubs(model: &BoardModel, opts: &Options, ctl: &RunCon
         // Far terminals (4.4): per plane pad no stub serves, the stub stage's reason and the
         // candidate ends on its net's connected fill; the path search picks one after the stubs.
         let mut pending: Vec<(usize, String, Vec<planes::FarTerm>)> = Vec::new();
+        // fan-out pads with no via site: they try a nearby passive pad's via once every stub of the pass stands
+        let mut no_site: Vec<usize> = Vec::new();
         for (i, rq) in reqs.iter().enumerate() {
             if stop() {
                 return PlaneStubs::default();
@@ -180,12 +183,10 @@ pub(super) fn place_plane_stubs(model: &BoardModel, opts: &Options, ctl: &RunCon
                 // (a wire of the plan, ending on it: no length inside the pour); without such a
                 // place, or with `[planes] terminals` off, a signal connection joins it to its
                 // net's copper instead.
-                // pour-pads: a fan-out pad with no site joins its pour by the fill again (its
-                // spokes, user 2026-12-05); a pad the fill does not reach then takes the path below.
-                Err(_) if rq.fanout => {
-                    pour_kept.insert(rq.pad);
-                    dropped = true;
-                }
+                // pour-pads: a fan-out pad with no site joins a nearby passive pad's via, else its
+                // pour by the fill again (its spokes, user 2026-12-05; below); a pad the fill does
+                // not reach then takes the path below.
+                Err(_) if rq.fanout => no_site.push(i),
                 Err(e) => {
                     let cands = if opts.plane_terminals { planes::far_candidates(&dr, rq, &cost) } else { Vec::new() };
                     if cands.is_empty() {
@@ -199,6 +200,20 @@ pub(super) fn place_plane_stubs(model: &BoardModel, opts: &Options, ctl: &RunCon
             }
             outs.push(r.as_ref().ok().cloned());
             results.push(r);
+        }
+        // fanout-via-size (user 2026-12-07): the fallback after every size and site failed.
+        for i in no_site {
+            match planes::join_pad(&mut dr, &reqs[i], &cost, &reqs, &outs, &vias) {
+                Some(o) => {
+                    let (p, q) = (&model.pads[reqs[i].pad], &model.pads[o.joined.expect("joined").0]);
+                    notes.push(format!("pour pad {}.{}: no fan-out via site within 3 mm; joined to the via of {}.{} by a stub to that pad's centre ([planes] fanout)", p.ref_, p.number, q.ref_, q.number));
+                    outs[i] = Some(o);
+                }
+                None => {
+                    pour_kept.insert(reqs[i].pad);
+                    dropped = true;
+                }
+            }
         }
         if !dropped {
             // 4.4: a stub via that other pads' stubs share moves to where their stubs are
@@ -327,9 +342,6 @@ pub(super) fn place_plane_stubs(model: &BoardModel, opts: &Options, ctl: &RunCon
             let pad_name = |pi: usize| format!("{}.{}", model.pads[pi].ref_, model.pads[pi].number);
             for (rq, o) in reqs.iter().zip(&outs) {
                 let Some(o) = o else { continue };
-                if rq.fanout && o.via.is_none() && o.shared.is_none() {
-                    notes.push(format!("pour pad {}: no fan-out via site within 3 mm; joined by a track into its own-layer pour instead ([planes] fanout)", pad_name(rq.pad)));
-                }
                 if o.course > 0.0 {
                     notes.push(format!("plane stub of pad {} lies on a signal pin's straight fan-out course (weighted depth {:.2}, at ({:.3}, {:.3}) mm): it may block that pin's fan-out ([planes] fanout_course_cost)", pad_name(rq.pad), o.course, o.end.x / 1e6, -o.end.y / 1e6));
                 }
@@ -340,7 +352,7 @@ pub(super) fn place_plane_stubs(model: &BoardModel, opts: &Options, ctl: &RunCon
             let has_conn = |pi: usize| dec.connections.iter().any(|c| matches!(c.from.kind, TermKind::Pad(p) if p == pi) || matches!(c.to.kind, TermKind::Pad(p) if p == pi));
             out.spoke_only = pour_kept.iter().copied().filter(|&pi| !has_conn(pi)).collect();
             for &pi in &out.spoke_only {
-                notes.push(format!("pour pad {}: no fan-out via site and no track into its own-layer pour within 3 mm; joined to its pour by its spokes only ([planes] fanout)", pad_name(pi)));
+                notes.push(format!("pour pad {}: no fan-out via site within 3 mm and no nearby passive pad's via to join; joined to its pour by its spokes only ([planes] fanout)", pad_name(pi)));
             }
             out.pour_kept = pour_kept;
             out.signal_pads = signal_pads;

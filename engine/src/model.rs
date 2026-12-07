@@ -1319,6 +1319,9 @@ pub struct Options {
     /// plane stub's via or stub lying fully on a signal pin's straight fan-out course at its pad
     /// (graded by depth and by distance along the course).
     pub plane_fanout_course_cost: f64,
+    /// fanout-via-size (`topor.toml [planes] small_via_mm`, default 2): price, in mm of stub per mm of
+    /// via diameter below the net class via, of a plane stub's smaller Board Setup via.
+    pub plane_small_via_mm: f64,
     /// `topor.toml [output] cleanup_safe`: the written copper is made stable under KiCad's Edit ->
     /// Cleanup Tracks & Vias ([`crate::topo::tidy`]): no null, duplicate or in-pad segments, T
     /// junctions as exact vertices, collinear segments merged.
@@ -2050,6 +2053,7 @@ impl Default for Options {
             plane_fanout_side_mm: 0.5,
             plane_fanout_share_excess: 1.0,
             plane_fanout_course_cost: 0.0,
+            plane_small_via_mm: 2.0,
             cleanup_safe: true,
             net_tree: NetTree::default(),
             steiner: false,

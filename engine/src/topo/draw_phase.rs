@@ -2097,10 +2097,17 @@ fn trace_src(ri: &RoundIn, st: &State, wire_conn: &[usize], conn_of: &[usize], d
 fn plane_rungs(stubs: &PlaneStubs) -> crate::route::PlaneRungs {
     let mut r = crate::route::PlaneRungs { none: stubs.spoke_only.len(), ..Default::default() };
     for o in stubs.res.iter().filter_map(|(_, x)| x.as_ref().ok()) {
-        match (o.via, o.shared) {
-            (Some(_), _) => r.own_via += 1,
-            (None, Some(_)) => r.shared += 1,
-            (None, None) => r.track += 1,
+        match (o.via, o.shared, o.joined) {
+            (Some(_), ..) => {
+                r.own_via += 1;
+                *r.via_sizes.entry(format!("{:.2}/{:.2}", o.size.d as f64 / 1e6, o.size.drill as f64 / 1e6)).or_default() += 1;
+                let um = (o.stub_nm / 1e3).round() as u64;
+                r.stub_um_sum += um;
+                r.stub_um_max = r.stub_um_max.max(um);
+            }
+            (None, Some(_), _) => r.shared += 1,
+            (None, None, Some(_)) => r.pad_join += 1,
+            (None, None, None) => r.track += 1,
         }
         r.exit_intrusions += usize::from(o.exit > 0.0);
         r.course_intrusions += usize::from(o.course > 0.0);
