@@ -2098,7 +2098,7 @@ impl<'a> Drawer<'a> {
     /// nominal point (`iv.nom`: the lane's widths and spacings), its taut crossing
     /// ([`Packer::taut`]) only when it is not packed: the zero-width taut crossings of wires that
     /// wrap one vertex all lie on that vertex, which leaves their order on the edge undefined
-    /// (design note late-decisions.md). `None` on an edge shorter than 1 nm or without an anchor.
+    /// (docs/dev/design/first-draw-45.md "The planned crossing of an undrawn wire"). `None` on an edge shorter than 1 nm or without an anchor.
     /// O(ERBS points) plus the cached taut.
     pub(super) fn planned_x(&self, q: PassId, l: usize) -> Option<f64> {
         let wq = self.st.passes[q].wire;
@@ -2498,7 +2498,7 @@ impl<'a> Drawer<'a> {
     /// Free room (nm) a via `sz` of `net` at `p` leaves past every rule to the copper and drills
     /// indexed so far (static board and committed items, any layer); the part of
     /// [`Drawer::via_room`] that needs no wire (D6a, plane stub vias). CB-2 (via-room-one,
-    /// docs/dev/design/via-room-one.md): one measure with the plan. The via is its reach disc
+    /// docs/dev/design/via-room.md "Static room"): one measure with the plan. The via is its reach disc
     /// ([`crate::vias::via_reach`]: copper clearance or its drill's hole clearance, whichever
     /// reaches further); the board's obstacles, drills, edge and via keepouts are the plan's own
     /// term ([`super::pack::static_free`]: clearance regions, the polygon's sagitta, hole_to_hole
@@ -7776,7 +7776,7 @@ mod tests {
         BoardModel::from_json(&j.to_string()).unwrap()
     }
 
-    /// CB-2 (via-room-one, docs/dev/design/via-room-one.md): one via site, one room. Round every
+    /// CB-2 (via-room-one, docs/dev/design/via-room.md "Static room"): one via site, one room. Round every
     /// static neighbour of [`one_room_board`] (and along the board edge), for a hole-dominated
     /// (0.45 / 0.3 mm: its drill's hole clearance reaches past its copper's clearance) and a
     /// copper-dominated via (0.8 / 0.4 mm): the plan's room ([`super::super::pack::via_free_at`]

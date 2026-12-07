@@ -1,4 +1,4 @@
-//! The parallel refinement (par-refine, docs/design/47-parallel-refine.md §2-5): the candidate
+//! The parallel refinement (par-refine, docs/dev/design/par-refine.md §2-5): the candidate
 //! moves of [`super::refine::refine`] are evaluated by several lanes at once, and the run keeps
 //! exactly the moves the serial refinement keeps, in the same order, with the same bits.
 //!

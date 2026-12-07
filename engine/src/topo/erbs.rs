@@ -1,4 +1,4 @@
-//! M3 step c (shopping list 6.2; design note `docs/progress/notes/m3-radii-spokes-design.md`
+//! M3 step c (shopping list 6.2; design note `docs/dev/design/radii-spokes.md`
 //! §4.3, §15): the extended rubber band (ERBS) of every stretch, from the spoke tips and stack
 //! radii of [`super::radii`], and its check.
 //!
@@ -1747,7 +1747,7 @@ pub fn band_passes(sh: &LayerSheet, sts: &[Stretch], o: &LayerOrder, opts: &Erbs
         };
         let dist = |a: &[Vec2], b0: Vec2, b1: Vec2| a.windows(2).map(|w| seg_seg_dist(w[0], w[1], b0, b1)).fold(f64::INFINITY, f64::min);
         // (yielding, partner) tries that were not kept: the next pass lets the partner yield
-        // (design note §4 A1: the band that yields by key first, then the other).
+        // (design note §4 A3: the band that yields by key first, then the other).
         let mut failed: BTreeSet<(usize, usize)> = BTreeSet::new();
         for _ in 0..opts.band_passes {
             if opts.expired().is_some() {

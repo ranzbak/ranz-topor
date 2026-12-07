@@ -1,4 +1,4 @@
-"""Test patterns for neck-regrow (both APPROVED by the user 2026-11-26) (docs/dev/design/neck-regrow.md): a trace never widens again after a neck.
+"""Test patterns for neck-regrow (both APPROVED by the user 2026-11-26) (docs/dev/design/necks.md): a trace never widens again after a neck.
 
 In the engine tests as fixtures (engine/tests/topo_neck_regrow.rs, engine/tests/fixtures/neckrg). Built like harness/dvn_patterns.py (reference copper
 first, pads around it, a shapely clearance check, KiCad DRC with --drc). Two layers, B.Cu closed. PWR is POWER class

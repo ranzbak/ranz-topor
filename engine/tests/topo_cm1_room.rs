@@ -1,4 +1,4 @@
-//! CM1 (cm1-room, docs/dev/design/cm1-room.md): a planned via is a feature of the capacity
+//! CM1 (cm1-room, docs/dev/design/via-room.md "Via cuts"): a planned via is a feature of the capacity
 //! test. The wiccon GUI case in miniature (reports/wiccon-gui27-20261117-2215.md, cluster A):
 //! two 2.5 x 1.0 mm SMD pads on F.Cu 1.0 mm apart (U22 TXD above, U21 another net below), TXD's
 //! other end a small B.Cu pad in the middle of that gap (so TXD's via has to sit in the gap), and
@@ -518,7 +518,7 @@ fn the_plan_report_lets_own_net_via_discs_touch() {
     }
 }
 
-/// plan-via-overlap (docs/dev/design/plan-via-overlap.md): the plan report's via deficit is the
+/// plan-via-overlap (docs/dev/design/via-room.md "Plan report"): the plan report's via deficit is the
 /// real overlap with another net's planned via, whichever triangle it is in: per via
 /// `clamp(need - |pq|, 0, d)` with `need` the larger of the discs plus clearance and the
 /// hole_to_hole centre distance. Main reported the static room only (0 at 2.2 mm apart under a
@@ -559,7 +559,7 @@ fn the_plan_report_counts_the_other_nets_planned_vias() {
     }
 }
 
-/// graded-nosite-pick (docs/dev/design/graded-nosite-pick.md): a channel between two 11 mm RXD
+/// graded-nosite-pick (docs/dev/design/via-sites.md "Graded no-site depth"): a channel between two 11 mm RXD
 /// pads (X1 above, U21 at `y` below: channel = y - 5.0 mm), TXD from S (F.Cu) to T1 (B.Cu) along
 /// it, so its via has to sit in the channel, too narrow for a 0.8 mm via + 0.2 clearance. Its
 /// measure: `(no-site count, the via_report rows without a site, the shortfall part

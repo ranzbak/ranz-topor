@@ -138,9 +138,9 @@ topor lets the engine build its map of the board: one triangulation of every pad
 graphic and the board outline, on all layers at once. When that fails, every connection would fail, so the
 run stops at once with [ENGINE_BOARD_UNREADABLE](#engine_board_unreadable) instead of after the DRC, the dialog
 and the router. The message names the copper where it failed (footprint, layer, net, uuid and coordinates in
-mm, as KiCad shows them). Since the robust triangulation (the constraints are noded on a 1 nm grid when the
-triangulation library's own splitting fails), this should not happen; the report's `log.txt` shows the
-check as `engine probe: ok, … s` and names any copper the engine had to work around.
+mm, as KiCad shows them). This should be rare: when the triangulation library's own splitting fails, the
+constraints are noded on a 1 nm grid. The report's `log.txt` shows the check as `engine probe: ok, … s` and names
+any copper the engine had to work around.
 
 **Fix.** Find the named copper (KiCad → Edit → Find, by the footprint reference) and look for outlines that lie
 almost exactly on top of each other on different layers; move one slightly or delete a duplicate, save, and run
@@ -159,10 +159,8 @@ is written).
 
 **Cause.** topor checks its result with KiCad's DRC before the preview (the *DRC new* line of the summary).
 A difference to KiCad's interactive DRC usually means the board changed after the run, or zones were not
-refilled.
-
-Since never drop ([`VIOLATIONS`](#violations)), the topological core writes a connection it could not draw
-legally on its best geometry; those places break a rule on purpose and the report lists each of them.
+refilled. A connection topor could not draw legally is written anyway on its best geometry (never drop,
+[`VIOLATIONS`](#violations)); those places break a rule on purpose and the report lists each of them.
 
 **Fix.** Refill zones (KiCad → Edit → Fill All Zones, B), run KiCad → Inspect → Design Rules Checker again,
 and compare with `drc.json` in the report folder. A new error at a place the report lists under VIOLATIONS is
@@ -216,7 +214,7 @@ python3 tools/trace.py <report folder> 137.34,63.00,F.Cu   # x,y in mm, optional
 (from the topor source folder). It prints what is there, its origin, its history (newest first), the plan
 intent next to what was drawn (needs `plan.json.gz`), the decisions and the rule violations near it.
 
-To see the run step by step, tick "Debug: save a picture of every engine stage" in the start dialog (or set
+To see the run step by step, tick "Debug: save a picture of every engine stage" in the pre-flight dialog (or set
 `[debug] stage_snapshots = true`) and run again: the report folder's `stages/` then has one picture per
 engine stage (topological search, layers, rip-up, the picked plan, each drawing pass, stitching), all in the
 same frame, with the stage's counts in the `.json` beside each picture. A run that the time limit ended may

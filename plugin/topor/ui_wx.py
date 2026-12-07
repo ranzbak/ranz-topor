@@ -1,5 +1,5 @@
 """wxPython dialogs of the Topor plugin: ``WxUi(UiPort)`` built verbatim from the reviewed wireframe note
-``docs/progress/notes/m4-ui-wireframes.md`` (wording table = ``WORDING`` below).
+``docs/dev/ui-wireframes.md`` (wording table = ``WORDING`` below).
 
 Rules applied (note §0, ecc:make-interfaces-feel-better + ecc:accessibility adapted to wx):
 native widgets only, ``wx.StdDialogButtonSizer`` (GTK button order), Esc = Cancel, mnemonics on

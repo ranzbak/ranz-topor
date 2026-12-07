@@ -1,6 +1,6 @@
 //! pad-pour-via tests: the pour-reach estimate's thermal spokes as KiCad 10 draws them (reliefs,
 //! test points, spoke width, spoke survival, facing spokes) and the dog-bone stub for a pour pad
-//! whose spokes are all cut. docs/dev/design/pad-pour-via.md.
+//! whose spokes are all cut. docs/dev/design/pour-pads.md §3.
 
 use topor_engine::geom::quant::{IVec2, TrackPrim};
 use topor_engine::model::{BoardModel, Item, Options, TrackItem};

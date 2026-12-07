@@ -1,4 +1,4 @@
-//! draw-via-neck (docs/dev/design/draw-via-neck.md): the drawing step's via shift (A, `[drawing]
+//! draw-via-neck (docs/dev/design/necks.md §2, pad-centre.md §3-4): the drawing step's via shift (A, `[drawing]
 //! via_shift_mm`, removed 2026-12-03), neck only where the room ends (B, `neck_trim`) and pad entry along the pad's axis
 //! (C, `pad_tip_anchor`), on the user-approved patterns (2026-11-24; harness/dvn_patterns.py) and
 //! the public qmtech crops of the user's Q2/Q3 spots (harness.abstract_crop). Each mechanism's test
@@ -343,7 +343,7 @@ fn neck_answers_hold_with_the_taut_exit_test() {
     assert_eq!(r.violations, 1, "neck_edge_terminal: only the terminal's edge clearance");
 }
 
-/// pad-centre-price (docs/dev/design/pad-centre-price.md, `[factors] pad_off_centre`): on the Q3
+/// pad-centre-price (docs/dev/design/pad-centre.md §5, `[factors] pad_off_centre`): on the Q3
 /// crop ADV_AVDD's trace into C19.2 ends 0.26 mm off the pad's centre at weight 0 (main's copper:
 /// a first leg inside the pad that KiCad's Cleanup deletes, so the run ends at its far joint);
 /// weight 5 prices that end in the drawing and the trace ends at the centre, with no new

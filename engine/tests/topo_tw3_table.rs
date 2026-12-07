@@ -80,7 +80,7 @@ fn the_result_does_not_depend_on_the_thread_count() {
     assert_eq!(restarts(&a), restarts(&b));
 }
 
-/// sync-wait (docs/dev/design/sync-wait.md): the fair slots and the lagged table views keep the
+/// sync-wait (docs/dev/design/tw3-table.md §1, §5): the fair slots and the lagged table views keep the
 /// result a function of the seeds: 1, 2 and 4 threads (1, 2 and 4 compute slots for 3 runs: the runs
 /// take turns at every cycle boundary with fewer slots than runs) give the same copper, table and
 /// restarts for every `[optimize] table_lag`; lag 2 restarts from older tables than lag 0.

@@ -8,14 +8,14 @@ IPC plugin, and a test / benchmark harness. This page is for people changing the
 
 | Path | What | Rules |
 |---|---|---|
-| `engine/` | Rust engine: geometry kernel, triangulation, topological search, negotiation, smoothing, checker; `src/py.rs` = the Python module `topor_engine`; `examples/` = dev tools (`route_probe`, `gate_diag`, …) | no KiCad types; KiCad frame, integer nm, one Y flip each way; deterministic output |
+| `engine/` | Rust engine: geometry kernel, triangulation, topological search, negotiation, smoothing, checker; `src/py.rs` = the Python module `topor_engine`; `examples/` = dev tools (`topo_route`, `probe`, `stitch_replay`, `learn`, …) | no KiCad types; KiCad frame, integer nm, one Y flip each way; deterministic output |
 | `plugin/` | the KiCad plugin: `plugin.json`, `topor_plugin.py` (entry point), `topor/` (the package), `requirements.txt`, `wheels/` (built) | **no pcbnew** (IPC via kipy 0.8 + file formats + `kicad-cli`) |
 | `plugin/topor/` | `app.py` (entry, handshake, `--headless`), `run.py` (the flow), `ports.py` (BoardPort / UiPort), `ipc.py` + `model_ipc.py` (KiCad over IPC), `fake.py` (FakeBoard / ScriptedUi for tests), `preflight.py` + `messages.py` (findings), `scope.py`, `priority.py`, `preview.py`, `report.py`, `ui_wx.py` (dialogs), `schema.py` + `config.py` + `docs_gen.py` (`topor.toml`) | |
 | `toporlib/` | pure-Python code shared by plugin and harness: DRC runner/classifier, `.kicad_dru` parser, rule resolution, DRC loop, detour stats, s-expression board-file edits, geometry helpers | **no pcbnew**, no plugin imports |
 | `harness/` | dev/test only: snapshots, copies, rip, model export, rules, writer, render, bench, progress PNGs | may use pcbnew (the oracle); never shipped |
 | `tests/` | pytest: unit + integration (default), `tests/plugin/` (plugin), `tests/gate/` (milestone gates), `tests/scaling/` | |
 | `tools/` | `build.sh` (wheel + plugin install), `dev-venv.sh`, `bench.sh`, `render.sh` | |
-| `docs/` | user guide (`docs/user/`), developer guide (`docs/dev/`), design and research library, plans, progress, benchmarks | |
+| `docs/` | user guide (`docs/user/`), developer guide (`docs/dev/`), design notes (`docs/dev/design/`), research library, milestone history, benchmarks | |
 | `scratch/` | git-ignored: board snapshots, GUI copies, benchmark outputs | |
 
 ## Build
@@ -93,7 +93,7 @@ Run the full local suite (nothing skipped) with `.venv/bin/pytest -q`.
 - Copies for trying the plugin in KiCad go to `scratch/gui/<board>/`; never open a snapshot in KiCad for
   editing.
 - Benchmark and progress images go to `docs/benchmarks/` on disk only — that directory is git-ignored and never
-  committed; quote the key numbers in `docs/progress/STATE.md` or a progress note instead.
+  committed; quote the key numbers in the report or the design note instead.
 
 ## Public and private boards
 

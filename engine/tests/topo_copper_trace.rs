@@ -1,4 +1,4 @@
-//! copper-trace and stage-snapshots (docs/dev/design/copper-trace.md, stage-snapshots.md) on the
+//! copper-trace and stage-snapshots (docs/dev/design/copper-trace.md) on the
 //! board crops and the DRC pattern boards:
 //!
 //! - every output item has an origin (the invariant: copper that appears from nowhere fails it),

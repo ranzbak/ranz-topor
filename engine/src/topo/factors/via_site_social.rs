@@ -1,4 +1,4 @@
-//! Via site social (TW6 part B, the search term; docs/dev/design/tw6-via-sites.md "B"): a new
+//! Via site social (TW6 part B, the search term; docs/dev/design/via-sites.md "B"): a new
 //! trace that crosses another net's stretch where neither wire has room for a via. A crossing of
 //! two nets on a two-layer board needs a layer change of one of the two between neighbouring
 //! crossings (Polubasov 2001 p. 4); where the crossing wire's own via has no site near the

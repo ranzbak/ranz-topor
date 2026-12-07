@@ -7,7 +7,7 @@ use super::*;
 /// busy threads stay at the engine's share, `min(runs, rayon threads)`). A run that waits for its
 /// FIRST slot (not begun yet) goes before one that waits to go on.
 ///
-/// sync-wait (docs/dev/design/sync-wait.md): fair slots. Every waiter has a key (class, clock,
+/// sync-wait (docs/dev/design/tw3-table.md §5): fair slots. Every waiter has a key (class, clock,
 /// run): class 0 = its first slot, 1 = to go on; clock = the TopoR loop cycles it has finished. A
 /// free slot goes to the waiter with the lowest key, and a loop run at each cycle boundary gives
 /// its slot to a waiter with a lower key ([`Slots::turn`]): more runs than slots then share the
@@ -17,7 +17,7 @@ use super::*;
 /// views, never on when it computes. User 2026-11-17 "free the slot" (a stable loop gives its slot
 /// to a run not yet begun) is the case class 0 < class 1. O(log waiters) per call.
 ///
-/// par-refine (docs/design/47-parallel-refine.md §6): there are as many slots as rayon threads;
+/// par-refine (docs/dev/design/par-refine.md §4): there are as many slots as rayon threads;
 /// a run takes one for its steps and its refinements borrow the free ones as lanes
 /// (`[optimize] refine_lanes = "auto"`, [`super::super::refine_par::lanes::Pool`]) for one epoch at a
 /// time, never while any run waits for a slot (its first one or one to go on): a slot a loop

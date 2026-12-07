@@ -2524,7 +2524,7 @@ mod tests {
     /// packed point of a pass where it has no ERBS: lane neighbours keep their packed order on the
     /// edge, the later one strictly after the earlier. The taut crossing alone puts every wire that
     /// wraps a vertex on that vertex (zero width), so a neighbour's crossing equalled the wire's own
-    /// and the walls lost the order (design note late-decisions.md).
+    /// and the walls lost the order (docs/dev/design/first-draw-45.md "The planned crossing of an undrawn wire").
     #[test]
     fn lane_neighbours_keep_their_packed_order() {
         let (mut pairs, mut same) = (0usize, 0usize);
@@ -3221,7 +3221,7 @@ mod tests {
     }
 }
 #[cfg(test)]
-/// pad-centre-price (docs/dev/design/pad-centre-price.md): the octilinear DP's pad-end price
+/// pad-centre-price (docs/dev/design/pad-centre.md §5): the octilinear DP's pad-end price
 /// (`OctiCfg::pad_off_nm`, `octi::end_stub_price`) on a 2-pad run beside a channel (verifier r1 probe).
 mod pad_off_dp {
     const MM: f64 = 1e6;

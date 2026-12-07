@@ -1,6 +1,6 @@
 """Approved pattern erbs_spike_m3 (user 2026-12-05, "looks good in the dotted line"): a crop of the public qmtech board
 (window 140.5..146 x 108.5..122 mm; harness.abstract_crop --name intb). Net JS1_6's ERBS (dashed line) had 3 spikes
-(back-turns of 176 deg) on b83e6655 and has none since erbs-spikes (docs/dev/design/erbs-spikes.md, M3).
+(back-turns of 176 deg) on b83e6655 and has none since erbs-spikes (docs/dev/design/erbs.md §2, M3).
 
 The expected answer is the ERBS path only (JS1_6 has no turn > 150 deg); the drawn copper is NOT part of it.
 Engine test: engine/tests/topo_erbs_spike_m3.rs on engine/tests/fixtures/erbs_spike/model-erbs_spike_m3.json.

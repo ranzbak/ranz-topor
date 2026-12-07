@@ -1,4 +1,4 @@
-"""copper-trace and stage-snapshots (docs/dev/design/copper-trace.md, stage-snapshots.md), Python side: the trace
+"""copper-trace and stage-snapshots (docs/dev/design/copper-trace.md), Python side: the trace
 file of a report folder (``trace.json.gz``: the engine trace plus one row per written item with its uuid) and its
 lookup (``tools/trace.py``: by uuid, by position and layer), the stage pictures (``stages/``), the schema key."""
 import gzip

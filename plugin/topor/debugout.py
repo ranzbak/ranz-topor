@@ -1,4 +1,4 @@
-"""The engine's debug files of a report folder (docs/dev/design/copper-trace.md, stage-snapshots.md).
+"""The engine's debug files of a report folder (docs/dev/design/copper-trace.md).
 
 * ``trace.json.gz`` (every run): the engine's copper trace (``route.trace``: per engine item its origin, per wire its
   history) plus ``out``: one row per written item ``[engine item index, uuid or None, kind, layer, net, width, points]``

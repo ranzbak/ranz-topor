@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""prof_table.py: the per-stage time table of one profiled run (TW0; docs/dev/profiling.md).
+"""prof_table.py: the per-stage time table of one profiled run (TW0; docs/dev/debug.md "Profiling a run").
 
   python3 tools/prof_table.py <run-dir | X--metrics.json | result.json> [--name BOARD] [--seed N] [--json out.json] [--md]
 

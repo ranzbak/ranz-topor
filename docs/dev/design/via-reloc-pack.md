@@ -1,60 +1,56 @@
 # via-reloc-pack: the via relocation pays for unpacking and for length (root-causes action 7)
 
+Merged 2026-12-06. The deficit price this adds to is draw-loss-shorts E
+([via-band-side.md](via-band-side.md#e-relocation-prices-the-deficit-graded-very-high-no-hard-refusal)); the room
+measure is in [via-room.md](via-room.md).
+
 ## What
 
-`viaopt::relocate_vias` (draw_phase, after the loop) moves each planned via inside its interval. It may move it to
-another traversal (`*a = s.k`), which changes the layer of every pass between the old and the new traversal. Today
-the move is judged only by the via's clearance (graded deficit, then maximin gap). It has no packer term and no length
-term. Two prices are added to the price the sweep already compares (`cost`, the 5th member of a candidate):
+`viaopt::relocate_vias` (draw phase, after the loop, `draw_steps::relocate_plan_vias`) moves each planned via inside
+its interval, possibly to another traversal, which changes the layer of every pass in between. Before this, a move was
+judged only by the via's clearance. Now a candidate site pays, in mm at the loop's factor weights (`viaopt::SitePrice`,
+one price, lower wins):
 
-1. **Overflow of the traversal.** For a via of wire `w`, the price of traversal `k` = the plan's capacity model
-   (`cm_plan`, the same `CapModel` and packer the loop used) with that one via at `k`, minus the model with the via
-   where it is now. That is the `optimise` scan in `refine.rs:1899` (apply + reprice per `k`), returned instead of
-   being used to pick `k`. Only the edge-layers whose layer the move changes, plus the two disc edges, are repriced,
-   so the price is exactly "the packer's overflow on every edge whose layer it changes". Weight: the loop search's
-   overflow weight, `overflow x max(violation / overflow, 1)` (`loop_body.rs:281`); so over-filling one packed
-   edge-layer costs as much as one predicted violation, graded by `1 + over / pitch` (`refine.rs:2024`).
-   Gauss-Seidel like the sweep: once a via has a new traversal it is applied to the model, so the next via is priced
-   against the vias as they now are. After the relocation the model gets the plan's traversals back (it is the plan
+1. **Deficit**: E's graded deficit at the `violation` weight.
+2. **Overflow of the traversal**: the plan's capacity model (`cm_plan`, the `CapModel` and packer the loop used) with
+   the via at traversal k, minus the model with the via where it is now (the `optimise` scan, apply + reprice per k,
+   returned as a price through the `ViaPack` trait). Only the edge-layers whose layer the move changes, plus the two
+   disc edges, are repriced. Weight: the loop search's overflow weight `overflow x max(violation / overflow, 1)`, so
+   over-filling one packed edge-layer costs one predicted violation, graded by `1 + over / pitch`. Gauss-Seidel: a
+   moved via is applied before the next is priced. Afterwards the model gets the plan's traversals back (it is the plan
    for `plan_vs_draw` and the compass).
-2. **Length.** The wire length through the via point: `|prev - p| + |p - next|`, `prev` / `next` = the wire's
-   neighbouring via sites as they are now in the sweep, or its ends. Priced by the `length` factor (`reg.price(Length)`,
-   the detour-by-area scale of the wire). Dayan & Dai 1991 (UCSC-CRL-91-40) p. 2: the movable point minimises the sum of
-   the distances to its fixed points (Weber); p. 6 §7: a via feels the wires of every layer it joins. The legs are
-   straight: `shortcut: straight legs, not the per-layer taut leg (D&D p. 5: the length bending round obstacles);
-   upgrade when a leg round a both-layer obstacle mis-prices`. This is the term that prices 21c: the plan's U-shaped
-   track goes north round the pin row, but on the other layer the drawn band goes straight, so a site 1.28 mm north
-   adds 2.6 mm.
+3. **Room**: the `via_squeeze` factor at the site, `max(0, (2rv - g) / 2rv)`, g = the force gap (smallest gap to any
+   copper, the via's own pads included, so length does not pull a via into its own pad). Linear from one via diameter
+   of room to none, and on growing below a gap of 0 (r2, no cap), so a site in deficit does not lose to length alone and
+   a legal site does not win by a hair.
+4. **Length**: `|prev - p| + |p - next|` (`prev` / `next` = the wire's neighbouring via sites as they are now in the
+   sweep, or its ends), at the `length` factor (detour-by-area scale, `(w + s) / ws0`). Dayan & Dai 1991
+   (UCSC-CRL-91-40) p. 2: a movable point minimises the sum of distances to its fixed points (Weber); p. 6 §7: a via
+   feels the wires of every layer it joins. `shortcut:` straight legs, not the per-layer taut leg (D&D p. 5).
 
-3. **Room** (lead 2026-12-05; r2: no cap below a gap of 0, vfy F3): the `via_squeeze` factor at the site,
-   `max(0, (2rv - g) / 2rv)`: linear from one via diameter of room (free) to none and on growing below a gap of 0,
-   so a site already in deficit does not lose to length alone, `g` = the force gap (the smallest gap to any copper, the via's own
-   pads included, so length does not pull a via into its own pad). Length and room trade off smoothly: a legal site
-   does not win by being legal by a hair.
-
-The deficit stays as it is, converted to mm at the `violation` weight. One price, mm, lower wins; the maximin gap and
-potential only break exact ties (1e-6 mm). No new option, no new threshold, no gate. Both `relocate_cost` modes get
-the overflow, room and length terms (maximin keeps its own "never worse gap" rule).
+The maximin gap and potential only break exact ties (1e-6 mm). No new option, threshold or gate. Both `relocate_cost`
+modes get terms 2-4 (maximin keeps its own "never worse gap" rule). Case (backlog 21c, qm ADV_AVDD): the plan's
+U-shaped track goes north round the pin row, but on the other layer the drawn band goes straight, so a site 1.28 mm
+north adds 2.6 mm.
 
 ## Invariants
 
-- I1: with no deficit gain to pay for it, relocation never makes an edge-layer over-full that the plan packed.
-  Counter in the relocation line: `N edge-layers the plan packed are over-full after the relocation`.
-- I2: the plan's own site is the zero point of the overflow term (its price is 0 for the plan's traversal).
+- I1: with no deficit gain to pay for it, relocation never makes an edge-layer over-full that the plan packed. Counter
+  in the relocation line: `N edge-layers the plan packed are over-full after the relocation`.
+- I2: the plan's own site is the zero of the overflow term.
 - I3: `cm_plan` after the relocation equals `cm_plan` before (overfull list and total, bit for bit).
 
 ## Decided (lead 2026-12-05)
 
-Length in the price, room priced by the existing via squeeze factor, no maximin-only tie-break. Report
-`vias_searched` / `vias_forced` against the base. 21c may need action 9 (in the user run the north site came from the
-drawing's search rung after the relocation had marked the pad-exit site tight).
+Length in the price, room by the existing via squeeze factor, no maximin-only tie-break. 21c may also need action 9
+(in the user run the north site came from the drawing's search rung after the relocation marked the pad-exit site
+tight). The 3 patterns this moved were re-pinned with user approval 2026-12-06 (vias54 `via_pair_slide`,
+`via_force_relocate`, copper_pin vias).
 
 ## Tests
 
-- Unit: the per-traversal price table equals a fresh `CapModel` with the via at `k` (exact); restore is bit-exact (I3).
-- Invariant: on the synthetic fixtures with vias (harness fixture set used by `topo_thick_layer` / `loop_local`), the
-  new counter is 0; mutant: drop the overflow term -> the counter > 0 on the pinned fixture.
-- Pattern (proposal only, not pinned): ADV_AVDD shape of 21c (pad in an SMD pin row, the plan's path leaves north
-  between pins and comes back; via interval along the north stretch). Expected: via at the pad exit. Base vs tip PNG.
-- Board: qm det s0 base cadb8d6c vs tip, `ladder_diff --json`, counters `plan_vs_draw`, `vias_searched/forced`,
-  per-connection detours; each remaining `plan_vs_draw.0` item explained.
+- `engine/tests/topo_via_reloc_pack.rs` (crop of qm round ADV7511 pin 29): `the_relocation_keeps_the_plan_packed`
+  (at most 1 unpacked edge-layer; mutant without the overflow price: 2); `adv_avdd_via_at_the_pad_exit` (ignored:
+  pattern pending the user's approval, printed, not pinned; `VRP_DUMP` + harness/via_reloc_pattern_png.py).
+- Planned but not found in the tree: a unit test that the per-traversal price table equals a fresh `CapModel` with
+  the via at k, and that the restore is bit-exact (I3).

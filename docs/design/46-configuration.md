@@ -1,5 +1,9 @@
 # 46 — Configuration: what the user controls, where it comes from, defaults
 
+> **Status (2026-12-07).** The decisions of 2026-10-31 behind the settings. The settings as built, with
+> their current names and defaults, are in the generated [configuration reference](../user/configuration.md)
+> (source: `plugin/topor/schema.py`); where the two differ, the reference is right.
+
 **Purpose.** One list of every routing/style/rule choice that is a judgement call, where its
 value comes from, and its default. Rule (user, 2026-10-31): *if in doubt, make it configurable,
 with a sane default*; every non-default value used in a run appears in the run report.
@@ -40,7 +44,7 @@ and debugging. Concretely:
   first run, options dialog, pre-flight warnings and what to do about each, reading the run
   report, undo, known limitations; troubleshooting by symptom.
 - **Contributor guide** (`CONTRIBUTING.md` + `docs/dev/`): repo layout, build, tests (unit, gate,
-  scaling, benchmarks), running the harness on a copied board, debug tools (`route_probe`,
+  scaling, benchmarks), running the harness on a copied board, debug tools (headless routing,
   profile timers, progress PNGs), how to file a bug with a reproducible board copy.
 - Every warning/error message names its cause and the fix (which KiCad setting or `topor.toml`
   key), never only an internal code.

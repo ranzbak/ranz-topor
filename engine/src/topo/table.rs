@@ -19,7 +19,7 @@
 //! Ho et al. 2013, NIPS, section 2; here the view is exactly T(c-1-L), not "at least", which keeps
 //! it deterministic). Commits stop at `min(live done) - L`, the oldest table a run in its loop can
 //! still read; a run ahead of the slowest one replays the held offers of the cycles in between on a
-//! copy of the committed state (docs/dev/design/sync-wait.md). Complexity: an offer is
+//! copy of the committed state (docs/dev/design/tw3-table.md §1). Complexity: an offer is
 //! O(log pending); a commit O(rows) per offer; a replayed view O(rows + accepted) + O(rows) per
 //! replayed offer.
 

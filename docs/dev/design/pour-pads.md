@@ -1,146 +1,182 @@
-# pour-pads: every pour pad gets its own fan-out stub + via (root-causes action 10, cause C1)
+# pour-pads: how a pad of a pour net is joined to its pour
 
-Branch pour-pads off main 86ca588e. Inputs: `reports/root-causes-20261205.md` row 10, `reports/gnd-via-research-20261205.md`
-(option C via A, sections 4-6), `reports/pour-cuts-measure-20261205.md` (pricing cuts alone does not help).
-User decisions 2026-12-05: (1) `[planes] fanout = never | at_risk | all`, default `all`; (2) a pad joined to its
-own-layer pour by a spoke counts as connected: a via with no room = priced cost + warning, not a violation; (3) today's
-rules stay (share_vias = outside_bga, via_in_pad opt-in, 2-layer via lands in the main pour, smallest Board Setup via
-only between diff pairs, never block signal fan-out). User guidance: the via sits as near the pad as the rules allow
-(not on it), short wide stub; on 2-pad parts off the pad's long side; fan-out vias never block other pins' fan-out.
-Lead go 2026-12-05: D1 = C-step 1 (below); D2 = price, not keep-out; D3 = at_risk definition OK as an option mode.
+Merged from three branch notes: pad-pour-via (2026-11-22), pour-pad-join and pour-pads (root-causes action 10,
+2026-12-05/06). Stitching vias for cut pour pieces are in [stitch-vias.md](stitch-vias.md); a pour as a terminal is
+the memory rule "planes are terminals".
 
-**What / why.** Today a pad the input fill already joins gets no plan connection (`decompose.rs:423-469`, the pour
-label loop unions it into the pour's cluster), so the plan may cut its spokes for free and only the stitching after the
-drawing can repair it, which cannot move a trace. On qm 156 F.Cu + 15 B.Cu SMD GND pads are such pads (37 THT GND pads
-reach every layer themselves); only 11 GND pads get a stub. 3V3, whose pads all get stubs (In2-only pour), has 0 open
-items in the user's run; GND has 40 of 41 open pieces. Literature: TopoR places "vias ... near plane pads in a net"
-(TopoR 5.0 help, Plane Nets, `eremex-topor50-help.txt:133`), fan-outs for plane nets only (6.3 manual p. 65); one via
-per decoupling pad (Xilinx UG483 p. 30).
+A pad of a pour net is joined, in this order of decision:
+1. before routing, by the fill (the decomposition decides which pads the fill joins: no plan connection);
+2. before routing, by its own fan-out stub + via (`[planes] fanout`), placed by the plane stage, fixed for the run;
+3. after routing, by its thermal spokes as KiCad 10 refills them (the pour check's estimate);
+4. after routing, if every spoke is cut, by a dog-bone stub + via (`[planes] stitch_dogbone`, stitching class 1).
 
-**Model.** A *fan-out pad* = a pad of a pour net with a fill of a same-net pour **below it**: on a layer the pad has
-no copper on, covering the pad's centre (`planes::in_fill_on`), so the via lands in it (user 2026-12-05). Pads with no
-same-net pour below (THT pads, 1V8's F.Cu-only pour on qm, pads beside but not over a plane) keep today's behaviour.
-- `decompose`: with `fanout = all` a fan-out pad the fill joins is not unioned into the pour; it becomes its own
-  cluster, so the existing "pour completion" (`:569-590`) gives it a Pad→Pour connection. `at_risk`: only fan-out pads
-  with a foreign-net pad of their footprint closer than one via diameter + 2 clearances to their edge (pin rows, tight
-  passive pairs). `never` = today. Diff-pair nets (`fixed.rs:210`): unchanged.
-- **Diff-pair flank (lead 2026-12-05, after qm f9da2934):** a pour pad flanked by the P and N pins of one diff pair
-  (both of its footprint, within the `at_risk` reach, on opposite sides) gets no fan-out: today's spokes, an open one
-  listed and counted. Why: on qm U3 (HDMI ESD, TMDS pairs straddling GND pins) the GND pins of both rows shared a via in the
-  channel middle, on the pairs' straight course: drc_new 79 → 622, 432 of them at U3. Follow-up (b), not built: the
-  user's 2026-11-11 rule, an own smallest Board Setup via at the pad's inner tip, no share across the channel.
-- The plane stage (`plane_stage.rs`, `planes::place`) sites stub + via exactly as for 3V3 today (via / share / track
-  rungs, resite of shared vias, BGA last resort); for a fan-out request the via must stand in live fill on a layer the
-  pad lacks. The stubs are copper of the projection (`planes::extras`): the planner routes round them, the drawing
-  draws them first.
-- Where in the loop: **before the topology, fixed for the run** (the research's C-step 1). The loop does not move these
-  vias. C-step 2 (a plan via the loop moves, shares or drops) belongs to action 9 ("the plan owns the via point"), which
-  builds that for signal vias; here it would be built twice.
+## 1. Which pads the fill joins
 
-**Pricing (`planes::place`).** Site price = stub length × `length` price (shortest stub = cheapest, graded with
-distance: the via as near the pad as clearance / hole rules allow, not on it) + `via_squeeze` of the room left + `via`
-price; a share pays length + `load_price`, a ball share `bga_share_cost`. Via in pad only with `via_in_pad`; net-class
-via first, predefined smaller ones as fallback (`vias::sizes_for`; the Board Setup minimum stays diff-pair-only); 2-layer:
-`via_ok_at` with the live main component. Stub width = net width. Two new graded terms:
-- **Exit rectangles** ("never block fan-out"): the signal connections' pad exits (`fixed::exit_requests` →
-  `board.exit_stubs`, the geometry `[search] pad_exit_stubs` uses) of a board built for them alone; the stage's own
-  board stays as on main (in it they would be copper, a keep-out: f9da2934 had that bug, exit intrusions 0 on qm).
-  A via or stub of another net reaching into one pays `[planes] fanout_exit_cost` (default 100) × `via` price × depth
-  fraction (intrusion depth incl. clearance / (via diameter + 2 clearances), 0..1). Survivors: one warning each + counter.
-  Limit (measured on the pin-row test): the exits are short (0.45 mm on a 0.55 mm row) and in line with their pads,
-  and a via keeps 0.75 mm off any pad anyway, so the price rarely binds; the via then lands just past the exits, on the
-  pins' straight course. Hence the course term (r3, below).
-- **Fan-out courses** (lead 2026-12-05 r3; user: "close to the pad, but not blocking other traces fanning out"): each
-  other-net pad end of a signal connection has a straight course from its pad centre toward the connection's other
-  end, the first `COURSE_REACH` = 2 mm of it (fixed: before the topology the first bend is unknown; 2 mm is where a
-  0.5 mm row's routes have spread out), width = wire + clearance. A via or stub on it pays `[planes]
-  fanout_course_cost` (default 0 since r4, below) × `via` price × depth (1 = a via centred on it) × (1 − distance along / 2 mm),
-  summed over the courses it touches. Survivors: one warning each + counter `course_intrusions`. qm f9da2934 /
-  1025dc3e ADV7511.27: its 1.8 mm stub ran across pin 30's course to U3 (20 new DRC items).
-- **Long side of 2-pad parts** (R/C/L: 2 copper pads in the footprint; fan-out pads only since r6, so `never` keeps main's copper): a via site pays `[planes] fanout_side_mm`
-  (default 0.5) × `length` price × (1 − |cos θ|) × e, θ = angle between the stub direction and the normal of the pad's
-  long edge, e = elongation of the pad (0 square .. 1 long, from the pad polygon's second moments). No cutoff. The
-  inner long edge faces the other pad and rarely fits, so in practice the via goes off the outer long edge.
-- **Share stub length** (lead 2026-12-05, after qm f9da2934: 11 new DRC items at 4 shares whose vias the resite moved
-  to the Weber point, 2-2.5 mm stubs): a fan-out pad's stub to a shared via pays `[planes] fanout_share_excess`
-  (default 1) × `via` price per mm beyond the stub to its own via site (0 when it has none), in the share choice and in
-  every member's term of the resite price. In the share choice the length is the one the pad keeps once the resite
-  moves the via to the Weber point of its members plus this pad (else the first pad's own site, where the via stands
-  at that moment, would stop every share: plane_via_3r, 3 pads 1.5 mm round a centre, still shares one via).
-  Graded, no cutoff: a share up to ~1 mm further out than the own site still wins.
+**Spoke rule = KiCad 10** (`pourcheck`; KiCad `pcbnew/zone_filler.cpp`, 10.0 branch as of 10.0.8:
+`ZONE_FILLER::fillCopperZone` "Add thermal relief spokes", lines 2954-3046, and `ZONE_FILLER::buildThermalSpokes`,
+lines 3392-3760). Lead 2026-11-22: "KiCad's zone_filler spoke rule is the spec".
+- The relief of every own thermal pad (pad grown by the thermal gap) is knocked out before the opening; the pre-route
+  fill no longer holds the old spokes.
+- Test points as KiCad's (`spoke_test_points`: the pad-frame bbox grown by gap + `m_maxError` + min_width/2; the test
+  point is `spoke.CPoint(3)`). Hit: within half_min + 0.5 cell of the opened fill (`SPOKE_TOL_CELLS`).
+- No spokes when the spoke width, clamped to the pad's minor size, is below the zone's minimum width.
+- Spoke survival (`spoke_joins`): the spoke is added, the clearance holes subtracted again and the fill opened by half
+  the minimum width, in a patch round the spoke; a spoke that foreign copper narrows on its way is gone.
+- Facing spokes: a spoke whose test point lies in another spoke whose test point lies in it is kept (KiCad issue
+  13316); the two pads join (qm C31.2 / X2.2).
+- Checked on the qm r3 replay world (KiCad refill, connectivity per pad, 85 pads judged cut): 5 false cut, 13 false
+  connected (old estimate 5 / 15). The 13 left (U7, U9, USB1, U1.3) are not the spoke rule.
 
-**Reading of (1) + (2).** Rungs for a fill-joined fan-out pad: own via → shared via → track into its own-layer fill
-(the existing `best_track` fallback = a reserved spoke the plan cannot cut) → none. Track and none = "via found no
-room": one warning per pad (`POUR_PAD_NO_VIA`, pad + rung), a counter, no violation; rung none: the pad is unioned into
-its pour again as today, no far terminal / signal connection (it is connected). The missing-via price is constant across
-loop variants (the stage is outside the loop): reported, not a loop criterion. A pad the fill does not reach keeps
-today's path. If the drawing later cuts a spoke-only pad off, it is the existing POUR_CUTOFF finding, stitching backstop.
+**Same-numbered pads** (`decompose_with`). A pour lists the pads it reaches as `REF.NUM`, so a footprint with several
+pads of one number (shields `SH`, mounting pads `MP`) is listed several times, and a first-match lookup joined only one
+of them (a private board: 3 phantom pad-to-pour connections on GND). Now every pad with that number is its own
+terminal; when a label names more than one pad on a pour layer, `pourcheck::pour_joined_pads` (the spoke rule above,
+raster islands) decides which the fill joins. "Joined" = joined to one of that pour's own islands, also when the pour
+is not in the net's main component. Labels naming one pad: no pourcheck call, copper unchanged.
 
-**Stitching shrinks by itself.** A pad with its own via reaches In1/B.Cu GND, so the pour check counts it joined even
-when its F.Cu piece is cut; class 1 (pad stubs, dog-bones) is left with spoke-only pads, island vias with pad-less
-islands. No stitch.rs change.
+## 2. Fan-out pads (`[planes] fanout`)
 
-**Expected on qm (estimate, to be measured).** ~160 new GND requests; at today's 3V3 ratio (50 own / 33 shared of 83)
-~95-110 new own vias, minus most of the ~39 stitching vias/stubs: board vias 254 → ~310-330. The hand board has 429 GND
-vias. Stage time grows with requests: `TOPO_TIMES` line.
+User decisions 2026-12-05: every pour pad gets its own via; a pad joined to its own-layer pour by a spoke counts as
+connected (a via with no room = warning, not a violation); today's via rules stay (share_vias = outside_bga,
+via_in_pad opt-in, the smallest Board Setup via only between diff pairs, never block signal fan-out); the via as near
+the pad as the rules allow (not on it), short wide stub, on 2-pad parts off the long side. Why: a pad the fill joined
+got no plan connection, so the plan cut its spokes for free and only stitching after the drawing could repair it (qm:
+156 F.Cu + 15 B.Cu SMD GND pads; GND had 40 of 41 open pieces while 3V3, whose pads all had stubs, had 0).
 
-**Invariants.** No fan-out pad (fanout ≠ never) is silently pour-served: each has a stub via, a share, a track rung or a
-none warning. Every exit-rectangle intrusion is counted and warned. Same copper for any thread count. `fanout = never`
-= main's copper (hash).
+**Fan-out pad** = a pad of a pour net with a same-net pour fill below it: on a layer the pad has no copper on, covering
+the pad's centre (`planes::in_fill_on`). THT pads and pads of a pour on their own layer only keep the fill's join.
 
-**Tests.** Engine (each with a mutant): decompose gives a fill-joined fan-out pad a Pad→Pour connection under all,
-none under never, none without a pour below; at_risk classification; via nearest the pad; long-side price; exit price;
-no-room pad gets the warning and no signal connection. Fixtures (`harness/fixtures.py`, expected pictures to the user
-before they count as acceptance): a 0.5 mm pin row, GND pin between signal pins whose routes cut its spokes on main
-(base fails: open GND pad), expected stub + via clear of the neighbours' exits; a 0805 cap with a GND pad, expected via
-off the outer long edge. Acceptance: qm det s0 Accept-ended, single-pad pieces with every spoke cut → 0 open or listed;
-counters (`route.counters.plane`): own / shared / track / none rungs, exit intrusions; pour pieces open (blind); vias vs
-the 310-330 estimate.
+**Modes** (`decompose::fanout_mode`): `never` = before action 10 (bit-identical); `at_risk` = only pads in a pin row (a
+footprint of 3+ pads with a foreign-net pad of it within one via diameter + 2 clearances) or with foreign-net pads of
+other parts within that reach on both sides (a 2-pad part's own other pad never counts); `all`; `auto` (default) =
+`all` with 4+ copper layers, else `never` (user 2026-12-06: no fan-out vias on 2 layers until action 9 prices fan-out
+blocking; wiccon-2023 went 0 -> 4 clearance + 1 mask bridge and esp 8 -> 59 with a new VBUS open under `at_risk`).
+A pad flanked by the P and N pins of one diff pair (both of its footprint, within the reach, opposite sides) gets no
+fan-out (qm U3: GND pins sharing a via on the TMDS pairs' course, drc_new 79 -> 622).
 
-**Tree re-lay bug (r3, engine-wide, exposed here).** qm r1 (JS1_1) and r2 (ADV_DVDD ADV7511.19) each lost one pad's only
-wire: the plan held two wires with the same two pad ends (no other of 153 cached plans has one). Mechanism: with
-`net_tree = free` a wire ends where the multi-source search picked, not at its planned pads. Planned A-B, B-C: B-C laid,
-A-B ends at C; B-C laid again ends at A; A-B laid again finds A and B joined, and `insert_conn` fell back to a direct
-A-B wire, so C stayed apart. Fix: `tree::apart` gives the destination components (the planned one, or, when the planned
-pads are joined, every other component of the net's connection pads); test `a_wire_laid_again_joins_the_part_still_apart`
-(mutant: always the planned component, fails). P4's `try_reroute` / `try_attach` (moves.rs) still use the planned pads
-(no applied attachment/reroute on qm): follow-up.
+**Where**: before the topology, fixed for the run. `decompose` makes a fill-joined fan-out pad its own cluster, so pour
+completion gives it a Pad -> Pour connection. The plane stage (`plane_stage.rs`, `planes::place`) sites stub + via as
+for any plane pad (via / share / track rungs, resite of shared vias, BGA last resort; the via must stand in live fill on
+a layer the pad lacks). The stubs are copper of the projection (`planes::extras`): the planner routes round them.
 
-**r4: course price off by default (lead 2026-12-05, option (c)).** qm d31cac79: the course price moved ADV7511.31's
-stub from HPD's outward course into the pocket between the top pin row and C18/C19 (inner caps' AVDD / DDCSDA / PD
-routes, which are not pin courses): drc_new 129 → 255 (identical copper with tree::apart, d014177b). Courses now run both
-ways (the pocket behind a row is exit room too), but in a 0.5 mm row any site prices ~0.01 via, so that does not fix
-it. `[planes] fanout_course_cost` stays as an option, default 0. **Action 9 decides** whether it goes on by default
-(with planner-aware via room) or is deleted: off-by-default code does not stay.
+**Pricing** (`planes::place`, graded, no cutoff):
+- site = stub length x `length` price + `via_squeeze` of the room left + `via` price; a share pays length +
+  `load_price`, a ball share `bga_share_cost`. Net-class via first, smaller predefined ones as fallback
+  (`vias::sizes_for`). Stub width = net width.
+- **Exit rectangles**: the signal pads' exits (`fixed::exit_requests` -> `board.exit_stubs`) of a board built for them
+  alone (in the stage's own board they would be a keep-out). A via or stub reaching into one pays
+  `[planes] fanout_exit_cost` (100) x `via` price x depth fraction (intrusion incl. clearance / (via d + 2 clearances)).
+- **Long side of 2-pad parts** (fan-out pads only): `[planes] fanout_side_mm` (0.5) x `length` price x
+  (1 - |cos θ|) x e, θ = stub direction vs the long edge's normal, e = pad elongation (0 square .. 1 long).
+- **Share stub length**: a fan-out pad's stub to a shared via pays `[planes] fanout_share_excess` (1) x `via` price per
+  mm beyond the stub to its own via site, in the share choice (length after the resite to the Weber point) and in the
+  resite price (qm: 11 new DRC items at shares with 2-2.5 mm stubs).
+- **Fan-out courses** (`[planes] fanout_course_cost`, default 0, off): a via or stub on a signal pin's straight course
+  (first `COURSE_REACH` = 2 mm toward the connection's other end, both ways, width = wire + clearance) pays
+  cost x `via` price x depth x (1 - distance along / 2 mm). Off since r4: on qm it moved ADV7511.31's stub into the
+  pocket behind the pin row, drc_new 129 -> 255. Action 9 decides: default on with planner-aware via room, or delete.
 
-**r5: `fanout = auto`, at_risk = its documented meaning (user + lead 2026-12-06).** esp (2 layers) went drc_new 4 → 130
-with `all`: the B.Cu fan-out vias took the bottom layer's signal room. User: every pour pad gets its own via on boards
-with 4+ copper layers, on 2-layer boards only pads at risk. `auto` (default) = `all` when the model has 4+ copper
-layers, else `at_risk`. The first `at_risk` counted a 2-pad part's own other pad as a foreign pad, so every 0402/0603
-GND pad was "at risk" (esp: 39 fan-out pads, drc_new 90). Lead (a): at risk = a pin row (a footprint of 3+ pads with a
-foreign-net pad of it within via diameter + 2 clearances) or foreign-net pads of other parts within that reach on
-opposite sides; a part's own other pad never counts.
-- **Tie at reach (open, action 9).** `gap <= reach` is a cutoff (graded-factors rule), kept with a `shortcut:` comment.
-  Proposal for action 9's fan-out pricing: risk r = smoothstep over gap ∈ [reach − clr, reach + clr]; a pad with r > 0
-  gets a request carrying r; its site pays (1 − r) × `via` price extra; a request whose best site costs more than
-  `fanout_exit_cost` × `via` drops back to spokes like a pad with no site (warning, no violation).
-- **pour_pad_row = action 9's acceptance (not pinned).** With the via decided before the topology, U1.2's via lands
-  between the fans below the test pads (y 8.43 instead of 6.85) and S1 / S2 jog round it (detour 1.061): against the
-  user's rule that a fan-out via must not block other pads' fan-outs. The fix is the neighbour fan-out price (the course
-  price, off until action 9); the pattern stays PROPOSED, unpinned, until then.
-- **Side term on fan-out pads only (r6), follow-up.** The long-side price was applied to every 2-pad plane stub and
-  broke `never = main` (esp never arm: drc_new 4 → 26). It is gated on fan-out pads now. The user's rule covers every
-  via close to a 2-pad part: after action 9, the side term goes on for all plane stubs (lead backlog 2026-12-06).
-- **tree::apart and pour joins (r6).** esp `never` lost +3V3 U2.8: C2.1 and U2.8 were one plan component only through
-  the pour terminal both are wired to (far terminals), so `apart` sent the re-laid C2.1-U2.8 wire to another part.
-  Planned pads joined only through pour terminals (`tree::pour_joined_only`) get the pad-to-pad wire again, as before
-  r3. r7 (vfy F10): two pads wired to one live pour terminal ARE joined through its fill; the carve-out does not claim
-  otherwise, it only restores main's direct wire (conservative, `never` = main copper). In that sub-case a part still
-  apart is not searched for, so r3's open can come back there: follow-up with action 9 / `moves.rs` try_reroute.
-  The decision lives in `tree::search_ends` (core and tests share it). Tests
-  `a_join_through_a_pour_terminal_alone_does_not_count`, `a_connection_joined_only_through_a_pour_terminal_goes_pad_to_pad`.
+**Rungs**: own via -> shared via -> track into its own-layer fill (`planes::best_track`) -> none (the pad is joined to
+its pour by its spokes again, no signal connection). Track and none get an engine note per pad ("pour pad X: no
+fan-out via site ..."), no violation; exit and course intrusions get a note each and a counter
+(`route.counters.plane`, `course_intrusions`). The missing-via price is constant across loop variants (the stage is
+outside the loop): reported, not a loop criterion.
 
-**r7: `auto` = `never` on 2 layers (user 2026-12-06, vfy F6/F7).** wiccon-2023 (2 layers, DRC-free on main) went 0 → 4
-clearance + 1 mask bridge under `auto` = `at_risk` (3 fan-out vias, all knock-on), esp 8 → 59 with a new VBUS open. User:
-no fan-out vias on 2 copper layers until action 9 prices fan-out blocking; `at_risk` stays an explicit mode
-(`decompose::fanout_mode`). The esp VBUS open under an explicit 2-layer fan-out mode is a known item owned by action 9.
+Stitching shrinks by itself: a pad with its own via reaches the inner GND, so class 1 is left with spoke-only pads.
+
+## 3. Dog-bone for a pad whose spokes are all cut (`[planes] stitch_dogbone`)
+
+`stitch.rs`, class 1 fallback after the radial and fine pad stubs fail; placed after routing against the drawn copper,
+so it never takes routed copper or planned room. The radial stub has no answer in a 0.5 mm-pitch row: a straight line
+leaves the row only along the pad axis.
+- Candidates: leg 1 from the pad centre along one of the pad's 4 spoke axes, past the pad edge; then straight, ±45° or
+  ±90° leg 2; a net-class via at the end, or an existing own-net via (shared). Lattice 0.05 mm, up to 3 mm + 2 mm.
+- Price (nm, cheapest first): length past the pad edge + 0.25 mm per 45° bend (0.5 mm per 90°); `via_squeeze` on both
+  layers, foreign-pad proximity, the antipad-neck price ([stitch-vias.md](stitch-vias.md#site-area-and-price)); the BGA
+  price (100 via prices); the off-grid price.
+- Grid first (lead 2026-11-23): with a via grid every grid-point via and every shared via is tried before any off-grid
+  one; an off-grid via is the fallback, with a warning (finding `STITCH_OFF_GRID`).
+- Legal only: the checker against routed copper and the stitches so far, the mask-opening rule, the own-pad and
+  own-copper sliver rules, the via in solid main fill of another pour layer (`main_elsewhere`, depth r + ring).
+- Stub width: net width (at most the pad's minor size), necked in steps (0.75, 0.5, board minimum) at a graded price.
+- Each part is checked alone (leg 1, via, leg 2), failures remembered, so the `DOG_TRIES` checker queries per pad go to
+  new geometry.
+- No fit: the note "no dog-bone via fits for pad X.N (all thermal spokes cut; boxed in by NET ...)" names the foreign
+  nets hit, or the commonest reason ends were refused before the checker.
+
+Measured (qm r3 replay, KiCad refill): dog-bones on U3.3, U3.36, ADV7511.20/.27/.37/.78; GND unconnected 27 -> 21, DRC
+counts unchanged. Stitching time on qm 2.5 -> 18.9 s (shared VM, indicative).
+
+## 4. Same branch: complete boards fail fast
+
+From pour-pad-join (a complete board spun the dialog loop at thousands of cycles per second until the time limit):
+- **Nothing to route**: with 0 connections the route returns at once (stop reason `nothing_to_route`, no projection,
+  no loop, no copper). The pours' stitching (classes 2-4) still runs; if it adds vias the stop reason is
+  `stitch_only` (normal preview / Accept). Finding `NOTHING_TO_ROUTE` at info severity, shown in a "Topor — Notice"
+  dialog; only info findings get the notice look. The check sits at the start of the engine's route (the pre-flight has
+  no connection count yet).
+- **Bounded per-cycle text**: the loop report lists the first and last cycles only (`optimise.rs` `LINES_HEAD` /
+  `LINES_TAIL`) and says how many are left out. Text only.
+
+## 5. `tree::apart`: a re-laid wire joins the part still apart
+
+Engine-wide, found here. With `net_tree = free` a wire ends where the multi-source search picked. Planned A-B and B-C;
+the re-lays could end with A-B joined twice and C apart (qm JS1_1 and ADV_DVDD each lost one pad's only wire).
+`tree::apart` gives the destination components: the planned one, or, when the planned pads are already joined, every
+other component of the net's connection pads. Pads joined only through a pour terminal (`tree::pour_joined_only`) get
+the direct pad-to-pad wire as before (esp `never` lost +3V3 U2.8 without this). The decision lives in
+`tree::search_ends`. Follow-up: P4's `try_reroute` / `try_attach` (moves.rs) still use the planned pads; in the
+pour-terminal sub-case a part still apart is not searched for.
+
+## Tried and rejected
+
+- Exit rectangles as copper of the stage's own board (f9da2934): a keep-out, exit intrusions 0 on qm, wrong.
+- `at_risk` counting a 2-pad part's own other pad: every 0402/0603 GND pad was at risk (esp 39 pads, drc_new 90).
+- `auto` = `at_risk` on 2 layers (r5): see the modes above.
+- The long-side price on every 2-pad plane stub: broke `never` = main (esp drc_new 4 -> 26); now fan-out pads only.
+
+## Open (owned by root-causes action 9, "the plan owns the via point")
+
+- A plan via the loop moves, shares or drops (C-step 2); fan-out vias are fixed before the topology here.
+- `gap <= reach` in `at_risk` is a cutoff (kept with a `shortcut:` comment). Proposal: risk r = smoothstep over gap in
+  [reach - clr, reach + clr]; the site pays (1 - r) x `via` price extra; a request whose best site costs more than
+  `fanout_exit_cost` x `via` falls back to spokes.
+- Pattern `pour_pad_row` stays PROPOSED: U1.2's via lands between the fans below the test pads and S1 / S2 jog round
+  it (detour 1.061), against the user's rule; the fix is the course price.
+- The diff-pair flank follow-up: an own smallest Board Setup via at the pad's inner tip (user rule 2026-11-11).
+- The side term for all plane stubs, not only fan-out pads (lead backlog 2026-12-06).
+- Accepted regression: qm ADV7511 fan-out (user 2026-12-06), and the esp VBUS open under an explicit 2-layer mode.
+
+## Literature
+
+- TopoR 5.0 help, Plane Nets (`eremex-topor50-help.txt:133`): vias near plane pads; TopoR 6.3 manual p. 65: "only
+  fanouts will be placing for nets to internal plane layers".
+- Xilinx UG483 p. 30: one via per decoupling pad.
+- Memory "qmtech hand-fix lessons": the user fixed qm by hand with GND pad vias and nudges <= 0.3 mm.
+
+## Invariants
+
+- No fan-out pad (fanout != never) is silently pour-served: own via, share, track rung or a note.
+- Every dog-bone via is the class via, checker-legal, in solid fill on >= 2 layers. No new DRC class.
+- A pad the pour reaches is joined (no phantom connection); one it does not reach keeps a real connection.
+- Same copper for any thread count; `fanout = never` and `stitch_islands = false` keep their older copper.
+
+## Tests
+
+- `engine/tests/topo_pour_pads.rs`: a fill-joined pad over a pour gets its own connection; at_risk (pin row only, a
+  2-pad part only when squeezed from both sides); auto = never on 2 layers, all on 4; via next to the pad; no via room
+  -> spokes; 2-pad part via off the outer long side; via lands in the pour below.
+- `engine/tests/topo_pad_pour_via.rs`: spoke test points, min-width cut, spoke cut inside the relief, facing spokes,
+  dog-bone along the axis, a blocked axis turns it, no-fit notes, necking and neck floor, shared via, BGA, grid first.
+- `engine/tests/decompose_nets.rs`: same-numbered shield pads (all in fill -> 0 connections; one outside -> 1; second
+  pour; one pad in each of two pours).
+- `engine/tests/topo_d5.rs`: `a_wire_laid_again_joins_the_part_still_apart`,
+  `a_join_through_a_pour_terminal_alone_does_not_count`,
+  `a_connection_joined_only_through_a_pour_terminal_goes_pad_to_pad`.
+- Core: 0 connections -> `nothing_to_route`; a complete board with a thin pour neck -> `stitch_only` with the vias a
+  full route stitches; per-cycle text bounded. Python: a complete synthetic board -> `NOTHING_TO_ROUTE` in seconds.
+- Patterns: `pad_dogbone` (harness/pad_pour_patterns.py, APPROVED by user 2026-11-22: via at (10, 6.85), DRC 0; it sets
+  the spoke angle to 90°, else the neighbours cut every spoke before routing); `pour_pad_0805`, `pour_pad_row`
+  (harness/pour_pad_patterns.py, PROPOSED).
+- Dev tools: `engine/examples/stitch_replay.rs`, `tools/stitch_replay_dump.py` (maps items by net name: the model numbers
+  its nets itself).

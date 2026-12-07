@@ -33,11 +33,12 @@ tools/build.sh         # builds the engine wheel and copies the plugin into KiCa
 `~/.local/share/kicad/10.0/plugins/org.topor.router/`. To install into another KiCad user folder set
 `TOPOR_KICAD_HOME` to the versioned folder (`TOPOR_KICAD_HOME=/some/dir/kicad/10.0` → `/some/dir/kicad/10.0/plugins/…`);
 `KICAD_DOCUMENTS_HOME` is honoured as KiCad reads it, the unversioned root (`/some/dir/kicad` → `10.0` is
-appended). `TOPOR_VENV` selects another venv with `maturin`:
+appended). `TOPOR_VENV` selects another venv with `maturin`. The installed folder:
 
 ```
 org.topor.router/
   plugin.json  topor_plugin.py  requirements.txt
+  icons/       the toolbar button images
   topor/       the plugin (Python)
   toporlib/    shared pure-Python helpers
   docs/user/   this guide (the dialog's Help button opens operate.md from here)

@@ -49,7 +49,7 @@ const MM: f64 = 1e6;
 const MAX_NODES: usize = 260;
 /// draw-loss-shorts C: the longest via side wall ([`Drawer::via_side_walls`], nm).
 const VIA_WALL_MAX: f64 = 5.0 * MM;
-/// par-draw (docs/dev/design/par-draw.md section 13): a node of the octilinear DP whose
+/// par-draw (docs/dev/design/par-draw.md section 3): a node of the octilinear DP whose
 /// (arrival state, successor) pairs reach this count runs its successors on the drawing's lanes
 /// ([`super::par::map`]); a smaller one stays on the calling thread. A work-size rule: the copper
 /// is the same either way.
@@ -158,7 +158,7 @@ pub struct OctiCfg {
     pub grid: Option<super::gridsnap::Lattice>,
     pub grid_mode: super::gridsnap::Mode,
     pub grid_nm: f64,
-    /// pad-centre-price (`[factors] pad_off_centre`, docs/dev/design/pad-centre-price.md): price
+    /// pad-centre-price (`[factors] pad_off_centre`, docs/dev/design/pad-centre.md §5): price
     /// (nm per unit of [`pad_off_amount`]) of a run end that KiCad's Cleanup leaves off its pad's
     /// centre. 0 = off (main's copper).
     pub pad_off_nm: f64,
@@ -200,7 +200,7 @@ pub fn end_stub_price(poly: &[Vec2], c: Vec2, ext: f64, ctr: Vec2, w: f64, pitch
 /// like a clearance unit, and the key picks ([`super::draw::forced_form_pick`]).
 pub const SHORT_FIRST: f64 = 1e4;
 
-/// pad-snap (A1b, docs/dev/design/pad-snap.md): how far the round end of a pad exit's axis leg
+/// pad-snap (A1b, docs/dev/design/pad-centre.md §3): how far the round end of a pad exit's axis leg
 /// sticks out of its pad at the *leave point* (nm). More than KiCad's polygon of the round end
 /// lies inside the true one at the default maximum error (5 um: at most ~5.6 um,
 /// `geom::kicad`), so neither topor's tidy nor KiCad's Cleanup (`deleteTracksInPads`: the track
@@ -2085,7 +2085,7 @@ impl OctiCtx<'_, '_> {
     /// loop did it (the prune against `j`'s row as updated so far, the lazy legality). It reads
     /// only `i`'s row (final: every edge goes from `i` to a later node) and its own copy of `j`'s
     /// row, so the successors of one node are independent units (par-draw,
-    /// docs/dev/design/par-draw.md section 13); it returns the states of `j` it improved.
+    /// docs/dev/design/par-draw.md section 3); it returns the states of `j` it improved.
     #[allow(clippy::type_complexity)]
     fn relax(&self, i: usize, j: usize, fin: &[Fin], dj: [f64; ND], shared: Option<&Memo>, own: &mut Memo) -> Vec<Up> {
         let (n, cfg, pull_on, exits) = (self.n, &self.cfg, self.pull_on, &self.exits);

@@ -1,4 +1,4 @@
-//! par-refine (docs/design/47-parallel-refine.md): the layer refinement's lane executor keeps the
+//! par-refine (docs/dev/design/par-refine.md): the layer refinement's lane executor keeps the
 //! serial refinement's moves in the same order, so the plan and the copper are the same bits for
 //! every lane count, with the lanes borrowed from free run slots (`refine_lanes = "auto"`) and
 //! under load (other routes on the same threads at the same time). The reference is the serial

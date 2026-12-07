@@ -1136,7 +1136,7 @@ def pad_end_centre() -> Pat:
 
 # ------------------------------------------------------------------------------------------------ 3-PX qfn_ep_via_stub
 def qfn_ep_via_stub() -> Pat:
-    """pad-exit-stub (docs/dev/design/pad-exit-stub.md, shopping list 3-PX), the qmtech U7 / U9 shape: a 4-layer board
+    """pad-exit-stub (shopping list 3-PX), the qmtech U7 / U9 shape: a 4-layer board
     (In1.Cu GND / In2.Cu P3V3 planes) with one side of a 0.5 mm pitch QFN (0.25 x 0.8 mm pads, F.Cu) 0.4 mm below its
     exposed pad, and a row of 0402-size passives 0.65 mm below the pin tips. No via fits in the row, in the 0.4 mm gap,
     under the exposed pad's edge or between the passives; the 0.65 mm lane between the tips and the passives fits a wire."""

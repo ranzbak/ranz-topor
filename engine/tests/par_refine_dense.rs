@@ -1,4 +1,4 @@
-//! par-refine (docs/design/47-parallel-refine.md §6): a dense generated board on which every
+//! par-refine (docs/dev/design/par-refine.md §6): a dense generated board on which every
 //! layer refinement of the route is checked against the serial reference (`refine::shadow`: the
 //! labels, the model arrays, the end-site memo, the evaluations and the candidate stream with
 //! every price change and keep decision, bit for bit), for one lane with a speculation window,
