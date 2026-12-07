@@ -108,6 +108,7 @@ pub(super) fn place_plane_stubs(model: &BoardModel, opts: &Options, ctl: &RunCon
         course_cost: opts.plane_fanout_course_cost.max(0.0),
         two_pad: by_ref.values().filter(|v| v.len() == 2).flatten().copied().collect(),
         small_via_mm: opts.plane_small_via_mm.max(0.0),
+        octi: opts.draw_style == crate::model::DrawStyle::Octilinear,
     };
     // A pad whose stub finds no via site inside the pour's fill is joined by a signal connection
     // instead; the decomposition then changes (connection ids), so place again until no new pad

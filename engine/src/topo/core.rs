@@ -478,7 +478,7 @@ pub fn route_topo(model: &BoardModel, opts: &Options, ctl: &RunControl, post: &m
     // stage-snapshots: the plane stubs (pads of plane nets onto their pour), before any topology
     ctl.stage_snap(opts.stage_snapshots, "plane_stubs", || {
         let items: Vec<Item> = stubs.res.iter().filter_map(|(_, r)| r.as_ref().ok()).flat_map(|o| o.items.iter().cloned()).collect();
-        let c = [("stubs".to_string(), stubs.res.iter().filter(|r| r.1.is_ok()).count() as f64), ("stubs_failed".to_string(), stubs.res.iter().filter(|r| r.1.is_err()).count() as f64), ("signal_pads".to_string(), stubs.signal_pads.len() as f64)].into_iter().collect();
+        let c = [("stubs".to_string(), stubs.res.iter().filter(|r| r.1.is_ok()).count() as f64), ("stubs_failed".to_string(), stubs.res.iter().filter(|r| r.1.is_err()).count() as f64), ("signal_pads".to_string(), stubs.signal_pads.len() as f64), ("stub_off_grid".to_string(), super::planes::off_grid_stubs(&items) as f64)].into_iter().collect();
         (items, Vec::new(), c)
     });
     if crate::dbg::on("TOPO_TIMES") {
