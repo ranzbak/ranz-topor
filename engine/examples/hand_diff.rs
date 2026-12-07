@@ -8,7 +8,7 @@
 //! Both boards come from `harness.g0 export` (`--hand.json`: tracks in `kept`); the pads must be
 //! the same. One projection is built from the pads with the chain nodes of BOTH routings
 //! inserted (R0 witness, `witness::run` does the same for one), so both walk the same triangles
-//! and their wires are written in the same letters ([`learn::Words`]). Output per net:
+//! and their wires are written in the same letters ([`witness::Words`]). Output per net:
 //! - per pad pair joined in both routings without a third pad between: the reduced words, same /
 //!   different, the first divergent letter (cut edge and its two obstacles, or an island ray) with
 //!   the hand need, topor need and room per layer of that edge and the nets on it;
@@ -26,7 +26,7 @@ use topor_engine::geom::Vec2;
 use topor_engine::model::BoardModel;
 use topor_engine::topo::board::{self, Board};
 use topor_engine::topo::factors::{Event, Registry, WireCtx};
-use topor_engine::topo::learn::{reduce, routing_events, Words};
+use topor_engine::topo::witness::{reduce, routing_events, Words};
 use topor_engine::topo::state::{State, VertKind};
 use topor_engine::topo::witness::{chain_nodes, chains, fit_edges, kicad, pieces, sub_state, walk, Chain, Dropped, End, Locator, Spots, Walked, WitnessOpts, MM};
 

@@ -250,8 +250,8 @@ impl Bounds {
 /// items after rounding to whole nm with the exact rule (`gap < required` fails), and the exact
 /// path accepts 0.5 nm short ([`super::exact`]), so geometry computed at exactly the clearance
 /// can fail by a fraction of a nm. Measured on the drawing witness A (hand topology, margin 0):
-/// tolerance 0 rejects 116 / 103 runs on tanmatsu / hh2027, 2 nm and 10 nm reject 107 / 58,
-/// 2 um (the S2a value) 115 / 60. 10 nm is far below any fab or DRC resolution.
+/// tolerance 0 rejects 116 / 103 runs on two boards (one a private board), 2 nm and 10 nm reject
+/// 107 / 58, 2 um (the S2a value) 115 / 60. 10 nm is far below any fab or DRC resolution.
 pub const DRAW_TOL_NM: f64 = 10.0;
 
 /// [`Packer::via_cands`] cache key: triangle, net, radius bits, clearance bits.

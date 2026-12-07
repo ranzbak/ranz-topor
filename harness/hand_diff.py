@@ -12,7 +12,7 @@ board), class / engine / hand / topor widths, length, vias and layer order on bo
                           (free copper edge to foreign copper at class clearance, every 0.4 mm) fits the full width /
                           more than drawn / nothing more at the tightest piece of the neck
 Topology (unless --no-topo): engine/examples/hand_diff.rs maps both routings into ONE projection (R0 witness walk,
-learn::Words letters) and reports per pad pair same / different and the first divergent letter: the cut edge (its two
+witness::Words letters) and reports per pad pair same / different and the first divergent letter: the cut edge (its two
 obstacles) with hand load, topor load and room per layer, and the nets on it; for the focus nets (--nets, default: the
 nets with a topor neck where the hand path keeps the width) the board price of swapping the hand's copper in, per
 factor (default weights). Needs `harness.g0 export` (pcbnew in an isolated KiCad home, cached under --out) and the

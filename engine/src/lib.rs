@@ -10,7 +10,6 @@ pub mod fxhash;
 pub mod geom;
 pub mod model;
 pub mod noding;
-pub mod obstacle;
 pub mod pourcheck;
 #[cfg(feature = "python")]
 mod py;

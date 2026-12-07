@@ -48,11 +48,13 @@ pub struct RunControl {
     pub discard: Arc<AtomicBool>,
 }
 
+type HookFn = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
 /// A test-only hook: the engine asks it at a few named points (`RunControl::test_point`); a test
 /// installs a closure that acts there (reach the limit, cancel) or answers `true` to inject a fault.
 /// Not part of any option or config; unset (the default) it costs one `Option` check.
 #[derive(Clone, Default)]
-pub struct TestHook(pub Option<Arc<dyn Fn(&str) -> bool + Send + Sync>>);
+pub struct TestHook(pub Option<HookFn>);
 
 impl std::fmt::Debug for TestHook {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

@@ -76,11 +76,6 @@ impl Emphasis {
     }
 }
 
-/// A seed mixed from two (the loop's streams). O(1).
-pub fn mix_seed(a: u64, b: u64) -> u64 {
-    mix(a, b)
-}
-
 fn mix(a: u64, b: u64) -> u64 {
     // SplitMix64 finaliser of a ^ golden-ratio multiple of b.
     let mut z = a ^ b.wrapping_mul(0x9E37_79B9_7F4A_7C15);

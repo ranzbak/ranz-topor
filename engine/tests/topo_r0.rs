@@ -331,3 +331,23 @@ fn a_dead_end_stub_beside_a_track_crosses_nothing() {
     let w = witness(&m);
     assert_eq!(w.summary.crossings, 0, "{:?}", w.violations);
 }
+
+/// hand_diff's letters (witness::Words, reduce; ported from the deleted topo_s3b): A goes round
+/// the island pad of net 2 at (5, 5) once above and once below it; the two words differ.
+#[test]
+fn words_tell_the_sides_of_an_island() {
+    use topor_engine::topo::witness::{reduce, sub_state, Words};
+    let pads = [Pad::Th(1, 2.0, 5.0, 1.0), Pad::Th(1, 8.0, 5.0, 1.0), Pad::Th(2, 5.0, 5.0, 1.0), Pad::Th(2, 5.0, 9.0, 1.0)];
+    let above = board(&pads, &[(1, 0, 0.25, (2.0, 5.0), (5.0, 3.0)), (1, 0, 0.25, (5.0, 3.0), (8.0, 5.0))]);
+    let below = board(&pads, &[(1, 0, 0.25, (2.0, 5.0), (5.0, 7.0)), (1, 0, 0.25, (5.0, 7.0), (8.0, 5.0))]);
+    let word = |m: &BoardModel| {
+        let w = run(m, None, &Spots::default(), &WitnessOpts::default()).unwrap();
+        let (st, _, _) = sub_state(&w.board, m, &w.chains, &w.walked);
+        let words = Words::new(&w.board.proj);
+        assert!(words.islands(1) >= 1);
+        let wid = (0..st.wires.len()).find(|&i| st.wires[i].net == 1).unwrap();
+        reduce(words.wire(&st, wid)).into_iter().map(|x| x.0).collect::<Vec<i64>>()
+    };
+    let (a, b) = (word(&above), word(&below));
+    assert_ne!(a, b, "above {a:?} below {b:?}");
+}

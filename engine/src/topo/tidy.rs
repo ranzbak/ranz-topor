@@ -232,7 +232,7 @@ pub fn pad_ends_off_edge(model: &BoardModel, items: &mut [Item]) -> Vec<EdgeTrim
             }
             let Some(pi) = pads.iter().copied().find(|&pi| {
                 let p = &model.pads[pi];
-                (p.layers.is_empty() || p.layers.contains(&layer)) && (p.center.x as i64, -(p.center.y as i64)) == end
+                (p.layers.is_empty() || p.layers.contains(&layer)) && (p.center.x, -p.center.y) == end
             }) else {
                 continue;
             };

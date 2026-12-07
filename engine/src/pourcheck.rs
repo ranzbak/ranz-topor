@@ -149,11 +149,6 @@ impl Raster {
         self.n_islands()
     }
 
-    /// Fill area of island `l`, nm² (0 for an unknown id).
-    pub fn island_area(&self, l: u32) -> f64 {
-        self.area.get(l as usize).copied().filter(|_| l != 0).unwrap_or(0.0)
-    }
-
     /// stitch-vias lattice: the points `origin + (i * px [+ shift on odd rows], j * py)` (math
     /// frame; `shift` = half the x pitch on a staggered lattice, rounded to the via grid, 0 when
     /// straight) inside the raster whose cell is in island `l` with fill depth at least

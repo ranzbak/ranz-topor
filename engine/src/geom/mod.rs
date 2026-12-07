@@ -9,7 +9,6 @@ pub mod grid;
 pub mod kicad;
 pub mod prim;
 pub mod quant;
-pub mod tangent;
 pub mod vec2;
 
 pub use dist::{
@@ -23,5 +22,4 @@ pub use quant::{
     calc_arc_center, dequantise, is_degenerate_arc, outline_prims, quantise, quantise_chain,
     round_nm, IVec2, TrackPrim,
 };
-pub use tangent::{all_bitangents, bitangent, point_circle_tangent, GeomError};
 pub use vec2::{Orient, Vec2};

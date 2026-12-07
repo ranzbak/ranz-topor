@@ -384,8 +384,8 @@ struct Search<'s, 'p> {
     goal_at: std::collections::BTreeMap<TriId, Vec<usize>>,
     /// Target points and their cost adjustments, for the heuristic.
     gpts: Vec<(Vec2, f64)>,
-    /// Extra price (mm, >= 0) of a pass of this net through an edge: the loss-augmentation hook
-    /// of the S3b learning loop ([`super::learn`]); `None` in routing.
+    /// Extra price (mm, >= 0) of a pass of this net through an edge: a loss-augmentation hook
+    /// (the S3b learning loop used it; deleted 2026-12-07, K-10); `None` in routing.
     hook: Option<&'s PassHook<'s>>,
     /// thick-layer r3 (`[search] free_crossing`): the multiplier of the crossing price where the
     /// crossing leaves this connection a free layer and both its terminal pads are drilled (it

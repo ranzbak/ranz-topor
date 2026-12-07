@@ -42,9 +42,8 @@
 //!    a feature still gets its tip from it through the items in between; Popov's stage 2 (the
 //!    circle of a segment cut back by the segments before it) is the prefix sum. No new search.
 //! 6. **Over-full cuts** (never drop; graded, not thresholds; inflated-sketch §4.6, TopoR manual
-//!    p. 56: the minimum width only where needed). First the widths go down towards their neck
-//!    floors, all by the same fraction of their neck room; then, if that is not enough, every
-//!    gap (end clearances included) by the same factor; past that (widths alone over the cut)
+//!    p. 56: the minimum width only where needed). The widths stay (the drawing decides no
+//!    neck, DR-11); every gap (end clearances included) by the same factor; past that (widths alone over the cut)
 //!    the whole layout is scaled. The shrunk gaps are the cut's predicted violation (`squeeze`),
 //!    reported; the tips from both ends then meet (`tip_p + tip_q = cap`).
 //! 7. **Stack radii.** Per stack member: the largest tip from the vertex over the cuts at the
@@ -59,7 +58,7 @@
 //!
 //! Complexity per layer: O(items x curve segments of their stretch) for the keys (a bounding-box
 //! reject per segment), O(n log n) per cut for the order and the disagreement count, O(e log e)
-//! per stack; the tips O(n) per cut (O(n x 60) on an over-full cut, the neck bisection).
+//! per stack; the tips O(n) per cut.
 
 use super::cutflow::{flow_items_into, half_at, in_wedge, FlowItem, Measure, Stretch};
 use super::demand::{Bound, Item};
@@ -88,9 +87,6 @@ pub struct CutItem {
     pub w: f64,
     pub s: f64,
     pub net: i32,
-    /// Step b: the width the tips use (`w`: the plan's width at the cut, never necked below it,
-    /// erbs-clear).
-    pub w_tip: f64,
     /// Step b: the nearest the centre line may come to `p` / to `q` along the cut (planning norm,
     /// nm). The item's portal is `[tip_p, cap - tip_q]` from `p`.
     pub tip_p: f64,
@@ -106,9 +102,7 @@ pub struct CutItems {
     pub cap: f64,
     pub need: f64,
     pub slack: f64,
-    /// Step b, over-full cuts: width taken off by necking, and gap taken off past the necks (the
-    /// predicted violation), nm.
-    pub neck: f64,
+    /// Step b, over-full cuts: gap taken off (the predicted violation), nm.
     pub squeeze: f64,
     /// Step b: the junction half widths at the two ends (in `need`; the cut model takes them off
     /// the capacity instead).
@@ -157,10 +151,9 @@ pub struct OrderReport {
     pub stacks: usize,
     pub stack_entries: usize,
     pub stack_cycles: usize,
-    /// Step b: over-full cuts, their summed deficit, neck and squeeze (nm).
+    /// Step b: over-full cuts, their summed deficit and squeeze (nm).
     pub overfull: usize,
     pub deficit: f64,
-    pub neck: f64,
     pub squeeze: f64,
     /// Step b: stack members placed by the stack's own layout (on no cut).
     pub radius_own: usize,
@@ -444,7 +437,7 @@ pub fn order_layer(sh: &LayerSheet, sts: &[Stretch], mine: &[usize]) -> LayerOrd
                     (key, r)
                 }
             };
-            items.push(CutItem { stretch: x.stretch, kind: x.kind, t_band: x.t, key: key.unwrap_or(x.t), keyed: key.is_some(), corner, w: x.w, s: s.s, net: s.net, w_tip: x.w, tip_p: 0.0, tip_q: 0.0 });
+            items.push(CutItem { stretch: x.stretch, kind: x.kind, t_band: x.t, key: key.unwrap_or(x.t), keyed: key.is_some(), corner, w: x.w, s: s.s, net: s.net, tip_p: 0.0, tip_q: 0.0 });
         }
         items.sort_by(|a, b| a.key.total_cmp(&b.key).then(a.t_band.total_cmp(&b.t_band)).then(a.stretch.cmp(&b.stretch)).then(a.kind.cmp(&b.kind)));
         let tol = 1.0 / (c.q - c.p).len().max(1.0);
@@ -455,7 +448,7 @@ pub fn order_layer(sh: &LayerSheet, sts: &[Stretch], mine: &[usize]) -> LayerOrd
         rep.examples.extend(ex.into_iter().map(|(a, b)| Disagree { cut: ci, a: items[a].stretch, b: items[b].stretch }));
         rep.items += items.len();
         rep.keyless += items.iter().filter(|x| !x.keyed).count();
-        cuts.push(CutItems { cut: ci, items, cap: c.cap, need: 0.0, slack: 0.0, neck: 0.0, squeeze: 0.0, halves: 0.0 });
+        cuts.push(CutItems { cut: ci, items, cap: c.cap, need: 0.0, slack: 0.0, squeeze: 0.0, halves: 0.0 });
         i = j;
     }
     rep.cuts = cuts.len();
@@ -524,12 +517,11 @@ pub fn order_layer(sh: &LayerSheet, sts: &[Stretch], mine: &[usize]) -> LayerOrd
     LayerOrder { cuts, stacks, report: rep }
 }
 
-/// One item for the tips: net, width, neck floor, clearance.
+/// One item for the tips: net, width, clearance.
 #[derive(Clone, Copy, Debug)]
 pub struct TipItem {
     pub net: i32,
     pub w: f64,
-    pub floor: f64,
     pub s: f64,
 }
 
@@ -546,14 +538,13 @@ pub struct TipRules {
     pub margin: f64,
 }
 
-/// The tips of one cut: from `p`, from `q`, the widths used, and the need, neck, squeeze.
+/// The tips of one cut: from `p`, from `q`, the widths used, and the need, squeeze.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Tips {
     pub tip_p: Vec<f64>,
     pub tip_q: Vec<f64>,
     pub w: Vec<f64>,
     pub need: f64,
-    pub neck: f64,
     pub squeeze: f64,
 }
 
@@ -641,9 +632,8 @@ fn layout(its: &[TipItem], w: &[f64], lo: Bound, hi: Bound, half_lo: f64, half_h
 }
 
 /// The spoke tips of the items of one cut (in order from `p`, ends `bp` / `bq` holding `half_p`
-/// / `half_q` of own junction copper) in a cut of length `cap` (planning norm). Over-full: necks
-/// first (every width by the same fraction of its neck room, bisected), then the gaps by one
-/// factor, then the whole layout; the tips from both ends then meet. O(n), O(60 n) over-full.
+/// / `half_q` of own junction copper) in a cut of length `cap` (planning norm). Over-full: the
+/// gaps by one factor, then the whole layout; the tips from both ends then meet. O(n).
 pub fn cut_tips(items: &[TipItem], bp: Bound, bq: Bound, half_p: f64, half_q: f64, cap: f64, r: TipRules) -> Tips {
     let (its, bp, bq) = ruled(items, bp, bq, r);
     let n = its.len();
@@ -673,39 +663,15 @@ pub fn cut_tips(items: &[TipItem], bp: Bound, bq: Bound, half_p: f64, half_q: f6
             let need_m = layout(&its, &w0, bp, bq, half_p, half_q, 1.0, m).1;
             let e = if need_m <= cap || need_m <= need { m } else { m * ((cap - need) / (need_m - need)).clamp(0.0, 1.0) };
             let (tp, tq, _) = run(&w0, 1.0, e);
-            return Tips { tip_p: tp, tip_q: tq, w: w0, need, neck: 0.0, squeeze: 0.0 };
+            return Tips { tip_p: tp, tip_q: tq, w: w0, need, squeeze: 0.0 };
         }
-        return Tips { tip_p: tp, tip_q: tq, w: w0, need, neck: 0.0, squeeze: 0.0 };
+        return Tips { tip_p: tp, tip_q: tq, w: w0, need, squeeze: 0.0 };
     }
-    // Necks: w(f) = w - f (w - floor), the need falls monotonically in f.
-    let wf = |f: f64| -> Vec<f64> { its.iter().map(|x| x.w - f * (x.w - x.floor.min(x.w)).max(0.0)).collect() };
-    let need_at = |f: f64, g: f64| layout(&its, &wf(f), bp, bq, half_p, half_q, g, 0.0).1;
-    let f = if need_at(1.0, 1.0) <= cap {
-        let (mut a, mut b) = (0.0, 1.0);
-        for _ in 0..60 {
-            let m = 0.5 * (a + b);
-            if need_at(m, 1.0) <= cap {
-                b = m;
-            } else {
-                a = m;
-            }
-        }
-        b
-    } else {
-        1.0
-    };
-    let w = wf(f);
-    // The need the necks took off (a same-net run counts its widest member once).
-    let neck = need - need_at(f, 1.0);
-    // Gaps: the need is linear in g (widths fixed).
-    let (n1, n0) = (need_at(f, 1.0), need_at(f, 0.0));
-    if n1 <= cap {
-        let (tp, tq, _) = run(&w, 1.0, 0.0);
-        return Tips { tip_p: tp, tip_q: tq, w, need, neck, squeeze: 0.0 };
-    }
+    // Gaps: the need is linear in g (widths fixed: the drawing decides no neck, DR-11).
+    let (n1, n0) = (need, layout(&its, &w0, bp, bq, half_p, half_q, 0.0, 0.0).1);
     let g = if n1 > n0 { ((cap - n0) / (n1 - n0)).clamp(0.0, 1.0) } else { 0.0 };
-    let (mut tp, mut tq, ng) = run(&w, g, 0.0);
-    // Everything past the necks is the predicted violation: gaps, then overlapping widths.
+    let (mut tp, mut tq, ng) = run(&w0, g, 0.0);
+    // Everything over the cut is the predicted violation: gaps, then overlapping widths.
     let squeeze = n1 - cap;
     if ng > cap && ng > 0.0 {
         // Widths alone over the cut: the whole layout scaled.
@@ -714,7 +680,7 @@ pub fn cut_tips(items: &[TipItem], bp: Bound, bq: Bound, half_p: f64, half_q: f6
             *t *= k;
         }
     }
-    Tips { tip_p: tp, tip_q: tq, w, need, neck, squeeze }
+    Tips { tip_p: tp, tip_q: tq, w: w0, need, squeeze }
 }
 
 /// A point at planning-norm distance `rho` from `p` along cut `c` (the norm is homogeneous, so
@@ -743,7 +709,7 @@ pub fn radii_layer_m(sh: &LayerSheet, sts: &[Stretch], mine: &[usize], o: &mut L
     // width at the cut (`x.w`, the nearest pass's `pass_w`; the floor where the plan necked). A cut
     // that fits only below it is over-full (a predicted squeeze): the ERBS was otherwise checked
     // clean at a width the drawing never draws (DR-11: the drawing decides no neck; NECK-PLAN).
-    let item = |x: &CutItem| TipItem { net: x.net, w: x.w, floor: x.w, s: x.s };
+    let item = |x: &CutItem| TipItem { net: x.net, w: x.w, s: x.s };
     let rep = &mut o.report;
     for ci in &mut o.cuts {
         let c = &sh.cuts[ci.cut];
@@ -753,18 +719,15 @@ pub fn radii_layer_m(sh: &LayerSheet, sts: &[Stretch], mine: &[usize], o: &mut L
         for (k, x) in ci.items.iter_mut().enumerate() {
             x.tip_p = t.tip_p[k];
             x.tip_q = t.tip_q[k];
-            x.w_tip = t.w[k];
         }
         ci.cap = c.cap;
         ci.need = t.need;
         ci.slack = c.cap - t.need;
-        ci.neck = t.neck;
         ci.squeeze = t.squeeze;
         ci.halves = half(c.fp) + half(c.fq);
         if ci.slack < -1.0 {
             rep.overfull += 1;
             rep.deficit -= ci.slack;
-            rep.neck += t.neck;
             rep.squeeze += t.squeeze;
         }
     }
@@ -810,7 +773,7 @@ pub fn radii_layer_m(sh: &LayerSheet, sts: &[Stretch], mine: &[usize], o: &mut L
             .map(|(&s, &k)| {
                 let x = &sts[s];
                 let idx = pidx.entry(s).or_insert_with(|| x.pass_index());
-                TipItem { net: x.net, w: x.width_at_idx(idx, x.band[k]), floor: x.w_floor, s: x.s }
+                TipItem { net: x.net, w: x.width_at_idx(idx, x.band[k]), s: x.s }
             })
             .collect();
         let r = TipRules { pairwise, regime: regime(at), margin };
@@ -890,7 +853,7 @@ pub fn summary(m: &Measure, ords: &[LayerOrder], layer_names: &dyn Fn(usize) -> 
                     "layer": layer_names(l), "cuts": r.cuts, "items": r.items, "keyless": r.keyless,
                     "tied_pairs": r.tied_pairs, "disagree": r.disagree, "stacks": r.stacks,
                     "stack_entries": r.stack_entries, "stack_cycles": r.stack_cycles, "examples": ex,
-                    "overfull": r.overfull, "deficit_mm": r.deficit / 1e6, "neck_mm": r.neck / 1e6,
+                    "overfull": r.overfull, "deficit_mm": r.deficit / 1e6,
                     "squeeze_mm": r.squeeze / 1e6, "radius_own": r.radius_own,
                     "radius_pushed": r.radius_pushed, "radius_push_mm": r.radius_push / 1e6, "need_diff": r.need_diff,
                 })
@@ -1174,8 +1137,8 @@ mod tests {
         v.iter().map(|x| (x / 1e3).round() / 1e3).collect()
     }
 
-    fn ti(net: i32, w: f64, s: f64, floor: f64) -> TipItem {
-        TipItem { net, w: w * 1e6, s: s * 1e6, floor: floor * 1e6 }
+    fn ti(net: i32, w: f64, s: f64) -> TipItem {
+        TipItem { net, w: w * 1e6, s: s * 1e6 }
     }
 
     const PAD: Bound = Bound::Pad { net: Some(1), clear: 0.2e6 };
@@ -1195,7 +1158,7 @@ mod tests {
                 .map(|_| {
                     let net = rng.gen_range(1..5);
                     let w = rng.gen_range(0.1e6..0.8e6);
-                    TipItem { net, w, floor: 0.5 * w, s: s_of(net) }
+                    TipItem { net, w, s: s_of(net) }
                 })
                 .collect();
             let end = |rng: &mut rand_chacha::ChaCha8Rng| match rng.gen_range(0..4) {
@@ -1276,9 +1239,9 @@ mod tests {
     /// replaces them all. The need equals `cutflow::needs` / `demand::need_in`.
     #[test]
     fn mixed_clearance_tips() {
-        let its = [ti(10, 0.25, 0.2, 0.25), ti(11, 0.25, 0.3, 0.25), ti(12, 0.25, 0.2, 0.25)];
+        let its = [ti(10, 0.25, 0.2), ti(11, 0.25, 0.3), ti(12, 0.25, 0.2)];
         let items: Vec<Item> = its.iter().map(|x| Item { net: x.net, w: x.w, s: x.s }).collect();
-        let floors: Vec<f64> = its.iter().map(|x| x.floor).collect();
+        let floors: Vec<f64> = its.iter().map(|x| x.w).collect();
         let t = cut_tips(&its, PAD, PAD, 0.0, 0.0, 3e6, PAIR);
         assert_eq!(mm3(&t.tip_p), vec![0.325, 0.875, 1.425]);
         assert_eq!(mm3(&t.tip_q), vec![1.425, 0.875, 0.325]);
@@ -1290,35 +1253,27 @@ mod tests {
         assert_eq!(mm3(&r.tip_p), vec![0.275, 0.675, 1.075]);
         assert!(close(r.need, super::super::demand::need_in(Some(0.15e6), &items, PAD, PAD)));
         // Own-net items: no gap between them, none to their own pad, the run on the vertex.
-        let own = [ti(1, 0.25, 0.2, 0.25), ti(1, 0.3, 0.2, 0.3), ti(12, 0.25, 0.2, 0.25)];
+        let own = [ti(1, 0.25, 0.2), ti(1, 0.3, 0.2), ti(12, 0.25, 0.2)];
         let items: Vec<Item> = own.iter().map(|x| Item { net: x.net, w: x.w, s: x.s }).collect();
         let o = cut_tips(&own, PAD, PAD, 0.0, 0.0, 3e6, PAIR);
         assert_eq!(mm3(&o.tip_p), vec![0.0, 0.0, 0.475]);
         assert!(close(o.need, super::super::demand::need(&items, PAD, PAD)));
     }
 
-    /// Over-full: necks first (all widths by one fraction of their neck room), then every gap by
-    /// one factor, then the whole layout; the tips from both ends meet, the rest is the
-    /// predicted violation.
+    /// Over-full: every gap by one factor, then the whole layout; the tips from both ends meet,
+    /// the rest is the predicted violation. The widths stay.
     #[test]
-    fn overfull_necks_then_gaps() {
-        let its = [ti(10, 0.25, 0.2, 0.2), ti(11, 0.25, 0.2, 0.2), ti(12, 0.25, 0.2, 0.2)];
+    fn overfull_gaps_then_layout() {
+        let its = [ti(10, 0.25, 0.2), ti(11, 0.25, 0.2), ti(12, 0.25, 0.2)];
+        // The four gaps 0.2 -> 0.1875 (0.05 over 0.8).
         let t = cut_tips(&its, PAD, PAD, 0.0, 0.0, 1.5e6, PAIR);
-        assert!(close(t.need, 1.55e6) && close(t.neck, 0.05e6) && t.squeeze == 0.0, "{t:?}");
-        assert!(t.w.iter().all(|&w| (w - 0.25e6 + 0.05e6 / 3.0).abs() < 1.0), "{:?}", t.w);
-        for i in 0..3 {
-            assert!((t.tip_p[i] + t.tip_q[i] - 1.5e6).abs() < 1.0);
-        }
-        // No neck room: the four gaps 0.2 -> 0.1875 (0.05 over 0.8).
-        let hard: Vec<TipItem> = its.iter().map(|x| TipItem { floor: x.w, ..*x }).collect();
-        let t = cut_tips(&hard, PAD, PAD, 0.0, 0.0, 1.5e6, PAIR);
-        assert!(t.neck == 0.0 && close(t.squeeze, 0.05e6), "{t:?}");
+        assert!(close(t.squeeze, 0.05e6), "{t:?}");
         assert!(t.tip_p.iter().zip([0.3125e6, 0.75e6, 1.1875e6]).all(|(&a, b)| close(a, b)), "{:?}", t.tip_p);
         for i in 0..3 {
             assert!((t.tip_p[i] + t.tip_q[i] - 1.5e6).abs() < 1.0);
         }
         // Widths alone over the cut: everything scaled, still meeting.
-        let t = cut_tips(&hard, PAD, PAD, 0.0, 0.0, 0.5e6, PAIR);
+        let t = cut_tips(&its, PAD, PAD, 0.0, 0.0, 0.5e6, PAIR);
         assert!(close(t.squeeze, 1.05e6), "{t:?}");
         for i in 0..3 {
             assert!((t.tip_p[i] + t.tip_q[i] - 0.5e6).abs() < 1.0);
@@ -1333,7 +1288,7 @@ mod tests {
     /// none (its tips are the squeezed ones without the margin).
     #[test]
     fn margin_tips_as_far_as_the_slack_allows() {
-        let its = [ti(10, 0.25, 0.2, 0.25), ti(11, 0.25, 0.2, 0.25), ti(12, 0.25, 0.2, 0.25)];
+        let its = [ti(10, 0.25, 0.2), ti(11, 0.25, 0.2), ti(12, 0.25, 0.2)];
         let mr = |m: f64| TipRules { margin: m, ..PAIR };
         let t0 = cut_tips(&its, PAD, PAD, 0.0, 0.0, 1.6e6, PAIR);
         let t = cut_tips(&its, PAD, PAD, 0.0, 0.0, 1.6e6, mr(10.0));
@@ -1362,7 +1317,7 @@ mod tests {
         assert_eq!(t, cut_tips(&its, PAD, PAD, 0.0, 0.0, 1.5e6, PAIR));
         // an own-net run at its pad: on the vertex, no margin; the foreign item after it gets one
         // gap's margin from the run and none at the far end of its own
-        let own = [ti(1, 0.25, 0.2, 0.25), ti(1, 0.3, 0.2, 0.3), ti(12, 0.25, 0.2, 0.25)];
+        let own = [ti(1, 0.25, 0.2), ti(1, 0.3, 0.2), ti(12, 0.25, 0.2)];
         let o0 = cut_tips(&own, PAD, PAD, 0.0, 0.0, 3e6, PAIR);
         let o = cut_tips(&own, PAD, PAD, 0.0, 0.0, 3e6, mr(10.0));
         assert_eq!(&o.tip_p[..2], &o0.tip_p[..2]);
@@ -2266,7 +2221,7 @@ mod tests {
     /// `demand::need_by`), not its edge member's.
     #[test]
     fn own_run_gap_uses_run_max_clearance() {
-        let its = [ti(1, 0.25, 0.3, 0.25), ti(1, 0.25, 0.1, 0.25), ti(12, 0.25, 0.1, 0.25)];
+        let its = [ti(1, 0.25, 0.3), ti(1, 0.25, 0.1), ti(12, 0.25, 0.1)];
         let items: Vec<Item> = its.iter().map(|x| Item { net: x.net, w: x.w, s: x.s }).collect();
         let t = cut_tips(&its, PAD, Bound::Open, 0.0, 0.0, 3e6, PAIR);
         // Run on p (tip 0, reaches 0.125), gap 0.3 (the run's max), then 0.125: 0.55.
@@ -2282,7 +2237,7 @@ mod tests {
     /// run sits on the end at the half width; the caveat sum for run members.
     #[test]
     fn junction_halves_and_own_run_tips() {
-        let its = [ti(10, 0.25, 0.2, 0.25), ti(11, 0.25, 0.2, 0.25)];
+        let its = [ti(10, 0.25, 0.2), ti(11, 0.25, 0.2)];
         let a = cut_tips(&its, PAD, PAD, 0.0, 0.0, 3e6, PAIR);
         let b = cut_tips(&its, PAD, PAD, 0.1e6, 0.05e6, 3e6, PAIR);
         for i in 0..2 {
@@ -2290,7 +2245,7 @@ mod tests {
         }
         assert!(close(b.need, a.need + 0.15e6));
         // Own run (net 1 = the PAD's) at p with a junction half 0.1: the run's tips are 0.1.
-        let own = [ti(1, 0.2, 0.2, 0.2), ti(1, 0.3, 0.2, 0.3), ti(12, 0.25, 0.2, 0.25)];
+        let own = [ti(1, 0.2, 0.2), ti(1, 0.3, 0.2), ti(12, 0.25, 0.2)];
         let t = cut_tips(&own, PAD, Bound::Open, 0.1e6, 0.0, 3e6, PAIR);
         assert_eq!(mm3(&t.tip_p[..2]), vec![0.1, 0.1]);
         // Caveat: tip_p + tip_q = need - (max_w - w_i) / 2 for run members, = need otherwise.

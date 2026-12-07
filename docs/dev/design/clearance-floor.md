@@ -29,7 +29,7 @@ max(net class clearance, Board Setup minimum).
   holds KiCad's value.
 - `Rules::clearance_of(net)` (model.rs) = `net_rule(net).clearance`. Every engine read of a net's copper clearance goes
   through it (decompose, drawing index and via room, vias.rs, board obstacles, checker, pourcheck, pourplan, draw_phase,
-  fixed, witness, planes, stitch, classic obstacle.rs). The old `.max(min_clearance)` on a clearance is gone: it made a
+  fixed, witness, planes, stitch). The old `.max(min_clearance)` on a clearance is gone: it made a
   phantom violation on CUS15 and packed the net at 0.2. `min_clearance` stays in the model for the plugin report and
   the diff-pair gap floor (`check.rs` coupled relief).
 - Clearance regions (`clearance_regions`) replace, unfloored (custom rule wins), as before.

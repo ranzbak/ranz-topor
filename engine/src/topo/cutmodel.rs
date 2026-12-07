@@ -998,19 +998,6 @@ impl<'a> CutPrice<'a> {
         a
     }
 
-    /// plan-dots: the middle of every cut [`CutPrice::overfull`] counts (math frame, nm), in
-    /// layer and cut order. `len() == overfull()`. O(cuts).
-    pub fn over_places(&self) -> Vec<crate::geom::Vec2> {
-        let mut out = Vec::new();
-        for (l, cs) in self.cuts.iter().enumerate() {
-            for (ci, _) in cs.iter().enumerate().filter(|(_, c)| c.live && !c.items.is_empty() && c.slack < -OVER_TOL) {
-                let cut = &self.sheets[l].cuts[ci];
-                out.push((cut.p + cut.q) * 0.5);
-            }
-        }
-        out
-    }
-
     /// Shopping list 2.4, the shrinkage level of the price: the cuts that fit only necked (or not
     /// even at the floors: their whole necking), `(count, sum of red / pitch, price)` with `red`
     /// the width reduction below the nominal widths ([`shrink_need`]) and the price `shrink_mm x
@@ -1066,12 +1053,6 @@ impl<'a> CutPrice<'a> {
         v
     }
 
-    /// Whether cut `ci` of layer `l` is over-full.
-    pub fn is_over(&self, l: usize, ci: usize) -> bool {
-        let c = &self.cuts[l][ci];
-        !c.items.is_empty() && c.slack < -OVER_TOL
-    }
-
     /// Whether cut `ci` of layer `l` is not over-full with the wires `gone` taken out (the P4
     /// rip-up's stop test, the per-edge `fits_without` of the cut model). O(items log items).
     pub fn fits_without(&self, l: usize, ci: usize, gone: &BTreeSet<WireId>) -> bool {
@@ -1095,11 +1076,6 @@ impl<'a> CutPrice<'a> {
     /// The items of cut `ci` on layer `l` as last installed (sorted along the cut).
     pub fn cut_items(&self, l: usize, ci: usize) -> &[Itm] {
         &self.cuts[l][ci].items
-    }
-
-    /// The (wire, traversal) of every item of cut `ci` on layer `l` (vias and runs).
-    pub fn items_at(&self, l: usize, ci: usize) -> Vec<(WireId, usize)> {
-        self.cuts[l][ci].items.iter().map(|x| (x.wire, x.k)).collect()
     }
 
     /// Every cut that carries items: `(layer, p, q, capacity, need, slack, wires)` (nm, engine

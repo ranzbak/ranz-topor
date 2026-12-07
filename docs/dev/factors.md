@@ -242,19 +242,9 @@ the drawing changes no layer and removes no via.
 
 ## Learning weights from hand routings
 
-`topo/learn.rs` fits factor weights to hand-routed boards by maximum margin planning (Ratliff, Bagnell & Zinkevich
-2006, subgradient method); the module doc defines the factor totals, the loss (hand stretches whose topology word the
-engine does not reproduce) and the loss-augmented search (`State::search_hooked`). Learned weights are output only,
-never applied by default:
-
-```bash
-cd engine && cargo run --release --example learn -- --board NAME HAND.json INPUT.json [--board ...] \
-    --hold-out NAME --out learned.json --toml learned.toml        # one fold
-.venv/bin/python -m harness.learn all --out scratch/topo-s3b      # hold-out rotation + full-engine evaluation
-```
-
-`harness.learn` writes `report.md` (default vs learned per held-out board, candidate factors from the hand vs engine
-event rates) and `learned-avg.toml`, a `[factors] weight = { ... }` snippet to copy into `topor.toml` by hand.
+The S3b learning loop (`topo/learn.rs`, `harness/learn.py`: maximum margin planning after Ratliff, Bagnell & Zinkevich
+2006) was deleted 2026-12-07 (K-10, user decision: keep hand_diff only); git history keeps it. Comparing a route with a
+hand routing stays: `engine/examples/hand_diff.rs` and `harness/hand_diff.py` on `topo/witness.rs`.
 
 ## Tests
 

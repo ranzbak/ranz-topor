@@ -13,7 +13,8 @@
 use super::board::{self, Board, BuildOpts};
 use super::demand::{self, Bound, Item};
 use super::layers::{self, LayerParams};
-use super::state::{interleave, point_in_poly, EdgeId, ObsId, State, TriId, VertId, Wire, NO_OBS};
+use super::factors::Event;
+use super::state::{interleave, point_in_poly, EdgeId, ObsId, Projection, State, TriId, VertId, VertKind, Wire, WireId, NO_OBS};
 use crate::geom::dist::seg_dist;
 use crate::geom::quant::TrackPrim;
 use crate::geom::{point_skeleton, Arc, Vec2};
@@ -1603,18 +1604,6 @@ pub fn crossings_report(
                             out.mismatch_contact += 1;
                         }
                     }
-                    let touching = geo[i].is_empty() || geo[j].is_empty() || geo[i].iter().any(|&(p, q, _)| {
-                        geo[j].iter().any(|&(r, u, _)| seg_dist(r, p, q).min(seg_dist(u, p, q)).min(seg_dist(p, r, u)).min(seg_dist(q, r, u)) < 1.0)
-                    });
-                    if !near && !touching && crate::dbg::on("R0_DEBUG") {
-                        let f = |g: &Pieces| g.iter().map(|s| format!("({:.4},{:.4})->({:.4},{:.4})L{}", s.0.x / MM, -s.0.y / MM, s.1.x / MM, -s.1.y / MM, s.2)).collect::<Vec<_>>().join(" ");
-                        let cs = pr.tris[t].map(|v| format!("({:.4},{:.4})", pr.pos[v].x / MM, -pr.pos[v].y / MM)).join(" ");
-                        eprintln!("  tri corners {cs}; chords A {cha:?} B {chb:?}; turns A {:?} B {:?}; wire a/b {:?}/{:?} k {ka}/{kb} of {}/{}", st.wires[wa].turns, st.wires[wb].turns, (st.wires[wa].a, st.wires[wa].b), (st.wires[wb].a, st.wires[wb].b), st.wires[wa].passes.len(), st.wires[wb].passes.len());
-                        for (nm, c) in [("A", ca), ("B", cb)] {
-                            eprintln!("  chain {nm}: {}", chains[c].pts.iter().zip(&chains[c].meta).map(|(p, m)| format!("({:.3},{:.3})L{}{}", p.x / MM, -p.y / MM, m.layer, if m.virt { "v" } else { "" })).collect::<Vec<_>>().join(" "));
-                        }
-                        eprintln!("mismatch tri {t} nets {}/{} topo {n_topo} geo {n_geo} geo_same {geo_same}: A {} | B {}", st.wires[wa].net, st.wires[wb].net, f(&geo[i]), f(&geo[j]));
-                    }
                 }
                 if n_topo == 0 {
                     continue;
@@ -1881,3 +1870,236 @@ pub fn run(hand: &BoardModel, g0: Option<&G0In>, spots: &Spots, o: &WitnessOpts)
     Ok(Witness { summary: s, violations, chains: chs, walked, wire_of, wire_crossings: pw, g0_violations, edge_needs, board: b })
 }
 
+
+// ---- Words and routing events (moved from the retired learning loop; hand_diff uses them) ----
+
+/// The obstacle a vertex belongs to (`usize::MAX` = the board edge); `None` for a Steiner, split
+/// or chain-node vertex.
+fn owner(pr: &Projection, v: usize) -> Option<usize> {
+    match pr.vkind[v] {
+        VertKind::Outline(o) | VertKind::Centre(o) => Some(o),
+        VertKind::Edge => Some(usize::MAX),
+        VertKind::Free | VertKind::Node => None,
+    }
+}
+
+/// Whether edge `e` is a cut for a wire of `net`: its ends belong to two different obstacles,
+/// neither of them copper of `net` itself (a pass through a *cut*: a CDT edge whose two ends belong to two different obstacles).
+pub fn is_cut(pr: &Projection, e: EdgeId, net: i32) -> bool {
+    let [p, q] = pr.edges[e];
+    let foreign = |o: usize| o == usize::MAX || pr.obstacles[o].net != Some(net);
+    matches!((owner(pr, p), owner(pr, q)), (Some(a), Some(b)) if a != b && foreign(a) && foreign(b))
+}
+
+/// The letters a wire's topology is written in (a pass through a *cut*: a CDT edge whose two ends belong to two different obstacles): a pass through cut `e` is
+/// `+(e + 1)` from the side of `edge_tris[e][0]`, `-(e + 1)` the other way; a crossing of island
+/// ray `i` is `+(E + 1 + i)` left to right, `-(E + 1 + i)` back (E = number of edges).
+pub struct Words {
+    /// Ray origins (vertex ids), one per vertex that is the top of an island for some net.
+    rays: Vec<usize>,
+    /// Per net: its island rays, sorted by origin x.
+    of_net: BTreeMap<i32, Vec<usize>>,
+    n_edges: usize,
+}
+
+impl Words {
+    /// The island rays of `pr`, per net N: the vertices of obstacles that are not N's copper,
+    /// joined by the cuts for N and the edges inside one obstacle, form components; a component
+    /// not joined to the board edge is an island for N and gets a vertical ray (+y) from its
+    /// highest (then rightmost) vertex. O(nets x (V + E)).
+    pub fn new(pr: &Projection) -> Words {
+        let n = pr.pos.len();
+        fn find(p: &mut [usize], mut x: usize) -> usize {
+            while p[x] != x {
+                p[x] = p[p[x]];
+                x = p[x];
+            }
+            x
+        }
+        let nets: BTreeSet<i32> = pr.obstacles.iter().filter_map(|o| o.net).filter(|&n| n > 0).collect();
+        let mut ray_of: BTreeMap<usize, usize> = BTreeMap::new();
+        let mut rays: Vec<usize> = Vec::new();
+        let mut of_net: BTreeMap<i32, Vec<usize>> = BTreeMap::new();
+        let mut parent: Vec<usize> = Vec::new();
+        for &net in &nets {
+            let solid = |v: usize| owner(pr, v).is_some_and(|o| o == usize::MAX || pr.obstacles[o].net != Some(net));
+            parent.clear();
+            parent.extend(0..=n); // n = the board edge
+            for v in 0..n {
+                if pr.vkind[v] == VertKind::Edge {
+                    let a = find(&mut parent, v);
+                    parent[a] = n;
+                }
+            }
+            for &[p, q] in &pr.edges {
+                if solid(p) && solid(q) {
+                    let (a, b) = (find(&mut parent, p), find(&mut parent, q));
+                    if a != b {
+                        parent[a.min(b)] = a.max(b);
+                    }
+                }
+            }
+            let root_edge = find(&mut parent, n);
+            let mut top: BTreeMap<usize, usize> = BTreeMap::new(); // component root -> highest vertex
+            for v in (0..n).filter(|&v| solid(v) && pr.vkind[v] != VertKind::Edge) {
+                let r = find(&mut parent, v);
+                if r == root_edge {
+                    continue;
+                }
+                let e = top.entry(r).or_insert(v);
+                let (a, b) = (pr.pos[v], pr.pos[*e]);
+                if a.y > b.y || (a.y == b.y && a.x > b.x) {
+                    *e = v;
+                }
+            }
+            let mut ids: Vec<usize> = top
+                .values()
+                .map(|&v| {
+                    *ray_of.entry(v).or_insert_with(|| {
+                        rays.push(v);
+                        rays.len() - 1
+                    })
+                })
+                .collect();
+            ids.sort_by(|&a, &b| pr.pos[rays[a]].x.total_cmp(&pr.pos[rays[b]].x).then(a.cmp(&b)));
+            of_net.insert(net, ids);
+        }
+        Words { rays, of_net, n_edges: pr.edges.len() }
+    }
+
+    /// Islands of `net` (rays its wires are read against).
+    pub fn islands(&self, net: i32) -> usize {
+        self.of_net.get(&net).map_or(0, Vec::len)
+    }
+
+    /// The letters of alive wire `w` of `st`, each with the index of the pass it belongs to (a
+    /// ray crossing in traversal k belongs to pass min(k, n - 1)); rays are those of the wire's
+    /// net. O(passes x rays of the net in the x range of a piece).
+    pub fn wire(&self, st: &State, w: WireId) -> Vec<(i64, usize)> {
+        let pr = st.proj;
+        let wi = &st.wires[w];
+        let n = wi.passes.len();
+        let pts = st.polyline(w);
+        let by_x: &[usize] = self.of_net.get(&wi.net).map_or(&[], |v| v.as_slice());
+        let mut out = Vec::new();
+        for k in 0..pts.len() - 1 {
+            let (a, b) = (pts[k], pts[k + 1]);
+            let tag = k.min(n.saturating_sub(1));
+            let (lo, hi) = if a.x <= b.x { (a.x, b.x) } else { (b.x, a.x) };
+            let start = by_x.partition_point(|&i| pr.pos[self.rays[i]].x <= lo);
+            let mut hits: Vec<(f64, i64)> = Vec::new();
+            for &i in &by_x[start..] {
+                let o = pr.pos[self.rays[i]];
+                if o.x > hi {
+                    break;
+                }
+                // Half-open in x: (lo, hi], so a piece ending on the ray line counts once.
+                let t = (o.x - a.x) / (b.x - a.x);
+                let y = a.y + (b.y - a.y) * t;
+                if y > o.y {
+                    let id = (self.n_edges + 1 + i) as i64;
+                    hits.push((t, if b.x > a.x { id } else { -id }));
+                }
+            }
+            hits.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
+            out.extend(hits.into_iter().map(|h| (h.1, tag)));
+            if k < n {
+                let e = st.passes[wi.passes[k]].edge;
+                if is_cut(pr, e, wi.net) {
+                    let id = (e + 1) as i64;
+                    out.push((if pr.edge_tris[e][0] == Some(wi.tris[k]) { id } else { -id }, k));
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Free reduction of a word: a letter followed by its inverse cancels. O(word).
+pub fn reduce<T: Copy>(run: impl IntoIterator<Item = (i64, T)>) -> Vec<(i64, T)> {
+    let mut out: Vec<(i64, T)> = Vec::new();
+    for (l, t) in run {
+        if out.last().is_some_and(|x| x.0 == -l) {
+            out.pop();
+        } else {
+            out.push((l, t));
+        }
+    }
+    out
+}
+
+/// The events of every alive wire of a complete `st` that `keep` accepts .
+/// `vias[w]` = vias of wire `w`. O(passes x traversals per triangle).
+pub fn routing_events(st: &State, vias: &[u32], ws0: f64, keep: &dyn Fn(WireId) -> bool) -> Vec<Event> {
+    let pr = st.proj;
+    let mut out = Vec::new();
+    for w in 0..st.wires.len() {
+        let wi = &st.wires[w];
+        if !wi.alive || !keep(w) {
+            continue;
+        }
+        let pl = st.polyline(w);
+        let mm = pl.windows(2).map(|p| (p[1] - p[0]).len()).sum::<f64>() / MM;
+        out.push(Event::Length { wire: w, mm, scale: (wi.w + wi.s) / ws0 });
+        let nv = vias.get(w).copied().unwrap_or(0);
+        if nv > 0 {
+            out.push(Event::Via { wire: w, count: nv, at: None });
+        }
+        for c in st.crossings(w) {
+            if c.other > w || !keep(c.other) {
+                out.push(Event::Crossing { a: w, b: c.other, tri: c.tri, same_net: st.wires[c.other].net == wi.net });
+            }
+        }
+        let me = super::demand::Item { net: wi.net, w: wi.w, s: wi.s };
+        for &t in &wi.tris {
+            for pad in st.blocked_pads(t, wi.net) {
+                out.push(Event::BlocksPad { wire: w, tri: t, pad });
+            }
+        }
+        // P2's layer pin: a via implied where a stretch fixed to some layers meets one fixed to
+        // others (or the end pad's layer), once per change.
+        let edges: Vec<usize> = wi.passes.iter().map(|&p| st.passes[p].edge).collect();
+        let end = |v, obs| super::init::TreeEnd { v, obs, on: None, adj: 0.0, arms: [None; 4] };
+        // D6b: with the different-net stretches it crosses (their held layers).
+        let mut xl: Vec<Vec<(u64, u64)>> = vec![Vec::new(); wi.tris.len()];
+        for c in st.crossings(w) {
+            let on = st.wires[c.other].net;
+            if on != wi.net {
+                xl[c.k].push((st.stretch_layers(c.other)[c.other_k], pr.allowed(c.tri, on).map_or(0, |m| m.0)));
+            }
+        }
+        let (forced, unl) = st.layer_walk(wi.net, wi.w, wi.s, &end(wi.a, wi.pa), &end(wi.b, wi.pb), &edges, &wi.tris, &|k| xl[k].clone());
+        for e in forced {
+            out.push(Event::LayerForced { wire: w, edge: e });
+        }
+        for e in unl {
+            out.push(Event::Overflow { wire: w, edge: e });
+        }
+        for (j, &p) in wi.passes.iter().enumerate() {
+            let e = st.passes[p].edge;
+            let (t0, t1) = (wi.tris[j], wi.tris[j + 1]);
+            let alone = pr.edge_demand(e, &[me]);
+            let need = st.edge_need(e, None);
+            if st.room_across(e, t0, t1, wi.net).is_some_and(|room| need > room) {
+                out.push(Event::Overflow { wire: w, edge: e });
+            }
+            if st.history[e] > 0.0 {
+                out.push(Event::Congestion { wire: w, edge: e, history: st.history[e] });
+            }
+            if let (Some(m0), Some(m1)) = (pr.allowed(t0, wi.net), pr.allowed(t1, wi.net)) {
+                if let Some(amount_nm) = st.ignored_violation(e, m0.0 & m1.0, wi.net, alone) {
+                    let [a, b] = pr.edges[e];
+                    out.push(Event::IgnoredRuleViolated { rule: "copper_edge_clearance".into(), at: (pr.pos[a] + pr.pos[b]) * 0.5, amount_nm });
+                }
+            }
+            if let Some(room) = st.room_best_layer(e, t0, t1, wi.net) {
+                let ord = &st.edge_order[e];
+                let g = ord.iter().position(|&x| x == p).unwrap_or(0);
+                if g > 0 && g + 1 < ord.len() {
+                    out.push(Event::Squeeze { wire: w, edge: e, slack_nm: room - need, pitch_nm: wi.w + wi.s });
+                }
+            }
+        }
+    }
+    out
+}

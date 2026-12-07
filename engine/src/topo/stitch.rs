@@ -1106,7 +1106,7 @@ impl<'a> Ctx<'a> {
     }
 }
 
-/// stitch-vias round 5: how the stitching vias were placed (notes; tools/stitchvias_lattice_share.py).
+/// stitch-vias round 5: how the stitching vias were placed (notes).
 #[derive(Clone, Debug, Default)]
 struct Kinds {
     /// Vias on a board-lattice point.

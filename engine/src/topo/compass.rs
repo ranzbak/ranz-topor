@@ -192,7 +192,8 @@ fn foreign_hits(st: &State, events: &[Vec<(usize, f64, i32)>], bottom: i32) -> V
         let Some(lw) = layers.get(w).filter(|l| l.len() == wi.tris.len()) else { continue };
         let n = wi.passes.len();
         // Per object: the layer bits it blocks for this wire and the chords inside it.
-        let mut inside: Vec<(usize, u64, Vec<(Vec2, Vec2)>)> = Vec::new();
+        type Inside = (usize, u64, Vec<(Vec2, Vec2)>);
+        let mut inside: Vec<Inside> = Vec::new();
         for (k, &t) in wi.tris.iter().enumerate() {
             let on = lw[k] & all;
             if on == 0 {
