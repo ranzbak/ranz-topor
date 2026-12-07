@@ -53,6 +53,17 @@ tools/gui_e2e.sh wiccon-2023 scratch/k1/gui/wiccon --from-hand                  
 `tools/gui_e2e.sh` is the live end-to-end test of the plugin in a real KiCad 10 on a nested X display with a separate
 KiCad home (never your own); it is not part of pytest ([gui-test-checklist.md](docs/user/gui-test-checklist.md#automated-run)).
 
+Two tiers do not run in GitHub CI; the verifier runs both once, in a branch's final merge trial on the Hetzner VM:
+
+- **wx tier**: the 13 plugin modules that build wx dialogs (`wx = pytest.importorskip("wx")`: `tests/plugin/test_run_flow.py`,
+  `test_run_flow_guards.py`, `test_ui_wx.py`, `test_fail_fast.py`, `test_run_cpu_limit.py`, `test_run_time_limit.py`,
+  `test_help_doc.py`, `test_pause.py`, `test_last_preview.py`, `test_nothing_to_route.py`, `test_limit_p3p4.py`,
+  `test_prof_run_json.py`, `test_score_progress.py`). CI has no wxPython, so they skip there; they need wxPython (KiCad's)
+  and a display: `CI=1 xvfb-run -a .venv/bin/pytest -q -rfExXs <those files>` (on the VM every hzq unit already runs under
+  `xvfb-run`).
+- **slow set**: engine tests over 60 s in release are `#[ignore = "slow: ..."]`; run them with
+  `cargo test --release -- --ignored` (the verifier, on the VM).
+
 - **TDD**: write the failing test first, see it fail, implement, see it pass. Never weaken, skip or delete a
   test or a bound to make it pass; never relax a budget.
 - Tests that need a running KiCad (IPC) skip without `KICAD_API_SOCKET`; what they and the dialogs cover is
