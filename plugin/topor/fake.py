@@ -18,7 +18,8 @@ from toporlib import pcbfile
 
 from .config import Config
 from .findings import Finding
-from .ports import (CommitRequest, CommitResult, Decision, NetClassValues, Progress, RunSummary, Selection)
+from .ports import (CommitRequest, CommitResult, Decision, NetClassValues, Progress, RunSummary, Selection,
+                    UiPort)
 
 
 class FakeBoard:
@@ -124,7 +125,7 @@ class FakeBoard:
         self.actions.append(action)
 
 
-class ScriptedUi:
+class ScriptedUi(UiPort):
     """UiPort answering from a script.
 
     decisions: one Decision (returned every time), a list (consumed in order, the last one repeats) or None

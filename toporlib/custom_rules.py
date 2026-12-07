@@ -40,6 +40,7 @@ from dataclasses import dataclass, field
 
 from . import druexpr as dx
 from .dru import DruRule, parse_dru
+from .units import MM
 
 #: Constraints the router honours.
 HONOURED = ("clearance", "edge_clearance", "hole_clearance", "track_width", "via_diameter", "hole_size")
@@ -60,7 +61,7 @@ _OTHERS = (dx.ItemCtx("track", net=None, netclass=None, layer=None, geo={}),
 
 
 def _mm(v: int) -> str:
-    return f"{v / 1e6:g} mm"
+    return f"{v / MM:g} mm"
 
 
 def _or(vals):
@@ -535,19 +536,6 @@ def _pad_specific(ast) -> bool:
         if isinstance(n, dx.Call) and n.fn in ("memberoffootprint", "isplated"):
             return True
     return False
-
-
-def format_report(rows: list[dict]) -> list[str]:
-    """Human lines for :meth:`CustomRules.classify` rows."""
-    out = []
-    for r in rows:
-        vals = " ".join(f"{k} {v / 1e6:g} mm" for k, v in r["values"].items())
-        cond = f" if {r['condition']}" if r["condition"] else ""
-        lay = f" on {r['layer']}" if r["layer"] else ""
-        sev = f" [severity {r['severity']}]" if r["severity"] else ""
-        note = f" ({r['note']})" if r.get("note") else ""
-        out.append(f"{r['rule']}: {r['constraint']} {vals}{lay}{cond}{sev} -> {r['use']}{note}")
-    return out
 
 
 def region_polys(fn: str, arg: str, courtyards: dict, areas: dict) -> list[list]:

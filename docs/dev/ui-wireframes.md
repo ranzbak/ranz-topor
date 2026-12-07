@@ -199,7 +199,7 @@ any finding the list and the Cause pane are hidden. Default `Route`.
 Min 460×240, not resizable. Opened on the first `progress()` call (modeless `Show()`), updated on
 every call (B5 polls every 0.25 s) and **closed only by the next other `UiPort` call**
 (`preflight`, `preview`, `error`, `done`) — never on a phase value, because the plugin phases
-`drc` and `preview` come *after* the engine's `done`, and the DRC loop may re-enter `route`. The
+`drc` and `preview` come *after* the engine's `done`. The
 dialog never blocks: `WxUi.progress` updates the widgets, calls `wx.YieldIfNeeded()` and returns
 `not self._cancelled`.
 

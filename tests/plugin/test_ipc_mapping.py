@@ -320,7 +320,7 @@ def test_ipcboard_one_net_list_for_rules_and_model(tmp_path, monkeypatch):
     pcb = copy_dir / "b.kicad_pcb"
     pcb.write_text('(kicad_pcb (version 20260206)\n\t(layers\n\t\t(0 "F.Cu" signal)\n\t\t(2 "B.Cu" signal)\n\t)\n)\n')
     (copy_dir / "b.kicad_dru").write_text('(version 1)\n(rule copy_only (constraint clearance (min 0.3mm)))\n')
-    rules = run_mod.resolve_rules(ib, pcb, pcb.read_text())
+    rules = run_mod.resolve_rules(ib, *run_mod.read_project_files(pcb), pcb.read_text())
     assert sorted(rules["per_net"], key=int) == ["1", "2", "3"]  # every net, keyed by the shared codes
     seen = {}
 

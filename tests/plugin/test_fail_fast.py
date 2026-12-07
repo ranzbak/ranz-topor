@@ -259,3 +259,30 @@ def test_board_without_kicad_pro_keeps_the_rules_mismatch_check(app, eprom, tmp_
     board, ui, out = do_run(eprom, tmp_path, board=board, strict=False)
     errs = [c[1][0].code for c in ui.calls if c[0] == "error"]
     assert errs == ["RULES_MISMATCH"], errs
+
+
+def _without_routed(out_json):
+    d = json.loads(out_json)
+    del d["routed"]
+    return json.dumps(d)
+
+
+def test_engine_result_without_a_key_is_an_error_not_zero_routed(app, eprom, tmp_path, reports):
+    """B1 (c), code-health 2026-12-07: a key missing from the engine result is an engine error (INTERNAL naming it),
+    never "0 routed"; nothing is committed."""
+    board, ui, out = do_run(eprom, tmp_path, engine=ProxyEngine(patch=_without_routed), strict=False)
+    assert out.status == "error" and board.commits == [] and out.error.code == "INTERNAL"
+    assert "KeyError" in out.error.message and "routed" in out.error.message
+
+
+def test_compass_failure_is_a_warning_finding(app, eprom, tmp_path, reports, monkeypatch):
+    """B1 (i): the compass is a measurement, never a failed run, but its failure is reported (COMPASS_FAILED), not
+    only stored in result.json."""
+    def boom(*a, **k):
+        raise ValueError("compass test failure")
+
+    monkeypatch.setattr(run_mod.compass_mod, "build", boom)
+    board, ui, out = do_run(eprom, tmp_path, engine=ProxyEngine())
+    w = [f for f in out.findings if f.code == "COMPASS_FAILED"]
+    assert len(w) == 1 and w[0].severity == "warning" and "ValueError: compass test failure" in w[0].message
+    assert "compass failed: ValueError" in (out.report_dir / "log.txt").read_text()

@@ -23,11 +23,13 @@ from __future__ import annotations
 
 import math
 
+from .units import MM
+
 MODES = ("zone_clearance", "board", "pours")
 DEFAULT_MODE = "zone_clearance"
 #: ``pours``: only fills that come this close to the edge (nm) count.
-POUR_WINDOW_NM = 1_000_000
-_CELL = 1_000_000
+POUR_WINDOW_NM = MM
+_CELL = MM
 _SAG_NM = 1_000.0
 
 
@@ -121,7 +123,7 @@ def text(rec: dict | None) -> str:
     """The report / log text of a :func:`resolve` record ('' for None). Every mode and value has its sentence."""
     if rec is None:
         return ""
-    v = rec["value_nm"] / 1e6
+    v = rec["value_nm"] / MM
     if rec["mode"] == "board":
         return "copper-to-edge 0 used as it is ([rules] edge_clearance_zero = \"board\", as KiCad's DRC)"
     what = ("the biggest clearance of the board's copper pours" if rec["mode"] == "zone_clearance"

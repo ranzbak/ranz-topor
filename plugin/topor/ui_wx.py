@@ -30,12 +30,9 @@ import wx
 from .config import PINNED_LINE_CODES, Config, plugin_value, unreleased_allowed
 from .schema import SETTINGS_BY_KEY, available
 from .findings import Finding
-from .ports import Decision, DialogState, Progress, RunSummary
+from .ports import Decision, DialogState, Progress, RunSummary, UiPort
 
-try:  # B5 owns the constants; the fallback is the value fixed in the note (§4)
-    from .preview import PREVIEW_HIGHLIGHT_RGB  # type: ignore[attr-defined]
-except ImportError:  # pragma: no cover - until B5 lands
-    PREVIEW_HIGHLIGHT_RGB = (0, 139, 139)
+from .preview import PREVIEW_HIGHLIGHT_RGB
 
 # --------------------------------------------------------------------------------------------- wording
 # Exact user-visible strings (mnemonics stripped) from the note's `## Wording` tables; `{..}` = runtime value.
@@ -2359,7 +2356,7 @@ class ErrorDialog(_Base):
 
 
 # --------------------------------------------------------------------------------------------- the port
-class WxUi:
+class WxUi(UiPort):
     """``UiPort`` on wx. See the module docstring for the threading contract."""
 
     def __init__(self):

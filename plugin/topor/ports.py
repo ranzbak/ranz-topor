@@ -346,35 +346,42 @@ class UiPort(Protocol):
     #       """The start-up splash (logo, name, version, status line): opened by the first call, later calls
     #       change the status line."""
 
-    # Optional (the interactive progress dialog only; UIs without it are judged by the progress they returned False on):
-    #   def stop_discards(self) -> bool:
-    #       """True once the user pressed Cancel (sticky, also after an Accept): the run flow stops the engine job
-    #       without waiting for it, discards whatever it returns and ends the run "cancelled" with the board untouched
-    #       (no tracks, vias or zone changes). False = Accept (the best so far is taken) or no press. Asked after every
-    #       ``progress`` call and before the commit; a UI without it never discards."""
+    # The interactive progress dialog only: a UI that subclasses UiPort inherits these defaults (headless: never
+    # waits for OK, discards, pauses, changes the limit or shows a board image).
+    waits_for_ok = False  # True: the user ends the run (Accept / Cancel / time limit); headless runs stop at "Routes stable"
 
-    # Optional (the interactive progress dialog only, pause-button; headless UIs leave it out and never pause):
-    #   def pause_wanted(self) -> bool:
-    #       """True while the user wants the run paused (the dialog's Pause, until Resume, Accept or Cancel). The run
-    #       flow asks after every ``progress`` call and pauses / resumes the engine job (``RouteJob.pause`` / ``resume``:
-    #       no CPU, its clock stands still) or the kicad-cli step (SIGSTOP / SIGCONT, its timeout stands still)."""
+    def stop_discards(self) -> bool:
+        """True once the user pressed Cancel (sticky, also after an Accept): the run flow stops the engine job
+        without waiting for it, discards whatever it returns and ends the run "cancelled" with the board untouched
+        (no tracks, vias or zone changes). False = Accept (the best so far is taken) or no press. Asked after every
+        ``progress`` call and before the commit."""
+        return False
 
-    # Optional (the interactive progress dialog only; headless UIs leave it out, so their limit stays fixed):
-    #   def time_limit_request(self) -> float | None:
-    #       """A new time limit the user set during the run (seconds on the run's clock, 0 = no limit), or None.
-    #       The run flow polls it after every ``progress`` call, applies it and reports it in ``Progress.limit_s``."""
+    def pause_wanted(self) -> bool:
+        """pause-button: True while the user wants the run paused (the dialog's Pause, until Resume, Accept or Cancel).
+        The run flow asks after every ``progress`` call and pauses / resumes the engine job (``RouteJob.pause`` /
+        ``resume``: no CPU, its clock stands still) or the kicad-cli step (SIGSTOP / SIGCONT, its timeout stands still)."""
+        return False
 
-    # Optional (the interactive progress dialog only, last-preview; headless UIs leave them out, so the engine never
-    # builds a sketch for them):
-    #   def preview_wanted(self) -> str | None:
-    #       """Which sketch the board image shows now ("last" | "run" | "best"), None = no image ([run]
-    #       progress_preview = off). Asked after every ``progress`` call."""
-    #   def preview_interval_s(self) -> float:
-    #       """[run] progress_preview_interval_s: how often the run flow asks the engine for a new last-round sketch."""
-    #   def set_board(self, model: dict) -> None:
-    #       """The engine model of the run (KiCad frame): the board image's fixed part (outline, pads, copper)."""
-    #   def sketch(self, kind: str, sketch: dict) -> None:
-    #       """A new sketch of `kind` (the engine's control::Sketch JSON: run, cycle, kind plan|copper, seq, items)."""
+    def time_limit_request(self) -> float | None:
+        """A new time limit the user set during the run (seconds on the run's clock, 0 = no limit), or None.
+        The run flow polls it after every ``progress`` call, applies it and reports it in ``Progress.limit_s``."""
+        return None
+
+    def preview_wanted(self) -> str | None:
+        """last-preview: which sketch the board image shows now ("last" | "run" | "best"), None = no image ([run]
+        progress_preview = off; the engine then builds none). Asked after every ``progress`` call."""
+        return None
+
+    def preview_interval_s(self) -> float:
+        """[run] progress_preview_interval_s: how often the run flow asks the engine for a new last-round sketch."""
+        return 2.0
+
+    def set_board(self, model: dict) -> None:
+        """The engine model of the run (KiCad frame): the board image's fixed part (outline, pads, copper)."""
+
+    def sketch(self, kind: str, sketch: dict) -> None:
+        """A new sketch of `kind` (the engine's control::Sketch JSON: run, cycle, kind plan|copper, seq, items)."""
 
     def preview(self, png: Path, report: Any) -> bool:
         """Show the result; True = Accept (apply to the board), False = Reject. No "finished" window follows either

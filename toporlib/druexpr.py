@@ -25,6 +25,8 @@ import fnmatch
 import re
 from dataclasses import dataclass, field
 
+from .units import UNIT_NM
+
 
 class Unsupported(ValueError):
     """The condition uses syntax, a property or a function topor cannot evaluate."""
@@ -88,7 +90,7 @@ _TOK = re.compile(r"""\s*(?:
   | (?P<op>\|\||&&|==|!=|<=|>=|[<>!(),.-])
   | (?P<id>[A-Za-z_][A-Za-z0-9_]*)
 )""", re.VERBOSE)
-_UNIT_NM = {"mm": 1e6, "um": 1e3, "mil": 25_400.0, "in": 25_400_000.0, "deg": 1.0, None: 1.0}
+_UNIT_NM = {**UNIT_NM, "deg": 1, None: 1}
 
 
 def _lex(text: str) -> list[tuple[str, object]]:

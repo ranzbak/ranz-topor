@@ -18,8 +18,10 @@ import sys
 from collections.abc import Mapping
 from pathlib import Path
 
+from toporlib.units import MM, UNIT_NM, mm_to_nm
+
 COARSE_MM = 0.5
-_UNITS = {"mm": 1.0, "mil": 0.0254, "in": 25.4, "inch": 25.4, "um": 0.001, "µm": 0.001}
+_UNITS = {k: v / MM for k, v in UNIT_NM.items()}  # mm per unit
 _ORIGIN = re.compile(r"\(grid_origin\s+(-?[\d.]+)\s+(-?[\d.]+)\s*\)")
 
 
@@ -49,7 +51,7 @@ def grid_origin_nm(pcb_text: str) -> tuple[int, int]:
     m = _ORIGIN.search(pcb_text or "")
     if not m:
         return (0, 0)
-    return (int(round(float(m.group(1)) * 1e6)), int(round(float(m.group(2)) * 1e6)))
+    return (mm_to_nm(m.group(1)), mm_to_nm(m.group(2)))
 
 
 def _entry(sizes: list, idx) -> tuple[float, float] | None:
@@ -148,7 +150,7 @@ def describe(grid_mm, pcb_text: str, settings_dir: Path | None) -> str:
     if track is None:
         return "no grid found (neither [drawing] grid_mm nor KiCad's grid settings)"
     via = via or track
-    ox, oy = (v / 1e6 for v in grid_origin_nm(pcb_text))
+    ox, oy = (v / MM for v in grid_origin_nm(pcb_text))
     what = f"{track[0]:g} mm" if track[0] == track[1] else f"{track[0]:g} x {track[1]:g} mm"
     if via != track:
         what += f" (vias {via[0]:g} x {via[1]:g} mm)"
@@ -169,9 +171,9 @@ def resolve(grid_mm, pcb_text: str, settings_dir: Path | None) -> tuple[dict, li
                      f"{where}); the copper is drawn without the grid")
         return {"grid_track_nm": [0, 0], "grid_via_nm": [0, 0], "grid_origin_nm": list(origin)}, lines
     via = via or track
-    nm = lambda g: [int(round(g[0] * 1e6)), int(round(g[1] * 1e6))]  # noqa: E731
+    nm = lambda g: [mm_to_nm(g[0]), mm_to_nm(g[1])]  # noqa: E731
     lines.append(f"grid snap: track grid {track[0]:g} x {track[1]:g} mm, via grid {via[0]:g} x {via[1]:g} mm, "
-                 f"origin ({origin[0] / 1e6:g}, {origin[1] / 1e6:g}) mm, from {src}")
+                 f"origin ({origin[0] / MM:g}, {origin[1] / MM:g}) mm, from {src}")
     if src.startswith("KiCad "):
         # The IPC API (kipy 0.8) has the grid origin but not the grid size; KiCad writes pcbnew.json when it saves
         # its settings (on exit, or OK in Preferences), so a grid picked in the running session is not seen yet.

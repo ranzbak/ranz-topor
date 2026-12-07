@@ -595,11 +595,8 @@ def _net_tie_groups(fp) -> list[list[str]]:
 def _dru_text(project, board_name: str, dru_text: str | None) -> str | None:
     if dru_text is not None:
         return dru_text
-    try:
-        f = Path(project.path) / (Path(board_name).stem + ".kicad_dru")
-        return f.read_text() if f.is_file() else None
-    except (OSError, TypeError, AttributeError):
-        return None
+    f = Path(project.path) / (Path(board_name).stem + ".kicad_dru")
+    return f.read_text() if f.is_file() else None  # an unreadable file raises (naming it): never "no custom rules"
 
 
 def export_model_ipc(board, project, pcb_copy_text: str, rules: dict, *, name: str,

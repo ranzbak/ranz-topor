@@ -7,7 +7,9 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-_UNITS = {"mm": 1_000_000.0, "um": 1_000.0, "mil": 25_400.0, "in": 25_400_000.0, "": 1_000_000.0}
+from .units import MM, UNIT_NM
+
+_UNITS = {**UNIT_NM, "": MM}
 
 
 @dataclass

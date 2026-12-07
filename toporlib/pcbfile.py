@@ -15,6 +15,8 @@ import re
 import uuid as _uuid
 from dataclasses import dataclass
 
+from .units import MM, mm_to_nm
+
 _TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"|[()]')
 _WORD = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
 _UUID = re.compile(r'\(uuid\s+"?([0-9A-Za-z\-]+)"?\s*\)')
@@ -101,7 +103,7 @@ def _mm(nm: int) -> str:
     """Integer nm -> exact mm string, at most 6 decimals, trailing zeros trimmed."""
     nm = int(nm)
     sign = "-" if nm < 0 else ""
-    q, r = divmod(abs(nm), 1_000_000)
+    q, r = divmod(abs(nm), MM)
     s = f"{sign}{q}"
     if r:
         s += "." + f"{r:06d}".rstrip("0")
@@ -239,8 +241,6 @@ def file_version(text: str) -> int | None:
     return int(m.group(1)) if m else None
 
 
-def _nm(v: str) -> int:
-    return int(round(float(v) * 1_000_000))
 
 
 def parse_zone_fills(text: str) -> dict:
@@ -269,7 +269,7 @@ def parse_zone_fills(text: str) -> dict:
                 for a, b in zip(heads, heads[1:] + [len(chunk)]):
                     part = chunk[a:b]
                     lm = _LAYER_NAME.search(part)
-                    pts = [[_nm(x), _nm(y)] for x, y in _XY.findall(part)]
+                    pts = [[mm_to_nm(x), mm_to_nm(y)] for x, y in _XY.findall(part)]
                     if lm and len(pts) >= 3:
                         polys.append({"layer": lm.group(1), "pts": pts})
                 head = chunk[: heads[0]] if heads else chunk

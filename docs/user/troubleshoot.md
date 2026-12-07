@@ -342,6 +342,14 @@ not repeat exactly (the report's notes say whether it was repeatable).
 
 **Fix.** Finish the partial connections by hand, then run KiCad → Tools → Cleanup Tracks & Vias yourself (run.kicad_cleanup).
 
+### COMPASS_FAILED
+
+*Severity: warning.*
+
+**Cause.** The compass (the run's map of where connections failed and DRC errors cluster, result.json "compass") could not be built. Routing, DRC and the preview are not affected; only that measurement is missing from the report.
+
+**Fix.** Nothing to change on the board. Please report it with log.txt and result.json from the report folder (docs/dev/debug.md); output.compass_join_mm and output.compass_join_nets set how the compass joins spots.
+
 ### CONNECTION_WIDTH
 
 *Severity: warning.*
@@ -733,6 +741,14 @@ not repeat exactly (the report's notes say whether it was repeatable).
 **Cause.** The preview image could not be rendered; the DRC numbers in the summary are still valid.
 
 **Fix.** Check kicad-cli in KiCad → Help → About KiCad and the log in the report folder.
+
+### PROJECT_FILE_UNREADABLE
+
+*Severity: error.*
+
+**Cause.** The board's project file (.kicad_pro: Board Setup, net classes; or .kicad_dru: the custom rules) is there but could not be read or is not valid (truncated, not JSON, wrong encoding, no permission). Topor stopped right after reading the board, before the pre-flight DRC and the settings dialog: routing with fallback rules or without the custom rules would give copper KiCad's DRC rejects. The board was not changed.
+
+**Fix.** Open the board in KiCad and check KiCad → File → Board Setup (and → Design Rules → Custom Rules for the .kicad_dru), then save the board so KiCad writes the file again; or restore the named file from a backup or version control.
 
 ### REPORT_DIR_UNWRITABLE
 

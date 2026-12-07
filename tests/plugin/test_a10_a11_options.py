@@ -10,11 +10,11 @@ from topor.config import Config
 
 
 class _Engine:
-    """default_options of an engine that knows the A10 fields."""
+    """default_options of an engine that knows every option the plugin sends (an unknown one stops the run, B1)."""
 
     @staticmethod
     def default_options():
-        return json.dumps({"allowed_drills_nm": [], "via_in_pad": False})
+        return json.dumps({k: None for k in Config.defaults().engine_options()})
 
 
 def _model():
@@ -32,5 +32,5 @@ def test_build_options_maps_vias_settings():
 
 def test_defaults_pass_no_removed_options():
     o = run_mod.build_options(Config.defaults(), _Engine, model=_model(), priorities={})
-    assert "layer_direction" not in o and "via_cost_by_net" not in o and "threads" not in o
+    assert "layer_direction" not in o and "via_cost_by_net" not in o
     assert o["allowed_drills_nm"] == [] and o["via_in_pad"] is False

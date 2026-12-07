@@ -509,18 +509,14 @@ def test_run_accept_still_takes_the_best_so_far(app, eprom, tmp_path, reports):
 
 
 def test_run_headless_ui_without_stop_discards_never_discards(app, eprom, tmp_path, reports):
-    """A UI without ``stop_discards`` (the headless / CLI path) is judged as before: a stop keeps the best."""
+    """A UI that keeps UiPort's ``stop_discards`` (the headless / CLI path; B1 2026-12-07: the default lives on the
+    Protocol, no getattr probing) is judged as before: a stop keeps the best."""
+    from topor.ports import UiPort
 
-    class Plain:  # no stop_discards, no waits_for_ok
-        def __init__(self):
-            self.inner = ScriptedUi(accept=False, cancel_at_iteration=1)
+    class Plain(ScriptedUi):
+        stop_discards = UiPort.stop_discards  # the Protocol's headless default (never discards)
 
-        def __getattr__(self, name):
-            if name == "stop_discards":
-                raise AttributeError(name)
-            return getattr(self.inner, name)
-
-    ui = Plain()
+    ui = Plain(accept=False, cancel_at_iteration=1)
     board, _, out = do_run(eprom, tmp_path, ui=ui, engine=ProxyEngine(hold=2))
     assert out.status == "rejected" and out.routed > 0
 

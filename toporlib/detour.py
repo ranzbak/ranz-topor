@@ -3,7 +3,7 @@
 detour_stats is O(n log n) in connections (sorting ratios)."""
 from __future__ import annotations
 
-MM = 1_000_000  # nm per mm
+from .units import MM
 
 
 
