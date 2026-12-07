@@ -57,5 +57,5 @@ target is fvs-tip's answers, with every stub on the grid. The order changes, wit
   0.5 mm via 0.31 mm from pin S4's tip paid 1.9 mm linear, 0.75 mm squared, and lost to a 0.8 mm via 2.8 mm out).
   r7 (lead 2026-12-07) went back to the factor's own linear price, as on main: the square moved esp's VBUS pad D6.1
   to the 0.8 mm class via 1.3 mm out, narrowed the USB_D± passage and cut the F.Cu TOP_GND pour into 21 pieces
-  (+11 unconnected). Under linear the approved fanout_via row / wide / join keep their answers; join_close, still
-  unapproved, is not pinned.
+  (+11 unconnected). Under linear the approved fanout_via row / wide / join keep their answers (drcpat, r7);
+  join_close, still unapproved and not pinned, goes back to the r6 answer (C1.1: 0.8 mm via 2.6 mm out, elbow stub).
