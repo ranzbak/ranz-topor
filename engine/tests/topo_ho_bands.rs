@@ -10,10 +10,9 @@
 //! (USB_D- by VBUS, Net-(D6-Pad2) by Net-(J1-PadA5)) cross a neighbour band in their static-only
 //! form; on the H1 tip both pairs were kept across a model gap.
 //!
-//! This test guards the mechanism, not better copper: the crop's violations are the same 2 as on
-//! the H1 tip (GND by pad D6:2 and by J1-PadA5's via, no band of this branch), and the drawn copper
-//! differs only on Net-(J1-PadA5) at its pad (drawing stage). The copper evidence is the board runs
-//! (qm det s0 KiCad 104 -> 88).
+//! This test guards the mechanism, not better copper. On main 82785fe6 (pour-pads merged) one band
+//! of the crop is re-formed octilinear and the crop draws 0 violations; with the re-form off it
+//! draws 1 (vfy-ho-bands-r2). Board deltas are report lines (vfy-ho-bands-r2-20261207-0051).
 
 use topor_engine::control::RunControl;
 use topor_engine::geom::quant::TrackPrim;
@@ -54,7 +53,7 @@ fn octilinear_bands_in_conflict_are_fitted_against_the_other_bands() {
     }
     let ctx = format!("violations {:?}\nerbs {e:?}", r.violations);
     assert_eq!((r.routed, r.connections_total), (109, 109), "{ctx}");
-    assert!(e.reformed_octi >= 1, "{ctx}");
+    assert_eq!(e.reformed_octi, 1, "{ctx}");
     assert_eq!(e.gap_kept, 0, "{ctx}");
     assert!(r.violations.is_empty(), "{ctx}");
     let line = r.warnings.iter().find(|w| w.contains("runs from their ERBS")).expect("ERBS line");
