@@ -2,7 +2,7 @@
 
 One note for the ERBS as built (erbs.rs, `[drawing] realise = "erbs"`, the default). Merged from erbs-margin (rounds h
 and i, 2026-11-16/17), erbs-spikes (action 4, 2026-12-05) and erbs-clear (action 5, 2026-12-05); it also holds the
-ERBS parts of the repo-root DESIGN.md (funnel, rounds g, j, radii-m3-clear predicted event) in condensed form. The
+ERBS parts of the former repo-root DESIGN.md (now a pointer here) (funnel, rounds g, j, radii-m3-clear predicted event) in condensed form. The
 inputs (cut item order, spoke tips, stack radii) and the M3 history are in [radii-spokes.md](radii-spokes.md).
 
 ## 1. What and how (erbs.rs module doc)
