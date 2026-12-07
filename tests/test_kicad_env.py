@@ -251,14 +251,14 @@ def pcbnew_before_harness(text: str, shell: bool) -> list:
 def test_tool_scripts_import_harness_before_in_process_pcbnew():
     """tools/ scripts (Python, and inline Python in shell jobs) run outside the harness package: an in-process
     pcbnew there creates ~/.config/kicad/10.0 unless `import harness` set KiCad's location variables first
-    (verify r3 V4 / r4 F5: tools/fx_hash.py, tools/m6p2_job.sh)."""
+    (verify r3 V4 / r4 F5: tools/fx_hash.py)."""
     found = {}
     for p in sorted((ROOT / "tools").iterdir()):
         if p.suffix in (".py", ".sh") and p.is_file():
             text = p.read_text(errors="replace")
             if "pcbnew" in text:
                 found[p.name] = pcbnew_before_harness(text, p.suffix == ".sh")
-    assert {"fx_hash.py", "m6p2_job.sh", "drc_tiles.py"} <= set(found)
+    assert {"fx_hash.py", "drc_tiles.py"} <= set(found)
     assert not {k: v for k, v in found.items() if v}, found
     # the checker itself: a pcbnew import with harness only AFTER it, or in another inline program, is caught
     assert pcbnew_before_harness("import pcbnew\nimport harness\n", False) == [1]

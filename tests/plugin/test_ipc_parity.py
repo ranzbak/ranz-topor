@@ -1,5 +1,6 @@
 """IPC-vs-harness model parity (M4-R5, M4-R8). LIVE: needs a running KiCad (KICAD_API_SOCKET) with the snapshot
-board open in the PCB editor; skipped otherwise (never started or touched by the test suite). The comparison helpers
+board open in the PCB editor; skipped otherwise (never started or touched by the test suite). `tools/gui_e2e.sh <board>
+<out> --parity` starts such a KiCad on a copy and runs it (docs/user/gui-test-checklist.md). The comparison helpers
 are self-tested offline.
 
 Every coordinate must be equal (0 nm), except where M4-R8 allows a CONSERVATIVE approximation; there the test
@@ -108,8 +109,10 @@ def compare_models(h: dict, i: dict) -> list[str]:
     if pick(h["layers"], ("id", "name", "kind", "routable")) != pick(i["layers"], ("id", "name", "kind", "routable")):
         bad.append(f"layers differ: {pick(h['layers'], ('id', 'name', 'kind'))} vs {pick(i['layers'], ('id', 'name', 'kind'))}")
 
-    hp = {(p["ref"], p["number"]): p for p in h["pads"]}
-    ip = {(p["ref"], p["number"]): p for p in i["pads"]}
+    # by uuid too: a footprint can carry several pads of one number (EP 36 x9, unnamed J1 pads); (ref, number) alone
+    # kept a different one of them on each side (esp-rust-board, gui_e2e --parity 2026-12-07)
+    hp = {(p["ref"], p["number"], p.get("uuid")): p for p in h["pads"]}
+    ip = {(p["ref"], p["number"], p.get("uuid")): p for p in i["pads"]}
     if set(hp) != set(ip):
         bad.append(f"pad sets differ: -{sorted(set(hp) - set(ip))[:5]} +{sorted(set(ip) - set(hp))[:5]}")
     for key in sorted(set(hp) & set(ip)):
@@ -270,6 +273,14 @@ def test_compare_models_detects_a_difference():
     m2["kept"][0]["width"] += 1
     bad = compare_models(m, m2)
     assert any("center" in b for b in bad) and any("kept" in b for b in bad)
+    # two pads of one number (an exposed pad in pieces) listed in the other order on one side: still equal
+    d = copy.deepcopy(m)
+    p2 = {**copy.deepcopy(d["pads"][0]), "uuid": "second-piece"}
+    p2["center"][0] += 5
+    d["pads"].append(p2)
+    r = copy.deepcopy(d)
+    r["pads"].reverse()
+    assert compare_models(d, r) == []
 
 
 def test_compare_models_asserts_the_conservative_directions():

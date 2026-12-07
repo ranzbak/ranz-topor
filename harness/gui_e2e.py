@@ -233,8 +233,13 @@ class E2E:
         os.chmod(self.home / "run", 0o700)
         tpl = Path("/usr/share/kicad/template")
         for n in ("fp-lib-table", "sym-lib-table"):
-            if not (cfg / n).exists() and (tpl / n).is_file():
-                shutil.copy(tpl / n, cfg / n)
+            if not (cfg / n).exists():
+                # no template table (the VM's KiCad has none): an empty one, or KiCad's first-start library dialog
+                # blocks the API ("KiCad is not ready to reply")
+                if (tpl / n).is_file():
+                    shutil.copy(tpl / n, cfg / n)
+                else:
+                    (cfg / n).write_text(f"({n.replace('-', '_')}\n\t(version 7)\n)\n")
         if not (cfg / "design-block-lib-table").exists():
             uri = tpl / "design-block-lib-table"
             body = (f'\t(lib (name "KiCad") (type "Table") (uri "{uri}") (options "") (descr "KiCad Default Libraries"))\n'
@@ -840,6 +845,52 @@ def run_existing(a, e: E2E) -> int:
         e.log(f"result {'PASS' if ok else 'FAIL'}: {e.out / (name + '-e2e.json')}")
 
 
+def run_parity(a, e: E2E) -> int:
+    """--parity (C2): KiCad opens a copy of the snapshot board `a.board` (same file name; no strip, no plugin, no
+    routing; no X tools beyond an X display: runs under xvfb-run on the VM too) and tests/plugin/test_ipc_parity.py
+    compares the harness model builder (pcbnew) with the plugin's IPC builder on it over the API. The check fails
+    when the test fails OR is skipped (a skip there means KiCad had another board open or no API)."""
+    from harness.paths import BENCH_BOARDS
+
+    src = BENCH_BOARDS[a.board]
+    live = copy_board(src, e.out / "boards" / f"{a.board}-parity")
+    e.make_home()
+    started_x = e.start_x()
+    result: dict = {"board": a.board, "source": str(src), "input": str(live), "mode": "parity", "checks": e.checks}
+    ok = False
+    try:
+        e.start_kicad(live)
+        err = ""
+        for _ in range(300):  # the API server is up and the board is loaded (no window manager tools here)
+            try:
+                if e.ipc("out = {'name': board.name}")["name"] == live.name:
+                    break
+            except RuntimeError as ex:
+                err = str(ex).strip().splitlines()[-1]
+            time.sleep(1)
+        else:
+            e.check("KiCad API answers with the board open", False, err)
+            return 1
+        sock = e.tmpdir() / "kicad" / "api.sock"
+        test = f"tests/plugin/test_ipc_parity.py::test_ipc_parity[{a.board}]"
+        r = subprocess.run([sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-q", "-rs", test], cwd=ROOT,
+                           env={**{k: v for k, v in os.environ.items() if k != "KICAD_API_TOKEN"},
+                                "KICAD_API_SOCKET": f"ipc://{sock}"}, capture_output=True, text=True,
+                           timeout=REPLAY_TIMEOUT_S)
+        (e.out / f"{a.board}-parity-pytest.log").write_text(r.stdout + r.stderr)
+        tail = (r.stdout.strip().splitlines() or [""])[-1]
+        e.check(f"IPC model = harness model ({a.board})", r.returncode == 0 and " passed" in tail and "skipped" not in tail,
+                tail)
+        ok = all(c["ok"] for c in e.checks)
+        return 0 if ok else 1
+    finally:
+        result["ok"] = ok
+        (e.out / f"{a.board}-e2e.json").write_text(json.dumps(result, indent=1, default=str))
+        if not a.keep:
+            e.stop(keep_x=not started_x)
+        e.log(f"result {'PASS' if ok else 'FAIL'}: {e.out / (a.board + '-e2e.json')}")
+
+
 def run(a) -> int:
     out = Path(a.out_dir).resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -850,6 +901,8 @@ def run(a) -> int:
         e.log(f"cleanup options ({a.cleanup_opts}): {opts}")
     if a.existing:
         return run_existing(a, e)
+    if a.parity:
+        return run_parity(a, e)
     from harness import strip
     name = a.name or (Path(a.board).stem if a.board.endswith(".kicad_pcb") else a.board)
     boards = out / "boards"
@@ -1238,6 +1291,9 @@ def main(argv=None) -> int:
     ap.add_argument("--existing", action="store_true",
                     help="`board` is an already routed .kicad_pcb: open a copy of it (no routing, no plugin install) "
                          "and run only the cleanup step")
+    ap.add_argument("--parity", action="store_true",
+                    help="`board` is a BENCH_BOARDS key: open a copy of its snapshot (no routing, no plugin install) and "
+                         "run tests/plugin/test_ipc_parity.py on it (harness model = IPC model); skipped = FAIL")
     ap.add_argument("--cleanup-opts", default="all", metavar="all|user|pcbnew-json|BOX,BOX",
                     help="the dialog's check boxes: all (default, the replay's all-on with refill), user (as left in "
                          "your own KiCad, read only), pcbnew-json (KiCad 9 store) or the boxes that are on, of "

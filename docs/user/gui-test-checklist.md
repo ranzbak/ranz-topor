@@ -56,6 +56,16 @@ tools/gui_e2e.sh bornhack2026 scratch/k1/gui/bornhack --from-hand --cancel-after
   tools/gui_e2e.sh <routed.kicad_pcb> scratch/k1/gui/cl --existing --name myboard
   tools/gui_e2e.sh eprom-to-kernal scratch/k1/gui/eprom --from-hand --cleanup
   ```
+- **Model parity** (`--parity`, `board` = a snapshot name): KiCad opens a copy of the snapshot (nothing routed, the
+  plugin not installed) and `tests/plugin/test_ipc_parity.py` runs against it over the API: the plugin's IPC model
+  builder (`plugin/topor/model_ipc.py`) must give the model the harness builds with pcbnew (`harness/model.py`),
+  which every ladder and pattern number is routed from. A skipped test counts as a failure. Needs only an X display
+  (Xephyr locally; on the VM the hzq unit's `xvfb-run`: `--display "$DISPLAY"`). Run it on eprom-to-kernal and
+  esp-rust-board whenever either builder changes (`<out_dir>/<board>-parity-pytest.log` has the pytest output).
+
+  ```bash
+  tools/gui_e2e.sh eprom-to-kernal scratch/k1/gui/parity-eprom --parity
+  ```
 - **Output.** `<out_dir>/<name>-e2e.json` (checks, metrics, comparison), `<out_dir>/<name>-gui-compare.png` (hand
   left, the KiCad result right, open ratsnest blue), the run's report folder under
   `<out_dir>/home/.cache/kicad/10.0/topor/`. Exit code 0 when every check passed. KiCad and (when it started

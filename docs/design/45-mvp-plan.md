@@ -1,7 +1,7 @@
 # 45 — MVP and implementation plan (milestones, tasks)
 
 > **Status (2026-12-07).** Historical plan of 2026-10-30/31. M0 to M4b were done as planned
-> ([milestone history](../progress/STATE.md)); after M4 the classic engine was replaced by the topological core.
+> (milestone history: `docs/progress/STATE.md` in the git history); after M4 the classic engine was replaced by the topological core.
 > Kept: the milestone ladder (§1), the task and backlog table (§3) and the complexity budget (§5a, still a review
 > rule). Removed: the target repository layout (see [CONTRIBUTING](../../CONTRIBUTING.md)), the agent
 > orchestration and token rules (§2, §4, §5), risks and execution (§6, §7).

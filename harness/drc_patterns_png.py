@@ -2,7 +2,7 @@
 
     python -m harness.drc_patterns_png RUNS OUT [name ...]
 
-RUNS/<label>/<name>/ (one panel per label, e.g. main-default) = tools/drc_patterns_run.sh output (harness.route_board: <name>-topor/<name>.kicad_pcb, --metrics.json,
+RUNS/<label>/<name>/ (one panel per label, e.g. main-default) = harness.route_board output per pattern and config (<name>-topor/<name>.kicad_pcb, --metrics.json,
 --drc-routed.json). Same view and scale in every panel; F.Cu red, B.Cu blue, kept copper hatched, PTH pads grey with the
 drill, the copper-to-edge line dashed, KiCad DRC violations of the routed copy ringed yellow. OUT/<name>.png and
 OUT/summary.json (per pattern and config: routed, DRC routing_new, unconnected, vias, new copper length, layers per net,
@@ -18,9 +18,9 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
-from matplotlib.patches import Circle, Polygon, Rectangle  # noqa: E402
 
 from harness.drc_patterns import EDGE, PARKED, PATTERNS, ROUND, STATUS, Pat, arc_points, outline, pad_geom, plen  # noqa: E402
+from harness.patkit import draw_pads, draw_poly as _poly, draw_tracks, draw_vias, read_copper, ring  # noqa: E402,F401
 
 COL = {"F.Cu": "#c8372f", "B.Cu": "#2f62c8"}
 ROUTING = {"clearance", "shorting_items", "tracks_crossing", "hole_clearance", "copper_edge_clearance", "track_width",
@@ -28,39 +28,19 @@ ROUTING = {"clearance", "shorting_items", "tracks_crossing", "hole_clearance", "
            "unconnected_items"}
 
 
-def _poly(ax, g, **kw):
-    if g.geom_type == "MultiPolygon":
-        for p in g.geoms:
-            _poly(ax, p, **kw)
-        return
-    ax.add_patch(Polygon(list(g.exterior.coords), closed=True, **kw))
-
-
 def _base(ax, pat: Pat, title: str):
     Wd, Hd = pat.size
     ol = outline(pat)
     _poly(ax, ol, fc="#fbfbf6", ec="k", lw=1.2, zorder=0)
     _poly(ax, ol.buffer(-EDGE, quad_segs=32), fc="none", ec="#888", lw=0.6, ls=(0, (3, 3)), zorder=1)
-    for f in pat.fps:
-        for p in f.pads:
-            g = pad_geom(p)
-            if p.drill:
-                _poly(ax, g, fc="#b8a24a", ec="k", lw=0.5, alpha=0.85, zorder=2)
-                ax.add_patch(Circle(p.pos, p.drill / 2, fc="white", ec="k", lw=0.4, zorder=3))
-            else:
-                _poly(ax, g, fc=COL[p.layer], ec="k", lw=0.5, alpha=0.45 if p.net else 0.25, zorder=2)
-            if p.net:
-                ax.text(p.pos[0], p.pos[1], p.net, fontsize=5, ha="center", va="center", zorder=8, color="#111")
-    for t in pat.kept:
-        from shapely.geometry import LineString
-
-        _poly(ax, LineString(t.pts).buffer(t.width / 2, quad_segs=16), fc=COL[t.layer], ec="k", lw=0.3, alpha=0.35,
-              hatch="xx", zorder=2)
-    for a in pat.kept_arcs:
-        from shapely.geometry import LineString
-
-        _poly(ax, LineString(arc_points(a)).buffer(a.width / 2, quad_segs=16), fc=COL[a.layer], ec="k", lw=0.3,
-              alpha=0.35, hatch="xx", zorder=2)
+    pads = [p for f in pat.fps for p in f.pads]
+    draw_pads(ax, pads, lambda p: dict(fc="#b8a24a", ec="k", lw=0.5, alpha=0.85, zorder=2) if p.drill else
+              dict(fc=COL[p.layer], ec="k", lw=0.5, alpha=0.45 if p.net else 0.25, zorder=2))
+    for p in pads:
+        if p.net:
+            ax.text(p.pos[0], p.pos[1], p.net, fontsize=5, ha="center", va="center", zorder=8, color="#111")
+    kept = [(t.layer, t.net, t.width, t.pts) for t in pat.kept] + [(a.layer, a.net, a.width, arc_points(a)) for a in pat.kept_arcs]
+    draw_tracks(ax, kept, lambda layer, _n, _w: dict(fc=COL[layer], ec="k", lw=0.3, alpha=0.35, hatch="xx", zorder=2))
     ax.set_xlim(-0.3, Wd + 0.3)
     ax.set_ylim(Hd + 0.3, -0.3)
     ax.set_aspect("equal")
@@ -69,15 +49,8 @@ def _base(ax, pat: Pat, title: str):
 
 
 def _copper(ax, segs, vias):
-    from shapely.geometry import LineString
-
-    for layer, _net, w, pts in segs:
-        if layer not in COL:
-            continue
-        _poly(ax, LineString(pts).buffer(w / 2, quad_segs=16), fc=COL[layer], ec="k", lw=0.3, alpha=0.75, zorder=4)
-    for x, y, d, _net in vias:
-        ax.add_patch(Circle((x, y), d / 2, fc="#999", ec="k", lw=0.5, zorder=5))
-        ax.add_patch(Circle((x, y), d / 4, fc="white", ec="k", lw=0.3, zorder=6))
+    draw_tracks(ax, segs, lambda layer, _n, _w: dict(fc=COL[layer], ec="k", lw=0.3, alpha=0.75, zorder=4) if layer in COL else None)
+    draw_vias(ax, vias, "#999")
 
 
 def _grid(ax, pat: Pat):
@@ -136,26 +109,6 @@ def _is_kept(seg, pat: Pat) -> bool:
         if a.layer == layer and a.net == net and len(pts) == 3 and math.dist(a.start, pts[0]) < 1e-3:
             return True
     return False
-
-
-def read_copper(pcb: Path):
-    import pcbnew
-
-    b = pcbnew.LoadBoard(str(pcb))
-    segs, vias = [], []
-    for t in b.GetTracks():
-        cls = t.GetClass()
-        if cls == "PCB_VIA":
-            p = t.GetPosition()
-            vias.append((p.x / 1e6, p.y / 1e6, t.GetWidth(pcbnew.F_Cu) / 1e6, t.GetNetname()))
-        elif cls == "PCB_ARC":
-            s, m, e = t.GetStart(), t.GetMid(), t.GetEnd()
-            segs.append((t.GetLayerName(), t.GetNetname(), t.GetWidth() / 1e6,
-                         [(s.x / 1e6, s.y / 1e6), (m.x / 1e6, m.y / 1e6), (e.x / 1e6, e.y / 1e6)]))
-        else:
-            s, e = t.GetStart(), t.GetEnd()
-            segs.append((t.GetLayerName(), t.GetNetname(), t.GetWidth() / 1e6, [(s.x / 1e6, s.y / 1e6), (e.x / 1e6, e.y / 1e6)]))
-    return segs, vias
 
 
 def _drc_new(run: Path, name: str) -> list[dict]:
@@ -283,7 +236,7 @@ def main(argv: list[str] | None = None) -> int:
         _rats(ax[0], pat)
         _marks(ax[0], pat)
         _base(ax[1], pat, f"expected (sketch, KiCad DRC 0): {pat.expect.get('vias', 0)} via(s), {sum(plen(t.pts) for t in pat.ref_tracks):.2f} mm")
-        _copper(ax[1], [(t.layer, t.net, t.width, t.pts) for t in pat.ref_tracks], [(v.pos[0], v.pos[1], v.dia, v.net) for v in pat.ref_vias])
+        _copper(ax[1], [(t.layer, t.net, t.width, t.pts) for t in pat.ref_tracks], [(v.pos[0], v.pos[1], v.dia, v.net, v.drill) for v in pat.ref_vias])
         _marks(ax[1], pat)
         summ[name] = {"cluster": pat.cluster, "title": pat.title, "round": ROUND.get(name, "unchanged")}
         for k, c in enumerate(cfgs, start=2):
@@ -299,10 +252,10 @@ def main(argv: list[str] | None = None) -> int:
                               f"free-angle {r['free_angle_segments']}, bends {sum(r['bends'].values())}")
             _copper(ax[k], [s for s in segs if not _is_kept(s, pat)], vias)
             for v in drc:
-                ax[k].add_patch(Circle(v["xy"], 0.45, fc="none", ec="#f2c200", lw=2.2, zorder=10))
+                ring(ax[k], v["xy"])
             if pat.expect.get("pad_ends_at_centre"):
                 for x, y, d in off_centre_ends(pat, [s for s in segs if not _is_kept(s, pat)]):
-                    ax[k].add_patch(Circle((x, y), 0.3, fc="none", ec="#f2c200", lw=2.2, zorder=10))
+                    ring(ax[k], (x, y), 0.3)
                     ax[k].annotate(f"end {d:.2f} mm off centre", xy=(x, y), xytext=(x - 1.6, y + 1.0), fontsize=6,
                                    color="#7a5d00", arrowprops={"arrowstyle": "->", "color": "#b08a00", "lw": 0.6}, zorder=11)
                 ax[k].set_title(ax[k].get_title() + f"\npad ends off centre: {r.get('off_centre_ends', 0)} (yellow)", fontsize=8)

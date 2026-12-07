@@ -143,7 +143,7 @@ DRC went 70 -> 138.
 - `engine/tests/topo_cm1_room.rs`: `the_pick_takes_the_plan_with_the_smaller_no_site_shortfall` (two channels, 0.9 vs
   0.7 mm; equal at k = 0), `a_rule_area_that_allows_vias_takes_no_room_from_a_via`.
 - Pack / memo: a tiny memo cap gives the same copper.
-- Patterns, `harness/tw6_patterns.py`, PROPOSED (not approved): `site_or_stay` (0-via path round a fine-pitch pin row
+- Patterns (generator removed 2026-12-07, in git history), PROPOSED (not approved): `site_or_stay` (0-via path round a fine-pitch pin row
   against a crossing whose via has no room; expected 0 vias, geometry from ADV_SCL) and `lead_via_end` (a dangling lead
   with no via room at its end; expected: stay on the lead's layer or via at the lead's via end). Main already solves
   both (DRC 0), so they are acceptance guards, not reproducers. `interleaved_boundary` and the six via patterns

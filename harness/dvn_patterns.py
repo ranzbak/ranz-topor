@@ -1,7 +1,7 @@
 """PROPOSED test patterns for draw-via-neck (docs/dev/design/necks.md §2, pad-centre.md §3-4): the metric stage (ERBS drawing) shifts a
 jammed via before it necks a neighbour, necks only where the room ends, and enters a pad along its axis.
 
-NOT in the test suite: the user approves patterns first (AGENT_RULES). Built like harness/tw6_patterns.py (reference
+NOT in the test suite: the user approves patterns first (AGENT_RULES). Build order (reference
 copper first, pads around it, a shapely clearance check, KiCad DRC with --drc). Two layers, Default class 0.25 / 0.2,
 via 0.6 / 0.3; the neck patterns add a POWER class (0.5 / 0.2) with a 0.2 mm neck floor (.kicad_dru, as fit_patterns'
 neck_fit).

@@ -125,6 +125,6 @@ properties (min width, island removal) and Board Setup -> vias.
   point dropped or nudged on the grid, priced-out point, mask openings, plane neck, BGA, no via without pour on another
   layer, on the via grid, off-grid connection via ranking, room only between grid points -> no via and a warning,
   `stitch_per_area = false`.
-- Pattern `harness/stitch_patterns.py`, APPROVED by user 2026-11-22: a 2-layer board, GND on both, F.Cu cut into a
+- Pattern `stitch_pieces` (its generator was removed 2026-12-07; engine/tests/topo_stitch_vias.rs covers each piece), APPROVED by user 2026-11-22: a 2-layer board, GND on both, F.Cu cut into a
   padded piece, a pad-less piece, a thin-neck piece and a piece with no B.Cu below (expect 0 vias), plus a small piece
   (2 corner vias) and a strip (two ends).

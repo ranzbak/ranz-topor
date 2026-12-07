@@ -547,36 +547,6 @@ def headings(pts):
     return out
 
 
-def leg_lengths(pts):
-    """lengths of the straight legs of a path between bends (turn >= BEND_DEG on one layer)."""
-    clean = []
-    for p in pts:
-        if clean and math.dist(clean[-1][:2], p[:2]) < 1e-6 and clean[-1][2] == p[2]:
-            continue
-        clean.append(p)
-    legs, cur = [], 0.0
-    for i in range(1, len(clean)):
-        cur += math.dist(clean[i - 1][:2], clean[i][:2])
-        bend = False
-        if i < len(clean) - 1 and clean[i - 1][2] == clean[i][2] == clean[i + 1][2]:
-            a, b, c = clean[i - 1], clean[i], clean[i + 1]
-            h1, h2 = math.atan2(b[1] - a[1], b[0] - a[0]), math.atan2(c[1] - b[1], c[0] - b[0])
-            bend = abs(math.degrees((h2 - h1 + math.pi) % (2 * math.pi) - math.pi)) >= BEND_DEG
-        if bend or i == len(clean) - 1:
-            legs.append(cur)
-            cur = 0.0
-    return legs
-
-
-def short_leg_run(legs, lim):
-    """longest run of consecutive inner legs shorter than lim (the pad-end legs are exits, not part of a staircase)."""
-    best = cur = 0
-    for l in legs[1:-1]:
-        cur = cur + 1 if l < lim else 0
-        best = max(best, cur)
-    return best
-
-
 # ---------------------------------------------------------------- rows
 def row(kind, severity, desc, items, net="", connection="", size=None, size_label="", source="own", minutes_=None, extra=None):
     r = {"type": kind, "severity": severity, "description": desc,
