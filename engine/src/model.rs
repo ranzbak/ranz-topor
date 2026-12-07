@@ -542,12 +542,14 @@ impl Rules {
     }
 
     /// The least via `(diameter, drill)` KiCad's DRC accepts on `net`: the net's custom-rule
-    /// minimum where one matches ([`NetRule::via_d_min`]), else the Board Setup minimum. O(1).
+    /// minimum where one matches ([`NetRule::via_d_min`]), else the Board Setup minimum. The drill
+    /// never below the Board Setup minimum through hole (`min_via_drill`, user 2026-12-07: the
+    /// board's minimum hole is the real minimum, the fab charges extra below it; a custom rule may
+    /// raise it, not lower it). O(1).
     pub fn via_min_of(&self, net: i32) -> (i64, i64) {
         let nr = self.net_rule(net);
         let d = if nr.via_d_min > 0 { nr.via_d_min } else { self.min_via_diameter };
-        let r = if nr.via_drill_min > 0 { nr.via_drill_min } else { self.min_via_drill };
-        (d, r)
+        (d, nr.via_drill_min.max(self.min_via_drill))
     }
 
     /// Whether a via of `net` is a pair's two-via disc ([`NetRule::pair_disc`]). O(log N).

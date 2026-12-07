@@ -419,6 +419,11 @@ fn the_site_ring_starts_at_the_pad_edge() {
     let ((x, y, _), _) = own_via(&m, &opts(Fanout::All));
     let dist = (x - 10.0).hypot(y - 10.0);
     assert!(dist < 0.61, "via beside the narrow side: ({x:.3}, {y:.3}) at {dist:.3}");
+    // ... but never dipping into the pad: a 3 x 2 mm pad's 0.8 mm via stands clear of its long side
+    // (the stitch rule; seen in fanout_via_wide: the via half over the pad, 1.1 mm from its centre)
+    let m = board(20.0, 20.0, &[("L1", "1", 1, 10.0, 10.0, 3.0, 2.0)], &[(1, 0, 0.5, 0.5, 19.5, 19.5, &["L1.1"]), (1, 2, 0.5, 0.5, 19.5, 19.5, &[])]);
+    let ((x, y, d), _) = own_via(&m, &opts(Fanout::All));
+    assert!((y - 10.0).abs() >= 1.0 + 0.5 * d - 1e-6 && (y - 10.0).abs() < 1.0 + 0.5 * d + 0.15, "via clear of the pad, next to its long side: ({x:.3}, {y:.3})");
 }
 
 /// User 2026-12-07 (b): the GND pin U1.5 of a 0.5 mm row has no via site (the B.Cu GND fill below
@@ -476,4 +481,35 @@ fn a_fanout_pad_with_no_site_and_no_pad_to_join_takes_the_track() {
     let c = r.counters.as_ref().expect("counters").plane_stubs.clone();
     assert_eq!((c.own_via, c.pad_join, c.track, c.fanout_track, c.none), (0, 0, 1, 1, 0), "{c:?} {:?}", r.warnings);
     assert!(r.warnings.iter().any(|w| w.contains("pour pad U1.5") && w.contains("joined by a track into its own-layer pour")), "{:?}", r.warnings);
+}
+
+/// The Board Setup minimum through hole is the real hole floor (user 2026-12-07): the row above
+/// with a 0.4 / 0.2 mm pre-defined via. Board minimum 0.3 mm: never that via (nor through a custom
+/// rule allowing 0.2 mm), the class via far out; board minimum 0.2 mm: the 0.2 mm via near the pin.
+#[test]
+fn the_board_minimum_hole_is_the_floor_of_every_via_size() {
+    let mut pads: Vec<PadSpec> = Vec::new();
+    let names = ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
+    for (k, n) in names.iter().enumerate() {
+        pads.push(("U1", n, if k == 4 { 1 } else { 2 + (k % 2) as i32 }, 8.0 + 0.5 * k as f64, 10.0, 0.25, 1.2));
+    }
+    for (r, y) in [("X1", 12.2), ("X2", 7.8)] {
+        pads.push((r, "1", 2, 9.35, y, 0.6, 0.6));
+        pads.push((r, "2", 3, 10.65, y, 0.6, 0.6));
+    }
+    let mut m = board(20.0, 20.0, &pads, &[(1, 0, 0.5, 0.5, 19.5, 19.5, &["U1.5"]), (1, 2, 0.5, 0.5, 19.5, 19.5, &[])]);
+    two_sizes(&mut m);
+    m.rules.predefined_vias = vec![[400_000, 200_000], [800_000, 400_000]];
+    m.rules.min_annular = 100_000;
+    m.rules.min_via_drill = 300_000;
+    // the plane stub's via sizes (the signal wires of the row's other nets may take vias too)
+    let sizes = |m: &BoardModel| route_with(m, &opts(Fanout::All), &RunControl::new()).counters.expect("counters").plane_stubs.via_sizes.into_keys().collect::<Vec<_>>();
+    assert_eq!(sizes(&m), vec!["0.80/0.40"], "board minimum 0.3 mm: no 0.2 mm hole");
+    let mut nr = m.rules.default.clone();
+    nr.via_drill_min = 200_000;
+    m.rules.per_net.insert(1, nr);
+    assert_eq!(sizes(&m), vec!["0.80/0.40"], "a custom rule's 0.2 mm minimum does not lower the board's 0.3 mm");
+    m.rules.per_net.clear();
+    m.rules.min_via_drill = 200_000;
+    assert_eq!(sizes(&m), vec!["0.40/0.20"], "board minimum 0.2 mm: the 0.2 mm hole near the pin");
 }

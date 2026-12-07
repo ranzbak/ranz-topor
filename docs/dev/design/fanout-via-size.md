@@ -56,9 +56,22 @@ centre), priced by length + fan-out terms; the cheapest wins.
   (`stub_own_ok` counts the pad a stub starts in as its own copper), so it still keeps off every other
   own-net pad and the stub vias.
 
+## Via off the net's pads; the hole floor (lead/user 2026-12-07)
+
+- With the ring at the pad edge a via could dip into its own pad (fanout_via_wide: a 0.8 mm via half over the
+  3 x 2 mm pad) or land in a same-net pad of another part (fanout_via_join: U1.5's via in C1.1's pad, on main
+  too). `place` now keeps every site's via off the pads of its net as stitching does (`stitch.rs` `own_pad_ok`:
+  clear by `max_error`, or centred inside one only with `[vias] via_in_pad`).
+- The Board Setup minimum through hole (`min_via_drill`; JLCPCB fallback only when the board has none) is the
+  floor of every size: `Rules::via_min_of` took a custom rule's drill minimum instead of it, so a rule allowing
+  0.2 mm could let a 0.2 mm pre-defined via in below a 0.3 mm board minimum; now the larger of the two. The class
+  via and the sizes built from the minimums (`rule_size`, `pair_floor`) were already floored.
+
 ## Invariants
 
-- Largest via = net class via; every size meets the Board Setup minimums and pi x drill >= pad narrow side.
+- Largest via = net class via; every size meets the Board Setup minimums (drill >= the minimum through hole, a
+  custom rule cannot lower it) and pi x drill >= pad narrow side.
+- A stub via stays off every pad of its net (unless `via_in_pad`).
 - Crowd disc and hole rules unchanged; a fan-out pad gets a track-only stub only after every via size, share and join failed.
 - A joined stub ends at a pad centre that reaches the plane through a via.
 

@@ -537,6 +537,16 @@ pub fn place(dr: &mut Drawer, rq: &Req, cost: &SiteCost, vias: &[(Vec2, f64)], s
     // a site centred in or on the pad (the ring starts at its edge; `via_own_pad_ok` passes a centre
     // inside the pad): never a via of this ring, as before the ring started at the pad edge
     let in_pad = |p: Vec2| point_in_poly(p, &ob.poly) || edge(p) < 1.0;
+    // The via stays off the pads of its net (the stitch rule, stitch.rs `own_pad_ok`): no via in a
+    // pad unless `[vias] via_in_pad` (then centred inside it), never dipping partly into one. Needed
+    // since the ring starts at the pad edge (a 0.8 mm via half over a 3 x 2 mm pad), and it keeps a
+    // pin's via out of its decoupling cap's pad (fanout_via_join). Own-net pads within reach only.
+    let tol = model.rules.max_error.max(0) as f64;
+    let near: Vec<(&crate::model::Pad, u32)> = model.pads.iter().filter(|q| q.net == rq.net && (q.center.to_vec2() - pad.center.to_vec2()).len() < 2.0 * rpad + 8.0e6).flat_map(|q| q.layers.iter().map(move |&l| (q, l))).collect();
+    let off_pads = |p: Vec2, r: f64| near.iter().all(|&(q, l)| {
+        let d = crate::geom::point_skeleton(p, &model.skeleton(q, l));
+        d >= r + tol || (dr.opts.via_in_pad && d <= 0.0)
+    });
     let sizes = via_sizes(&model.rules, rq.net, dr.opts);
     let step = 0.1e6;
     let dirs: Vec<Vec2> = (0..32)
@@ -590,7 +600,7 @@ pub fn place(dr: &mut Drawer, rq: &Req, cost: &SiteCost, vias: &[(Vec2, f64)], s
                 if vias.iter().any(|&(q, rq2)| (q - p).len() < r + rq2 + 1_000.0) {
                     continue;
                 }
-                if !dr.check_ok(&crowd) || !dr.via_hole_ok(p, sz, rq.net) || !dr.via_own_pad_ok(p, sz, rq.net) || !dr.check_ok(&stub) || !dr.stub_own_ok(&stub, rq.pad, vias) {
+                if !off_pads(p, r) || !dr.check_ok(&crowd) || !dr.via_hole_ok(p, sz, rq.net) || !dr.via_own_pad_ok(p, sz, rq.net) || !dr.check_ok(&stub) || !dr.stub_own_ok(&stub, rq.pad, vias) {
                     continue;
                 }
                 best = Some((price, p));
