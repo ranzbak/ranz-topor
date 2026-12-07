@@ -1,5 +1,6 @@
 """IPC-vs-harness model parity (M4-R5, M4-R8). LIVE: needs a running KiCad (KICAD_API_SOCKET) with the snapshot
-board open in the PCB editor; skipped otherwise (never started or touched by the test suite). The comparison helpers
+board open in the PCB editor; skipped otherwise (never started or touched by the test suite). `tools/gui_e2e.sh <board>
+<out> --parity` starts such a KiCad on a copy and runs it (docs/user/gui-test-checklist.md). The comparison helpers
 are self-tested offline.
 
 Every coordinate must be equal (0 nm), except where M4-R8 allows a CONSERVATIVE approximation; there the test
