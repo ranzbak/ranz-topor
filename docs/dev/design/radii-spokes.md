@@ -43,7 +43,7 @@ differs (Dayan 1997: PDF = printed + 11).
 
 Per signal layer, built once per drawing from the picked plan and the placed vias: `LayerOrder` holds the cuts with
 items (`CutItems`: items sorted by key, `cap`, `need`, `slack`), each `CutItem` (stretch, kind crosses / wraps p / wraps
-q, `t_band`, curve `key`, `w`, `s`, net, `tip_p`, `tip_q`, `w_tip`), the `Stack`s (vertex, side, members inside-out,
+q, `t_band`, curve `key`, `w`, `s`, net, `tip_p`, `tip_q`), the `Stack`s (vertex, side, members inside-out,
 radius per member) and the `OrderReport`. Spokes are per (cut, item, end): the tip is the nearest point the item's
 centre line may come to that end along the cut. Polygon pads are sets of vertices; the sheet's feet cuts give "no
 sagging" between primitives (Popov p. 119).
@@ -84,7 +84,7 @@ The planner's cut items (cutmodel.rs `item_order`) still order by band `t`, ties
    `(sum gaps - deficit) / sum gaps`); the squeeze is the cut's predicted violation. Two over-full cuts sharing an item
    take, per item, the smaller tip from each end. A cut is over-full at `slack < -1 nm`. Necks first in the original
    design (each item down to its floor by one equal fraction of `w - floor` before any gap shrinks): since erbs-clear
-   (2026-12-05) the tip floor is the plan's own width (`TipItem::floor = w`), so the radii neck nothing; see
+   (2026-12-05) the tip floor is the plan's own width, so the radii neck nothing, and the neck search was deleted 2026-12-07 (A2); see
    [erbs.md](erbs.md) section 3.
 
 ### 4.3 Step c: ERBS per stretch, then octilinear

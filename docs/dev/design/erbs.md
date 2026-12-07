@@ -71,7 +71,7 @@ unpredicted ones on the m3g4 dumps; Maley 1987 p. 29: the wire's end is part of 
 `erbs_gap`, a model gap. The flag decides nothing in the copper.
 
 **Tips at the plan's width** (erbs-clear, decision of the lead 2026-12-05, option C): a cut tip is never narrower than
-the plan's width at the cut (`radii_layer_m`, `TipItem::floor = x.w`, the nearest pass's `pass_w`). A cut that fits
+the plan's width at the cut (`radii_layer_m`, the item width `x.w`, the nearest pass's `pass_w`; the radii neck search was deleted 2026-12-07, A2). A cut that fits
 only below it is over-full, so its squeeze is a predicted violation and the ERBS is judged at the width the drawing
 draws (Popov & Popov 2012 PDF p. 3). Rejected: drawing the band's own necks (a draw-time neck the plan never decided,
 against DR-11; the W bands' octilinear rescue was legal at full width anyway). The real fix is a plan-side neck
