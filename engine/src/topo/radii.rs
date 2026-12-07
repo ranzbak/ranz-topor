@@ -2146,6 +2146,13 @@ mod tests {
         let g: Vec<_> = vs.iter().filter(|x| x.other == Party::Stretch(1)).collect();
         assert_eq!(g.len(), 1, "{vs:?}");
         assert!(!g[0].predicted && (g[0].amount - 0.35e6).abs() < 2.0, "{g:?}");
+        // ho-bands (root-causes action 6): the gap's places are handed to both stretches of the pair,
+        // so the joint commit finds them from either band; the violation list is check_layer's.
+        let (vs2, spots) = crate::topo::erbs::check_layer_spots(&sh, &sts, &o, &es);
+        assert_eq!(format!("{vs2:?}"), format!("{vs:?}"));
+        for st in [0, 1] {
+            assert!(spots.iter().any(|&(s, at)| s == st && (at - g[0].at).len() < 1e6), "stretch {st}: {spots:?}");
+        }
     }
 
     /// The time limit and the cancel flag: a stretch not started by then has no ERBS and is

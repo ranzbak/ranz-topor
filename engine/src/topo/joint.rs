@@ -153,6 +153,8 @@ pub struct JointState {
     pub necked: usize,
     /// ho-widths: conflict pairs where both bands necked though one band's full-width form already fits the other's final form.
     pub necked_both: usize,
+    /// ho-bands: octilinear rescue forms in conflict formed again against the other bands.
+    pub reformed_octi: usize,
 }
 
 impl JointState {
@@ -180,9 +182,11 @@ impl<'a> Drawer<'a> {
             w: WireId,
             r: usize,
             pts: Vec<Vec2>,
+            /// The run's ERBS points (`pts` is its octilinear form when `octi`).
+            erbs: Vec<Vec2>,
             items: Vec<Item>,
             pneck: Option<(f64, [f64; super::exact::NECK_ZONES])>,
-            gap: bool,
+            gaps: Vec<Vec2>,
             octi: bool,
             n: usize,
             layer: usize,
@@ -198,7 +202,7 @@ impl<'a> Drawer<'a> {
             n: usize,
             layer: usize,
             pts: Vec<Vec2>,
-            gap: bool,
+            gaps: Vec<Vec2>,
             vs: &'a [(usize, Vec2, ViaSize)],
             pneck: std::sync::Arc<Option<super::exact::Neck>>,
         }
@@ -225,13 +229,13 @@ impl<'a> Drawer<'a> {
                 if rb.path.len() < 2 {
                     continue;
                 }
-                let gap = rb.gap;
+                let gaps = rb.gaps.clone();
                 let mut pts = rb.path.clone();
                 pts[0] = s;
                 let m = pts.len();
                 pts[m - 1] = e;
                 self.joint.bands += 1;
-                jobs.push(Job { w, r, n, layer, pts, gap, vs: vs.as_slice(), pneck: pneck.clone() });
+                jobs.push(Job { w, r, n, layer, pts, gaps, vs: vs.as_slice(), pneck: pneck.clone() });
             }
         }
         type Formed = Option<(bool, Option<Vec<Vec2>>, Vec<Item>, Option<(f64, [f64; super::exact::NECK_ZONES])>)>;
@@ -248,7 +252,7 @@ impl<'a> Drawer<'a> {
         let mut bands: Vec<Band> = Vec::with_capacity(jobs.len());
         for (j, f) in jobs.into_iter().zip(formed) {
             match f {
-                Some((octi, o, items, pn)) => bands.push(Band { w: j.w, r: j.r, pts: o.unwrap_or(j.pts), items, pneck: pn, gap: j.gap, octi, n: j.n, layer: j.layer, plan: j.pneck }),
+                Some((octi, o, items, pn)) => bands.push(Band { w: j.w, r: j.r, pts: o.unwrap_or_else(|| j.pts.clone()), erbs: j.pts, items, pneck: pn, gaps: j.gaps, octi, n: j.n, layer: j.layer, plan: j.pneck }),
                 None => {
                     self.joint.class.insert((j.w, j.r), CutClass::Static);
                     self.joint.n_static += 1;
@@ -272,6 +276,8 @@ impl<'a> Drawer<'a> {
         // with the deepest overlap of the clearance (nm) and where it is (KiCad frame).
         let mut deep: BTreeMap<(usize, usize), Overlap> = BTreeMap::new();
         let mut stat = vec![false; bands.len()];
+        // Pairs with a violation away from every ERBS gap spot of both bands (root-causes action 6).
+        let mut off_gap: BTreeSet<(usize, usize)> = BTreeSet::new();
         // par-draw phase A: each band against the fixed index (all bands committed), on lanes.
         let this: &Self = self;
         let mut reps: Vec<_> = super::par::map(&bands, |_, b| this.checker.check_against(&this.idx, &b.items, &[]));
@@ -291,15 +297,31 @@ impl<'a> Drawer<'a> {
             o.dedup();
             o
         }).collect();
-        let reform: Vec<_> = super::par::map(&bands, |bi, b| match &*b.plan {
-            Some(nk) if !hit[bi].is_empty() => this.neck_to_fit(b.w, this.layer_id(b.layer), &b.pts, nk, b.pneck.map_or(this.st.wires[b.w].w, |p| p.0)),
-            _ => None,
+        // ho-bands (HANDOVER H2, docs/dev/design/ho-bands.md): a band in conflict whose form is the
+        // octilinear rescue (its any-angle band broke a static rule; that form saw only the static
+        // copper) gets its octilinear form again from its ERBS points, now against this index with
+        // every other band in it (Staepelaere 1992 PDF p. 15: each segment is transformed against
+        // the wiring already transformed). Same one index for all: order-free.
+        // A re-form: (its octilinear points for an octi re-form, items, plan neck, neck-clean).
+        type Reform = (Option<Vec<Vec2>>, Vec<Item>, Option<(f64, [f64; super::exact::NECK_ZONES])>, bool);
+        // The plan neck first (it stays inside the band's own wide form, so it adds no conflict); an
+        // octilinear band whose neck alone does not clear its conflict takes the octilinear re-form.
+        let reform: Vec<Option<Reform>> = super::par::map(&bands, |bi, b| {
+            if hit[bi].is_empty() {
+                return None;
+            }
+            let neck = (*b.plan).as_ref().and_then(|nk| this.neck_to_fit(b.w, this.layer_id(b.layer), &b.pts, nk, b.pneck.map_or(this.st.wires[b.w].w, |p| p.0))).map(|(items, pn, c)| (None, items, Some(pn), c));
+            if !b.octi || neck.as_ref().is_some_and(|n| n.3) {
+                return neck;
+            }
+            this.band_octi(b.w, b.r, b.n, &placed[&b.w], b.layer, &b.erbs, &b.plan).filter(|(o, _, _)| *o != b.pts).map(|(o, items, pn)| (Some(o), items, pn, false)).or(neck)
         });
         if reform.iter().any(Option::is_some) {
             let mut wide: Vec<Option<Vec<Item>>> = vec![None; bands.len()];
-            let formed: Vec<bool> = reform.iter().map(Option::is_some).collect();
+            // necked_both counts neck re-forms only (an octi re-form may leave its wide form).
+            let formed: Vec<bool> = reform.iter().map(|f| matches!(f, Some((None, ..)))).collect();
             for (bi, f) in reform.into_iter().enumerate() {
-                let Some((items, pn, _)) = f else { continue };
+                let Some((o, items, pn, _)) = f else { continue };
                 let b = &mut bands[bi];
                 let cur = self.joint.cur.replace(b.w);
                 for &h in &handles[bi] {
@@ -317,8 +339,14 @@ impl<'a> Drawer<'a> {
                 }
                 handles[bi] = hs;
                 wide[bi] = Some(std::mem::replace(&mut b.items, items));
-                b.pneck = Some(pn);
-                self.joint.necked += 1;
+                b.pneck = pn;
+                match o {
+                    Some(o) => {
+                        b.pts = o;
+                        self.joint.reformed_octi += 1;
+                    }
+                    None => self.joint.necked += 1,
+                }
             }
             let n = {
             let this: &Self = self;
@@ -335,13 +363,22 @@ impl<'a> Drawer<'a> {
             for v in &rep.violations {
                 match v.against.strip_prefix("item:").and_then(|t| t.parse::<usize>().ok()).and_then(|id| of_id.get(&id)) {
                     Some(&bj) if bj != bi => {
-                        let at = match b.items.get(v.item) {
+                        let (at, at_gap) = match b.items.get(v.item) {
                             Some(Item::Track(t)) => {
                                 let (s, e) = (t.prim.start(), t.prim.end());
-                                ((s.x as i64 + e.x as i64) / 2, (s.y as i64 + e.y as i64) / 2)
+                                // The violation is the model gap only where an ERBS gap spot of either band
+                                // lies within the clearance zone of the violating track (not elsewhere on the band).
+                                // shortcut: an arc is judged by its chord; enough for the zone test, exact if arcs miss a gap.
+                                let (sf, ef) = (Vec2 { x: s.x as f64, y: -(s.y as f64) }, Vec2 { x: e.x as f64, y: -(e.y as f64) });
+                                let zone = (v.required + t.width) as f64;
+                                let at_gap = bands[bi].gaps.iter().chain(&bands[bj].gaps).any(|&g| crate::geom::dist::seg_dist(g, sf, ef) <= zone);
+                                (((s.x as i64 + e.x as i64) / 2, (s.y as i64 + e.y as i64) / 2), at_gap)
                             }
-                            _ => (0, 0),
+                            _ => ((0, 0), false),
                         };
+                        if !at_gap {
+                            off_gap.insert((bi.min(bj), bi.max(bj)));
+                        }
                         let d = v.required - v.gap;
                         let x = deep.entry((bi.min(bj), bi.max(bj))).or_insert((d, at, v.layer));
                         if d > x.0 {
@@ -365,14 +402,15 @@ impl<'a> Drawer<'a> {
                 }
             }
         }
-        // A model gap of the ERBS (`RunBand::gap`: no over-full cut predicts it; Dayan 1997 PDF
+        // A model gap of the ERBS (`RunBand::gaps`: no over-full cut predicts it; Dayan 1997 PDF
         // p. 26: bands of a routable class keep the spacing) up to `[drawing]
-        // erbs_gap_keep_max_mm` keeps both bands; the gap stays as a counted violation of the band
-        // drawn second. A deeper one, or a predicted conflict, goes to the selector.
+        // erbs_gap_keep_max_mm` keeps both bands when every violation of the pair lies at a gap
+        // spot; the gap stays as a counted violation of the band drawn second. A deeper one, one
+        // away from the gap, or a predicted conflict, goes to the selector.
         let gap_max = (self.opts.erbs_gap_keep_max_mm.max(0.0) * 1e6).round() as i64;
         let mut edges: Vec<(usize, usize)> = Vec::new();
         for (&(a, c), &(d, at, layer)) in &deep {
-            if (bands[a].gap || bands[c].gap) && d <= gap_max {
+            if (!bands[a].gaps.is_empty() || !bands[c].gaps.is_empty()) && !off_gap.contains(&(a, c)) && d <= gap_max {
                 let (ka, kc) = (key(bands[a].w), key(bands[c].w));
                 // The band that would have yielded (the later key) reports the violation.
                 let (yi, oi) = if (ka, bands[a].w, bands[a].r) > (kc, bands[c].w, bands[c].r) { (a, c) } else { (c, a) };
@@ -409,14 +447,17 @@ impl<'a> Drawer<'a> {
         }
         // As attempt -1 does: a band whose any-angle form misses the clearance to a kept band is
         // kept in its octilinear form where that form is legal against everything kept so far
-        // (best key first, so the result does not depend on the draw order).
-        losers.sort_by_key(|(b, v)| (keys[v[0]], b.w, b.r));
+        // (best key first, so the result does not depend on the draw order). ho-bands: a band whose
+        // form already was the octilinear rescue too, from its ERBS points, after the any-angle
+        // losers: its ERBS broke a static rule and its form can leave its room, so a band with a
+        // sound ERBS claims its room first (bh26 det s0: JS_SCK's rescue lay on JS_MOSI's ERBS).
+        losers.sort_by_key(|(b, v)| (b.octi, keys[v[0]], b.w, b.r));
         for (b, v) in losers {
             let bi = v[0];
-            if !stat[bi] && !b.octi {
+            if !stat[bi] {
                 let vs = &placed[&b.w];
                 let pneck = self.plan_neck(b.w);
-                if let Some((o, items, pn)) = self.band_octi(b.w, b.r, b.n, vs, self.layer_of_band(&b.items), &b.pts, &pneck) {
+                if let Some((o, items, pn)) = self.band_octi(b.w, b.r, b.n, vs, self.layer_of_band(&b.items), &b.erbs, &pneck) {
                     let hs: Vec<usize> = items.iter().map(|it| self.commit(it)).collect();
                     for &h in &hs {
                         let id = self.handles[h].0;
@@ -432,7 +473,7 @@ impl<'a> Drawer<'a> {
             let class = if stat[bi] {
                 self.joint.n_static += 1;
                 CutClass::Static
-            } else if b.gap {
+            } else if !b.gaps.is_empty() {
                 self.joint.n_gap += 1;
                 CutClass::Gap
             } else {
@@ -597,6 +638,7 @@ pub fn tally<'w>(drawn: impl Iterator<Item = &'w WireOut>, j: &JointState, keep:
         octi_rescued: j.octi_rescued,
         necked: j.necked,
         necked_both: j.necked_both,
+        reformed_octi: j.reformed_octi,
         gap_kept: j.gap_kept.len(),
         band_passes: j.band_pass.passes,
         band_pass_tried: j.band_pass.tried,
@@ -664,7 +706,7 @@ pub fn tally<'w>(drawn: impl Iterator<Item = &'w WireOut>, j: &JointState, keep:
 /// The ERBS line's "drawn:" part (`r` from [`tally`]). O(1).
 pub fn drawn_text(r: &ErbsRunReport) -> String {
     format!(
-        "drawn: {} runs from their ERBS ({} in its octilinear form, {} kept any-angle because their octilinear form hit another band: octi_vs_band), {} by the sequential attempts after the check rejected the ERBS, {} replaced by a cheaper sequential run (length factor), {} drawn by never drop ({} of them on their ERBS); cut back to the sequential way {} of {} runs = {:.1} % (static {}, predicted {}, gap {}, no band {}, junction {}, redrawn {}); joint check ([drawing] erbs_conflict_keep = \"{}\"): {} bands, {} kept, rejected {} static, {} predicted, {} gap; {} kept in their octilinear form (the any-angle band missed a clearance); {} drawn at their plan neck for a conflicting band ({} pairs both necked where one band's full-width form already fits the other's final form); {} pairs kept across a model gap ([drawing] erbs_gap_keep_max_mm; the gap stays as a clearance violation, worst {:.3} mm); {} conflict components exact, {} greedy (more than {} bands); {} reserved band items lost to other wires",
+        "drawn: {} runs from their ERBS ({} in its octilinear form, {} kept any-angle because their octilinear form hit another band: octi_vs_band), {} by the sequential attempts after the check rejected the ERBS, {} replaced by a cheaper sequential run (length factor), {} drawn by never drop ({} of them on their ERBS); cut back to the sequential way {} of {} runs = {:.1} % (static {}, predicted {}, gap {}, no band {}, junction {}, redrawn {}); joint check ([drawing] erbs_conflict_keep = \"{}\"): {} bands, {} kept, rejected {} static, {} predicted, {} gap; {} kept in their octilinear form (the any-angle band missed a clearance); {} drawn at their plan neck for a conflicting band ({} pairs both necked where one band's full-width form already fits the other's final form); {} octilinear forms fitted again against the other bands (reformed_octi); {} pairs kept across a model gap ([drawing] erbs_gap_keep_max_mm; the gap stays as a clearance violation, worst {:.3} mm); {} conflict components exact, {} greedy (more than {} bands); {} reserved band items lost to other wires",
         r.from_erbs,
         r.octi_form,
         r.octi_vs_band,
@@ -690,6 +732,7 @@ pub fn drawn_text(r: &ErbsRunReport) -> String {
         r.octi_rescued,
         r.necked,
         r.necked_both,
+        r.reformed_octi,
         r.gap_kept,
         r.gap_kept_max_mm,
         r.components_exact,
@@ -734,7 +777,7 @@ mod tests {
         assert!(t.starts_with("drawn: 2 runs from their ERBS (1 in its octilinear form, 1 kept any-angle"), "{t}");
         assert!(t.contains(", 6 by the sequential attempts after the check rejected the ERBS, 1 replaced by a cheaper sequential run"), "{t}");
         assert!(t.contains("2 drawn by never drop (1 of them on their ERBS); cut back to the sequential way 7 of 11 runs = 63.6 % (static 1, predicted 2, gap 1, no band 1, junction 1, redrawn 1)"), "{t}");
-        assert!(t.contains("erbs_conflict_keep = \"count\"): 9 bands, 2 kept, rejected 1 static, 2 predicted, 3 gap; 0 kept in their octilinear form (the any-angle band missed a clearance); 0 drawn at their plan neck for a conflicting band (0 pairs both necked where one band's full-width form already fits the other's final form); 0 pairs kept across a model gap ([drawing] erbs_gap_keep_max_mm; the gap stays as a clearance violation, worst 0.000 mm); 4 conflict components exact, 5 greedy (more than 20 bands); 6 reserved band items lost"), "{t}");
+        assert!(t.contains("erbs_conflict_keep = \"count\"): 9 bands, 2 kept, rejected 1 static, 2 predicted, 3 gap; 0 kept in their octilinear form (the any-angle band missed a clearance); 0 drawn at their plan neck for a conflicting band (0 pairs both necked where one band's full-width form already fits the other's final form); 0 octilinear forms fitted again against the other bands (reformed_octi); 0 pairs kept across a model gap ([drawing] erbs_gap_keep_max_mm; the gap stays as a clearance violation, worst 0.000 mm); 4 conflict components exact, 5 greedy (more than 20 bands); 6 reserved band items lost"), "{t}");
     }
 
     #[test]

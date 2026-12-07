@@ -436,6 +436,9 @@ pub struct ErbsRunReport {
     /// them in full width, and the conflict pairs where both necked though one neck alone cleared.
     pub necked: usize,
     pub necked_both: usize,
+    /// ho-bands (HANDOVER H2): octilinear rescue forms (the any-angle band broke a static rule)
+    /// that another band hit, formed again from their ERBS against the other bands.
+    pub reformed_octi: usize,
     /// Conflicts across a model gap of the ERBS kept with both bands (`[drawing]
     /// erbs_gap_keep_max_mm`): the gap stays as a clearance violation of the band drawn second.
     /// Count, deepest overlap (mm), every pair (the TW2b list).

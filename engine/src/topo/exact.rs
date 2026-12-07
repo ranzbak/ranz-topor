@@ -2570,7 +2570,7 @@ mod tests {
                 let u = (pq - pp) * (1.0 / len);
                 let nrm = Vec2 { x: -u.y, y: u.x } * MM;
                 let at = |f: f64| pp + u * (x0 + f * room);
-                let band = |path: Vec<Vec2>| super::super::erbs::RunBand { layer: 0, s: path[0], e: path[path.len() - 1], band_len: 0.0, path, gap: false };
+                let band = |path: Vec<Vec2>| super::super::erbs::RunBand { layer: 0, s: path[0], e: path[path.len() - 1], band_len: 0.0, path, gaps: Vec::new() };
                 let twice = band(vec![at(0.2) - nrm, at(0.2) + nrm, at(0.6) + nrm, at(0.6) - nrm]);
                 let once = band(vec![at(0.9) - nrm, at(0.9) + nrm]);
                 dr.erbs.insert(st.passes[q].wire, vec![once, twice]);
@@ -2841,7 +2841,7 @@ mod tests {
                 }
                 let path = dr.st.polyline(w);
                 let (s0, e0) = (path[0], path[path.len() - 1]);
-                dr.erbs.insert(w, vec![super::super::erbs::RunBand { layer: 0, s: s0, e: e0, band_len: path.windows(2).map(|x| (x[1] - x[0]).len()).sum(), path, gap: false }]);
+                dr.erbs.insert(w, vec![super::super::erbs::RunBand { layer: 0, s: s0, e: e0, band_len: path.windows(2).map(|x| (x[1] - x[0]).len()).sum(), path, gaps: Vec::new() }]);
             }
             let dr: &Drawer = dr;
             let (st, pr) = (dr.st, &dr.b.proj);

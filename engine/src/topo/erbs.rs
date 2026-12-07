@@ -2057,6 +2057,13 @@ fn seg_poly_dist(a: Vec2, b: Vec2, poly: &[Vec2]) -> f64 {
 /// the worst place each, classed predicted (an over-full cut carries both, or the order reports
 /// the pair crossing) or `erbs_gap`. Deterministic.
 pub fn check_layer(sh: &LayerSheet, sts: &[Stretch], o: &LayerOrder, es: &[Erbs]) -> Vec<Violation> {
+    check_layer_spots(sh, sts, o, es).0
+}
+
+/// [`check_layer`], plus every place of an `erbs_gap` (not only the worst per pair): (stretch,
+/// place), both stretches of a band pair. The joint commit keeps two bands across a gap only at
+/// such a place (root-causes 2026-12-05 action 6).
+pub fn check_layer_spots(sh: &LayerSheet, sts: &[Stretch], o: &LayerOrder, es: &[Erbs]) -> (Vec<Violation>, Vec<(usize, Vec2)>) {
     // Predicted pairs: over-full cuts and the order's crossing pairs.
     let mut pred_pair: BTreeSet<(usize, usize)> = BTreeSet::new();
     let mut pred_feat: BTreeSet<(usize, usize)> = BTreeSet::new();
@@ -2187,7 +2194,14 @@ pub fn check_layer(sh: &LayerSheet, sts: &[Stretch], o: &LayerOrder, es: &[Erbs]
         term[j].iter().any(|&f| feat_pred(i, k, f) && seg_poly_dist(at, at, &sh.feats[f].poly) < 0.5 * it.w + sh.feats[f].bound.clearance(&it))
     };
     let mut worst: BTreeMap<(usize, Party, bool), Violation> = BTreeMap::new();
+    let mut spots: Vec<(usize, Vec2)> = Vec::new();
     let mut put = |v: Violation| {
+        if !v.predicted {
+            spots.push((v.stretch, v.at));
+            if let Party::Stretch(b) = v.other {
+                spots.push((b, v.at));
+            }
+        }
         let e = worst.entry((v.stretch, v.other, v.predicted)).or_insert(v);
         if v.amount > e.amount {
             *e = v;
@@ -2248,7 +2262,7 @@ pub fn check_layer(sh: &LayerSheet, sts: &[Stretch], o: &LayerOrder, es: &[Erbs]
             }
         }
     }
-    worst.into_values().collect()
+    (worst.into_values().collect(), spots)
 }
 
 
@@ -2357,8 +2371,9 @@ pub struct RunBand {
     /// Length of the stretch's band (nm): the drawing's length factor compares the ERBS with it
     /// (`draw::erbs_length_price`).
     pub band_len: f64,
-    /// The check found a violation no over-full cut predicts on this band (an `erbs_gap`).
-    pub gap: bool,
+    /// The spots (sheet frame) where the check found a violation no over-full cut predicts on this
+    /// band (an `erbs_gap`); empty = no gap.
+    pub gaps: Vec<Vec2>,
 }
 
 /// The ERBS of every wire for the drawing, its precedes order and the counts.
@@ -2791,17 +2806,18 @@ pub fn realise(st: &super::state::State, events: &[Vec<super::refine::LEv>], pac
             let _ = std::fs::write(path, j.to_string());
         }
         let r = report(&le, &vs);
-        let gap: BTreeSet<usize> = vs.iter().filter(|v| !v.predicted).flat_map(|v| match v.other {
-            Party::Stretch(b) => vec![v.stretch, b],
-            _ => vec![v.stretch],
-        }).collect();
+        // `vs` is check_layer(le.es) here (band passes keep it so); the spots of the same check.
+        let mut gap: BTreeMap<usize, Vec<Vec2>> = BTreeMap::new();
+        for (s, at) in check_layer_spots(&lf.sheet, &m.stretches, o, &le.es).1 {
+            gap.entry(s).or_default().push(at);
+        }
         precedes(&le.es, &m.stretches, o, &mut before);
         if stops.octi_order == OctiOrder::Sweep {
             sweep_scores(&lf.sheet, &m.stretches, o, &mut sweep);
         }
         for e in &le.es {
             let s = &m.stretches[e.stretch];
-            out.runs.entry(s.wire).or_default().push(RunBand { layer: s.layer, s: e.pts[0], e: e.pts[e.pts.len() - 1], path: e.path.clone(), band_len: e.band_len, gap: gap.contains(&e.stretch) });
+            out.runs.entry(s.wire).or_default().push(RunBand { layer: s.layer, s: e.pts[0], e: e.pts[e.pts.len() - 1], path: e.path.clone(), band_len: e.band_len, gaps: gap.get(&e.stretch).cloned().unwrap_or_default() });
         }
         out.failed.extend(le.failed.iter().map(|(si, why)| (m.stretches[*si].wire, why.clone())));
         let t = &mut out.report;
