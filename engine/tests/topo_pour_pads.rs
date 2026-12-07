@@ -456,3 +456,24 @@ fn a_fanout_pad_with_no_site_joins_its_decoupling_caps_via() {
     });
     assert!(joined, "{:?}", r.items);
 }
+
+/// The same pin with C1.1 on another net: no via site and no passive pad's via to join, so the
+/// track into its own-layer fill is the last fallback before its spokes alone (lead 2026-12-07,
+/// never drop: qm ADV7511.18, whose spokes the routes cut).
+#[test]
+fn a_fanout_pad_with_no_site_and_no_pad_to_join_takes_the_track() {
+    let mut pads: Vec<PadSpec> = Vec::new();
+    let names = ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
+    for (k, n) in names.iter().enumerate() {
+        pads.push(("U1", n, if k == 4 { 1 } else { 2 + (k % 2) as i32 }, 8.0 + 0.5 * k as f64, 10.0, 0.25, 1.2));
+    }
+    pads.push(("C1", "1", 4, 10.0, 8.0, 0.6, 0.5));
+    pads.push(("C1", "2", 3, 10.0, 7.0, 0.6, 0.5));
+    let mut m = board(20.0, 20.0, &pads, &[(1, 0, 0.5, 0.5, 19.5, 19.5, &["U1.5"]), (1, 2, 0.5, 0.5, 19.5, 19.5, &[])]);
+    let pt = |x: f64, y: f64| topor_engine::model::Pt { x: (x * MM) as i64, y: -(y * MM) as i64 };
+    m.pours[1].fills[0].outer = [(0.5, 0.5), (19.5, 0.5), (19.5, 8.25), (10.15, 8.25), (10.15, 10.5), (9.85, 10.5), (9.85, 8.25), (0.5, 8.25)].iter().map(|&(x, y)| pt(x, y)).collect();
+    let r = route_with(&m, &opts(Fanout::All), &RunControl::new());
+    let c = r.counters.as_ref().expect("counters").plane_stubs.clone();
+    assert_eq!((c.own_via, c.pad_join, c.track, c.fanout_track, c.none), (0, 0, 1, 1, 0), "{c:?} {:?}", r.warnings);
+    assert!(r.warnings.iter().any(|w| w.contains("pour pad U1.5") && w.contains("joined by a track into its own-layer pour")), "{:?}", r.warnings);
+}

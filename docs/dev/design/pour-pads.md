@@ -77,10 +77,12 @@ a layer the pad lacks). The stubs are copper of the projection (`planes::extras`
   pocket behind the pin row, drc_new 129 -> 255. Action 9 decides: default on with planner-aware via room, or delete.
 
 **Rungs**: own via (every allowed size at its best site, `[planes] small_via_mm`; fanout-via-size.md) -> shared via ->
-join a nearby passive pad's via (`planes::join_pad`, fanout-via-size.md) -> none (the pad is joined to its pour by its
-spokes again, no signal connection). A fan-out pad gets no track into its own-layer fill (its spokes join that fill;
-RCA 2026-12-07 A1); old plane stubs keep that rung. Join and none get an engine note per pad ("pour pad X: no
-fan-out via site ..."), no violation; exit and course intrusions get a note each and a counter
+join a nearby passive pad's via (`planes::join_pad`, fanout-via-size.md) -> a track into its own-layer fill
+(`planes::place_track`, counter `fanout_track`) -> none (the pad is joined to its pour by its spokes again, no signal
+connection). For a fan-out pad the track comes after the join (RCA 2026-12-07 A1: its spokes join that fill too), but
+before none (lead 2026-12-07, never drop: qm ADV7511.18, whose spokes the routes cut); old plane stubs price the track
+against the vias as before. Join, track and none get an engine note per pad ("pour pad X: no fan-out via site ..."),
+no violation; exit and course intrusions get a note each and a counter
 (`route.counters.plane`, `course_intrusions`). The missing-via price is constant across loop variants (the stage is
 outside the loop): reported, not a loop criterion.
 

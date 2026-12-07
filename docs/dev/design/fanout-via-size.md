@@ -35,8 +35,11 @@ terms, the crowd disc and `via_hole_ok` unchanged). The sizes then compete on on
 
 ## Action point 2 (A1)
 
-A fan-out pad gets no track rung into its own-layer fill (its spokes already join that fill). With no via
-site it goes to the existing `pour_kept` path (spokes only), or the new fallback below.
+A fan-out pad gets no track rung into its own-layer fill beside the vias (its spokes already join that fill). With
+no via site it tries the new fallback below, then the track into its own-layer fill (`planes::place_track`, counter
+`plane_stubs.fanout_track`; lead 2026-12-07, never drop: on qm the routes cut every spoke of ADV7511.18, which the
+spokes-only path left unconnected), then the existing `pour_kept` path (spokes only). Deeper cause, follow-up for
+action 9 (plan-side room): routes may cut every spoke of a pad that relies on its spokes.
 
 ## User clarification (b): join a nearby passive pad's via (model change beyond `place`)
 
@@ -56,7 +59,7 @@ centre), priced by length + fan-out terms; the cheapest wins.
 ## Invariants
 
 - Largest via = net class via; every size meets the Board Setup minimums and pi x drill >= pad narrow side.
-- Crowd disc and hole rules unchanged; no fan-out pad gets a track-only stub.
+- Crowd disc and hole rules unchanged; a fan-out pad gets a track-only stub only after every via size, share and join failed.
 - A joined stub ends at a pad centre that reaches the plane through a via.
 
 ## Tests

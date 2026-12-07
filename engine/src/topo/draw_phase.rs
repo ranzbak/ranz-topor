@@ -2095,7 +2095,7 @@ fn trace_src(ri: &RoundIn, st: &State, wire_conn: &[usize], conn_of: &[usize], d
 
 /// pour-pads: the plane stubs of the route by rung ([`crate::route::PlaneRungs`]). O(stubs).
 fn plane_rungs(stubs: &PlaneStubs) -> crate::route::PlaneRungs {
-    let mut r = crate::route::PlaneRungs { none: stubs.spoke_only.len(), ..Default::default() };
+    let mut r = crate::route::PlaneRungs { none: stubs.spoke_only.len(), fanout_track: stubs.fanout_track, ..Default::default() };
     for o in stubs.res.iter().filter_map(|(_, x)| x.as_ref().ok()) {
         match (o.via, o.shared, o.joined) {
             (Some(_), ..) => {

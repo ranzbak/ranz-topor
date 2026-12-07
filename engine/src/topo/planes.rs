@@ -545,39 +545,9 @@ pub fn place(dr: &mut Drawer, rq: &Req, cost: &SiteCost, vias: &[(Vec2, f64)], s
             Vec2 { x: a.cos(), y: a.sin() }
         })
         .collect();
-    // A track alone (D6b): where the pour has a fill on a layer the pad has copper on, a stub on
-    // that layer ending inside the fill joins the pad with no via (qmtech C7.1 beside the F.Cu-only
-    // 1V8 pour). Priced by length only; a via site pays the `via` factor on top.
-    let mut best_track: Option<(f64, Vec2, u32)> = None;
-    // A fan-out pad: its spokes already join that fill (RCA A1), so no track rung.
-    for l in (0..b.signal_layers.len()).filter(|&l| ob.layers.has(l) && !rq.fanout) {
-        let tl = b.signal_layers[l];
-        if !zs.iter().any(|&k| model.pours[k].fills.iter().any(|f| f.layer == tl)) {
-            continue;
-        }
-        let mut d = step;
-        while d <= rpad + 3.0e6 {
-            if best_track.is_some_and(|(bc, ..)| cost.mm * d / 1e6 >= bc) {
-                break;
-            }
-            for u in &dirs {
-                let p = c + *u * d;
-                if point_in_poly(p, &ob.poly) || !cost.track_ok_at(model, &zs, tl, p, 0.5 * rq.w) {
-                    continue;
-                }
-                let price = cost.mm * d / 1e6 + cost.fanout_price(b, rq, p, 0.0).0;
-                if best_track.is_some_and(|(bc, ..)| price >= bc) {
-                    continue;
-                }
-                let stub = track_item(rq.net, tl, rq.w, c, p, None);
-                if !dr.check_ok(&stub) || !dr.stub_own_ok(&stub, rq.pad, vias) {
-                    continue;
-                }
-                best_track = Some((price, p, tl));
-            }
-            d += step;
-        }
-    }
+    // A track alone (D6b): see [`best_track`]. A fan-out pad: its spokes already join that fill
+    // (RCA A1), so the track is its last fallback after a joined passive pad ([`place_track`]).
+    let best_track = if rq.fanout { None } else { best_track(dr, rq, cost, vias, &dirs) };
     let via_price = cost.via();
     let mut best_via: Option<(f64, Vec2, ViaSize)> = None;
     // Every size compares at its best site (user 2026-12-07): the net class via first, a smaller one
@@ -732,6 +702,68 @@ pub fn place(dr: &mut Drawer, rq: &Req, cost: &SiteCost, vias: &[(Vec2, f64)], s
         eprintln!("PLANEDBG pad {}.{} net {} at ({:.3},{:.3}) sites {tried} clean-on-static-board {static_ok}", pad.ref_, pad.number, rq.net, c.x / 1e6, -c.y / 1e6);
     }
     Err(format!("pad {}.{}: no via site inside the pour's fill and no track into a fill on its own layer within 3 mm for a stub into its plane", pad.ref_, pad.number))
+}
+
+/// A track alone (D6b): where the pour has a fill on a layer the pad has copper on, a stub on
+/// that layer ending inside the fill joins the pad with no via (qmtech C7.1 beside the F.Cu-only
+/// 1V8 pour). Priced by length only; a via site pays the `via` factor on top. (price, end, layer).
+fn best_track(dr: &Drawer, rq: &Req, cost: &SiteCost, vias: &[(Vec2, f64)], dirs: &[Vec2]) -> Option<(f64, Vec2, u32)> {
+    let (model, b) = (dr.model, dr.b);
+    let ob = &b.proj.obstacles[rq.obs];
+    let c = ob.center;
+    let zs = cost.pours_of(model, rq);
+    let rpad = ob.poly.iter().map(|&p| (p - c).len()).fold(0.0, f64::max);
+    let step = 0.1e6;
+    let mut best_track: Option<(f64, Vec2, u32)> = None;
+    for l in (0..b.signal_layers.len()).filter(|&l| ob.layers.has(l)) {
+        let tl = b.signal_layers[l];
+        if !zs.iter().any(|&k| model.pours[k].fills.iter().any(|f| f.layer == tl)) {
+            continue;
+        }
+        let mut d = step;
+        while d <= rpad + 3.0e6 {
+            if best_track.is_some_and(|(bc, ..)| cost.mm * d / 1e6 >= bc) {
+                break;
+            }
+            for u in dirs {
+                let p = c + *u * d;
+                if point_in_poly(p, &ob.poly) || !cost.track_ok_at(model, &zs, tl, p, 0.5 * rq.w) {
+                    continue;
+                }
+                let price = cost.mm * d / 1e6 + cost.fanout_price(b, rq, p, 0.0).0;
+                if best_track.is_some_and(|(bc, ..)| price >= bc) {
+                    continue;
+                }
+                let stub = track_item(rq.net, tl, rq.w, c, p, None);
+                if !dr.check_ok(&stub) || !dr.stub_own_ok(&stub, rq.pad, vias) {
+                    continue;
+                }
+                best_track = Some((price, p, tl));
+            }
+            d += step;
+        }
+    }
+    best_track
+}
+
+/// fanout-via-size (lead 2026-12-07, never drop): a fan-out pad with no via site of any size and no
+/// passive pad's via to join takes the track into its own-layer fill as the last fallback before
+/// its spokes alone (qm ADV7511.18: the routes cut every spoke).
+pub fn place_track(dr: &mut Drawer, rq: &Req, cost: &SiteCost, vias: &[(Vec2, f64)]) -> Option<Out> {
+    let dirs: Vec<Vec2> = (0..32)
+        .map(|i| {
+            let a = i as f64 * std::f64::consts::PI / 16.0;
+            Vec2 { x: a.cos(), y: a.sin() }
+        })
+        .collect();
+    let (_, p, tl) = best_track(dr, rq, cost, vias, &dirs)?;
+    let c = dr.b.proj.obstacles[rq.obs].center;
+    let stub = track_item(rq.net, tl, rq.w, c, p, None);
+    let h = dr.commit(&stub);
+    let (_, exit, course) = cost.fanout_price(dr.b, rq, p, 0.0);
+    let sz = via_sizes(&dr.model.rules, rq.net, dr.opts).first().copied().unwrap_or(ViaSize { d: 0, drill: 0 });
+    let dec = serde_json::json!({"chosen": "track", "rule": "fan-out pad: no via site and no passive pad's via to join; the track into its own-layer fill is the last fallback"});
+    Some(Out { items: vec![stub], via: None, size: sz, end: p, layer: tl, stub_nm: (p - c).len(), shared: None, handles: vec![h], dec, exit, own_nm: None, course, joined: None })
 }
 
 /// Distance from `c` (inside `poly`) along the unit direction `u` to where the ray leaves the

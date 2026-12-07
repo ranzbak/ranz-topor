@@ -352,7 +352,8 @@ pub struct BlindCounters {
 /// pour-pads (`[planes] fanout`): the plane stage's pad-to-pour joins by rung. `none` = fan-out pads
 /// with no via site and no track, joined by their spokes only; `exit_intrusions` = stubs whose via
 /// or track reaches into a signal pad's exit rectangle (a subset of the others); `pad_join` = fan-out
-/// pads with no via site joined to a nearby 2-pad part's pad (and its via) instead.
+/// pads with no via site joined to a nearby 2-pad part's pad (and its via) instead; `fanout_track` =
+/// fan-out pads with neither, joined by a track into their own-layer pour (a subset of `track`).
 /// fanout-via-size: `via_sizes` counts the own vias per size ("d/drill" mm), `stub_um_sum` /
 /// `stub_um_max` their pad-centre-to-via-centre lengths (um, rounded per stub).
 #[derive(Clone, Debug, Serialize, Default, PartialEq)]
@@ -362,6 +363,7 @@ pub struct PlaneRungs {
     pub track: usize,
     pub none: usize,
     pub pad_join: usize,
+    pub fanout_track: usize,
     pub exit_intrusions: usize,
     pub course_intrusions: usize,
     pub via_sizes: std::collections::BTreeMap<String, usize>,

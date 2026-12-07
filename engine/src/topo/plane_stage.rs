@@ -24,6 +24,9 @@ pub(super) struct PlaneStubs {
     /// them with no connection left (their spokes join them, user 2026-12-05: not a violation).
     pub(super) pour_kept: BTreeSet<usize>,
     pub(super) spoke_only: Vec<usize>,
+    /// fanout-via-size: fan-out pads whose stub is the track into their own-layer fill, the last
+    /// fallback ([`planes::place_track`]).
+    pub(super) fanout_track: usize,
 }
 
 /// Place every plane stub on the static board (pads, holes, outline, keepouts, copper shapes,
@@ -158,6 +161,7 @@ pub(super) fn place_plane_stubs(model: &BoardModel, opts: &Options, ctl: &RunCon
         let mut pending: Vec<(usize, String, Vec<planes::FarTerm>)> = Vec::new();
         // fan-out pads with no via site: they try a nearby passive pad's via once every stub of the pass stands
         let mut no_site: Vec<usize> = Vec::new();
+        let mut fanout_track = 0usize;
         for (i, rq) in reqs.iter().enumerate() {
             if stop() {
                 return PlaneStubs::default();
@@ -209,10 +213,19 @@ pub(super) fn place_plane_stubs(model: &BoardModel, opts: &Options, ctl: &RunCon
                     notes.push(format!("pour pad {}.{}: no fan-out via site within 3 mm; joined to the via of {}.{} by a stub to that pad's centre ([planes] fanout)", p.ref_, p.number, q.ref_, q.number));
                     outs[i] = Some(o);
                 }
-                None => {
-                    pour_kept.insert(reqs[i].pad);
-                    dropped = true;
-                }
+                None => match planes::place_track(&mut dr, &reqs[i], &cost, &vias) {
+                    // lead 2026-12-07 (never drop): a connected pad beats a clean-looking unconnected one
+                    Some(o) => {
+                        let p = &model.pads[reqs[i].pad];
+                        notes.push(format!("pour pad {}.{}: no fan-out via site within 3 mm and no nearby passive pad's via to join; joined by a track into its own-layer pour ([planes] fanout)", p.ref_, p.number));
+                        fanout_track += 1;
+                        outs[i] = Some(o);
+                    }
+                    None => {
+                        pour_kept.insert(reqs[i].pad);
+                        dropped = true;
+                    }
+                },
             }
         }
         if !dropped {
@@ -355,6 +368,7 @@ pub(super) fn place_plane_stubs(model: &BoardModel, opts: &Options, ctl: &RunCon
                 notes.push(format!("pour pad {}: no fan-out via site within 3 mm and no nearby passive pad's via to join; joined to its pour by its spokes only ([planes] fanout)", pad_name(pi)));
             }
             out.pour_kept = pour_kept;
+            out.fanout_track = fanout_track;
             out.signal_pads = signal_pads;
             out.notes = notes;
             return out;
