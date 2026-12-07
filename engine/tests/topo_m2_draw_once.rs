@@ -7,6 +7,7 @@
 //! * The drawing never changes the plan it was handed.
 //! * Soft limit: a limit reached during the initial routing (P2-P4) still draws its plan; Cancel
 //!   before any plan was kept is a loud "nothing to draw yet" (fail fast), never a quiet empty run.
+//!
 //! time-limit-fix r2: these tests check the time limit inside the final drawing, which only
 //! `[run] timeout_scope = "all"` counts (the default "optimizing" keeps it off the clock), so
 //! their options set it.
@@ -15,10 +16,8 @@ use std::time::{Duration, Instant};
 use topor_engine::control::RunControl;
 use topor_engine::model::{BoardModel, Options};
 use topor_engine::route::{route_with, RouteResult};
-
-fn eprom() -> BoardModel {
-    BoardModel::from_json(include_str!("fixtures/eprom-to-kernal-ripped.json")).expect("fixture parses")
-}
+mod common;
+use common::eprom;
 
 /// The P3/P4 tests' real-board crops, public boards only: esp-rs/esp-rust-board's USB corner (2 layers, CERN-OHL-P-2.0; the default
 /// run) and qmtech-minimig's (4 layers; `#[ignore]`d slow set: 100-200 s in release, run with `cargo test --release -- --ignored`).

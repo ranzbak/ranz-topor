@@ -4,14 +4,14 @@
 //! removed after every wire; a wire is always placed (violations priced, never "no path").
 
 use topor_engine::geom::Vec2;
-use topor_engine::model::BoardModel;
+use topor_engine::model::{BoardModel, Options};
 use topor_engine::topo::board::{self, BuildOpts};
 use topor_engine::topo::demand::Item;
 use topor_engine::topo::factors::Registry;
 use topor_engine::topo::init::{funnel_step, route_all_once, route_all_reg, via_seg, Step};
 use topor_engine::topo::state::{State, VertKind};
-
-const MM: f64 = 1e6;
+mod common;
+use common::MM;
 
 fn v(x: f64, y: f64) -> Vec2 {
     Vec2 { x: x * MM, y: y * MM }
@@ -59,8 +59,7 @@ fn board(outline: (f64, f64, f64, f64), pads: &[(i32, f64, f64, bool, f64)]) -> 
 }
 
 fn opts(steiner: bool) -> BuildOpts {
-    let d = BuildOpts::default();
-    BuildOpts { steiner_mm: if steiner { d.steiner_mm } else { 0.0 }, ..d }
+    BuildOpts::for_options(&Options { steiner, ..Options::default() })
 }
 
 #[test]

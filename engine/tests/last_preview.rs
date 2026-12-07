@@ -457,7 +457,7 @@ fn hand_plan_with(m: &BoardModel, edit: impl FnOnce(&mut topor_engine::topo::lay
     use topor_engine::topo::refine::CapModel;
     use topor_engine::topo::state::State;
     let o = Options::default();
-    let b = tb::build(m, &BuildOpts::default()).expect("build");
+    let b = tb::build(m, &BuildOpts::for_options(&Options::default())).expect("build");
     let conns = b.connections(m);
     let mut st = State::new(&b.proj);
     for c in &conns {

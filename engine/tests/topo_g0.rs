@@ -2,13 +2,11 @@
 
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
-use topor_engine::model::BoardModel;
+use topor_engine::model::{BoardModel, Options};
 use topor_engine::topo::board::{self, BuildOpts};
 use topor_engine::topo::init::{route_all, InitWeights};
 use topor_engine::topo::layers::{assign, brute_force, edge_cost, DomainGraph, LayerParams, LayerReport};
 use topor_engine::topo::state::State;
-
-const MM: f64 = 1e6;
 
 #[test]
 fn reductions_keep_the_optimum() {
@@ -87,7 +85,7 @@ fn board(outline: (f64, f64, f64, f64), pads: &[(i32, f64, f64, bool, f64)], per
 
 /// P2 + P3 on `m`: (crossings after uncrossing, layer report).
 fn g0(m: &BoardModel) -> (usize, LayerReport) {
-    let b = board::build(m, &BuildOpts::default()).unwrap();
+    let b = board::build(m, &BuildOpts::for_options(&Options::default())).unwrap();
     let conns = b.connections(m);
     let mut st = State::new(&b.proj);
     let rep = route_all(&mut st, &conns, &InitWeights::default(), 400_000.0);
@@ -176,8 +174,8 @@ fn lct_cut_is_an_edge_of_the_gap() {
                 && pr.room[e][0].is_finite()
         })
     };
-    assert!(has_gap_edge(&BuildOpts::default()), "the corner-to-foot cut is an edge");
-    assert!(!has_gap_edge(&BuildOpts { lct_mm: 0.0, ..BuildOpts::default() }), "without the refinement it is not");
+    assert!(has_gap_edge(&BuildOpts::for_options(&Options::default())), "the corner-to-foot cut is an edge");
+    assert!(!has_gap_edge(&BuildOpts { lct_mm: 0.0, ..BuildOpts::for_options(&Options::default()) }), "without the refinement it is not");
 }
 
 // ---------------------------------------------------------------- factors
@@ -185,6 +183,8 @@ fn lct_cut_is_an_edge_of_the_gap() {
 use topor_engine::topo::factors::{events, standard_factors, Event, FactorConfig, Move, Registry, WireCtx};
 use topor_engine::topo::init::route_all_reg;
 use topor_engine::topo::state::{LayerMask, Wire};
+mod common;
+use common::MM;
 
 fn cfg(weights: &[(&str, f64)]) -> FactorConfig {
     FactorConfig { weight: weights.iter().map(|&(n, w)| (n.to_string(), w)).collect(), ..FactorConfig::default() }
@@ -199,7 +199,7 @@ fn e7b_with(d: f64, weights: &[(&str, f64)]) -> usize {
         &[(1, 0.0, 2.0, true, 1.0), (1, 10.0, 2.0, true, 1.0), (2, 5.0, 0.0, true, 2.0), (2, 5.0, 2.0 + d, true, 1.0)],
         rule,
     );
-    let b = board::build(&m, &BuildOpts::default()).unwrap();
+    let b = board::build(&m, &BuildOpts::for_options(&Options::default())).unwrap();
     let conns = b.connections(&m);
     let mut st = State::new(&b.proj);
     let reg = Registry::from_config(standard_factors(), &cfg(weights)).expect("factors");
@@ -224,7 +224,8 @@ fn p2_takes_its_prices_from_the_factors() {
 #[test]
 fn an_insert_move_is_priced_from_its_events() {
     let m = cross(true);
-    let b = board::build(&m, &BuildOpts::default()).unwrap();
+    // D1: needs the Steiner grid ([search] steiner = true), so the gap points lie near the straight line (production: the events' length is 14.1 mm for the 9 mm pad-to-pad line) (finding in the ch-d-tests report)
+    let b = board::build(&m, &BuildOpts::for_options(&Options { steiner: true, ..Options::default() })).unwrap();
     let conns = b.connections(&m);
     let mut st = State::new(&b.proj);
     let wt = InitWeights::default();
@@ -261,7 +262,7 @@ fn an_insert_move_is_priced_from_its_events() {
 fn state_event_queries() {
     // Net 3 runs top to bottom between a pad of net 1 and a pad of net 2.
     let m = board((0.0, 0.0, 10.0, 10.0), &[(1, 3.0, 5.0, true, 0.8), (2, 7.0, 5.0, true, 0.8), (3, 5.0, 1.0, true, 0.8), (3, 5.0, 9.0, true, 0.8)], "");
-    let b = board::build(&m, &BuildOpts { steiner_mm: 0.0, lct_mm: 4.0, ..BuildOpts::default() }).unwrap();
+    let b = board::build(&m, &BuildOpts { lct_mm: 4.0, ..BuildOpts::for_options(&Options::default()) }).unwrap();
     let conns = b.connections(&m);
     let mut st = State::new(&b.proj);
     let wt = InitWeights::default();

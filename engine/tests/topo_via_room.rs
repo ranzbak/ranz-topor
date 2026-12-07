@@ -12,12 +12,11 @@ use topor_engine::model::{BoardModel, Options};
 use topor_engine::route::{route_with, RouteResult};
 use topor_engine::topo::demand::Item;
 use topor_engine::topo::viacut::disc_over;
-
-const MM: f64 = 1e6;
+mod common;
+use common::MM;
 
 fn model(name: &str) -> BoardModel {
-    let path = format!("{}/tests/fixtures/xvs/model-{name}.json", env!("CARGO_MANIFEST_DIR"));
-    BoardModel::from_json(&std::fs::read_to_string(path).expect("fixture")).expect("fixture parses")
+    common::fixture(&format!("xvs/model-{name}.json"))
 }
 
 /// Defaults, one run, seed 0, one round (the det s0 setting of the ladder), with `extra` keys.
@@ -245,7 +244,7 @@ fn hole_to_hole_binds_the_plans_via_room() {
     use topor_engine::topo::cutflow::point_free;
     use topor_engine::topo::pack::Packer;
     let m = hole_board(0.25, 0.5);
-    let opts = BuildOpts { existing_vias: true, keepouts: true, copper_shapes: true, ..BuildOpts::default() };
+    let opts = BuildOpts::for_options(&Options::default());
     let b = board::build(&m, &opts).expect("builds");
     assert_eq!(b.proj.holes, vec![(Vec2 { x: 15.0 * MM, y: -10.0 * MM }, 0.4 * MM)]);
     let o = Options::default();
@@ -284,7 +283,7 @@ fn hole_clearance_binds_the_via_reach() {
     use topor_engine::topo::cutflow::point_free;
     use topor_engine::topo::pack::Packer;
     let m = hole_board(0.27, 0.25);
-    let b = board::build(&m, &BuildOpts { existing_vias: true, keepouts: true, copper_shapes: true, ..BuildOpts::default() }).expect("builds");
+    let b = board::build(&m, &BuildOpts::for_options(&Options::default())).expect("builds");
     let pk = Packer::for_model(&m, &Options::default(), &b.proj);
     assert!((pk.via_d(2) - 0.44 * MM).abs() < 1.0, "reach diameter {}", pk.via_d(2));
     let q = Vec2 { x: 16.0 * MM, y: -10.0 * MM };
@@ -306,7 +305,7 @@ fn the_via_room_keeps_the_board_edge() {
     use topor_engine::topo::pack::Packer;
     let mut m = hole_board(0.25, 0.25);
     m.rules.edge_clearance = 500_000;
-    let opts = BuildOpts { existing_vias: true, keepouts: true, copper_shapes: true, ..BuildOpts::default() };
+    let opts = BuildOpts::for_options(&Options::default());
     let b = board::build(&m, &opts).expect("builds");
     assert_eq!(b.proj.outline.len(), 4);
     let o = Options::default();
@@ -347,7 +346,8 @@ fn a_layer_bound_clearance_region_sets_the_via_room() {
     use topor_engine::topo::pack::Packer;
     // the parsed model is in the math frame (y up)
     let p = |x: f64, y: f64| Pt { x: (x * MM) as i64, y: (y * MM) as i64 };
-    let opts = BuildOpts { existing_vias: true, keepouts: true, copper_shapes: true, ..BuildOpts::default() };
+    // D1: needs the Steiner grid ([search] steiner = true), for a triangle by T small enough that the region bounds its site room (production: one large triangle, the same room 3.81 mm in all four arms) (finding in the ch-d-tests report)
+    let opts = BuildOpts::for_options(&Options { steiner: true, ..Options::default() });
     let q = Vec2 { x: 16.0 * MM, y: -10.0 * MM };
     let free = |region: Option<(f64, Vec<u32>)>| {
         let mut m = hole_board(0.25, 0.25);

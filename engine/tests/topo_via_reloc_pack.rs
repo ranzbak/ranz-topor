@@ -9,8 +9,8 @@ use topor_engine::control::RunControl;
 use topor_engine::geom::quant::TrackPrim;
 use topor_engine::model::{BoardModel, Item, Options};
 use topor_engine::route::RouteResult;
-
-const MM: f64 = 1e6;
+mod common;
+use common::MM;
 
 fn model(p: &str) -> BoardModel {
     let path = format!("{}/tests/fixtures/via_reloc/model-{p}.json", env!("CARGO_MANIFEST_DIR"));
@@ -46,7 +46,7 @@ fn the_relocation_keeps_the_plan_packed() {
 /// Pattern adv_avdd (backlog 21c), PENDING the user's approval: printed, not pinned.
 /// `VRP_DUMP=<file>` writes the copper and the vias for harness/via_reloc_pattern_png.py.
 #[test]
-#[ignore]
+#[ignore = "pattern adv_avdd pending the user's approval: prints and dumps (VRP_DUMP) for harness/via_reloc_pattern_png.py, pins nothing"]
 fn adv_avdd_via_at_the_pad_exit() {
     let m = model("adv_avdd");
     let r = run(&m);

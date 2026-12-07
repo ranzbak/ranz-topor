@@ -18,7 +18,7 @@ fn route(p: &str, realise: &str) -> Vec<(String, f64, usize)> {
     o = Options::from_value(val).unwrap();
     let r = topor_engine::route::route_with(&m, &o, &RunControl::new());
     assert_eq!(r.routed, r.connections_total, "{p}: every connection routes");
-    r.connections.iter().map(|c| (c.name.clone(), c.length_nm as f64 / 1e6, c.violations as usize)).collect()
+    r.connections.iter().map(|c| (c.name.clone(), c.length_nm as f64 / 1e6, c.violations)).collect()
 }
 
 /// The ERBS lengths (mm) of the judge run m3f4 (all four patterns at the optimum, 1.000).

@@ -250,7 +250,7 @@ fn a_wire_is_clear_only_while_no_foreign_track_comes_too_close() {
     let mut v: serde_json::Value = serde_json::from_str(include_str!("fixtures/esp-rust-board-usb-crop.json")).unwrap();
     v["pours"] = serde_json::json!([]);
     let m = BoardModel::from_json(&v.to_string()).unwrap();
-    let b = board::build(&m, &BuildOpts::default()).unwrap();
+    let b = board::build(&m, &BuildOpts::for_options(&Options::default())).unwrap();
     let st = State::new(&b.proj);
     let o = Options::default();
     let ck = Checker::new(&m, &o);

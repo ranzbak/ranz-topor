@@ -8,8 +8,8 @@ use topor_engine::control::RunControl;
 use topor_engine::geom::quant::TrackPrim;
 use topor_engine::model::{BoardModel, Item, Options};
 use topor_engine::route::{route_with, RouteResult};
-
-const MM: f64 = 1e6;
+mod common;
+use common::MM;
 
 /// Pad `(ref, net, x, y, size mm, layer id)`, KiCad frame (y down).
 type PadSpec<'a> = (&'a str, i32, f64, f64, f64, u32);

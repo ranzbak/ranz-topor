@@ -10,8 +10,8 @@ use topor_engine::route::route_with;
 use topor_engine::topo::board::{self, Board, BuildOpts};
 use topor_engine::topo::init::{Conn, InitWeights};
 use topor_engine::topo::state::State;
-
-const MM: f64 = 1e6;
+mod common;
+use common::MM;
 
 static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -155,7 +155,7 @@ fn detach_reattach_probe_restores_the_state() {
     let mut pads = fan_pads();
     pads.push(("F3", 6, 26.0, 4.0, 1.0, 1.0, 0));
     let m = board_layers(30.0, 20.0, 8, &pads, 2);
-    let b: &'static Board = Box::leak(Box::new(board::build(&m, &BuildOpts { existing_vias: true, keepouts: true, copper_shapes: true, ..BuildOpts::default() }).unwrap()));
+    let b: &'static Board = Box::leak(Box::new(board::build(&m, &BuildOpts::for_options(&Options::default())).unwrap()));
     let mut st = State::new(&b.proj);
     for net in 1..=8 {
         st.floors.insert(net, 0.1 * MM);

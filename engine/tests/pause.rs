@@ -12,15 +12,13 @@ use std::time::{Duration, Instant};
 use topor_engine::control::{Progress, RunControl};
 use topor_engine::model::{BoardModel, Options};
 use topor_engine::route::{route_with, RouteResult};
+mod common;
+use common::eprom;
 
 static SERIAL: Mutex<()> = Mutex::new(());
 
 fn serial() -> std::sync::MutexGuard<'static, ()> {
     SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-fn eprom() -> BoardModel {
-    BoardModel::from_json(include_str!("fixtures/eprom-to-kernal-ripped.json")).expect("fixture parses")
 }
 
 /// Headless, one TopoR loop cycle per run, `runs` runs, realise = "erbs" (the parallel drawing's

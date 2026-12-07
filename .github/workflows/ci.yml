@@ -32,9 +32,9 @@ jobs:
       - name: cargo test
         working-directory: engine
         run: cargo test --release
-      # Not -D warnings yet: stable clippy (1.96) reports 5 pre-existing warnings (4 lib, 1 in
-      # tests/topo_fit.rs); engine code is not touched by the CI change. Tighten to
-      # `-- -D warnings` once they are fixed (CONTRIBUTING.md asks for a clean run).
+      # Not -D warnings yet: stable clippy (1.96) reports 5 lib warnings (control.rs, compass.rs,
+      # tidy.rs x2: code-health A3; draw.rs: E2); the test targets are clean (D4). Tighten to
+      # `-- -D warnings` once A3 and E2 are merged (CONTRIBUTING.md asks for a clean run).
       - name: cargo clippy
         working-directory: engine
         run: cargo clippy --release --all-targets

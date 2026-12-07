@@ -7,8 +7,8 @@ use topor_engine::model::{BoardModel, Item, Options, TrackItem};
 use topor_engine::pourcheck::check_pour_reach;
 use topor_engine::topo::factors::{standard_factors, FactorConfig, Registry};
 use topor_engine::topo::stitch::stitch;
-
-const MM: f64 = 1e6;
+mod common;
+use common::MM;
 
 #[allow(clippy::too_many_arguments)]
 fn pad(r: &str, num: &str, net: i32, x: f64, y: f64, w: f64, h: f64, layers: &str) -> String {

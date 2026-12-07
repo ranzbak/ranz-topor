@@ -4,8 +4,8 @@
 use proptest::prelude::*;
 use topor_engine::cdt::{Cdt, CdtPath};
 use topor_engine::geom::Vec2;
-
-const MM: f64 = 1_000_000.0;
+mod common;
+use common::MM;
 
 fn pts(p: &[(f64, f64)]) -> Vec<Vec2> {
     p.iter().map(|&(x, y)| Vec2 { x: x * MM, y: y * MM }).collect()

@@ -8,8 +8,8 @@
 use topor_engine::model::{BoardModel, Options};
 use topor_engine::topo::{board, cutflow, diffpair, pack::Packer};
 use topor_engine::vias::via_sizes;
-
-const MM: f64 = 1e6;
+mod common;
+use common::MM;
 
 /// A pad field: J1 on the left, J2 on the right, each with a USB+ / USB- pad 0.65 mm apart
 /// (0.4 x 0.4 mm SMD on F.Cu), a 0.2 / 0.2 mm pair with a 0.45 / 0.25 mm pair via, gap 0.2 mm.
@@ -93,7 +93,7 @@ fn pair_via_in_the_plan_is_the_disc_of_both_vias() {
 #[test]
 fn pair_via_disc_keeps_clear_of_the_partner_pads() {
     let (pm, opts) = planned();
-    let bo = board::BuildOpts { existing_vias: true, keepouts: true, copper_shapes: true, ..board::BuildOpts::default() };
+    let bo = board::BuildOpts::for_options(&opts);
     let b = board::build_full(&pm, &bo, &[], &[]).expect("board");
     let packer = Packer::for_model(&pm, &opts, &b.proj);
     let pads: Vec<_> = b.proj.obstacles.iter().filter(|o| o.net == Some(1)).collect();

@@ -2,13 +2,13 @@
 //! the `congestion` history moves a path, and the capacity-aware layers and negotiated reroute
 //! never leave a crossing on one layer.
 
-use topor_engine::model::BoardModel;
+use topor_engine::model::{BoardModel, Options};
 use topor_engine::topo::board::{self, BuildOpts};
 use topor_engine::topo::factors::{standard_factors, FactorConfig, Registry, WireCtx};
 use topor_engine::topo::init::route_all_reg;
 use topor_engine::topo::state::State;
-
-const MM: f64 = 1e6;
+mod common;
+use common::MM;
 
 fn cfg(weights: &[(&str, f64)]) -> FactorConfig {
     FactorConfig { weight: weights.iter().map(|&(n, w)| (n.to_string(), w)).collect(), ..FactorConfig::default() }
@@ -16,7 +16,7 @@ fn cfg(weights: &[(&str, f64)]) -> FactorConfig {
 
 /// P2 on `m` with the factor weights; the state and the board are handed to `f`.
 fn with_p2<R>(m: &BoardModel, weights: &[(&str, f64)], f: impl FnOnce(&State, &board::Board) -> R) -> R {
-    let b = board::build(m, &BuildOpts::default()).unwrap();
+    let b = board::build(m, &BuildOpts::for_options(&Options::default())).unwrap();
     let conns = b.connections(m);
     let mut st = State::new(&b.proj);
     let reg = Registry::from_config(standard_factors(), &cfg(weights)).expect("factors");
@@ -72,7 +72,6 @@ fn board(outline: (f64, f64, f64, f64), pads: &[(i32, f64, f64, bool, f64)], per
     );
     BoardModel::from_json(&s).unwrap()
 }
-
 
 // ---------------------------------------------------------------- ignored_rule in P2
 
@@ -151,7 +150,7 @@ fn an_over_full_history_moves_a_wire_to_the_other_door() {
         "",
     );
     let run = |history: f64| {
-        let b = board::build(&m, &BuildOpts::default()).unwrap();
+        let b = board::build(&m, &BuildOpts::for_options(&Options::default())).unwrap();
         let conns = b.connections(&m);
         let mut st = State::new(&b.proj);
         let obs_at = |x: f64| b.proj.obstacles.iter().position(|o| (o.center.x - x * MM).abs() < 1.0).unwrap();
@@ -174,7 +173,7 @@ fn an_over_full_history_moves_a_wire_to_the_other_door() {
 #[test]
 fn blocks_pad_fires_only_for_the_last_free_sector_of_an_unrouted_pad() {
     let m = board((0.0, 0.0, 10.0, 10.0), &[(5, 5.0, 5.0, true, 0.8), (5, 9.0, 9.0, true, 0.8), (3, 1.0, 1.0, true, 0.4), (3, 1.0, 9.0, true, 0.4)], "");
-    let b = board::build(&m, &BuildOpts::default()).unwrap();
+    let b = board::build(&m, &BuildOpts::for_options(&Options::default())).unwrap();
     let conns = b.connections(&m);
     let mut st = State::new(&b.proj);
     let z = conns.iter().find(|c| c.net == 3).unwrap();
@@ -208,7 +207,7 @@ fn a_path_through_the_last_free_sector_costs_the_blocks_pad_price_more() {
         &[(5, 5.0, 5.0, true, 0.8), (5, 9.0, 9.0, true, 0.8), (3, 1.0, 1.0, true, 0.4), (3, 1.0, 9.0, true, 0.4), (4, 2.0, 5.0, true, 0.4), (4, 8.0, 5.0, true, 0.4)],
         "",
     );
-    let b = board::build(&m, &BuildOpts::default()).unwrap();
+    let b = board::build(&m, &BuildOpts::for_options(&Options::default())).unwrap();
     let conns = b.connections(&m);
     let mut st = State::new(&b.proj);
     let w0 = topor_engine::topo::init::InitWeights::default();

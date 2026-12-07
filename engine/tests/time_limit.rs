@@ -4,12 +4,10 @@
 
 use std::time::{Duration, Instant};
 use topor_engine::control::RunControl;
-use topor_engine::model::{BoardModel, Options};
+use topor_engine::model::Options;
 use topor_engine::route::route_with;
-
-fn eprom() -> BoardModel {
-    BoardModel::from_json(include_str!("fixtures/eprom-to-kernal-ripped.json")).expect("fixture parses")
-}
+mod common;
+use common::eprom;
 
 /// Never stable (`stable_gain_pct` 0) and no stop at stable (the dialog's settings, so the TopoR
 /// loop has no cycle cap): only the limit or Cancel ends it.

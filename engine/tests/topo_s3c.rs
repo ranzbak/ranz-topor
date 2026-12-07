@@ -9,8 +9,9 @@ use topor_engine::topo::moves::{Kind, Labels, Tally, Topo};
 use topor_engine::topo::pack::Packer;
 use topor_engine::topo::refine::CapModel;
 use topor_engine::topo::state::{State, WireId};
+mod common;
+use common::MM;
 
-const MM: f64 = 1e6;
 const WS0: f64 = 400_000.0;
 
 /// Two-layer board, `outline` (x0, y0, x1, y1) mm, pads (net, x, y, th, size) mm, KiCad frame.
@@ -91,7 +92,7 @@ fn obs_at(b: &board::Board, x: f64, y: f64) -> usize {
 #[test]
 fn reroute_takes_the_cheaper_path_once_the_history_is_gone() {
     let m = board((0.0, 0.0, 13.0, 10.0), &[(7, 1.9, 5.0, true, 2.8), (8, 6.2, 5.0, true, 2.8), (9, 11.0, 5.0, true, 2.6), (3, 4.2, 0.4, true, 0.4), (3, 4.2, 9.6, true, 0.4)]);
-    let b = board::build(&m, &BuildOpts::default()).unwrap();
+    let b = board::build(&m, &BuildOpts::for_options(&Options::default())).unwrap();
     let conns: Vec<Conn> = b.connections(&m).into_iter().filter(|c| c.net == 3).collect();
     let mut st = State::new(&b.proj);
     let near = b.proj.edges_between(obs_at(&b, 1.9, 5.0), obs_at(&b, 6.2, 5.0));
@@ -125,7 +126,7 @@ fn reroute_takes_the_cheaper_path_once_the_history_is_gone() {
 #[test]
 fn attachment_moves_a_connection_to_a_nearer_pad_of_its_tree() {
     let m = board((0.0, 0.0, 10.0, 10.0), &[(3, 1.0, 5.0, true, 0.6), (3, 7.0, 7.0, true, 0.6), (3, 9.0, 5.0, true, 0.6)]);
-    let b = board::build(&m, &BuildOpts::default()).unwrap();
+    let b = board::build(&m, &BuildOpts::for_options(&Options::default())).unwrap();
     let base = b.connections(&m)[0];
     let (oa, oc, ob) = (obs_at(&b, 1.0, 5.0), obs_at(&b, 7.0, 7.0), obs_at(&b, 9.0, 5.0));
     let mk = |p: usize, q: usize| Conn { pa: p, pb: q, a: b.centre[p].unwrap(), b: b.centre[q].unwrap(), ..base };
@@ -152,7 +153,7 @@ fn parallel(v_net: i32) -> (BoardModel, Vec<Conn>) {
         (0.0, 0.0, 12.0, 10.0),
         &[(3, 1.0, 4.0, true, 0.5), (3, 11.0, 4.0, true, 0.5), (v_net, 1.0, 5.0, true, 0.5), (v_net, 11.0, 5.0, true, 0.5), (4, 1.0, 6.0, true, 0.5), (4, 11.0, 6.0, true, 0.5), (9, 6.0, 8.5, true, 1.0), (9, 6.0, 1.5, true, 1.0)],
     );
-    let b = board::build(&m, &BuildOpts::default()).unwrap();
+    let b = board::build(&m, &BuildOpts::for_options(&Options::default())).unwrap();
     let base = b.connections(&m)[0];
     let mk = |net: i32, y: f64| {
         let (p, q) = (obs_at(&b, 1.0, y), obs_at(&b, 11.0, y));
@@ -200,7 +201,7 @@ fn merge_puts_a_stretch_next_to_its_own_net() {
         (0.0, 0.0, 10.0, 10.0),
         &[(7, 2.5, 5.0, true, 3.0), (8, 6.15, 5.0, true, 3.0), (3, 4.15, 1.0, true, 0.3), (3, 4.15, 9.0, true, 0.3), (4, 4.33, 1.6, true, 0.3), (4, 4.33, 8.4, true, 0.3), (3, 4.5, 2.2, true, 0.3), (3, 4.5, 7.8, true, 0.3)],
     );
-    let b = board::build(&m, &BuildOpts::default()).unwrap();
+    let b = board::build(&m, &BuildOpts::for_options(&Options::default())).unwrap();
     let mk = |net: i32, x: f64, y0: f64, y1: f64| {
         let (p, q) = (obs_at(&b, x, y0), obs_at(&b, x, y1));
         Conn { net, pa: p, pb: q, a: b.centre[p].unwrap(), b: b.centre[q].unwrap(), w: 200_000.0, s: 200_000.0 }
@@ -244,7 +245,7 @@ fn merge_puts_a_stretch_next_to_its_own_net() {
 #[test]
 fn channel_swap_slides_a_crossing_along_the_shared_edges() {
     let (m, conns) = parallel(5);
-    let b = board::build(&m, &BuildOpts::default()).unwrap();
+    let b = board::build(&m, &BuildOpts::for_options(&Options::default())).unwrap();
     let mut st = State::new(&b.proj);
     assert!(misplace(&mut st, &conns));
     let x0 = crossings_of(&st, 2, 1);
@@ -261,7 +262,7 @@ fn channel_swap_slides_a_crossing_along_the_shared_edges() {
 #[test]
 fn joint_move_reroutes_two_crossing_wires_in_the_other_order() {
     let (m, conns) = parallel(5);
-    let b = board::build(&m, &BuildOpts::default()).unwrap();
+    let b = board::build(&m, &BuildOpts::for_options(&Options::default())).unwrap();
     let mut st = State::new(&b.proj);
     assert!(misplace(&mut st, &conns));
     let mut t = topo(vec![conns[0], conns[2], conns[1]], vec![0, 1, 2]);
@@ -278,7 +279,7 @@ fn joint_move_reroutes_two_crossing_wires_in_the_other_order() {
 fn double_crossing_swap_and_the_descent_keep_only_what_pays() {
     use topor_engine::topo::descent::descend_topo;
     let (m, conns) = parallel(5);
-    let b = board::build(&m, &BuildOpts::default()).unwrap();
+    let b = board::build(&m, &BuildOpts::for_options(&Options::default())).unwrap();
     let mut st = State::new(&b.proj);
     assert!(misplace(&mut st, &conns));
     let mut t = topo(vec![conns[0], conns[2], conns[1]], vec![0, 1, 2]);
@@ -318,7 +319,7 @@ fn door_pass(st: &State, b: &board::Board, w: WireId) -> usize {
 
 fn labels_case(f: impl FnOnce(&State, &board::Board, &Packer, &[Vec<topor_engine::geom::Vec2>])) {
     let m = door();
-    let b = board::build(&m, &BuildOpts::default()).unwrap();
+    let b = board::build(&m, &BuildOpts::for_options(&Options::default())).unwrap();
     let conns = b.connections(&m);
     let mut st = State::new(&b.proj);
     route(&mut st, &conns, &InitWeights::default());
@@ -400,7 +401,7 @@ fn edge_model_label_moves_are_priced() {
     // 0's middle stretch onto layer 1 drops two vias (2 x 25) and over-fills the door on layer 1; at a cheap overflow price it is kept, at
     // a dear one refused by the price.
     let m = door();
-    let b = board::build(&m, &BuildOpts::default()).unwrap();
+    let b = board::build(&m, &BuildOpts::for_options(&Options::default())).unwrap();
     let conns = b.connections(&m);
     let mut st = State::new(&b.proj);
     route(&mut st, &conns, &InitWeights::default());
@@ -431,7 +432,7 @@ fn edge_model_label_moves_are_priced() {
 #[test]
 fn blocks_pad_changes_the_search_choice() {
     let m = board((0.0, 0.0, 10.0, 10.0), &[(5, 5.0, 5.0, true, 0.8), (5, 9.0, 9.0, true, 0.8), (3, 1.0, 1.0, true, 0.4), (3, 1.0, 9.0, true, 0.4), (4, 2.0, 5.0, true, 0.4), (4, 8.0, 5.0, true, 0.4)]);
-    let b = board::build(&m, &BuildOpts::default()).unwrap();
+    let b = board::build(&m, &BuildOpts::for_options(&Options::default())).unwrap();
     let conns = b.connections(&m);
     let mut st = State::new(&b.proj);
     let w0 = InitWeights::default();

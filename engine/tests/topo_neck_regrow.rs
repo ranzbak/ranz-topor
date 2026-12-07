@@ -9,8 +9,6 @@ use topor_engine::topo::board as tb;
 use topor_engine::topo::init::InitWeights;
 use topor_engine::topo::state::State;
 
-const MM: f64 = 1e6;
-
 /// A column of seven 1.6 x 0.3 mm rounded pads at 0.5 mm pitch (x = 10, y 8.5..11.5, gaps 0.2 mm),
 /// as qmtech's ADV7511 pins 15-21; R3 (net 3) is the wire's pad, its target T west of the column
 /// and a little south (the plan leaves R3 round its lower-left corner).
@@ -77,7 +75,8 @@ fn a_row_pad_without_room_on_its_axis_is_a_tight_exit() {
                 }
             }
         }
-        let b = tb::build(&m, &opts()).unwrap();
+        // D1: needs the Steiner grid ([search] steiner = true), for passes next to the row pad (production: the exit is not judged tight) (finding in the ch-d-tests report)
+        let b = tb::build(&m, &tb::BuildOpts::for_options(&Options { steiner: true, ..Options::default() })).unwrap();
         let mut st = State::new(&b.proj);
         st.exit_taut = true; // the taut exit test (`[search] exit_taut`, default off)
         st.floors.insert(3, 0.1 * MM);
@@ -123,7 +122,8 @@ fn a_looser_clearance_region_frees_a_row_pad_exit() {
 fn a_stricter_clearance_region_makes_a_row_pad_exit_tight() {
     for legacy in [false, true] {
         let m = column(0.0);
-        let mut b = tb::build(&m, &opts()).unwrap();
+        // D1: needs the Steiner grid ([search] steiner = true), for passes next to the row pad (production: the exit is not judged tight) (finding in the ch-d-tests report)
+        let mut b = tb::build(&m, &tb::BuildOpts::for_options(&Options { steiner: true, ..Options::default() })).unwrap();
         let v = |x: f64, y: f64| topor_engine::geom::Vec2 { x: x * MM, y: -y * MM }; // projection frame: y is negated
         b.proj.set_regions(vec![(vec![v(8.5, 7.5), v(11.5, 7.5), v(11.5, 12.5), v(8.5, 12.5)], 0.25 * MM)]);
         let mut st = State::new(&b.proj);
@@ -143,7 +143,8 @@ fn a_stricter_clearance_region_makes_a_row_pad_exit_tight() {
 fn a_clearance_region_counts_at_the_wall_not_the_pad_centre() {
     for legacy in [false, true] {
         let m = column(0.0);
-        let mut b = tb::build(&m, &opts()).unwrap();
+        // D1: needs the Steiner grid ([search] steiner = true), for passes next to the row pad (production: the exit is not judged tight) (finding in the ch-d-tests report)
+        let mut b = tb::build(&m, &tb::BuildOpts::for_options(&Options { steiner: true, ..Options::default() })).unwrap();
         let v = |x: f64, y: f64| topor_engine::geom::Vec2 { x: x * MM, y: -y * MM }; // projection frame: y is negated
         let strip = |y0: f64, y1: f64| (vec![v(8.5, y0), v(11.5, y0), v(11.5, y1), v(8.5, y1)], 0.25 * MM);
         b.proj.set_regions(vec![strip(9.6, 9.7), strip(10.3, 10.4)]);
@@ -223,6 +224,8 @@ fn necks_at_both_ends_keep_the_full_width_room_in_the_middle_of_the_plan() {
 use topor_engine::control::RunControl;
 use topor_engine::geom::quant::TrackPrim;
 use topor_engine::model::{BoardModel, Item, Options};
+mod common;
+use common::MM;
 
 /// A track piece (mm): `(width, a, b)`.
 type Piece = (f64, (f64, f64), (f64, f64));

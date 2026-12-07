@@ -9,8 +9,8 @@ use topor_engine::check::Checker;
 use topor_engine::control::RunControl;
 use topor_engine::model::{BoardModel, Item, Options};
 use topor_engine::route::route_with;
-
-const MM: f64 = 1e6;
+mod common;
+use common::MM;
 
 /// One pad: net code, centre (mm, KiCad frame), size (w, h) mm, copper layer id (0 F.Cu, 2 B.Cu).
 type P = (i32, f64, f64, f64, f64, u32);
@@ -345,7 +345,7 @@ fn via_site_class_left_of_the_power_wire() {
         let r = route_with(&m, &opts54(false), &RunControl::new());
         assert_eq!(r.failed, 0, "{lp}: {:?}", r.warnings);
         let v = vias(&r.items);
-        let lay: Vec<(u32, i32, (f64, f64), (f64, f64))> = r
+        let lay: Vec<_> = r
             .items
             .iter()
             .filter_map(|i| match i {

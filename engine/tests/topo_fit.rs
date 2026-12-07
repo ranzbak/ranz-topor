@@ -21,8 +21,8 @@ use topor_engine::topo::board::{build_full, outline_segments, Board, BuildOpts};
 use topor_engine::topo::cutflow::Stretch;
 use topor_engine::topo::cutmodel::{bare_sheets, flow, CutOpts, CutPrice, Flow, ViaItem};
 use topor_engine::topo::sheet::{FeatKind, LayerSheet, Norm, SheetInput};
-
-const MM: f64 = 1e6;
+mod common;
+use common::MM;
 
 struct Fx {
     doc: Value,
@@ -35,7 +35,7 @@ fn load(name: &str) -> Fx {
     let doc: Value = serde_json::from_str(&std::fs::read_to_string(&path).expect("fixture")).expect("json");
     let m = BoardModel::from_json(&doc["model"].to_string()).expect("model");
     // The router's build (topo::core::build_opts with plane signals allowed).
-    let o = BuildOpts { existing_vias: true, keepouts: true, plane_layers: true, copper_shapes: true, ..BuildOpts::default() };
+    let o = BuildOpts::for_options(&Options::default());
     let b = build_full(&m, &o, &[], &[]).expect("board");
     Fx { doc, m, b }
 }
@@ -312,7 +312,7 @@ fn three_level_price_of_a_three_wire_cut() {
     eprintln!("fits necked {b:?}");
     assert_eq!((b.3, b.6), (1, 0), "{b:?}");
     assert!((b.4 - 0.2).abs() < 1e-5 && (b.5 - 6.0).abs() < 1e-3, "{b:?}");
-    assert!(b.9.len() % 3 == 0 && !b.9.is_empty(), "{b:?}");
+    assert!(b.9.len().is_multiple_of(3) && !b.9.is_empty(), "{b:?}");
     assert!((b.2 - 0.20).abs() < 1e-6, "slack beyond the floors {b:?}");
     for x in &b.9 {
         assert!((x.2 / MM - (0.30 - 0.1 / 3.0)).abs() < 1e-5, "{x:?}");

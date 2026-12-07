@@ -8,8 +8,9 @@ use topor_engine::geom::Vec2;
 use topor_engine::topo::board as tb;
 use topor_engine::topo::init::InitWeights;
 use topor_engine::topo::state::{State, VertKind};
+mod common;
+use common::MM;
 
-const MM: f64 = 1e6;
 const W: f64 = 0.25 * MM;
 const S: f64 = 0.2 * MM;
 

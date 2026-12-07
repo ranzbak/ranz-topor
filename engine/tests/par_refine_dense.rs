@@ -16,8 +16,8 @@ use topor_engine::model::{BoardModel, Options};
 use topor_engine::route::{route_with, RouteResult};
 use topor_engine::topo::refine::shadow;
 use topor_engine::topo::refine_par::{stats, test_cancel};
-
-const MM: f64 = 1e6;
+mod common;
+use common::MM;
 
 /// The generated board (see the module doc): `n` nets, a gap of `gap` mm.
 fn dense(n: usize, gap: f64) -> BoardModel {
@@ -178,5 +178,4 @@ fn every_refinement_of_a_dense_board_equals_the_serial_one() {
     std::panic::set_hook(old_hook);
     assert!(missed.is_empty(), "the shadow missed a changed item: {missed:?}");
 }
-
 

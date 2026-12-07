@@ -12,8 +12,8 @@ use topor_engine::route::route_with;
 use topor_engine::topo::board as tb;
 use topor_engine::topo::init::InitWeights;
 use topor_engine::topo::state::State;
-
-const MM: f64 = 1e6;
+mod common;
+use common::MM;
 
 /// A 0.4 mm wire A -> B whose straight way is a 0.7 mm gap between two walls on both layers (0.8 mm
 /// needed at the nominal width with 0.2 mm clearance, 0.6 mm at the 0.2 mm floor: d = 0.1 / 0.2 = 0.5).

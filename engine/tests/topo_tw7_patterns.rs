@@ -18,8 +18,9 @@ use topor_engine::topo::factors::{Registry, WireCtx};
 use topor_engine::topo::init::{Conn, InitWeights};
 use topor_engine::topo::state::{State, WireId};
 use topor_engine::topo::xrules::{self, Kind, Pair};
+mod common;
+use common::MM;
 
-const MM: f64 = 1e6;
 const WS0: f64 = 450_000.0;
 
 /// One SMD pad on F.Cu: net code, centre (mm, KiCad frame), square size (mm).
@@ -144,7 +145,7 @@ fn routed_x<'p>(b: &'p board::Board, m: &BoardModel, order: &[i32], cross: Optio
 #[test]
 fn u_clinch_is_found_on_the_careless_state_with_the_clinched_wire_first() {
     let m = u_clinch_board();
-    let b = board::build(&m, &BuildOpts { steiner_mm: 0.0, ..BuildOpts::default() }).unwrap();
+    let b = board::build(&m, &BuildOpts::for_options(&Options::default())).unwrap();
     let (st, w) = routed_x(&b, &m, &[2, 1], Some(1e9));
     let (wm, wn) = (w[0], w[1]);
     assert!(st.crossings(wn).iter().all(|x| x.other != wm), "N goes round M, no crossing");
@@ -166,7 +167,7 @@ fn u_clinch_is_found_on_the_careless_state_with_the_clinched_wire_first() {
 #[test]
 fn evasion_loops_and_kind_names() {
     let m = u_clinch_board();
-    let b = board::build(&m, &BuildOpts { steiner_mm: 0.0, ..BuildOpts::default() }).unwrap();
+    let b = board::build(&m, &BuildOpts::for_options(&Options::default())).unwrap();
     let (mut st, w) = routed_x(&b, &m, &[2, 1], Some(1e9));
     let (wm, wn) = (w[0], w[1]);
     let both = [Pair { first: wn, second: wm, kind: Kind::UClinch }, Pair { first: wm, second: wn, kind: Kind::UClinch }];

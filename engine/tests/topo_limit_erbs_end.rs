@@ -13,8 +13,6 @@ use topor_engine::control::RunControl;
 use topor_engine::model::{BoardModel, Options};
 use topor_engine::route::{route_with, RouteResult};
 
-const MM: f64 = 1e6;
-
 fn board() -> BoardModel {
     let p = |v: f64| (v * MM) as i64;
     let pads = [(1, 0.8, 6.0), (1, 11.2, 6.0), (2, 3.5, 0.8), (2, 8.5, 11.2), (3, 8.5, 0.8), (3, 3.5, 11.2), (4, 1.2, 1.2), (4, 10.8, 10.8)];
@@ -185,6 +183,8 @@ macro_rules! cases {
 }
 
 use Act::*;
+mod common;
+use common::MM;
 const W: f64 = 86400.0;
 const NONE: &[Act] = &[];
 cases! {

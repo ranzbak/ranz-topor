@@ -164,7 +164,7 @@ fn check_items_equals_check_against_incremental() {
 }
 
 /// D1: KiCad's hole clearance between a drill and foreign copper also holds for the vias the
-/// router itself indexes (tanmatsu / hh2027 at margin 0: a 0.4 / 0.3 mm via with 0.2 mm copper
+/// router itself indexes (a private board at margin 0: a 0.4 / 0.3 mm via with 0.2 mm copper
 /// clearance leaves 0.25 mm to the drill, under the 0.254 mm hole clearance), in both
 /// directions: a track against an indexed via, and a new via against an indexed track.
 #[test]

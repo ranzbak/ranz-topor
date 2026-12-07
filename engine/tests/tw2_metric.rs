@@ -166,7 +166,7 @@ fn rejected_bands_keep_their_octilinear_form_where_legal() {
 
 /// Every approved fixture in both styles: the partition holds and nothing is lost to another wire.
 #[test]
-#[ignore]
+#[ignore = "slow set: 17 fixtures x 2 styles; run on the VM with --ignored"]
 fn joint_counts_hold_on_every_approved_fixture() {
     let sets: [(&str, &[&str]); 3] = [
         ("m3", &["channel_fit", "three_diagonals", "nested_wraps", "distant_radius", "shortcut_across"]),

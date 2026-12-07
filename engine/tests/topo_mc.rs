@@ -6,8 +6,8 @@ use topo_d6b::{board, conn, ob, opts};
 use topor_engine::topo::board as tb;
 use topor_engine::topo::init::InitWeights;
 use topor_engine::topo::state::{State, VertKind};
-
-const MM: f64 = 1e6;
+mod common;
+use common::MM;
 
 /// A row of seven 1.6 x 0.3 mm pads at 0.5 mm pitch (x = 10, y 8.5..11.5, F.Cu; the gaps between
 /// neighbours are 0.2 mm), nets 1..=5 on R1..R5 and net 6 on the end pads; the target T of net 3

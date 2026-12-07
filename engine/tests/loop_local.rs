@@ -21,8 +21,8 @@ use topor_engine::model::Options;
 use topor_engine::route::route_with;
 use topor_engine::topo::layers::{self, Held, LayerParams, LayerReport, StretchCache};
 use topor_engine::topo::state::{State, WireId};
-
-const MM: f64 = 1e6;
+mod common;
+use common::MM;
 
 /// A board `w` x `h` mm with `n_layers` copper layers (2, or 4 with In1.Cu and In2.Cu), SMD rect
 /// pads `(ref, net, x, y, w, h, layer)` (layer 0 = F.Cu, 2 = B.Cu, 99 = both) and nets
@@ -101,7 +101,7 @@ fn fan() -> (BoardModel, Board) {
 /// [`fan`] on `n_layers` copper layers.
 fn fan_layers(n_layers: usize) -> (BoardModel, Board) {
     let m = board_layers(30.0, 20.0, 8, &fan_pads(), n_layers);
-    let b = board::build(&m, &BuildOpts { existing_vias: true, keepouts: true, copper_shapes: true, ..BuildOpts::default() }).unwrap();
+    let b = board::build(&m, &BuildOpts::for_options(&Options::default())).unwrap();
     (m, b)
 }
 
@@ -268,7 +268,7 @@ fn laid_on(n_layers: usize, both: bool) -> (BoardModel, &'static Board, State<'s
     let (m, b) = if both {
         let pads: Vec<_> = fan_pads().into_iter().map(|(r, n, x, y, w, h, _)| (r, n, x, y, w, h, 99)).collect();
         let m = board_layers(30.0, 20.0, 8, &pads, n_layers);
-        let b = board::build(&m, &BuildOpts { existing_vias: true, keepouts: true, copper_shapes: true, ..BuildOpts::default() }).unwrap();
+        let b = board::build(&m, &BuildOpts::for_options(&Options::default())).unwrap();
         (m, b)
     } else {
         fan_layers(n_layers)
@@ -498,6 +498,7 @@ fn local_layering_keeps_the_held_unlayerable_crossings() {
 #[test]
 fn neighbourhood_is_the_free_wires_and_their_edge_mates() {
     let (_m, _b, st) = laid(2);
+    let mut shared = 0;
     for w in (0..st.wires.len()).filter(|&w| st.wires[w].alive) {
         let mut free = vec![false; st.wires.len()];
         free[w] = true;
@@ -507,8 +508,11 @@ fn neighbourhood_is_the_free_wires_and_their_edge_mates() {
             let mate = x == w || st.wires[x].passes.iter().any(|&p| edges.contains(&st.passes[p].edge));
             assert_eq!(nb[x], mate, "wire {x} for free {w}");
         }
-        assert!(nb.iter().filter(|&&f| f).count() > 1 || edges.is_empty() || st.wires[w].passes.len() < 2, "free {w} shares an edge");
+        shared += usize::from(nb.iter().filter(|&&f| f).count() > 1);
     }
+    // D1: on the production projection (no Steiner grid) not every wire shares an edge; the test
+    // needs some that do, else the mate check above is vacuous
+    assert!(shared >= 2, "free wires sharing an edge: {shared}");
 }
 
 /// Step B regression (bornhack2026, tip 5e542178: `flips` read the events of a dead wire through a
@@ -589,7 +593,7 @@ fn drill_relocated_site(holes: Vec<(topor_engine::geom::Vec2, f64)>) -> (BoardMo
     let mut m = board_layers(30.0, 20.0, 3, &pads, 2);
     m.rules.default.via_d = 600_000;
     m.rules.default.via_drill = 300_000;
-    let mut b = board::build(&m, &BuildOpts { existing_vias: true, keepouts: true, copper_shapes: true, ..BuildOpts::default() }).unwrap();
+    let mut b = board::build(&m, &BuildOpts::for_options(&Options::default())).unwrap();
     b.proj.holes = holes;
     let wt = InitWeights::default();
     let mut st = State::new(&b.proj);
@@ -652,7 +656,7 @@ fn bent_relocated_site(price: topor_engine::topo::viaopt::SitePrice) -> ((f64, f
     let mut m = board_layers(30.0, 20.0, 4, &pads, 2);
     m.rules.default.via_d = 600_000;
     m.rules.default.via_drill = 300_000;
-    let b = board::build(&m, &BuildOpts { existing_vias: true, keepouts: true, copper_shapes: true, ..BuildOpts::default() }).unwrap();
+    let b = board::build(&m, &BuildOpts::for_options(&Options::default())).unwrap();
     let wt = InitWeights::default();
     let mut st = State::new(&b.proj);
     for (net, ra, rb) in [(2, "X1", "X2"), (3, "Y1", "Y2"), (1, "W1", "W2")] {
@@ -717,7 +721,7 @@ fn the_relocation_overflow_price_is_the_models_and_leaves_it_unchanged() {
     let mut m = board_layers(30.0, 20.0, 4, &pads, 2);
     m.rules.default.via_d = 600_000;
     m.rules.default.via_drill = 300_000;
-    let b = board::build(&m, &BuildOpts { existing_vias: true, keepouts: true, copper_shapes: true, ..BuildOpts::default() }).unwrap();
+    let b = board::build(&m, &BuildOpts::for_options(&Options::default())).unwrap();
     let wt = InitWeights::default();
     let mut st = State::new(&b.proj);
     for (net, ra, rb) in [(2, "X1", "X2"), (3, "Y1", "Y2"), (1, "W1", "W2")] {
@@ -757,7 +761,7 @@ fn the_relocation_overflow_price_leaves_the_via_squeeze_out() {
     let mut m = board_layers(30.0, 20.0, 4, &pads, 2);
     m.rules.default.via_d = 600_000;
     m.rules.default.via_drill = 300_000;
-    let b = board::build(&m, &BuildOpts { existing_vias: true, keepouts: true, copper_shapes: true, ..BuildOpts::default() }).unwrap();
+    let b = board::build(&m, &BuildOpts::for_options(&Options::default())).unwrap();
     let wt = InitWeights::default();
     let mut st = State::new(&b.proj);
     for (net, ra, rb) in [(2, "X1", "X2"), (3, "Y1", "Y2"), (1, "W1", "W2")] {
@@ -822,7 +826,7 @@ fn the_relocation_room_keeps_grading_inside_the_own_pad() {
     let mut m = board_layers(30.0, 20.0, 4, &pads, 2);
     m.rules.default.via_d = 600_000;
     m.rules.default.via_drill = 300_000;
-    let b = board::build(&m, &BuildOpts { existing_vias: true, keepouts: true, copper_shapes: true, ..BuildOpts::default() }).unwrap();
+    let b = board::build(&m, &BuildOpts::for_options(&Options::default())).unwrap();
     let wt = InitWeights::default();
     let mut st = State::new(&b.proj);
     for (net, ra, rb) in [(2, "X1", "X2"), (3, "Y1", "Y2"), (1, "W1", "W2")] {

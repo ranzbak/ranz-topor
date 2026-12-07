@@ -9,8 +9,8 @@ use topor_engine::topo::board::{self, BuildOpts};
 use topor_engine::topo::init::{Conn, InitWeights};
 use topor_engine::topo::pack::Packer;
 use topor_engine::topo::state::{point_in_poly, State};
-
-const MM: f64 = 1e6;
+mod common;
+use common::MM;
 
 /// Two-layer board 40 x 40 mm (KiCad frame): net A (1) pads at (12, 20) and (28, 20), net B (2)
 /// pads at (20, 3) and (20, 37); with `ko`, a no-via keepout over (14, 14) .. (26, 26).
@@ -50,8 +50,9 @@ fn board(ko: bool) -> BoardModel {
     BoardModel::from_json(&s).unwrap()
 }
 
+/// D1: needs the Steiner grid ([search] steiner = true), for triangles wholly inside the no-via keepout the site prices are read in (production: the probed triangles reach out of it and keep a site) (finding in the ch-d-tests report)
 fn opts() -> BuildOpts {
-    BuildOpts { existing_vias: true, keepouts: true, copper_shapes: true, ..BuildOpts::default() }
+    BuildOpts::for_options(&Options { steiner: true, ..Options::default() })
 }
 
 /// Route B, then A with `site_mm` (the `via_site_social` price per unit), the state holding the
@@ -159,7 +160,7 @@ fn crossed_wire_amount_takes_its_via_interval() {
     let own: Vec<f64> = (0..n).map(|k| st.site_k_at(w, k)).collect();
     let mid = (0..n).max_by(|&i, &j| own[i].total_cmp(&own[j])).unwrap();
     assert!(own[mid] > 1.0, "B runs through the keepout: {own:?}");
-    assert!(own.iter().any(|&a| a == 0.0), "and has sites outside it: {own:?}");
+    assert!(own.contains(&0.0), "and has sites outside it: {own:?}");
     // A layering with one via interval over the whole wire: every traversal takes the best room.
     let mut ev = vec![Vec::new(); st.wires.len()];
     ev[w] = vec![(0, 0.0, 0), (n - 1, 1.0, 1)];
