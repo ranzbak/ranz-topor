@@ -141,7 +141,7 @@ def test_fanout_via_size_patterns(name, tmp_path):
     res = judge(pat, segs, vias, m, _drc_new(out, name))
     assert res["verdict"] == "matches expected", json.dumps(res, default=str)
     want = {(round(v.pos[0], 2), round(v.pos[1], 2)): v.dia for v in pat.ref_vias}
-    got = {xy: d for xy, d in want.items() if any(abs(x - xy[0]) <= 0.15 and abs(y - xy[1]) <= 0.15 and abs(dd - d) < 1e-3 for x, y, dd, _ in vias)}
+    got = {xy: d for xy, d in want.items() if any(abs(x - xy[0]) <= 0.15 and abs(y - xy[1]) <= 0.15 and abs(dd - d) < 1e-3 for x, y, dd, *_ in vias)}
     assert got == want, (vias, want)
     if name == "fanout_via_join":  # U1.5's centre (10, 10) to C1.1's centre (10, 11.4)
         assert any({tuple(round(c, 3) for c in p) for p in pts} == {(10.0, 10.0), (10.0, 11.4)} for _, _, _, pts in segs), segs

@@ -207,7 +207,7 @@ def pngs(runs: Path, out: Path) -> list[Path]:
             run = runs / arm / name
             segs, vias = P.read_copper(run / f"{name}-topor" / f"{name}.kicad_pcb")
             m = json.loads((run / f"{name}--metrics.json").read_text()) if (run / f"{name}--metrics.json").exists() else {}
-            vtxt = ", ".join(f"{d:.2f} mm at ({x:.2f}, {y:.2f})" for x, y, d, _ in vias) or "none"
+            vtxt = ", ".join(f"{d:.2f} mm at ({x:.2f}, {y:.2f})" for x, y, d, *_ in vias) or "none"
             P._base(ax[k], pat, "\n".join(textwrap.wrap(f"{arm}: vias {vtxt}; DRC new {m.get('routing_new', '?')}, unconnected {m.get('unconnected', '?')}", 55)))
             P._copper(ax[k], segs, vias)
         fig.suptitle(f"{name}: {pat.title} [{status(name)}]\n{pat.why}", fontsize=9)
