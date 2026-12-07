@@ -4,7 +4,7 @@
 first): (1) first-run `topor.toml` notice, (2) options + pre-flight, (3) progress, (4) preview
 Accept/Reject, (5) run report + done notice, (6) error. B9 implements `WxUi(UiPort)` from this note
 verbatim; B5's flow calls it: `first_run_notice` → `progress`(pre-flight DRC) → `preflight` →
-`progress`… → `preview` → `done` / `error`. Reviewed (F): `.superpowers/sdd/2026-11-01-topor-m4b-plugin/task-B4-review.md`.
+`progress`… → `preview` → `done` / `error`. Reviewed (F): task-B4 review (`.superpowers/sdd/`, in the git history).
 
 ## 0. Common rules (apply to every dialog)
 

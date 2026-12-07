@@ -116,6 +116,6 @@ Written before the implementation. Claims not confirmed by a primary source are 
 
 ## History and benchmarks
 
-- [Milestone history](progress/STATE.md) — M0 to M4 with the key numbers of each gate.
+- Milestone history (M0 to M4 with the key numbers of each gate): in the git history, `docs/progress/STATE.md` (removed 2026-12-07).
 - Benchmarks and progress images are generated locally into `docs/benchmarks/` by `harness.bench` /
   `harness.progress` (not in git).

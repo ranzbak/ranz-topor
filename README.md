@@ -125,7 +125,7 @@ seeds 1–5; `harness/scorecard.py`):
 The defaults are provisional; their re-measurement with the M-B1 objective was skipped (user 2026-11-07: next
 stage first).
 
-Known limits: the complex boards (bornhack2026, hackerhotel2027, tanmatsu) are not on the ladder yet;
+Known limits: the complex boards (bornhack2026 and private boards) are not on the ladder yet;
 differential pairs are routed coupled but not length- or skew-tuned (D7, below); branching is not complete (the fuse moves copper after drawing but the
 planner still reserves room for both traces; re-attaching after changes, junction relaxation toward the
 Fermat point, vias as junctions and new branch points are open; the tee rule is two-layer only; a few
