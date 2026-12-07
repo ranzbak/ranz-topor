@@ -372,6 +372,9 @@ pub struct PlaneRungs {
     pub stub_um_sum: u64,
     pub stub_um_max: u64,
     pub stub_off_grid: usize,
+    /// stub-angles r6d: stubs that lose a pad-centre end in KiCad's Cleanup (a leg wholly inside a pad of
+    /// their net, `planes::stub_off_centre`); 0 by construction.
+    pub stub_off_centre: usize,
 }
 
 /// The final wire vias of the drawn wires by placement rung (a wire drawn again counts once, with its last

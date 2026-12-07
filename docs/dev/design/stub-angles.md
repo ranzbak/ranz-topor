@@ -7,10 +7,13 @@ straight track from the pad centre to its site, and nothing redrew it later.
 ## What
 - `[drawing] style = "octilinear"` (the default; `SiteCost::octi`): every plane stub is one segment when its end lies on
   the 45 degree grid, or else an elbow of two (`planes::stub_legal`): the axis leg off the pad then the diagonal, or the
-  other way round when the first order is not legal. Each leg passes `check_ok` and `stub_own_ok`. When both orders
-  are legal, an order with a leg wholly inside a pad of the net (`tidy::track_in_pad`) comes second (r6c). KiCad's
-  Cleanup deletes such a leg, so the stub's end would sit off the pad centre. On r6b this happened to 19 qm and 16
-  bh26 stub pads; main had 0. The sites stay
+  other way round when the first order is not legal. Each leg passes `check_ok` and `stub_own_ok`.
+- An elbow with a leg wholly inside a pad of its net (`tidy::track_in_pad`, `planes::leg_in_pad`) is not a legal
+  stub, and the site search moves on (r6d, lead 2026-12-07: KiCad's tools are the spec, and a trace ends at its pad
+  centre). KiCad's Cleanup deletes such a leg, so the stub's end would sit off the pad centre. This happened on r6b
+  to 19 qm and 16 bh26 stub pads (main had 0). r6c only put such an order second, which left 7 per board.
+  - A 3-segment S stub does not help. When both orders have a leg inside the pad, the site lies so close to the pad
+    that every first leg from the centre stays inside it. The sites stay
   those of all 32 directions, so a site is never lost to the grid; only the stub's shape changes.
 - The rule covers every stub rung: own via, share, the resite of a shared via (a resite that does not move keeps its
   placed stub), the track into an own-layer fill (`best_track` / `place_track`), and the join stub to a passive pad
@@ -31,6 +34,10 @@ straight track from the pad centre to its site, and nothing redrew it later.
 - Exact counter `plane_stubs.stub_off_grid` (route counters, every run) and the `plane_stubs` stage count: 0 in the
   octilinear style. `engine/tests/topo_stub_angles.rs`: a strip fill along 22.5 degrees gives smooth 1 off grid and
   octilinear 0. The route counter equals the stage count.
+- Exact counter `plane_stubs.stub_off_centre` (`planes::stub_off_centre`): stubs that lose a pad-centre end in
+  KiCad's Cleanup. It is 0 by construction. Tests: `topo_stub_angles` `an_elbow_leg_inside_the_pad_loses_to_the_other_order`
+  and `a_site_reached_only_by_an_elbow_with_a_leg_inside_the_pad_is_not_taken` (a foreign pad blocks the clean
+  order; the r6c fallback fails it).
 - `topo_44` three_plane_pads: the shared via stands at the pads' octilinear median (12, 11.45), and at the
   straight-line median in the smooth style.
 - `topo_pour_pads` join / fanout_track: the fixtures block the elbow with two foreign pads. Without them, the pin

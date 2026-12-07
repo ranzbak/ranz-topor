@@ -528,16 +528,37 @@ fn stub_legal(dr: &Drawer, octi: bool, net: i32, layer: u32, w: f64, c: Vec2, p:
         })
         .filter(|st| st.iter().all(|t| dr.check_ok(t) && dr.stub_own_ok(t, pad, vias)))
         .collect();
-    if legal.len() < 2 {
+    if legal.len() == 1 && legal[0].len() == 1 {
         return legal.into_iter().next();
     }
-    // An elbow leg wholly inside a pad of the net is deleted by KiCad's Cleanup (tidy step 2a), which leaves
-    // the stub's end off that pad's centre: the order without such a leg wins (both orders legal only here).
-    let reach = (p - c).len() + 5.0e6;
-    let near: Vec<usize> = (0..dr.model.pads.len()).filter(|&i| dr.model.pads[i].net == net && (dr.model.pads[i].center.to_vec2() - c).len() < reach).collect();
-    let in_pad = |st: &Vec<Item>| st.iter().any(|t| matches!(t, Item::Track(t) if near.iter().any(|&i| super::tidy::track_in_pad(dr.model, i, layer, t.prim.start(), t.prim.end(), t.width as f64))));
-    let k = legal.iter().position(|st| !in_pad(st)).unwrap_or(0);
-    legal.into_iter().nth(k)
+    // stub-angles r6c/r6d: an elbow leg wholly inside a pad of the net is deleted by KiCad's Cleanup (tidy step 2a),
+    // which leaves the stub's end off that pad's centre, so such an elbow is no legal stub (the site search goes on)
+    let near = cleanup_pads(dr.model, net, &[c, p]);
+    legal.into_iter().find(|st| !st.iter().any(|t| leg_in_pad(dr.model, &near, t)))
+}
+
+/// The pads of `net` within 3 mm of one of `at`: the candidates of [`leg_in_pad`] for a stub whose legs end there.
+fn cleanup_pads(model: &BoardModel, net: i32, at: &[Vec2]) -> Vec<usize> {
+    (0..model.pads.len()).filter(|&i| model.pads[i].net == net && at.iter().any(|&q| (model.pads[i].center.to_vec2() - q).len() < 3.0e6)).collect()
+}
+
+/// Whether KiCad's Cleanup deletes stub track `t` as lying wholly inside one of the pads `near` ([`super::tidy::track_in_pad`]).
+fn leg_in_pad(model: &BoardModel, near: &[usize], t: &Item) -> bool {
+    matches!(t, Item::Track(t) if near.iter().any(|&i| super::tidy::track_in_pad(model, i, t.layer, t.prim.start(), t.prim.end(), t.width as f64)))
+}
+
+/// Plane stub counter (stub-angles r6d): the stub `items` lose a pad-centre end in KiCad's Cleanup — a track end on
+/// the centre of a pad of their net that only legs Cleanup deletes ([`leg_in_pad`]) reach. KiCad's tools are the spec:
+/// a trace ends at its pad's centre.
+pub fn stub_off_centre(model: &BoardModel, items: &[Item]) -> bool {
+    let tracks: Vec<&crate::model::TrackItem> = items.iter().filter_map(|i| if let Item::Track(t) = i { Some(t) } else { None }).collect();
+    let Some(t0) = tracks.first() else { return false };
+    let math = |q: crate::geom::quant::IVec2| Vec2 { x: f64::from(q.x), y: -f64::from(q.y) };
+    let ends: Vec<Vec2> = tracks.iter().flat_map(|t| [math(t.prim.start()), math(t.prim.end())]).collect();
+    let centres: Vec<Vec2> = model.pads.iter().filter(|q| q.net == t0.net).map(|q| q.center.to_vec2()).filter(|c| ends.iter().any(|e| (*e - *c).len() < 1.0e3)).collect();
+    let near = cleanup_pads(model, t0.net, &centres);
+    let kept: Vec<Vec2> = items.iter().filter(|i| matches!(i, Item::Track(_)) && !leg_in_pad(model, &near, i)).flat_map(|i| if let Item::Track(t) = i { vec![math(t.prim.start()), math(t.prim.end())] } else { vec![] }).collect();
+    centres.iter().any(|c| !kept.iter().any(|e| (*e - *c).len() < 1.0e3))
 }
 
 /// Length of the stub whose end is `d` from its pad: both legs of the elbow in the octilinear style.

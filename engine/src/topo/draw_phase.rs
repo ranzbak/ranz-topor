@@ -1051,7 +1051,7 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
         bests: Vec::new(),
         erbs: erbs_runs,
         draw_absorb: None,
-        counters: Some(crate::route::BlindCounters { plan_fits_drawn_over: plan_vs_draw.0, plan_over_drawn_fits: plan_vs_draw.1, vias: via_counts, plane_stubs: plane_rungs(stubs) }),
+        counters: Some(crate::route::BlindCounters { plan_fits_drawn_over: plan_vs_draw.0, plan_over_drawn_fits: plan_vs_draw.1, vias: via_counts, plane_stubs: plane_rungs(model, stubs) }),
         compass: compass_plan.map(|mut c| {
             c.drawn_shrinkages = crit_main.shrinkages;
             c
@@ -2094,7 +2094,7 @@ fn trace_src(ri: &RoundIn, st: &State, wire_conn: &[usize], conn_of: &[usize], d
 }
 
 /// pour-pads: the plane stubs of the route by rung ([`crate::route::PlaneRungs`]). O(stubs).
-fn plane_rungs(stubs: &PlaneStubs) -> crate::route::PlaneRungs {
+fn plane_rungs(model: &crate::model::BoardModel, stubs: &PlaneStubs) -> crate::route::PlaneRungs {
     let mut r = crate::route::PlaneRungs { none: stubs.spoke_only.len(), fanout_track: stubs.fanout_track, ..Default::default() };
     for o in stubs.res.iter().filter_map(|(_, x)| x.as_ref().ok()) {
         match (o.via, o.shared, o.joined) {
@@ -2112,6 +2112,7 @@ fn plane_rungs(stubs: &PlaneStubs) -> crate::route::PlaneRungs {
         r.exit_intrusions += usize::from(o.exit > 0.0);
         r.course_intrusions += usize::from(o.course > 0.0);
         r.stub_off_grid += super::planes::off_grid_stubs(&o.items);
+        r.stub_off_centre += usize::from(super::planes::stub_off_centre(model, &o.items));
     }
     r
 }

@@ -8,24 +8,24 @@ use topor_engine::route::route;
 const MM: f64 = 1e6;
 
 fn model() -> BoardModel {
-    strip_model(std::f64::consts::PI / 8.0, 500_000, 0.8, 0.6)
+    strip_model(std::f64::consts::PI / 8.0, 500_000, 0.8, 0.6, "")
 }
 
 /// A GND pad (square, side `side` nm) at (10, 10) mm whose only fill is a strip along angle `a`, from `s0` to 5 mm out,
-/// `half` mm either side of its axis.
-fn strip_model(a: f64, side: i64, s0: f64, half: f64) -> BoardModel {
+/// `half` mm either side of its axis; `extra` = more pads (JSON, each with a leading comma).
+fn strip_model(a: f64, side: i64, s0: f64, half: f64, extra: &str) -> BoardModel {
     let (cx, cy) = (10.0 * MM, 10.0 * MM);
     let (u, n) = ((a.cos(), a.sin()), (-a.sin(), a.cos()));
-        let pt = |s: f64, t: f64| format!("[{}, {}]", (cx + s * MM * u.0 + t * MM * n.0) as i64, (cy + s * MM * u.1 + t * MM * n.1) as i64);
+    let pt = |s: f64, t: f64| format!("[{}, {}]", (cx + s * MM * u.0 + t * MM * n.0) as i64, (cy + s * MM * u.1 + t * MM * n.1) as i64);
     let ring = format!("[{}, {}, {}, {}]", pt(s0, -half), pt(5.0, -half), pt(5.0, half), pt(s0, half));
     let fill = |l: u32| format!(r#"{{ "layer": {l}, "outer": {ring} }}"#);
     let s = format!(
         r#"{{ "layers": [ {{ "id": 0, "name": "F.Cu" }}, {{ "id": 31, "name": "B.Cu" }} ],
-          "nets": [ {{ "code": 1, "name": "GND" }} ],
+          "nets": [ {{ "code": 1, "name": "GND" }}, {{ "code": 2, "name": "SIG" }} ],
           "outline": [ {{ "kind": "seg", "a": [0, 0], "b": [20000000, 0] }}, {{ "kind": "seg", "a": [20000000, 0], "b": [20000000, 20000000] }},
             {{ "kind": "seg", "a": [20000000, 20000000], "b": [0, 20000000] }}, {{ "kind": "seg", "a": [0, 20000000], "b": [0, 0] }} ],
           "pads": [ {{ "uuid": "P", "ref": "P", "number": "1", "net": 1, "attr": "smd", "center": [{}, {}], "layers": [0],
-                       "shapes": {{ "0": {{ "kind": "rect", "w": {side}, "h": {side} }} }} }} ],
+                       "shapes": {{ "0": {{ "kind": "rect", "w": {side}, "h": {side} }} }} }}{extra} ],
           "pours": [ {{ "uuid": "zz", "net": 1, "layers": [0, 31], "pads": [], "vias": [], "clearance": 200000, "min_thickness": 254000,
             "thermal_gap": 500000, "spoke_width": 500000, "pad_connection": 2, "fills": [ {}, {} ] }} ],
           "rules": {{ "default": {{ "clearance": 200000, "width": 250000 }}, "min_clearance": 0 }} }}"#,
@@ -108,10 +108,28 @@ fn a_stub_keeps_off_another_pad_of_its_net_at_min_connection_zero() {
 #[test]
 fn an_elbow_leg_inside_the_pad_loses_to_the_other_order() {
     let o = Options::from_json(r#"{"wall_clock_s": 86400.0, "topo_rounds": 1, "runs": 1}"#).expect("options");
-    let r = route(&strip_model(60f64.to_radians(), 800_000, 0.7, 0.2), &o);
+    let r = route(&strip_model(60f64.to_radians(), 800_000, 0.7, 0.2, ""), &o);
     assert_eq!(r.counters.as_ref().expect("counters").plane_stubs.stub_off_grid, 0);
     let at_centre = |p: topor_engine::geom::quant::IVec2| (f64::from(p.x) - 10.0 * MM).abs() < 2e3 && (f64::from(p.y).abs() - 10.0 * MM).abs() < 2e3;
     let tracks: Vec<_> = r.items.iter().filter_map(|i| match i { topor_engine::model::Item::Track(t) => Some(t), _ => None }).collect();
+    assert!(!tracks.is_empty(), "a stub: {:?}", r.warnings);
+    assert!(tracks.iter().any(|t| at_centre(t.prim.start()) || at_centre(t.prim.end())), "a stub touches the pad centre: {:?}", r.items);
+    assert_eq!(r.counters.as_ref().expect("counters").plane_stubs.stub_off_centre, 0);
+}
+
+/// The fixture above with a foreign pad beside the diagonal-first order: the only legal elbow to the nearest site has
+/// its axis leg wholly inside the pad. Such an elbow is no legal stub (stub-angles r6d, lead 2026-12-07: KiCad's
+/// tools are the spec, a trace ends at its pad centre): the search takes another site, and the stub keeps its
+/// pad-centre end after the tidy (the exact counter `stub_off_centre` 0, a track on the centre).
+#[test]
+fn a_site_reached_only_by_an_elbow_with_a_leg_inside_the_pad_is_not_taken() {
+    let o = Options::from_json(r#"{"wall_clock_s": 86400.0, "topo_rounds": 1, "runs": 1}"#).expect("options");
+    let blocker = r#", { "uuid": "X", "ref": "X", "number": "1", "net": 2, "attr": "smd", "center": [10550000, 10200000], "layers": [0], "shapes": { "0": { "kind": "rect", "w": 150000, "h": 150000 } } }"#;
+    let r = route(&strip_model(60f64.to_radians(), 800_000, 0.7, 0.2, blocker), &o);
+    let c = r.counters.as_ref().expect("counters").plane_stubs.clone();
+    assert_eq!((c.stub_off_grid, c.stub_off_centre), (0, 0), "{:?}", r.warnings);
+    let at_centre = |p: topor_engine::geom::quant::IVec2| (f64::from(p.x) - 10.0 * MM).abs() < 2e3 && (f64::from(p.y).abs() - 10.0 * MM).abs() < 2e3;
+    let tracks: Vec<_> = r.items.iter().filter_map(|i| match i { topor_engine::model::Item::Track(t) if t.net == 1 => Some(t), _ => None }).collect();
     assert!(!tracks.is_empty(), "a stub: {:?}", r.warnings);
     assert!(tracks.iter().any(|t| at_centre(t.prim.start()) || at_centre(t.prim.end())), "a stub touches the pad centre: {:?}", r.items);
 }
