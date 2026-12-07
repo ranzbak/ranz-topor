@@ -2,7 +2,8 @@
 
 Marker `drcpat` (deselected by default, about 30 s per pattern): run with
     TOPOR_ENGINE_SITE=<wheel site> [TOPOR_VENV=<venv>] .venv/bin/python -m pytest tests/test_drc_patterns_e2e.py -m drcpat
-Only approved patterns are here (round 3: via_in_fanin, K7; draw-loss-shorts M1 via_band_side from harness/dls_patterns.py);
+Only approved patterns are here (round 3: via_in_fanin, K7; draw-loss-shorts M1 via_band_side from harness/dls_patterns.py;
+fanout-via-size row / wide / join from harness/fanout_via_patterns.py);
 the others are PROPOSED (scratch gallery).
 """
 import json
@@ -116,3 +117,31 @@ def test_via_band_side_disc_height(tmp_path):
 def test_via_band_side_defaults(tmp_path):
     """M1 via_band_side at the defaults: the expected answer (see test_via_band_side_disc_height)."""
     _via_band_side(tmp_path, ())
+
+
+@pytest.mark.parametrize("name", ["fanout_via_row", "fanout_via_wide", "fanout_via_join"])
+def test_fanout_via_size_patterns(name, tmp_path):
+    """fanout-via-size (approved by the user 2026-12-07, harness/fanout_via_patterns.py): a plane stub weighs via size
+    and distance as one price. row: the 0.5 mm via 1.2 mm below the pin, where the 0.8 mm class via fits only past X1;
+    wide: the class via clear of the 3 x 2 mm pad's long side; join: the GND pin with no via room joins its decoupling
+    cap's via by a stub to C1.1's centre, C1.1 gets its own 0.5 mm via. Each within via_tol_mm of the sketch, no DRC."""
+    from harness import fanout_via_patterns as fv
+
+    subprocess.run([sys.executable, "-m", "harness.fanout_via_patterns", str(tmp_path / "boards"), name], check=True, cwd=ROOT,
+                   env={**os.environ, "PYTHONPATH": str(ROOT)}, capture_output=True, timeout=120)
+    pcb = tmp_path / "boards" / name / "problem" / f"{name}.kicad_pcb"
+    out = tmp_path / "run"
+    env = {**os.environ, "RAYON_NUM_THREADS": os.environ.get("RAYON_NUM_THREADS", "2"), "TOPOR_HAND_LABEL": "problem"}
+    r = subprocess.run([str(ROOT / "tools" / "route_board.sh"), str(pcb), str(out), "--keep-copper", "--no-png"],
+                       env=env, capture_output=True, text=True, timeout=600)
+    assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-3000:]
+    m = json.loads((out / f"{name}--metrics.json").read_text())
+    pat = fv.PATTERNS[name]()
+    segs, vias = read_copper(out / f"{name}-topor" / f"{name}.kicad_pcb")
+    res = judge(pat, segs, vias, m, _drc_new(out, name))
+    assert res["verdict"] == "matches expected", json.dumps(res, default=str)
+    want = {(round(v.pos[0], 2), round(v.pos[1], 2)): v.dia for v in pat.ref_vias}
+    got = {xy: d for xy, d in want.items() if any(abs(x - xy[0]) <= 0.15 and abs(y - xy[1]) <= 0.15 and abs(dd - d) < 1e-3 for x, y, dd, _ in vias)}
+    assert got == want, (vias, want)
+    if name == "fanout_via_join":  # U1.5's centre (10, 10) to C1.1's centre (10, 11.4)
+        assert any({tuple(round(c, 3) for c in p) for p in pts} == {(10.0, 10.0), (10.0, 11.4)} for _, _, _, pts in segs), segs

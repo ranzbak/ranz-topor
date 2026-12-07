@@ -1,6 +1,6 @@
-"""PROPOSED test patterns for fanout-via-size (docs/dev/design/fanout-via-size.md; user 2026-12-07): a plane stub weighs
+"""Test patterns for fanout-via-size (docs/dev/design/fanout-via-size.md; user 2026-12-07): a plane stub weighs
 via size and distance as one price, and a fan-out pad with no via site joins its decoupling cap's via. NOT in the test
-suite: the user approves the expected picture first (AGENT_RULES "New test patterns need user approval").
+suite (APPROVED by the user 2026-12-07): tests/test_drc_patterns_e2e.py routes each one (marker drcpat).
 
     python -m harness.fanout_via_patterns OUT [name ...]   # OUT/<name>/{problem,reference}/<name>.kicad_pcb + expected.json
     tools/drc_patterns_run.sh OUT RUNS SITE <names>          # route (CFGS=default)
@@ -33,7 +33,7 @@ import pcbnew
 
 from harness import drc_patterns as D
 
-STATUS = "PROPOSED (awaiting approval)"
+STATUS = "APPROVED by user 2026-12-07"
 CLASS = {**D.DEFAULT_CLASS, "via_diameter": 0.8, "via_drill": 0.4}
 SMALL = (0.5, 0.3)
 CROWD = 0.15  # the GND plane's minimum width (write_board)
@@ -96,8 +96,8 @@ def fanout_via_join() -> D.Pat:
         why="user 2026-12-07: when no via site is found along the IC pad's stub, use the via of its decoupling cap's GND pad",
         size=(20.0, 20.0), nets=["GND", "VDD", "VC1", "S1", "S2", "S3", "S4", "S6", "S7", "S8", "S9", "A2", "B2", "A3", "B3"], fps=fps, connections=[],
         ref_tracks=[D.Trk("GND", "F.Cu", D.W, [(10.0, 10.0), (10.0, 11.4)]), D.Trk("GND", "F.Cu", D.W, [(10.0, 11.4), (xv, 11.4)])],
-        ref_vias=[D.Via("GND", (xv, 11.4), *SMALL)],
-        expect={"vias": 1, "open_pads": [], "join": {"from": "U1.5", "to": "C1.1"}, "via_at": {"GND": [round(xv, 3), 11.4]}, "via_tol_mm": 0.15},
+        ref_vias=[D.Via("GND", (xv, 11.4), *SMALL)],  # expect "vias" 3: + the board's 2 stitching vias
+        expect={"vias": 3, "open_pads": [], "join": {"from": "U1.5", "to": "C1.1"}, "via_at": {"GND": [round(xv, 3), 11.4]}, "via_tol_mm": 0.15},
         marks=[{"xy": [12.4, 10.7], "text": "U1.5 -> C1.1 centre"}, {"xy": [10.0, 7.0], "text": "U1 exposed pad (VDD)"}],
         planes=[("GND", "In1.Cu")])
 
