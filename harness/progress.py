@@ -15,14 +15,14 @@ from harness.router import route_router
 
 ROOT = Path(__file__).resolve().parents[1]
 DETOUR_THRESHOLD = 1.5
-# Informational boards: the M2/M3 gate tests run them with these options.
+# Informational boards: the M3-era gate options (the M2/M3 gate tests are deleted; git history keeps them).
 _LONG_BOARD_OPTIONS = {"wall_clock_s": 60}
 # M4a gate options of the long boards (M3-R14, ruling A-C3): whole run <= 10 min.
 _M4_GATE_OPTIONS = {"wall_clock_s": 600}
 
 
 def board_options(board: str, milestone: str = "m3") -> dict | None:
-    """run_bench options for `board` (None = defaults); mirrors tests/gate/test_m3_gate.py
+    """run_bench options for `board` (None = defaults); the M3 gate's options
     (`milestone` m3: 60 s) and the M4a gate (`milestone` m4: 600 s) for the long boards
     (harness.paths.LONG_BOARDS: esp-rust-board plus private boards marked `long`)."""
     if board not in LONG_BOARDS:
