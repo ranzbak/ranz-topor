@@ -43,7 +43,7 @@ straight track from the pad centre to its site, and nothing redrew it later.
 - `topo_pour_pads` join / fanout_track: the fixtures block the elbow with two foreign pads. Without them, the pin
   escapes by an elbow to an own via site, and own via comes first in the approved order.
 
-## r6b: join competes, stub squeeze graded quadratically (user verdict 2026-12-07 on fanout_via_join and _join_close)
+## r6b: join competes (user verdict 2026-12-07 on fanout_via_join and _join_close)
 The user rejected two r6 answers. In fanout_via_join, an elbow own via was squeezed between the pin tips and C1, and
 C1.1 shared it. In fanout_via_join_close, C1.1 took a 0.8 mm via 2.8 mm out instead of the close 0.5 mm via. The
 target is fvs-tip's answers, with every stub on the grid. The order changes, with the lead's approval:
@@ -53,13 +53,9 @@ target is fvs-tip's answers, with every stub on the grid. The order changes, wit
   - a join to a same-net 2-pad part's pad that has a via: stub to that pad's centre + fan-out terms + the via price
     divided by the pads the via then serves.
   The cheaper one is taken. The no-site fallback (join, then track, then spokes) is unchanged.
-- The stub sites' `via_squeeze` price is graded by the square of the squeezed share: x^2 instead of x, with x = the
-  factor's own linear amount (1 - slack / via diameter) times the weight 5. A pass narrowed a little costs little; a
-  closed pass costs the full weight.
-  - Cause of the 1.9 mm: C1.1's 0.5 mm via left 0.31 mm of slack to pin S4's tip, x = 0.39, so 1.9 mm linear and
-    0.75 mm squared. The close via then costs 26.9 and the 0.8 mm via 2.8 mm out costs 27.8, so the close via wins.
-  - fanout_via_row keeps the small via near the pin: x = 0.37 near, and the class via far out has 0.43.
-  - A first try normalised the squeeze on the trace pitch instead. It only lowered the price of vias wider than the
-    pitch, and it flipped fanout_via_row (the class via far out won).
-  - Only the plane-stub site price changes (`SiteCost::squeeze`, place and resite); the planner's via_squeeze is
-    unchanged.
+- r6b graded the stub sites' `via_squeeze` by the square of the squeezed share, for fanout_via_join_close (C1.1's
+  0.5 mm via 0.31 mm from pin S4's tip paid 1.9 mm linear, 0.75 mm squared, and lost to a 0.8 mm via 2.8 mm out).
+  r7 (lead 2026-12-07) went back to the factor's own linear price, as on main: the square moved esp's VBUS pad D6.1
+  to the 0.8 mm class via 1.3 mm out, narrowed the USB_D± passage and cut the F.Cu TOP_GND pour into 21 pieces
+  (+11 unconnected). Under linear the approved fanout_via row / wide / join keep their answers; join_close, still
+  unapproved, is not pinned.

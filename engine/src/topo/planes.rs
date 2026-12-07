@@ -167,13 +167,11 @@ impl SiteCost<'_> {
     fn via(&self) -> f64 {
         self.reg.price(&Event::Via { wire: 0, count: 1, at: None }, &WireCtx::default())
     }
-    /// `via_squeeze` of a stub via of diameter `d` with `slack` next to it, graded by the square of the squeezed
-    /// share (the factor's own amount, linear in the slack): a pass narrowed a little costs little, a closed one
-    /// the full weight (stub-angles r6b, user 2026-12-07: linear, a 0.5 mm via 0.31 mm from a pin tip paid 1.9 mm
-    /// and lost to a 0.8 mm via 2.2 mm further out, fanout_via_join_close). The planner's via_squeeze is unchanged.
+    /// `via_squeeze` of a stub via of diameter `d` with `slack` next to it: the factor's own price, linear in the
+    /// squeezed share (stub-angles r7, lead 2026-12-07: the r6b square grading moved esp's VBUS via out to the class
+    /// size and cut the TOP_GND pour, +11 unconnected; the approved fanout_via patterns hold under linear).
     fn squeeze(&self, slack: f64, d: f64) -> f64 {
-        let lin = self.reg.price(&Event::ViaSqueeze { wire: 0, at: Vec2::default(), slack_nm: slack, via_nm: d }, &WireCtx::default());
-        lin * super::factors::squeeze_amount(slack, d)
+        self.reg.price(&Event::ViaSqueeze { wire: 0, at: Vec2::default(), slack_nm: slack, via_nm: d }, &WireCtx::default())
     }
     /// Whether `p` on model layer `layer` lies in fill of pour `zi` that is connected to the rest
     /// of its net before the run (see `live`); true without `live`.
@@ -1740,11 +1738,11 @@ mod tests {
         let opts = crate::model::Options::default();
         let reg = Registry::of(&opts.factors);
         let mut cost = SiteCost { mm: 1.0, reg: &reg, live: None, fills: FillIndex::new(&m), exits: Vec::new(), exit_cost: 100.0, side_mm: 0.5, share_excess: 1.0, courses: Vec::new(), course_cost: 2.0, two_pad: [0usize, 1, 2].into_iter().collect(), small_via_mm: 2.0, octi: false };
-        // stub-angles r6b: the stub site's via_squeeze is the factor's linear price times its amount (weight 5):
-        // free at a via diameter of slack, 5 x 0.25 at half, the full 5 when closed
+        // stub-angles r7: the stub site's via_squeeze is the factor's linear price (weight 5):
+        // free at a via diameter of slack, 5 x 0.5 at half, the full 5 when closed
         let d = 500_000.0;
         assert_eq!(cost.squeeze(d, d), 0.0);
-        assert!((cost.squeeze(0.5 * d, d) - 1.25).abs() < 1e-9);
+        assert!((cost.squeeze(0.5 * d, d) - 2.5).abs() < 1e-9);
         assert!((cost.squeeze(0.0, d) - 5.0).abs() < 1e-9);
         let obs = |pi: usize| (0..b.proj.obstacles.len()).find(|&o| b.pad_of[o] == pi).expect("pad obstacle");
         let rq = |pi: usize| Req { conn: 0, pad: pi, obs: obs(pi), net: 1, w: 250_000.0, pour: 0, fanout: true };
