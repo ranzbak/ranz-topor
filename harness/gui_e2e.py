@@ -233,8 +233,13 @@ class E2E:
         os.chmod(self.home / "run", 0o700)
         tpl = Path("/usr/share/kicad/template")
         for n in ("fp-lib-table", "sym-lib-table"):
-            if not (cfg / n).exists() and (tpl / n).is_file():
-                shutil.copy(tpl / n, cfg / n)
+            if not (cfg / n).exists():
+                # no template table (the VM's KiCad has none): an empty one, or KiCad's first-start library dialog
+                # blocks the API ("KiCad is not ready to reply")
+                if (tpl / n).is_file():
+                    shutil.copy(tpl / n, cfg / n)
+                else:
+                    (cfg / n).write_text(f"({n.replace('-', '_')}\n\t(version 7)\n)\n")
         if not (cfg / "design-block-lib-table").exists():
             uri = tpl / "design-block-lib-table"
             body = (f'\t(lib (name "KiCad") (type "Table") (uri "{uri}") (options "") (descr "KiCad Default Libraries"))\n'
