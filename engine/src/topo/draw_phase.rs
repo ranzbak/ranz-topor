@@ -2111,6 +2111,7 @@ fn plane_rungs(stubs: &PlaneStubs) -> crate::route::PlaneRungs {
         }
         r.exit_intrusions += usize::from(o.exit > 0.0);
         r.course_intrusions += usize::from(o.course > 0.0);
+        r.stub_off_grid += super::planes::off_grid_stubs(&o.items);
     }
     r
 }

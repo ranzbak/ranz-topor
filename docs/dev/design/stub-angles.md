@@ -1,0 +1,55 @@
+# Plane stubs on the 45 degree grid (stub-angles)
+
+Root-causes action 11 (2026-12-05) and pour-pads review RCA A2 / action 1 (2026-12-07): the user saw free-angle plane
+stubs on boards drawn in the octilinear style. `planes::place` sampled 32 directions (pi/16) and laid every stub as one
+straight track from the pad centre to its site, and nothing redrew it later.
+
+## What
+- `[drawing] style = "octilinear"` (the default; `SiteCost::octi`): every plane stub is one segment when its end lies on
+  the 45 degree grid, or else an elbow of two (`planes::stub_legal`): the axis leg off the pad then the diagonal, or the
+  other way round when the first order is not legal. Each leg passes `check_ok` and `stub_own_ok`. The sites stay
+  those of all 32 directions, so a site is never lost to the grid; only the stub's shape changes.
+- The rule covers every stub rung: own via, share, the resite of a shared via (a resite that does not move keeps its
+  placed stub), the track into an own-layer fill (`best_track` / `place_track`), and the join stub to a passive pad
+  (`join_pad`, laid from that pad's centre).
+- Price = real length (`stub_len`: |dx - dy| + sqrt2 * min(dx, dy) off the grid). This applies to the via, share,
+  track and join prices, to `own_nm` / `share_excess`, and to the resite's `member_price`. `stub_nm` (and with it
+  `stub_um_*`) is the drawn length. Shortcut: `fanout_price` still samples the straight pad-to-site line.
+- The planner's obstacle (`planes::extras`) follows the elbow's legs, so the planner and the drawing agree. The join
+  trim applies to the last leg.
+- `stub_own_ok` keeps a stub off every other own-net pad whatever `min_connection` is (lead OK 2026-12-07). Before, the
+  keepoff was skipped at `min_connection` 0, which is the case on qm, bh26, esp and every pattern board. A stub
+  that grazes another pad of its net is an off-centre join, not a stub. The via-lens part (stub vs stub vias) stays
+  gated on `min_connection`. This applies to straight stubs too.
+- The resite keeps the stitch rule's own-net pad keepoff (`off_own_pads`, shared with `place`). In fanout_via_join, a
+  moved via had landed in C1.1's pad.
+
+## Invariants and tests
+- Exact counter `plane_stubs.stub_off_grid` (route counters, every run) and the `plane_stubs` stage count: 0 in the
+  octilinear style. `engine/tests/topo_stub_angles.rs`: a strip fill along 22.5 degrees gives smooth 1 off grid and
+  octilinear 0. The route counter equals the stage count.
+- `topo_44` three_plane_pads: the shared via stands at the pads' octilinear median (12, 11.45), and at the
+  straight-line median in the smooth style.
+- `topo_pour_pads` join / fanout_track: the fixtures block the elbow with two foreign pads. Without them, the pin
+  escapes by an elbow to an own via site, and own via comes first in the approved order.
+
+## r6b: join competes, stub squeeze graded quadratically (user verdict 2026-12-07 on fanout_via_join and _join_close)
+The user rejected two r6 answers. In fanout_via_join, an elbow own via was squeezed between the pin tips and C1, and
+C1.1 shared it. In fanout_via_join_close, C1.1 took a 0.8 mm via 2.8 mm out instead of the close 0.5 mm via. The
+target is fvs-tip's answers, with every stub on the grid. The order changes, with the lead's approval:
+- Join competes on price (it is no longer only a fallback). With `[planes] fanout` on, the pads of 2-pad parts are
+  placed first, so their vias stand when an IC pin is placed. A fan-out pad then compares:
+  - its best `place` option: own stub + whole via + small-via price + squeeze + fan-out terms, or a share, or a track;
+  - a join to a same-net 2-pad part's pad that has a via: stub to that pad's centre + fan-out terms + the via price
+    divided by the pads the via then serves.
+  The cheaper one is taken. The no-site fallback (join, then track, then spokes) is unchanged.
+- The stub sites' `via_squeeze` price is graded by the square of the squeezed share: x^2 instead of x, with x = the
+  factor's own linear amount (1 - slack / via diameter) times the weight 5. A pass narrowed a little costs little; a
+  closed pass costs the full weight.
+  - Cause of the 1.9 mm: C1.1's 0.5 mm via left 0.31 mm of slack to pin S4's tip, x = 0.39, so 1.9 mm linear and
+    0.75 mm squared. The close via then costs 26.9 and the 0.8 mm via 2.8 mm out costs 27.8, so the close via wins.
+  - fanout_via_row keeps the small via near the pin: x = 0.37 near, and the class via far out has 0.43.
+  - A first try normalised the squeeze on the trace pitch instead. It only lowered the price of vias wider than the
+    pitch, and it flipped fanout_via_row (the class via far out won).
+  - Only the plane-stub site price changes (`SiteCost::squeeze`, place and resite); the planner's via_squeeze is
+    unchanged.

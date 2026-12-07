@@ -154,8 +154,8 @@ pub(super) fn place_plane_stubs(model: &BoardModel, opts: &Options, ctl: &RunCon
         let last_resort = opts.plane_bga_share_cost.max(0.0);
         let pad_at = |rq: &planes::Req| model.pads[rq.pad].center.to_vec2();
         let mut shared: Vec<planes::PlaneVia> = if matches!(share_mode, ShareVias::OutsideBga | ShareVias::Always) { existing_plane_vias(model) } else { Vec::new() };
-        let mut outs: Vec<Option<planes::Out>> = Vec::with_capacity(reqs.len());
-        let mut results: Vec<Result<planes::Out, String>> = Vec::with_capacity(reqs.len());
+        let mut outs: Vec<Option<planes::Out>> = vec![None; reqs.len()];
+        let mut placed: Vec<Option<Result<planes::Out, String>>> = vec![None; reqs.len()];
         let mut dropped = false;
         // Far terminals (4.4): per plane pad no stub serves, the stub stage's reason and the
         // candidate ends on its net's connected fill; the path search picks one after the stubs.
@@ -163,11 +163,29 @@ pub(super) fn place_plane_stubs(model: &BoardModel, opts: &Options, ctl: &RunCon
         // fan-out pads with no via site: they try a nearby passive pad's via once every stub of the pass stands
         let mut no_site: Vec<usize> = Vec::new();
         let mut fanout_track = 0usize;
-        for (i, rq) in reqs.iter().enumerate() {
+        // stub-angles r6b (user 2026-12-07): with fan-out pads the 2-pad parts' pads go first, so a pin can join
+        // its decoupling cap's via at a price (stub + its share of that via) against a whole via of its own
+        let mut order: Vec<usize> = (0..reqs.len()).collect();
+        if reqs.iter().any(|r| r.fanout) {
+            order.sort_by_key(|&i| !cost.two_pad.contains(&reqs[i].pad));
+        }
+        for i in order {
+            let rq = &reqs[i];
             if stop() {
                 return PlaneStubs::default();
             }
-            let r = planes::place(&mut dr, rq, &cost, &vias, &shared, is_ball(rq), last_resort);
+            let mut r = planes::place(&mut dr, rq, &cost, &vias, &shared, is_ball(rq), last_resort);
+            if let (true, Ok(o)) = (rq.fanout, &r) {
+                if planes::best_join(&dr, rq, &cost, &reqs, &outs, &vias).is_some_and(|(pj, ..)| pj < o.price) {
+                    for &h in &o.handles {
+                        dr.uncommit(h);
+                    }
+                    let j = planes::join_pad(&mut dr, rq, &cost, &reqs, &outs, &vias).expect("the join just found");
+                    let (p, q) = (&model.pads[rq.pad], &model.pads[j.joined.expect("joined").0]);
+                    notes.push(format!("pour pad {}.{}: joined to the via of {}.{} by a stub to that pad's centre, cheaper than a via of its own ([planes] fanout)", p.ref_, p.number, q.ref_, q.number));
+                    r = Ok(j);
+                }
+            }
             match &r {
                 Ok(o) => {
                     if let Some(v) = o.via {
@@ -203,9 +221,10 @@ pub(super) fn place_plane_stubs(model: &BoardModel, opts: &Options, ctl: &RunCon
                     }
                 }
             }
-            outs.push(r.as_ref().ok().cloned());
-            results.push(r);
+            outs[i] = r.as_ref().ok().cloned();
+            placed[i] = Some(r);
         }
+        let results: Vec<Result<planes::Out, String>> = placed.into_iter().map(|r| r.expect("every request placed")).collect();
         // fanout-via-size (user 2026-12-07): the fallback after every size and site failed.
         for i in no_site {
             match planes::join_pad(&mut dr, &reqs[i], &cost, &reqs, &outs, &vias) {

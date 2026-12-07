@@ -23,6 +23,7 @@ patterns (clearance 0.15, track 0.2), net class via 0.8 / 0.4 mm and one smaller
 """
 from __future__ import annotations
 
+import dataclasses
 import json
 import sys
 import textwrap
@@ -34,6 +35,11 @@ import pcbnew
 from harness import drc_patterns as D
 
 STATUS = "APPROVED by user 2026-12-07"
+PROPOSED = {"fanout_via_join_close"}  # not approved: never in the suite
+
+
+def status(name: str) -> str:
+    return "PROPOSED (awaiting approval)" if name in PROPOSED else STATUS
 CLASS = {**D.DEFAULT_CLASS, "via_diameter": 0.8, "via_drill": 0.4}
 SMALL = (0.5, 0.3)
 CROWD = 0.15  # the GND plane's minimum width (write_board)
@@ -102,8 +108,29 @@ def fanout_via_join() -> D.Pat:
         planes=[("GND", "In1.Cu")])
 
 
-PATTERNS = {f.__name__: f for f in (fanout_via_row, fanout_via_wide, fanout_via_join)}
-F_CU_GND = {"fanout_via_join"}  # GND poured on F.Cu too (solid; main gives U1.5 a track into it)
+def fanout_via_join_close() -> D.Pat:
+    """PROPOSED (stub-angles r6b, not in the suite): fanout_via_join with C1 0.35 mm below the pin tips instead of 0.55 mm.
+    The space beside C1.1 towards C3 is the same, but the close spot left of C1.1 (fvs-tip's answer) now has room for
+    the 0.5 mm via. Target (user 2026-12-07): C1.1's via is that close small via, its stub on the 45 degree grid; the
+    0.8 mm via 2.8 mm out must lose."""
+    pat = fanout_via_join()
+    dy = -0.2
+    for fp in pat.fps[1:]:
+        fp.pads = [dataclasses.replace(q, pos=(q.pos[0], q.pos[1] + dy)) for q in fp.pads]
+    xe, (xv, yv) = 9.565, (9.455, 11.31)  # axis leg left, then the diagonal down to the via (fvs-tip: 9.46, 11.31)
+    pat.name = "fanout_via_join_close"
+    pat.title = "GND pin with no via room (C1 0.35 mm below the pin tips) joins its decoupling cap's via"
+    pat.answer = (f"U1.5: a {D.W} mm stub straight down from its centre to C1.1's centre; C1.1: its own {SMALL[0]} mm GND via "
+                  f"close on its left ({xv:.2f}, {yv:.2f}), the stub a short axis leg then 45 degrees")
+    pat.ref_tracks = [D.Trk("GND", "F.Cu", D.W, [(10.0, 10.0), (10.0, 11.2)]),
+                      D.Trk("GND", "F.Cu", D.W, [(10.0, 11.2), (xe, 11.2), (xv, yv)])]
+    pat.ref_vias = [D.Via("GND", (xv, yv), *SMALL)]
+    pat.expect = {**pat.expect, "via_at": {"GND": [xv, yv]}, "via_d": {"GND": SMALL[0]}}
+    return pat
+
+
+PATTERNS = {f.__name__: f for f in (fanout_via_row, fanout_via_wide, fanout_via_join, fanout_via_join_close)}
+F_CU_GND = {"fanout_via_join", "fanout_via_join_close"}  # GND poured on F.Cu too (solid; main gives U1.5 a track into it)
 
 
 def write(pat: D.Pat, path: Path, *, copper: bool) -> Path:
@@ -152,7 +179,7 @@ def generate(out: Path, names) -> list[Path]:
         d = Path(out) / name
         p = write(pat, d / "problem" / f"{name}.kicad_pcb", copper=False)
         write(pat, d / "reference" / f"{name}.kicad_pcb", copper=True)
-        doc = {**D.expected_doc(pat), "status": STATUS, "rules_assumed": {"authority": "board"}}
+        doc = {**D.expected_doc(pat), "status": status(name), "rules_assumed": {"authority": "board"}}
         (d / "expected.json").write_text(json.dumps(doc, indent=2) + "\n")
         done.append(p)
     return done
@@ -183,7 +210,7 @@ def pngs(runs: Path, out: Path) -> list[Path]:
             vtxt = ", ".join(f"{d:.2f} mm at ({x:.2f}, {y:.2f})" for x, y, d, _ in vias) or "none"
             P._base(ax[k], pat, "\n".join(textwrap.wrap(f"{arm}: vias {vtxt}; DRC new {m.get('routing_new', '?')}, unconnected {m.get('unconnected', '?')}", 55)))
             P._copper(ax[k], segs, vias)
-        fig.suptitle(f"{name}: {pat.title} [{STATUS}]\n{pat.why}", fontsize=9)
+        fig.suptitle(f"{name}: {pat.title} [{status(name)}]\n{pat.why}", fontsize=9)
         fig.tight_layout()
         p = out / f"{name}.png"
         fig.savefig(p, dpi=130)

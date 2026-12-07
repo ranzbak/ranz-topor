@@ -426,6 +426,11 @@ fn the_site_ring_starts_at_the_pad_edge() {
     assert!((y - 10.0).abs() >= 1.0 + 0.5 * d - 1e-6 && (y - 10.0).abs() < 1.0 + 0.5 * d + 0.15, "via clear of the pad, next to its long side: ({x:.3}, {y:.3})");
 }
 
+/// Two foreign-net pads in the gap between the pin tips and C1, either side of U1.5's lane: with
+/// 45 degree stubs the pin otherwise escapes by an elbow (straight out of the row, then the
+/// diagonal past C1) to a via site of its own (stub-angles r6).
+const BLOCK_ELBOW: [PadSpec<'static>; 2] = [("X1", "1", 2, 9.35, 8.85, 0.3, 0.3), ("X1", "2", 3, 10.65, 8.85, 0.3, 0.3)];
+
 /// User 2026-12-07 (b): the GND pin U1.5 of a 0.5 mm row has no via site (the B.Cu GND fill below
 /// it is a 0.3 mm strip, the rest of the fill lies past its decoupling cap C1, where every straight
 /// stub from the pin is blocked by the neighbour pins or by C1 itself) and no via to share in a
@@ -440,6 +445,7 @@ fn a_fanout_pad_with_no_site_joins_its_decoupling_caps_via() {
     }
     pads.push(("C1", "1", 1, 10.0, 8.0, 0.6, 0.5));
     pads.push(("C1", "2", 3, 10.0, 7.0, 0.6, 0.5));
+    pads.extend(BLOCK_ELBOW);
     let mut m = board(20.0, 20.0, &pads, &[(1, 0, 0.5, 0.5, 19.5, 19.5, &["U1.5", "C1.1"]), (1, 2, 0.5, 0.5, 19.5, 19.5, &[])]);
     let pt = |x: f64, y: f64| topor_engine::model::Pt { x: (x * MM) as i64, y: -(y * MM) as i64 };
     m.pours[1].fills[0].outer = [(0.5, 0.5), (19.5, 0.5), (19.5, 8.25), (10.15, 8.25), (10.15, 10.5), (9.85, 10.5), (9.85, 8.25), (0.5, 8.25)].iter().map(|&(x, y)| pt(x, y)).collect();
@@ -462,6 +468,27 @@ fn a_fanout_pad_with_no_site_joins_its_decoupling_caps_via() {
     assert!(joined, "{:?}", r.items);
 }
 
+/// stub-angles r6b (user 2026-12-07): the join competes on price. The fixture above without the two blocking pads:
+/// U1.5 has an own via site by a 45 degree elbow past C1 (2.4 mm of stub and a whole via), but the stub to C1.1's
+/// centre (2.0 mm) plus half of C1.1's via is cheaper. C1.1 is placed first (2-pad parts go first) and keeps its via.
+#[test]
+fn a_fanout_pad_joins_its_decoupling_caps_via_when_that_is_cheaper_than_its_own_via() {
+    let mut pads: Vec<PadSpec> = Vec::new();
+    let names = ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
+    for (k, n) in names.iter().enumerate() {
+        pads.push(("U1", n, if k == 4 { 1 } else { 2 + (k % 2) as i32 }, 8.0 + 0.5 * k as f64, 10.0, 0.25, 1.2));
+    }
+    pads.push(("C1", "1", 1, 10.0, 8.0, 0.6, 0.5));
+    pads.push(("C1", "2", 3, 10.0, 7.0, 0.6, 0.5));
+    let mut m = board(20.0, 20.0, &pads, &[(1, 0, 0.5, 0.5, 19.5, 19.5, &["U1.5", "C1.1"]), (1, 2, 0.5, 0.5, 19.5, 19.5, &[])]);
+    let pt = |x: f64, y: f64| topor_engine::model::Pt { x: (x * MM) as i64, y: -(y * MM) as i64 };
+    m.pours[1].fills[0].outer = [(0.5, 0.5), (19.5, 0.5), (19.5, 8.25), (10.15, 8.25), (10.15, 10.5), (9.85, 10.5), (9.85, 8.25), (0.5, 8.25)].iter().map(|&(x, y)| pt(x, y)).collect();
+    let r = route_with(&m, &opts(Fanout::All), &RunControl::new());
+    let c = r.counters.as_ref().expect("counters").plane_stubs.clone();
+    assert_eq!((c.own_via, c.shared, c.pad_join, c.stub_off_grid), (1, 0, 1, 0), "{c:?} {:?}", r.warnings);
+    assert!(r.warnings.iter().any(|w| w.contains("pour pad U1.5") && w.contains("cheaper than a via of its own")), "{:?}", r.warnings);
+}
+
 /// The same pin with C1.1 on another net: no via site and no passive pad's via to join, so the
 /// track into its own-layer fill is the last fallback before its spokes alone (lead 2026-12-07,
 /// never drop: qm ADV7511.18, whose spokes the routes cut).
@@ -474,6 +501,7 @@ fn a_fanout_pad_with_no_site_and_no_pad_to_join_takes_the_track() {
     }
     pads.push(("C1", "1", 4, 10.0, 8.0, 0.6, 0.5));
     pads.push(("C1", "2", 3, 10.0, 7.0, 0.6, 0.5));
+    pads.extend(BLOCK_ELBOW);
     let mut m = board(20.0, 20.0, &pads, &[(1, 0, 0.5, 0.5, 19.5, 19.5, &["U1.5"]), (1, 2, 0.5, 0.5, 19.5, 19.5, &[])]);
     let pt = |x: f64, y: f64| topor_engine::model::Pt { x: (x * MM) as i64, y: -(y * MM) as i64 };
     m.pours[1].fills[0].outer = [(0.5, 0.5), (19.5, 0.5), (19.5, 8.25), (10.15, 8.25), (10.15, 10.5), (9.85, 10.5), (9.85, 8.25), (0.5, 8.25)].iter().map(|&(x, y)| pt(x, y)).collect();

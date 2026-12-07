@@ -355,7 +355,9 @@ pub struct BlindCounters {
 /// pads with no via site joined to a nearby 2-pad part's pad (and its via) instead; `fanout_track` =
 /// fan-out pads with neither, joined by a track into their own-layer pour (a subset of `track`).
 /// fanout-via-size: `via_sizes` counts the own vias per size ("d/drill" mm), `stub_um_sum` /
-/// `stub_um_max` their pad-centre-to-via-centre lengths (um, rounded per stub).
+/// `stub_um_max` their drawn lengths (um, rounded per stub; both legs of an octilinear elbow).
+/// stub-angles: `stub_off_grid` = the stubs' track segments off the 45 degree grid (0 in the
+/// octilinear style).
 #[derive(Clone, Debug, Serialize, Default, PartialEq)]
 pub struct PlaneRungs {
     pub own_via: usize,
@@ -369,6 +371,7 @@ pub struct PlaneRungs {
     pub via_sizes: std::collections::BTreeMap<String, usize>,
     pub stub_um_sum: u64,
     pub stub_um_max: u64,
+    pub stub_off_grid: usize,
 }
 
 /// The final wire vias of the drawn wires by placement rung (a wire drawn again counts once, with its last
