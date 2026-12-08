@@ -63,7 +63,7 @@ fn board(w: f64, h: f64, pads: &[PadSpec], pours: &[PourSpec]) -> BoardModel {
     let s = format!(
         r#"{{"units":"nm","board":"t",
             "layers":[{{"id":0,"name":"F.Cu","kind":"signal"}},{{"id":2,"name":"B.Cu","kind":"signal"}}],
-            "nets":[{{"code":1,"name":"GND"}},{{"code":2,"name":"A"}},{{"code":3,"name":"B"}}],
+            "nets":[{{"code":1,"name":"GND"}},{{"code":2,"name":"A"}},{{"code":3,"name":"B"}},{{"code":4,"name":"N4"}},{{"code":5,"name":"N5"}},{{"code":6,"name":"N6"}},{{"code":7,"name":"N7"}},{{"code":8,"name":"N8"}},{{"code":9,"name":"N9"}}],
             "pads":[{}],"pours":[{}],"outline":[{}],
             "rules":{{"default":{{"clearance":200000,"width":250000}},"min_connection":127000,"max_error":5000,"per_net":{{}}}}}}"#,
         pj.join(","),

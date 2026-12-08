@@ -65,7 +65,7 @@ fn taut_directions_at_a_wrapped_corner_are_defined() {
     let c = [(0.0, 0.0), (20.0, 0.0), (20.0, 20.0), (0.0, 20.0)];
     let segs: Vec<String> = (0..4).map(|i| format!(r#"{{"kind":"seg","a":[{},{}],"b":[{},{}]}}"#, p(c[i].0), p(c[i].1), p(c[(i + 1) % 4].0), p(c[(i + 1) % 4].1))).collect();
     let s = format!(
-        r#"{{"units":"nm","board":"t","layers":[{{"id":0,"name":"F.Cu","kind":"signal"}},{{"id":2,"name":"B.Cu","kind":"signal"}}],"nets":[{{"code":1,"name":"A"}},{{"code":2,"name":"B"}}],"pads":[{}],"outline":[{}],"rules":{{"per_net":{{}}}}}}"#,
+        r#"{{"units":"nm","board":"t","layers":[{{"id":0,"name":"F.Cu","kind":"signal"}},{{"id":2,"name":"B.Cu","kind":"signal"}}],"nets":[{{"code":1,"name":"A"}},{{"code":2,"name":"B"}},{{"code":3,"name":"N3"}},{{"code":4,"name":"N4"}},{{"code":5,"name":"N5"}},{{"code":6,"name":"N6"}},{{"code":7,"name":"N7"}},{{"code":8,"name":"N8"}},{{"code":9,"name":"N9"}}],"pads":[{}],"outline":[{}],"rules":{{"per_net":{{}}}}}}"#,
         pads.join(","),
         segs.join(",")
     );
@@ -113,7 +113,7 @@ fn board(outline: (f64, f64, f64, f64), pads: &[(i32, f64, f64, bool, f64)]) -> 
         })
         .collect();
     let s = format!(
-        r#"{{"units":"nm","board":"t","layers":[{{"id":0,"name":"F.Cu","kind":"signal"}},{{"id":2,"name":"B.Cu","kind":"signal"}}],"nets":[{{"code":1,"name":"A"}},{{"code":2,"name":"B"}}],"pads":[{}],"outline":[{}],"rules":{{"per_net":{{}}}}}}"#,
+        r#"{{"units":"nm","board":"t","layers":[{{"id":0,"name":"F.Cu","kind":"signal"}},{{"id":2,"name":"B.Cu","kind":"signal"}}],"nets":[{{"code":1,"name":"A"}},{{"code":2,"name":"B"}},{{"code":3,"name":"N3"}},{{"code":4,"name":"N4"}},{{"code":5,"name":"N5"}},{{"code":6,"name":"N6"}},{{"code":7,"name":"N7"}},{{"code":8,"name":"N8"}},{{"code":9,"name":"N9"}}],"pads":[{}],"outline":[{}],"rules":{{"per_net":{{}}}}}}"#,
         pads.join(","),
         segs.join(",")
     );
