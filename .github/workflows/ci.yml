@@ -64,6 +64,7 @@ jobs:
       - name: pytest
         env:
           RAYON_NUM_THREADS: "4"
+          TOPOR_NO_ACCOUNT_CONFIG: "1"
         run: .ci-venv/bin/python -m pytest -q -rs --junitxml=pytest-junit.xml
       - name: Upload junit xml
         if: always()

@@ -54,7 +54,7 @@ def test_unknown_key_is_an_error_with_the_closest_key(tmp_path):
     unknown = {f.items[0]: f for f in findings if f.code == "CFG_UNKNOWN_KEY"}
     assert set(unknown) == {"run.timeut_s", "optimise", "bogus"}
     assert all(f.severity == "error" for f in unknown.values())
-    assert unknown["run.timeut_s"].message.endswith("Unknown key 'timeut_s' in [run] of topor.toml; did you mean 'run.timeout_s'?")
+    assert unknown["run.timeut_s"].message.endswith("Unknown key 'timeut_s' in [run] of topor.toml (line 3); did you mean 'run.timeout_s'?")
     assert unknown["optimise"].message.endswith("did you mean 'optimize'?")
     assert unknown["bogus"].message.endswith("Unknown section or key 'bogus' in topor.toml.")
     assert [f.severity for f in findings if f.code == "CFG_REMOVED_KEY"] == ["warning"]

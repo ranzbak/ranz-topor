@@ -75,7 +75,7 @@ def test_pinned_old_default_warns_once_and_keeps_value(past, tmp_path):
     f = [x for x in findings if x.code == "CFG_PINNED_OLD_DEFAULT"]
     assert len(f) == 1 and f[0].severity == "warning"
     assert "run.timeout_s = 300" in f[0].message and "current default is 600" in f[0].message
-    assert "topor.toml (line 3) pins" in f[0].message and f[0].items == ("run.timeout_s",)
+    assert "topor.toml (line 3) pins" in f[0].message and f[0].items == ("run.timeout_s", str(tmp_path / "topor.toml"))
     assert "set it explicitly" in f[0].message and "configuration.md#pinned-defaults" in f[0].fix
 
 

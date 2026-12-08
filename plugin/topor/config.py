@@ -24,6 +24,8 @@ from .schema import (BACKLOG_VALUES, CONFIG_VERSION, CURRENT_VERSION, DEPRECATED
                      REMOVED_WHEN, SECTIONS, SETTINGS, SETTINGS_BY_KEY, Setting, available)
 
 CONFIG_NAME = "topor.toml"
+ACCOUNT_DIR = "kicad-topor"  # under ${XDG_CONFIG_HOME:-~/.config}: the account-wide topor.toml
+NO_ACCOUNT_ENV = "TOPOR_NO_ACCOUNT_CONFIG"  # set (not "0"): the account file is ignored (harness, tests, CI)
 DOCS_HINT = "see docs/user/configuration.md"
 
 # engine_field -> multiplier from the config unit to the engine unit (mm -> nm, µm -> nm)
@@ -195,6 +197,7 @@ def cache_root() -> Path:
 class Config:
     values: dict = field(default_factory=dict)  # (section, key) -> value, always complete
     layer_roles: dict = field(default_factory=dict)  # copper layer name -> role ([layers] F.Cu = "signal")
+    sources: dict = field(default_factory=dict)  # "section.key" -> Path of the topor.toml that set it
 
     @staticmethod
     def defaults() -> "Config":
@@ -207,12 +210,17 @@ class Config:
         for k in changes:
             if k not in SETTINGS_BY_KEY:
                 raise KeyError(k)
-        return Config({**self.values, **changes}, dict(self.layer_roles))
+        return Config({**self.values, **changes}, dict(self.layer_roles), dict(self.sources))
 
     def non_defaults(self) -> dict:
         """{"section.key": value} for every value that differs from its default (run report)."""
         return {f"{s.section}.{s.key}": self.values[(s.section, s.key)] for s in SETTINGS
                 if self.values[(s.section, s.key)] != s.default}
+
+    def non_default_sources(self) -> dict:
+        """{"section.key": file path} for the non-default values a topor.toml set (run report, pre-flight); a value
+        from with_values (dialog override) has none. O(settings)."""
+        return {k: str(self.sources[k]) for k in self.non_defaults() if k in self.sources}
 
     def engine_options(self) -> dict:
         """Options dict for topor_engine: mm/µm -> nm, ``timeout_s`` -> ``wall_clock_s`` (0.0 = disabled),
@@ -352,18 +360,40 @@ def _atomic_write(path: Path, text: str) -> None:
 
 # ---------------------------------------------------------------- loading
 
-def load_config(project_dir: Path) -> tuple[Config, list[Finding]]:
-    """Load ``<project_dir>/topor.toml``; create it with all defaults when missing (CFG_CREATED).
+def account_config_path() -> Path | None:
+    """The account-wide topor.toml, ``${XDG_CONFIG_HOME:-~/.config}/kicad-topor/topor.toml`` (account-config,
+    user 2026-12-08), or None with ``TOPOR_NO_ACCOUNT_CONFIG`` set (harness, tests, CI: results never depend on the
+    user's ~/.config). O(1)."""
+    if os.environ.get(NO_ACCOUNT_ENV, "") not in ("", "0"):
+        return None
+    base = os.environ.get("XDG_CONFIG_HOME") or str(Path(os.path.expanduser("~")) / ".config")
+    return Path(base) / ACCOUNT_DIR / CONFIG_NAME
 
-    Findings: CFG_UNKNOWN_KEY (error: a typo, named with the closest known key; the run stops before routing),
-    CFG_CREATED (info), CFG_PARSE, CFG_VERSION, CFG_REMOVED_KEY (a key removed in
-    the CL cleanup or M6: ignored), CFG_DEPRECATED_KEY (a deprecated key: ignored, its line named), CFG_PINNED_OLD_DEFAULT,
-    CFG_VALUE, CFG_VALUE_BACKLOG (warnings; the default is used for the offending value) and CFG_WRITE (could not
-    create the file). The two pinned-line codes name the line and carry ``(section.key,)`` as items: the pre-flight dialog's
-    "use the current default" comments that line out (:func:`comment_out_key`).
+
+def load_config(project_dir: Path) -> tuple[Config, list[Finding]]:
+    """Load the account-wide topor.toml (:func:`account_config_path`, never created) and then
+    ``<project_dir>/topor.toml`` (created with all defaults when missing: CFG_CREATED). Precedence per key: default <
+    account < project; a table setting and the [layers] roles merge per entry (the project entry wins).
+    ``Config.sources`` names the file each set key came from.
+
+    Findings, the same for both files, each naming its file (the project file as ``topor.toml``, the account file
+    by its path) and the key's line: CFG_UNKNOWN_KEY (error: a typo, named with the closest known key; the run stops
+    before routing), CFG_CREATED (info), CFG_PARSE, CFG_VERSION, CFG_REMOVED_KEY (a key removed in the CL cleanup or
+    M6: ignored), CFG_DEPRECATED_KEY (a deprecated key: ignored, its line named), CFG_PINNED_OLD_DEFAULT,
+    CFG_VALUE, CFG_VALUE_BACKLOG (warnings; the lower file's value or the default is used for the offending value)
+    and CFG_WRITE (could not create the file). CFG_PINNED_OLD_DEFAULT and CFG_NOT_YET_AVAILABLE judge the merged
+    value. The two pinned-line codes carry ``(section.key, file)`` as items: the pre-flight dialog's "use the
+    current default" comments that line out in that file (:func:`comment_out_key`).
     """
     path = Path(project_dir) / CONFIG_NAME
     findings: list[Finding] = []
+    values = dict(Config.defaults().values)
+    layer_roles: dict = {}
+    sources: dict = {}  # "section.key" -> Path
+    texts: dict = {}  # Path -> (label, text) for the merged checks' line numbers
+    acc = account_config_path()
+    if acc is not None and acc.is_file():
+        _read_file(acc, str(acc), values, layer_roles, sources, texts, findings)
     if not path.exists():
         try:
             write_default(path)
@@ -372,28 +402,60 @@ def load_config(project_dir: Path) -> tuple[Config, list[Finding]]:
         except OSError as e:
             findings.append(Finding("CFG_WRITE", "warning", f"Could not create {path}: {e}.",
                                     "Make the project directory writable or run with the built-in defaults.", (str(path),)))
-        return Config.defaults(), findings
+    else:
+        _read_file(path, CONFIG_NAME, values, layer_roles, sources, texts, findings)
+    for full, src in sources.items():  # the merged value: a line another file overrides is not active
+        sec, _, key = full.partition(".")
+        s = SETTINGS_BY_KEY.get((sec, key))
+        if s is None:
+            continue
+        label, text = texts[src]
+        where = f"{label}{_line_text(key_line(text, sec, key))}"
+        v = values[(sec, key)]
+        if not available(s) and v != s.default:
+            findings.append(Finding("CFG_NOT_YET_AVAILABLE", "warning",
+                                    f"{where} sets {full} = {toml_value(v)}, "
+                                    f"which arrives in {s.since} (this is {CURRENT_VERSION}); the engine does not get it, "
+                                    f"the run behaves as if the line were not there.",
+                                    f"Comment the line out until {s.since}; {DOCS_HINT}.", (full,)))
+        pin = _pinned_old_default(s, v, key_line(text, sec, key), label, src)
+        if pin:
+            findings.append(pin)
+    ew = values.get(("optimize", "error_weights")) or {}
+    if "optimize.short_weight" in sources and "short" in ew and float(ew["short"]) != float(values[("optimize", "short_weight")]):
+        findings.append(Finding("CFG_WEIGHT_CONFLICT", "warning",
+                                f"{CONFIG_NAME} sets optimize.short_weight = {toml_value(values[('optimize', 'short_weight')])} and "
+                                f"optimize.error_weights.short = {toml_value(ew['short'])}: one weight, two values; "
+                                f"error_weights.short = {toml_value(ew['short'])} is used.",
+                                "Keep one of the two lines (short_weight is the older name of error_weights.short).",
+                                ("optimize.short_weight", "optimize.error_weights")))
+    return Config(values, layer_roles, sources), findings
+
+
+def _read_file(path: Path, label: str, values: dict, layer_roles: dict, sources: dict, texts: dict,
+               findings: list) -> None:
+    """Validate one topor.toml and apply it on top of ``values`` / ``layer_roles`` (table settings and roles per
+    entry), recording ``sources``; ``label`` names the file in the findings. A file that does not parse is skipped
+    (CFG_PARSE). O(file size + #settings)."""
     try:
         text = path.read_text(encoding="utf-8")
         data = tomllib.loads(text)
     except (tomllib.TOMLDecodeError, UnicodeDecodeError) as e:
-        findings.append(Finding("CFG_PARSE", "warning", f"{path} is not valid TOML ({e}); built-in defaults are used.",
-                                f"Fix the syntax in {CONFIG_NAME} or delete the file to get a fresh commented one.", (str(path),)))
-        return Config.defaults(), findings
-
-    values = dict(Config.defaults().values)
-    layer_roles: dict = {}
+        findings.append(Finding("CFG_PARSE", "warning", f"{path} is not valid TOML ({e}); the whole file is ignored.",
+                                f"Fix the syntax in {label} or delete the file to get a fresh commented one.", (str(path),)))
+        return
+    texts[path] = (label, text)
     ver = data.pop("version", CONFIG_VERSION)
     if ver != CONFIG_VERSION:
-        findings.append(Finding("CFG_VERSION", "warning", f"{CONFIG_NAME} has version = {ver!r}; this plugin reads version {CONFIG_VERSION}.",
+        findings.append(Finding("CFG_VERSION", "warning", f"{label} has version = {ver!r}; this plugin reads version {CONFIG_VERSION}.",
                                 f"Set version = {CONFIG_VERSION} after checking the keys against {DOCS_HINT}.", ("version",)))
     for sec, table in data.items():
         if sec not in SECTIONS and isinstance(table, dict) and table and all((sec, k) in REMOVED for k in table):
             for key in table:
-                findings.append(_removed(sec, key, key_line(text, sec, key)))
+                findings.append(_removed(sec, key, key_line(text, sec, key), label))
             continue
         if sec not in SECTIONS or not isinstance(table, dict):
-            findings.append(Finding("CFG_UNKNOWN_KEY", "error", f"Unknown section or key '{sec}' in {CONFIG_NAME}{_did_you_mean(sec, SECTIONS)}",
+            findings.append(Finding("CFG_UNKNOWN_KEY", "error", f"Unknown section or key '{sec}' in {label}{_did_you_mean(sec, SECTIONS)}",
                                     f"Correct the spelling; valid sections are {', '.join(SECTIONS)} ({DOCS_HINT}).", (sec,)))
             continue
         items = list(table.items())
@@ -409,53 +471,39 @@ def load_config(project_dir: Path) -> tuple[Config, list[Finding]]:
                         if lraw in ROLES:
                             layer_roles[lname] = lraw
                         else:
-                            findings.append(Finding("CFG_VALUE", "warning", f"{full} = {lraw!r} is not a layer role; the layer's role is decided by KiCad layer types or the stackup default.",
-                                                    f"Use one of: {'|'.join(ROLES)} in {CONFIG_NAME} [layers].", (full,)))
+                            findings.append(Finding("CFG_VALUE", "warning", f"{full} = {lraw!r} in {label} is not a layer role; the layer's role is decided by KiCad layer types or the stackup default.",
+                                                    f"Use one of: {'|'.join(ROLES)} in {label} [layers].", (full,)))
                     else:
                         items.append((lname, lraw))
         for key, raw in items:
             s = SETTINGS_BY_KEY.get((sec, key))
             full = f"{sec}.{key}"
+            line = key_line(text, sec, key)
             if s is None and (sec, key) in REMOVED:
-                findings.append(_removed(sec, key, key_line(text, sec, key)))
+                findings.append(_removed(sec, key, line, label))
                 continue
             if s is None and (sec, key) in DEPRECATED:
-                findings.append(_deprecated(sec, key, raw, key_line(text, sec, key)))
+                findings.append(_deprecated(sec, key, raw, line, label, path))
                 continue
             if s is None:
                 near = _did_you_mean(key, [k for (sc, k) in SETTINGS_BY_KEY if sc == sec], f"{sec}.")
-                findings.append(Finding("CFG_UNKNOWN_KEY", "error", f"Unknown key '{key}' in [{sec}] of {CONFIG_NAME}{near}",
+                findings.append(Finding("CFG_UNKNOWN_KEY", "error", f"Unknown key '{key}' in [{sec}] of {label}{_line_text(line)}{near}",
                                         f"Correct the spelling against {DOCS_HINT}.", (full,)))
                 continue
+            kept = (f"the value of {sources[full]}" if full in sources else f"the default {s.default!r}")
             if isinstance(raw, str) and raw in BACKLOG_VALUES.get((sec, key), ()):
-                findings.append(Finding("CFG_VALUE_BACKLOG", "warning", f"{full} = {raw!r} is planned but not implemented; the default {s.default!r} is used.",
+                findings.append(Finding("CFG_VALUE_BACKLOG", "warning", f"{full} = {raw!r} in {label}{_line_text(line)} is planned but not implemented; {kept} is used.",
                                         f"Use one of: {_range_text(s)}.", (full,)))
                 continue
             v, err = coerce(s, raw)
             if err:
-                findings.append(Finding("CFG_VALUE", "warning", f"{full} = {raw!r} {err}; the default {s.default!r} is used.",
-                                        f"Correct {full} in {CONFIG_NAME} (allowed: {_range_text(s)}).", (full,)))
+                findings.append(Finding("CFG_VALUE", "warning", f"{full} = {raw!r} in {label}{_line_text(line)} {err}; {kept} is used.",
+                                        f"Correct {full} in {label} (allowed: {_range_text(s)}).", (full,)))
+                continue
+            if s.type == "table" and full in sources:
+                v = {**values[(sec, key)], **v}  # per entry: the later file's entry wins
             values[(sec, key)] = v
-            if not err and not available(s) and v != s.default:
-                findings.append(Finding("CFG_NOT_YET_AVAILABLE", "warning",
-                                        f"{CONFIG_NAME}{_line_text(key_line(text, sec, key))} sets {full} = {toml_value(v)}, "
-                                        f"which arrives in {s.since} (this is {CURRENT_VERSION}); the engine does not get it, "
-                                        f"the run behaves as if the line were not there.",
-                                        f"Comment the line out until {s.since}; {DOCS_HINT}.", (full,)))
-            if not err:
-                pin = _pinned_old_default(s, v, key_line(text, sec, key))
-                if pin:
-                    findings.append(pin)
-    opt = data.get("optimize") if isinstance(data.get("optimize"), dict) else {}
-    ew = values.get(("optimize", "error_weights")) or {}
-    if "short_weight" in opt and "short" in ew and float(ew["short"]) != float(values[("optimize", "short_weight")]):
-        findings.append(Finding("CFG_WEIGHT_CONFLICT", "warning",
-                                f"{CONFIG_NAME} sets optimize.short_weight = {toml_value(opt['short_weight'])} and "
-                                f"optimize.error_weights.short = {toml_value(ew['short'])}: one weight, two values; "
-                                f"error_weights.short = {toml_value(ew['short'])} is used.",
-                                "Keep one of the two lines (short_weight is the older name of error_weights.short).",
-                                ("optimize.short_weight", "optimize.error_weights")))
-    return Config(values, layer_roles), findings
+            sources[full] = path
 
 
 #: The findings whose pinned line the pre-flight dialog offers to comment out ("use the current default").
@@ -466,9 +514,11 @@ def _line_text(line: int | None) -> str:
     return f" (line {line})" if line else ""
 
 
-def _pinned_old_default(s: Setting, v, line: int | None = None) -> Finding | None:
+def _pinned_old_default(s: Setting, v, line: int | None = None, label: str = CONFIG_NAME,
+                        path: Path | None = None) -> Finding | None:
     """CFG_PINNED_OLD_DEFAULT when active value ``v`` equals a past default of ``s`` but not the current one;
-    ``line``: its line in topor.toml (1-based). O(history)."""
+    ``line``: its line (1-based) in the file ``label`` / ``path`` (items[1], the file "use the current default"
+    edits). O(history)."""
     if v == s.default:
         return None
     for old, when in _schema.PAST_DEFAULTS.get((s.section, s.key), ()):
@@ -477,22 +527,28 @@ def _pinned_old_default(s: Setting, v, line: int | None = None) -> Finding | Non
             how = ("set it explicitly to the value you want" if s.type != "bool"
                    else "the warning stays while the value is pinned")
             return Finding("CFG_PINNED_OLD_DEFAULT", "warning",
-                           f"{CONFIG_NAME}{_line_text(line)} pins {full} = {toml_value(v)}, the old default; the current default is {toml_value(s.default)} "
+                           f"{label}{_line_text(line)} pins {full} = {toml_value(v)}, the old default; the current default is {toml_value(s.default)} "
                            f"(changed {when}). Delete or comment the line to follow defaults (the pre-flight dialog does it for you: "
                            f"Use the current default); to keep it on purpose {how}.",
-                           f"{DOCS_HINT}#pinned-defaults.", (full,))
+                           f"{DOCS_HINT}#pinned-defaults.", _key_file(full, path))
     return None
 
 
-def _deprecated(sec: str, key: str, raw, line: int | None) -> Finding:
-    """CFG_DEPRECATED_KEY for a key of ``schema.DEPRECATED``: ignored, its line and why named. O(1)."""
+def _key_file(full: str, path: Path | None) -> tuple:
+    """Items of a pinned-line finding: the key, then the file holding its line when known. O(1)."""
+    return (full,) if path is None else (full, str(path))
+
+
+def _deprecated(sec: str, key: str, raw, line: int | None, label: str = CONFIG_NAME,
+                path: Path | None = None) -> Finding:
+    """CFG_DEPRECATED_KEY for a key of ``schema.DEPRECATED``: ignored, its file, line and why named. O(1)."""
     full = f"{sec}.{key}"
     when, why = DEPRECATED[(sec, key)]
     val = toml_value(raw) if isinstance(raw, (bool, int, float, str)) else repr(raw)
     return Finding("CFG_DEPRECATED_KEY", "warning",
-                   f"{CONFIG_NAME}{_line_text(line)} sets {full} = {val}, which is deprecated since {when} and ignored: {why}.",
+                   f"{label}{_line_text(line)} sets {full} = {val}, which is deprecated since {when} and ignored: {why}.",
                    f"Delete or comment the line (the pre-flight dialog does it for you: Use the current default); "
-                   f"{DOCS_HINT}#deprecated-keys.", (full,))
+                   f"{DOCS_HINT}#deprecated-keys.", _key_file(full, path))
 
 
 def key_line(text: str, sec: str, key: str) -> int | None:
@@ -541,13 +597,13 @@ def _did_you_mean(name: str, known, prefix: str = "") -> str:
     return f"; did you mean '{prefix}{near[0]}'?" if near else "."
 
 
-def _removed(sec: str, key: str, line: int | None = None) -> Finding:
+def _removed(sec: str, key: str, line: int | None = None, label: str = CONFIG_NAME) -> Finding:
     """CFG_REMOVED_KEY for a key of ``schema.REMOVED``: ignored, with why and its line (like CFG_DEPRECATED_KEY),
     never an error. O(1)."""
     full = f"{sec}.{key}"
     return Finding("CFG_REMOVED_KEY", "warning",
-                   f"'{full}' in {CONFIG_NAME}{_line_text(line)} is ignored: removed in {REMOVED_WHEN.get((sec, key), REMOVED_IN)} ({REMOVED[(sec, key)]}).",
-                   f"Delete the line from {CONFIG_NAME}; {DOCS_HINT}.", (full,))
+                   f"'{full}' in {label}{_line_text(line)} is ignored: removed in {REMOVED_WHEN.get((sec, key), REMOVED_IN)} ({REMOVED[(sec, key)]}).",
+                   f"Delete the line from {label}; {DOCS_HINT}.", (full,))
 
 
 def _flatten_layer(key, raw):

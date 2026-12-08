@@ -214,7 +214,7 @@ def test_pcbnew_imported_before_harness_is_a_loud_warning(tmp_path):
     assert r.returncode == 0 and "WARNING pcbnew was imported before harness" in r.stderr, r.stderr[-1000:]
 
 
-def test_e2e_session_env_uses_its_own_home_not_the_shared_one(tmp_path):
+def test_e2e_session_env_uses_its_own_home_not_the_shared_one(tmp_path, monkeypatch):
     """gui_e2e.E2E.env(): KiCad's location variables of an `import harness` process must not leak into the GUI
     session (KICAD_DOCUMENTS_HOME moved the scripting plugin folder: helper never loaded, verify r3 V1)."""
     import os
@@ -224,6 +224,9 @@ def test_e2e_session_env_uses_its_own_home_not_the_shared_one(tmp_path):
     assert e["KICAD_CONFIG_HOME"].startswith(str(tmp_path / "s"))
     assert not {"KICAD_CACHE_HOME", "KICAD_DOCUMENTS_HOME"} & set(e)
     assert K.is_isolated(e)
+    assert os.environ["TOPOR_NO_ACCOUNT_CONFIG"] == "1"  # set by conftest's import harness
+    monkeypatch.delenv("TOPOR_NO_ACCOUNT_CONFIG")  # account-config: the KiCad env sets it itself, not only inherited
+    assert E2E(tmp_path / "s", ":29", None).env()["TOPOR_NO_ACCOUNT_CONFIG"] == "1"
     iso = K.isolated_env(tmp_path / "h")
     assert all(iso.get(k, str(tmp_path / "h")).startswith(str(tmp_path / "h")) for k in K.PROCESS_VARS)
 

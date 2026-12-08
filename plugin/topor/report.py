@@ -462,7 +462,9 @@ class RunReport:
     def _settings(self) -> list:
         f = self.facts
         nd = f.get("non_defaults") or {}
-        out = ["Non-default settings:"] + ([f"- {k} = {v!r}" for k, v in sorted(nd.items())] or ["- none"])
+        src = f.get("non_default_sources") or {}  # account-config: the topor.toml that set each one
+        out = ["Non-default settings:"] + ([f"- {k} = {v!r}" + (f" ({src[k]})" if k in src else "")
+                                            for k, v in sorted(nd.items())] or ["- none"])
         out.append(f"Built-in defaults used: {_na(f.get('defaults_used'))} settings")
         out.append("Accepted fallbacks: " + (", ".join(f["fallbacks"]) if f.get("fallbacks") else "none"))
         if f.get("fab_profile") not in (None, "board") and "floors_applied" in f:
@@ -678,6 +680,7 @@ def build_report(result: dict, drc: dict | None, cfg, findings, scope, before_st
         "bests": result.get("bests") or None,
         "time_budget_hit": any(str(w).startswith(TIME_HIT) for w in result.get("warnings") or []) or None,
         "non_defaults": nd, "non_default": len(nd), "defaults_used": len(SETTINGS) - len(nd),
+        "non_default_sources": cfg.non_default_sources() if cfg is not None else {},
     }
     if cfg is not None:
         new["existing_copper"] = cfg.get("run", "existing_copper")

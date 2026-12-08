@@ -172,6 +172,11 @@ type, default, unit, range and the KiCad place that influences it.
 | `[expert]` | settings of the developer harness; the plugin does not read them |
 
 The file is read on every run; edit it with any text editor (comments are kept when topor writes to it).
+Settings you want in every project go into the account-wide `~/.config/kicad-topor/topor.toml` (or under
+`$XDG_CONFIG_HOME`); topor never creates it, so copy a project's `topor.toml` there and keep only the lines you want.
+The project's file wins key by key (tables such as `[factors] weight` and the `[layers]` roles per entry); the
+pre-flight **Non-default settings** line and the run report name the file each value came from
+([configuration.md](configuration.md)).
 An unknown key (a typo) stops the run before routing ([`CFG_UNKNOWN_KEY`](troubleshoot.md#cfg_unknown_key), naming
 the closest known key); a removed key is ignored with [`CFG_REMOVED_KEY`](troubleshoot.md#cfg_removed_key); a wrong
 value falls back to the default with [`CFG_VALUE`](troubleshoot.md#cfg_value). A pinned old default or a deprecated

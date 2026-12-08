@@ -33,6 +33,7 @@ from toporlib.kicad_cli import kicad_cli
 from toporlib.rules import via_setup_missing as rules_via_setup_missing
 from toporlib.units import MM, mm_to_nm
 
+from .config import account_config_path
 from .findings import Finding
 from .layers import resolve_layer_roles
 from .messages import MESSAGES
@@ -372,9 +373,11 @@ def connection_count(model: dict) -> tuple:
 def _info_findings(model: dict, rules: dict, cfg) -> list:
     out = []
     nd = cfg.non_defaults()
+    acc = account_config_path()
     if nd:
         out.append(_mk("NON_DEFAULTS", f"{len(nd)} setting(s) differ from the defaults: "
-                       + ", ".join(f"{k} = {v!r}" for k, v in list(nd.items())[:8]) + (" ..." if len(nd) > 8 else "") + ".",
+                       + ", ".join(f"{k} = {v!r}" + (f" (from {acc})" if acc and cfg.sources.get(k) == acc else "")
+                                   for k, v in list(nd.items())[:8]) + (" ..." if len(nd) > 8 else "") + ".",
                        list(nd)))
     names = {str(n["code"]): n["name"] for n in model.get("nets", [])}
     dflt = sorted(names.get(code, code) for code, r in (rules.get("per_net") or {}).items()

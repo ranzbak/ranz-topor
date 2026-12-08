@@ -116,5 +116,6 @@ rm -rf ~/.cache/kicad/10.0/topor                                 # run reports a
 | `~/.local/share/kicad/10.0/plugins/org.topor.router/` | the installed plugin (`TOPOR_KICAD_HOME` = another `…/kicad/10.0` folder, or KiCad's `KICAD_DOCUMENTS_HOME` root + `10.0`) |
 | `~/.cache/kicad/10.0/python-environments/org.topor.router/` | the plugin's Python environment, made by KiCad |
 | `<project>/topor.toml` | per-project settings, created on the first run ([configuration.md](configuration.md)) |
+| `~/.config/kicad-topor/topor.toml` | optional account-wide settings, overridden key by key by the project's file; never created by topor (`$XDG_CONFIG_HOME` moves it) |
 | `~/.cache/kicad/10.0/topor/<board>/<YYYYmmdd-HHMMSS>/` | one report folder per run ([operate.md](operate.md#report-folder)); `$TOPOR_REPORT_ROOT` or `$XDG_CACHE_HOME` move it, `[output] report_dir` in `topor.toml` redirects it |
 | `~/.cache/kicad/10.0/topor/topor-crash.log` | every fatal error of the plugin process, appended with a time stamp |
