@@ -36,6 +36,16 @@ def render_reference_md(settings=SETTINGS) -> str:
         "Keys that were removed (listed at the end) are ignored with the warning `CFG_REMOVED_KEY`; deprecated keys",
         "(section Deprecated keys) are ignored with the warning `CFG_DEPRECATED_KEY`, which names their line.",
         "",
+        "**Account-wide settings.** A second `topor.toml` in `${XDG_CONFIG_HOME:-~/.config}/kicad-topor/` applies to",
+        "every project of your user account; the project's `topor.toml` overrides it key by key (default < account <",
+        "project). Table settings (`[factors] weight`, `[nets] priority`, ...) and the `[layers]` roles merge per entry,",
+        "the project's entry winning; a list (`ignore_pads`) is replaced as a whole. topor never creates the account",
+        "file: copy a project `topor.toml` there and keep only the lines you want everywhere. Both files get the same",
+        "checks, and every finding names its file and line; the run report lists which file set each non-default key.",
+        "The pre-flight dialog's *Use the current default* and *Save these options* edit the file the key came from",
+        "(a key set in neither goes into the project file). `TOPOR_NO_ACCOUNT_CONFIG=1` ignores the account file",
+        "(set by the test harness and CI so their results never depend on your own settings).",
+        "",
     ]
     for sec, sec_doc in SECTIONS.items():
         rows = [s for s in settings if s.section == sec]

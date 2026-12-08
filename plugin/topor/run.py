@@ -374,24 +374,40 @@ def apply_accepted_findings(decision: Decision, findings: list, cfg: Config, tom
 def apply_use_defaults(decision: Decision, findings: list, cfg: Config, toml_path: Path) -> tuple[Config, list]:
     """The pre-flight dialog's "Use the current default" (user 2026-11-17): for every pinned line the user chose
     (``decision.use_defaults``, keys ``section.key`` of a CFG_PINNED_OLD_DEFAULT / CFG_DEPRECATED_KEY finding)
-    comment the line out in topor.toml (``config.comment_out_key``) and run with the current default. Returns the
-    Config and one CFG_DEFAULT_RESTORED note per line commented out. O(keys x lines)."""
+    comment the line out (``config.comment_out_key``) in the file the finding names (items[1]: the account or the
+    project topor.toml; else ``toml_path``) and run with the current default. Returns the Config and one
+    CFG_DEFAULT_RESTORED note per key. O(keys x lines)."""
     keys = {f.items[0] for f in findings if f.code in PINNED_LINE_CODES and f.items}
     chosen = [k for k in decision.use_defaults if k in keys]
     toml_path = Path(toml_path)
     notes, changes = [], {}
     for full in chosen:
         sec, _, key = full.partition(".")
-        line = comment_out_key(toml_path, full) if toml_path.is_file() else None
+        files = {Path(f.items[1]) for f in findings if f.code in PINNED_LINE_CODES and f.items[:1] == (full,)
+                 and len(f.items) > 1} or {toml_path}
+        done = [f"line {ln} of {CONFIG_NAME if p == toml_path else p}" for p in sorted(files)
+                if p.is_file() and (ln := comment_out_key(p, full))]
         s = SETTINGS_BY_KEY.get((sec, key))
         if s is not None:  # a pinned old default: the current default from now on (a deprecated key was ignored anyway)
             changes[(sec, key)] = s.default
-        where = f"line {line} of {CONFIG_NAME}" if line else f"{CONFIG_NAME} (no active line found: nothing written)"
+        where = " and ".join(done) or f"{CONFIG_NAME} (no active line found: nothing written)"
         now = f"the current default {toml_value(s.default)}" if s is not None else "nothing (the key is deprecated)"
         notes.append(Finding("CFG_DEFAULT_RESTORED", "info",
                              f"{full}: {where} commented out (Use the current default); this run uses {now}.",
                              "", (full,)))
     return (cfg.with_values(changes) if changes else cfg), notes
+
+
+def save_overrides(cfg: Config, changes: dict, toml_path: Path) -> None:
+    """The pre-flight dialog's "Save these options to topor.toml": each ``{"section.key": value}`` into the file the
+    key's value came from (``cfg.sources``: the account or the project topor.toml), else into ``toml_path`` (the
+    project's); a file that does not exist is not created. O(keys x lines)."""
+    by_file: dict = {}
+    for full, v in changes.items():
+        by_file.setdefault(Path(cfg.sources.get(full, toml_path)), {})[full] = v
+    for path, ch in by_file.items():
+        if path.is_file():
+            update_config(path, ch)
 
 
 # ---------------------------------------------------------------- helpers
@@ -1073,8 +1089,8 @@ class _RunFlow:
         if over:
             where = {k: _OVERRIDE_KEY.get(k, ("run", k)) for k in over}
             cfg = cfg.with_values({where[k]: v for k, v in over.items()})
-            if decision.save_to_toml and toml.is_file():
-                update_config(toml, {f"{where[k][0]}.{where[k][1]}": v for k, v in over.items()})
+            if decision.save_to_toml:
+                save_overrides(cfg, {f"{where[k][0]}.{where[k][1]}": v for k, v in over.items()}, toml)
         self.cfg = cfg
         # `scope_whole` (dialog: whole board although a selection exists) ignores the selection; never written to topor.toml.
         self.plan = scope_from_selection(sel, model, cfg, whole=bool(decision.overrides.get("scope_whole")))

@@ -266,7 +266,7 @@ not repeat exactly (the report's notes say whether it was repeatable).
 
 *Severity: warning.*
 
-**Cause.** topor.toml is not valid TOML, so the whole file is ignored and the built-in defaults are used.
+**Cause.** topor.toml (the project's or the account-wide one, named in the finding) is not valid TOML, so the whole file is ignored and its keys keep the other file's value or the built-in default.
 
 **Fix.** Fix the syntax at the reported line, or delete topor.toml to get a fresh commented one on the next run (run.timeout_s is the first key).
 
