@@ -608,7 +608,6 @@ BACKLOG_VALUES = {("output", "geometry"): ("45deg",)}
 ENGINE_INTERNAL = {
     "timeout_overrun_s": "set per run by the plugin from run.timeout_overrun_s (auto: timeout_s headless, none in the KiCad dialog; 0 on the CPU clock, which the plugin caps itself); the engine's own default for direct callers is \"auto\" = wall_clock_s",
     "stop_when_stable": "set per run by the plugin: false with the progress dialog (only Accept, Cancel or the time limit ends the run), true headless",
-    "drc_spots": "set by the DRC loop from KiCad's own violations, not a user choice",
     "scope": "built per run from the KiCad selection and scope_mode, not stored",
     "grid_track_nm": "grid-snap: set per run by the plugin (topor/grid.py) from [drawing] grid_mm or KiCad's pcbnew.json track grid",
     "grid_via_nm": "grid-snap: set per run by the plugin (topor/grid.py) from [drawing] grid_mm or KiCad's pcbnew.json via grid override",

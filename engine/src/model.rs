@@ -884,17 +884,6 @@ impl Scope {
     }
 }
 
-/// A circular obstacle that only `net` must avoid (harness DRC loop: KiCad flagged copper of
-/// `net` at `at` on `layer`; the router keeps `r` nm from `at`). `at` is in the KiCad frame.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct DrcSpot {
-    pub layer: u32,
-    pub at: Pt,
-    pub r: i64,
-    pub net: i32,
-}
-
 /// One choice option of [`Options`] (OP-8): a serde enum whose JSON form is the snake_case
 /// variant name, so an unknown value fails [`Options::from_json`] loudly (fail fast) instead of
 /// picking an arm silently. The variant marked `#[default]` is the engine default.
@@ -1135,8 +1124,6 @@ pub struct Options {
     /// puts them in the result. Not an option (never read from or written to JSON).
     #[serde(skip)]
     pub load_warnings: Vec<String>,
-    /// Router: per-net circular obstacles from the harness DRC loop.
-    pub drc_spots: Vec<DrcSpot>,
     /// Router (A14, `topor.toml [search] dangling_ends`): what a connection that starts at the free
     /// end of a hand-started track does. `"continue"` (default): the new copper leaves the end
     /// along the hand direction (G1); `"fixed"`: M3 behaviour, the end is
@@ -2017,7 +2004,6 @@ impl Default for Options {
             scope: Scope::default(),
             test: TestOpts::default(),
             load_warnings: Vec::new(),
-            drc_spots: Vec::new(),
             dangling_ends: DanglingEnds::default(),
             plane_signals: Permit::default(),
             allowed_drills_nm: Vec::new(),
@@ -2307,7 +2293,7 @@ pub const REMOVED_KEYS: &[&str] = &[
     "scope.unrouted_only",
     "blame_vias", "capacity_model", "continue_rounds", "crossing_split", "detour_reference",
     "detour_reference_budget_pct", "direction_cost", "draw_test_drawonly", "draw_test_reverse", "drawing_feedback",
-    "drc_loop_cap", "edges_test", "escape", "escape_budget", "escape_kappa", "escape_offer", "escape_share",
+    "drc_loop_cap", "drc_spots", "edges_test", "escape", "escape_budget", "escape_kappa", "escape_offer", "escape_share",
     "escape_take", "escape_walk", "existing_copper", "exit_stubs", "expert", "failed_pressure", "feedback_max_rip", "finish_patience", "finish_when_stable",
     "float_wire", "forced_shrink", "free_wire_cross", "history_fade", "initial", "junction_angle_exp",
     "keep_failed_vias", "lane_walls", "layer_direction", "loop_history", "loop_history_fade", "loop_p4",
