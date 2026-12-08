@@ -403,7 +403,6 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
         let mo = super::super::cutflow::MeasureOpts::from_options(opts);
         let stops = super::super::erbs::ErbsOpts {
             deadline: if erbs_soft { None } else { ctl.deadline().map(|d| d.max(rstop.floor)) },
-            stop: (!rstop.draw_through.get()).then(|| ctl.cancel.clone()),
             limit: Some(ctl.limit.clone()),
             draw_start: erbs_soft.then_some(t_draw_c),
             floor: Some(rstop.floor),
@@ -417,13 +416,12 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
             Ok(r) => {
                 use super::super::erbs::ErbsStop;
                 // `[run] drawing_grace_s` (soft limit): the stretches the drawing bound cut, for the report: only when
-                // the bound stopped ERBS first (not the cap, not a Cancel).
+                // the bound stopped ERBS first (not the cap).
                 if r.timed_out > 0 && r.stopped == Some(ErbsStop::Bound) {
                     ctl.limit.note_draw_grace_erbs(r.timed_out);
                 }
                 if r.timed_out > 0 {
                     let by = match r.stopped {
-                        Some(ErbsStop::Cancel) => "Accept stopped the run",
                         Some(ErbsStop::Bound) => "[run] drawing_grace_s passed past the time limit",
                         _ if ctl.limit.hard_mode() => "the time limit passed ([run] timeout_mode = hard)",
                         _ => "the overrun cap passed ([run] timeout_overrun_s, or the plugin's CPU-clock cap; the soft limit then acts as the hard one)",

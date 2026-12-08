@@ -719,10 +719,6 @@ pub const OVERRUN_CAP_LINE: &str = "WARNING: time limit overrun cap reached";
 /// The reason of a connection the time limit left undrawn (the drawing was the step that ran).
 const DRAW_CUT: &str = "time limit reached before this connection was drawn";
 
-/// The reason of a connection a Cancel / OK left undrawn in a drawing that it ends (a whole-route
-/// cycle of `[optimize] loop = "cycles"`; the TopoR loop's one drawing runs through a Cancel).
-const DRAW_CANCEL: &str = "Accept came before this connection was drawn";
-
 /// The start of the loud line when the time limit, acting as hard, cut a step of the drawing.
 pub const DRAWING_CUT_LINE: &str = "WARNING: the drawing was cut by the hard time limit";
 
@@ -1238,14 +1234,10 @@ impl<'a> RoundStop<'a> {
     pub(super) fn expired(&self) -> bool {
         (!self.draw_through.get() && self.stop_now()) || self.limit_cut() || self.plan_over() || self.ctl.is_discarded()
     }
-    /// The reason of a connection the drawing did not reach: a Cancel / OK's or the limit's (a
-    /// Cancel wins when both hold; verify-m2c 4: a Cancel wrote the limit's reason before).
+    /// The reason of a connection the drawing did not reach: only the limit's (the one drawing runs
+    /// through a Cancel / OK, `draw_through`).
     fn draw_cut_reason(&self) -> (FailKind, &'static str) {
-        if !self.draw_through.get() && self.stop_now() {
-            (FailKind::Other, DRAW_CANCEL)
-        } else {
-            (FailKind::DrawCut, DRAW_CUT)
-        }
+        (FailKind::DrawCut, DRAW_CUT)
     }
     /// [`RoundStop::expired`] in the initial routing (P2): a Cancel / OK there marks the plan cut.
     pub(super) fn cut_here(&self) -> bool {

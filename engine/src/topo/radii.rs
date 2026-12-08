@@ -2110,11 +2110,10 @@ mod tests {
         }
     }
 
-    /// The time limit and the cancel flag: a stretch not started by then has no ERBS and is
-    /// counted; neither set, every stretch has one.
+    /// The time limit: a stretch not started by then has no ERBS and is
+    /// counted; a later limit, every stretch has one.
     #[test]
-    fn erbs_deadline_and_stop() {
-        use std::sync::{atomic::AtomicBool, Arc};
+    fn erbs_deadline() {
         let (obs, curves) = s_bundle();
         let pr = proj(obs);
         let (sh, sts) = setup(&pr, &curves, Norm::Octagonal);
@@ -2123,9 +2122,7 @@ mod tests {
         let now = std::time::Instant::now();
         let le = crate::topo::erbs::erbs_layer_with(&sh, &sts, &[0, 1, 2], &o, &ErbsOpts { deadline: Some(now), ..ErbsOpts::default() });
         assert_eq!((le.es.len(), le.timed_out), (0, 3));
-        let le = crate::topo::erbs::erbs_layer_with(&sh, &sts, &[0, 1, 2], &o, &ErbsOpts { stop: Some(Arc::new(AtomicBool::new(true))), ..ErbsOpts::default() });
-        assert_eq!((le.es.len(), le.timed_out), (0, 3));
-        let later = ErbsOpts { deadline: Some(now + std::time::Duration::from_secs(3600)), stop: Some(Arc::new(AtomicBool::new(false))), ..ErbsOpts::default() };
+        let later = ErbsOpts { deadline: Some(now + std::time::Duration::from_secs(3600)), ..ErbsOpts::default() };
         let le = crate::topo::erbs::erbs_layer_with(&sh, &sts, &[0, 1, 2], &o, &later);
         assert_eq!((le.es.len(), le.timed_out, le.failed.len()), (3, 0, 0), "{:?}", le.failed);
     }

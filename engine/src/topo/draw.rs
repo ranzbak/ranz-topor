@@ -5588,7 +5588,7 @@ impl<'a> Drawer<'a> {
     /// design rules), so the +-0.03 mm bumps and the spikes the lane walls left (P6 evidence,
     /// interleaved_boundary) cannot survive, and KiCad's Cleanup finds nothing to merge there.
     /// `None` when no vertex goes. O(passes x vertices x checker query).
-    #[allow(clippy::type_complexity)]
+    #[allow(clippy::type_complexity, clippy::too_many_arguments)]
     pub(super) fn pull_taut(&self, w: WireId, k0: usize, k1: usize, layer: usize, lid: u32, pts: &[Vec2], pneck: &Option<super::exact::Neck>) -> Option<(Vec<Vec2>, Vec<Item>, Option<(f64, [f64; super::exact::NECK_ZONES])>)> {
         let cur = self.pull_pts(w, k0, k1, layer, pts, None)?;
         self.realise(w, layer, lid, &cur, pneck).map(|(its, pn)| (cur, its, pn))
