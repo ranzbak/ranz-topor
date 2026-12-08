@@ -23,11 +23,14 @@ straight track from the pad centre to its site, and nothing redrew it later.
   `stub_um_*`) is the drawn length. Shortcut: `fanout_price` still samples the straight pad-to-site line.
 - The planner's obstacle (`planes::extras`) follows the elbow's legs, so the planner and the drawing agree. The join
   trim applies to the last leg.
-- `stub_own_ok` is main's again (r8, lead 2026-12-07, verifier V0): the track keepoff from other own-net pads and
-  vias holds only with `min_connection` > 0. r6 had made the pad part ungated; that moved stubs on every board and
-  broke topo_draw_absorb's pinned dvn_crop_q2 answer. The stub via still keeps off other own-net pads at any
-  `min_connection` (`off_own_pads` in `place` and the resite; fixture
-  `a_stub_via_keeps_off_another_pad_of_its_net_at_min_connection_zero`).
+- `stub_own_ok` keeps a stub off every other own-net pad whatever `min_connection` is (lead OK 2026-12-07). Before, the
+  keepoff was skipped at `min_connection` 0, which is the case on qm, bh26, esp and every pattern board. A stub
+  that grazes another pad of its net is an off-centre join, not a stub. The via-lens part (stub vs stub vias) stays
+  gated on `min_connection`. This applies to straight stubs too.
+  r8 (verifier V0): main's gate back breaks the approved fanout_via_join (U1.5's stub "clean, differs from expected")
+  and raises qm drc_new 144 -> 203; kept ungated, so topo_draw_absorb's dvn_crop_q2 band-pass count (needs 3, gets 1)
+  waits for a lead/user decision. The stub via keeps off other own-net pads at any `min_connection` (`off_own_pads`;
+  fixture `a_stub_via_keeps_off_another_pad_of_its_net_at_min_connection_zero`).
 - The resite keeps the stitch rule's own-net pad keepoff (`off_own_pads`, shared with `place`). In fanout_via_join, a
   moved via had landed in C1.1's pad.
 
