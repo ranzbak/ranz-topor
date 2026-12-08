@@ -342,6 +342,11 @@ The score table shows every key the pick compares (ranked errors, a column per k
 necking, area, score, shrinkages, violations, penalty), scrolling sideways; a plan cannot predict hole, edge and
 width ("–"). Hover a column header for what it counts. The same order decides when the best result improved, so
 `pick_shorts` changes which rounds a run makes, not only the final pick.
+`[optimize] rank` sets this order yourself: a list of keys (`errors`, `shorts`, `open`, `vias`, `length`,
+`necking`, `score`, `area`, `penalty`, `shrinkages`), the first key that differs decides, e.g.
+`rank = ["errors", "vias", "length"]` for fewest errors, then fewest vias, then the shortest. Empty (default) = the
+order of `pick` above. A list that does not start with `errors` is allowed but warns. The run report names the order
+in force once per run, and the verdict line's hint shows it in the dialog.
 
 *Last round* is the round any run finished last; *Best so far* is the best result over all runs, exactly the board
 Accept keeps; until the first round ends their place reads *Waiting for round 1…*. The line below says how the

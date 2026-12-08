@@ -197,6 +197,8 @@ class Progress:
     runbest_score: dict = field(default_factory=dict)
     last_decider_kind: str = ""
     error_weights: list = field(default_factory=list)
+    # rank-order: the order results are judged by ([optimize] rank or the pick's preset), key names
+    rank: list = field(default_factory=list)
 
     _INT = ("best_round", "last_run", "last_round", "last_routed", "rounds_ended", "loop_run", "loop_cycle",
             "loop_restarts", "cycles_total", "runbest_run", "runbest_cycle", "sketch_seq", "cycles_logged")
@@ -226,6 +228,7 @@ class Progress:
                         paused=bool(d.get("paused", False)),
                         last_decider_kind=str(d.get("last_decider_kind", "") or ""),
                         error_weights=[float(x) for x in (d.get("error_weights") or [])],
+                        rank=[str(x) for x in (d.get("rank") or [])],
                         **{k: dict(d.get(k) or {}) for k in Progress._SCORE},
                         **{k: float(d.get(k, 0.0) or 0.0) for k in Progress._FLOAT},
                         **{k: int(d.get(k, 0) or 0) for k in Progress._INT})

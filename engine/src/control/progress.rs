@@ -129,6 +129,10 @@ pub struct Progress {
     /// short's 1 with `pick_shorts` off), for the table's header hints.
     #[serde(default)]
     pub error_weights: [f64; 5],
+    /// rank-order: the order results are judged by (`[optimize] rank` or the pick's preset), key
+    /// names in order ([`crate::topo::archive::Objective::rank`]), for the dialog.
+    #[serde(default)]
+    pub rank: Vec<String>,
     #[serde(default)]
     pub last_delta: f64,
     /// Rounds that ended so far over all runs (judged or not), and the log lines of the last

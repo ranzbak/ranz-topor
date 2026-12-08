@@ -1446,7 +1446,7 @@ pub(super) fn plan_phase<'a, 'r>(ri: &RoundIn<'a, 'r>, warnings: &mut Vec<String
         tiers,
         tree_wires,
         xstats: std::cell::Cell::new([0usize; 4]),
-        obj: Objective::from_options(opts.objective, reg.via_mm(), opts.pick).with_best_penalty(opts.best_penalty),
+        obj: Objective::of(opts, reg.via_mm()),
         overflow_mm: reg.price(&Event::Overflow { wire: 0, edge: 0 }, &WireCtx::default()).max(1e-6),
         via_area_mm: std::f64::consts::PI * via_need * via_need * b.signal_layers.len().max(1) as f64 / ws0 / MM,
         viol_mm,

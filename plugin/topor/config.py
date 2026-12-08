@@ -115,6 +115,10 @@ def coerce(s: Setting, raw):
             err = "must be a list"
         elif s.elem == "str" and not all(isinstance(x, str) for x in raw):
             err = "must be a list of strings"
+        elif s.choices and any(x not in s.choices for x in raw):
+            err = "must list only " + ", ".join(s.choices)
+        elif s.choices and len(set(raw)) != len(raw):
+            err = "must name each key at most once"
         elif s.elem == "float" and not all(_is_num(x) and x > 0 for x in raw):
             err = "must be a list of positive numbers"
     elif s.type == "table":

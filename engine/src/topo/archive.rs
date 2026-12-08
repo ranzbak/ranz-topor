@@ -24,7 +24,7 @@
 //!
 //! Deterministic: Vec in offer order, no hashing. Complexity: an offer is O(archive size).
 
-use crate::model::{ObjectiveKind, Pick};
+use crate::model::{ObjectiveKind, Pick, RankKey};
 use serde::Serialize;
 
 /// The board-level numbers of one variant.
@@ -196,9 +196,10 @@ pub fn decider_kind(a: &Criteria, b: &Criteria) -> Option<&'static str> {
     (0..5).find(|&k| a.kinds[k] != b.kinds[k]).map(|k| KINDS[k]).or_else(|| (rest(a) != rest(b)).then_some("open"))
 }
 
-/// The board objective (`[optimize] objective`).
+/// What the pick's `score` key sums and the internal prices ([`Objective::value`]): `[optimize]
+/// objective` with `pick`.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Objective {
+pub enum Value {
     /// Pareto archive pick: fewest errors, then least `length + mm_per_via x vias` (`mm_per_via` =
     /// `[factors] weight.via`, [`super::factors::Registry::via_mm`]; the option of that name is gone).
     LengthVias { mm_per_via: f64 },
@@ -217,6 +218,26 @@ pub enum Objective {
     /// ([`Criteria::penalty`]) is added to the value, which orders exactly as `LengthVias`.
     /// The internal prices ([`Objective::value`]) are those of `LengthVias`.
     Best { mm_per_via: f64, penalty: bool },
+}
+
+/// Room for every [`RankKey`] once (a key named twice is refused at load).
+const RANK_MAX: usize = 10;
+
+/// The board objective: what its `score` sums ([`Value`]) and the order results are judged by
+/// (rank-order, `[optimize] rank`, docs/dev/design/rank-order.md): a lexicographic list of
+/// [`RankKey`]s, the first key that differs by more than 1e-9 decides, lower wins.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Objective {
+    pub value: Value,
+    rank: [RankKey; RANK_MAX],
+    n: usize,
+}
+
+impl From<Value> for Objective {
+    /// The objective with the preset order of `value` ([`Objective::preset`]).
+    fn from(value: Value) -> Objective {
+        Objective { value, rank: [RankKey::Errors; RANK_MAX], n: 0 }.with_rank(Objective::preset(value))
+    }
 }
 
 /// TW3: the user's four bests of the variant table (topor-way plan, Appendix E). `Overall` is the
@@ -310,26 +331,54 @@ pub fn bests(crits: &[&Criteria], obj: &Objective) -> [Option<usize>; 4] {
 }
 
 impl Objective {
-    /// The objective of a run: `[optimize] objective` with the final pick `[optimize] pick`:
-    /// `area` ignores `pick`; `errors_weighted` = errors, then `length + mm_per_via x vias`, then
-    /// shrinkages (`LengthVias`); `errors_vias_length` = errors, vias, length, shrinkages (the order
-    /// of 2026-11-10 to 2026-11-18). TW3 (D5): `best` (the default) and the role picks `errors` /
-    /// `shortest` / `vias` order by [`Objective::Best`] (without the penalty;
-    /// [`Objective::with_best_penalty`]).
+    /// The objective of a run: `[optimize] objective` with the final pick `[optimize] pick`, in
+    /// the pick's preset order ([`Objective::preset`]; `[optimize] rank` replaces it,
+    /// [`Objective::with_rank`]): `area` ignores `pick`; `errors_weighted` = errors, then `length +
+    /// mm_per_via x vias`, then shrinkages (`LengthVias`); `errors_vias_length` = errors, vias,
+    /// length, shrinkages (the order of 2026-11-10 to 2026-11-18). TW3 (D5): `best` (the default)
+    /// and the role picks `errors` / `shortest` / `vias` order by [`Value::Best`] (without the
+    /// penalty; [`Objective::with_best_penalty`]).
     pub fn from_options(objective: ObjectiveKind, mm_per_via: f64, pick: Pick) -> Objective {
-        match (objective, pick) {
-            (ObjectiveKind::Area, _) => Objective::Area,
-            (ObjectiveKind::LengthVias, Pick::ErrorsViasLength) => Objective::ErrorsViasLength { mm_per_via },
-            (ObjectiveKind::LengthVias, Pick::ErrorsWeighted) => Objective::LengthVias { mm_per_via },
-            (ObjectiveKind::LengthVias, Pick::Best | Pick::Errors | Pick::Shortest | Pick::Vias) => Objective::Best { mm_per_via, penalty: false },
+        Objective::from(match (objective, pick) {
+            (ObjectiveKind::Area, _) => Value::Area,
+            (ObjectiveKind::LengthVias, Pick::ErrorsViasLength) => Value::ErrorsViasLength { mm_per_via },
+            (ObjectiveKind::LengthVias, Pick::ErrorsWeighted) => Value::LengthVias { mm_per_via },
+            (ObjectiveKind::LengthVias, Pick::Best | Pick::Errors | Pick::Shortest | Pick::Vias) => Value::Best { mm_per_via, penalty: false },
+        })
+    }
+    /// The objective of the run's options: [`Objective::from_options`], `[optimize] best_penalty`
+    /// and `[optimize] rank`. O(1).
+    pub fn of(opts: &crate::model::Options, mm_per_via: f64) -> Objective {
+        Objective::from_options(opts.objective, mm_per_via, opts.pick).with_best_penalty(opts.best_penalty).with_rank(&opts.rank)
+    }
+    /// The preset order of a [`Value`] (rank-order): ranked errors, shorts, then
+    /// `errors_vias_length`: open, vias, length; the others: the score; then shrinkages. O(1).
+    pub fn preset(value: Value) -> &'static [RankKey] {
+        use RankKey::*;
+        match value {
+            Value::ErrorsViasLength { .. } => &[Errors, Shorts, Open, Vias, Length, Shrinkages],
+            _ => &[Errors, Shorts, Score, Shrinkages],
         }
     }
-    /// `[optimize] best_penalty`: with `Best`, add the violation price to the ranked value. O(1).
-    pub fn with_best_penalty(self, on: bool) -> Objective {
-        match self {
-            Objective::Best { mm_per_via, .. } => Objective::Best { mm_per_via, penalty: on },
-            o => o,
+    /// `[optimize] rank`: judge by `rank` instead of the preset; empty = keep. Keys after
+    /// [`RANK_MAX`] are ignored (the options refuse a key named twice). O(keys).
+    pub fn with_rank(mut self, rank: &[RankKey]) -> Objective {
+        if !rank.is_empty() {
+            self.n = rank.len().min(RANK_MAX);
+            self.rank[..self.n].copy_from_slice(&rank[..self.n]);
         }
+        self
+    }
+    /// The order in force. O(1).
+    pub fn rank(&self) -> &[RankKey] {
+        &self.rank[..self.n]
+    }
+    /// `[optimize] best_penalty`: with `Best`, add the violation price to the ranked value. O(1).
+    pub fn with_best_penalty(mut self, on: bool) -> Objective {
+        if let Value::Best { penalty, .. } = &mut self.value {
+            *penalty = on;
+        }
+        self
     }
     /// The objective's value within one error count (lower is better): its own value plus the
     /// violation price ([`Criteria::penalty`]).
@@ -338,93 +387,85 @@ impl Objective {
     }
     /// The objective's own value, without the violation price (the scale of a relative gain).
     pub fn base(&self, c: &Criteria) -> f64 {
-        match *self {
-            Objective::Best { mm_per_via, .. } => c.length_mm + mm_per_via * (c.vias as f64 + c.omega_extra) + c.necking,
-            Objective::LengthVias { mm_per_via } | Objective::ErrorsViasLength { mm_per_via } => c.length_mm + mm_per_via * (c.vias as f64 + c.omega_extra),
-            Objective::Area => c.area_mm2,
+        match self.value {
+            Value::Best { mm_per_via, .. } => c.length_mm + mm_per_via * (c.vias as f64 + c.omega_extra) + c.necking,
+            Value::LengthVias { mm_per_via } | Value::ErrorsViasLength { mm_per_via } => c.length_mm + mm_per_via * (c.vias as f64 + c.omega_extra),
+            Value::Area => c.area_mm2,
         }
     }
-    /// Lexicographic key: the ranked error count ([`Criteria::ranked`]: errors, a short counted
-    /// `[optimize] short_weight` times), shorts, objective value, shrinkages (`ErrorsViasLength`:
-    /// ranked errors, shorts, open connections, vias, length, shrinkages; lengths within 1e-9 mm
-    /// are equal). The shorts after the ranked count are a tie-break only (PS1): at the same
-    /// ranked count the variant with fewer shorts wins (KiCad's DRC fails the board on a short and
-    /// Cleanup removes the track), but they never outrank the count. With k = 1 this is the
-    /// order of 2026-11-12 (errors, then shorts) unchanged.
+    /// The value of `c` on rank key `k` (lower is better): `errors` = the ranked count
+    /// ([`Criteria::ranked`]), `score` = [`Objective::ranked_value`], the rest the field. O(1).
+    pub fn key(&self, k: RankKey, c: &Criteria) -> f64 {
+        match k {
+            RankKey::Errors => c.ranked(),
+            RankKey::Shorts => c.shorts as f64,
+            RankKey::Open => c.open as f64,
+            RankKey::Vias => c.vias as f64,
+            RankKey::Length => c.length_mm,
+            RankKey::Necking => c.necking,
+            RankKey::Score => self.ranked_value(c),
+            RankKey::Area => c.area_mm2,
+            RankKey::Penalty => c.penalty,
+            RankKey::Shrinkages => c.shrinkages as f64,
+        }
+    }
+    /// Lexicographic by [`Objective::rank`]: the first key on which `a` and `b` differ by more than
+    /// 1e-9 decides (preset: the ranked error count ([`Criteria::ranked`]: errors, a short counted
+    /// `[optimize] short_weight` times), shorts, score, shrinkages; `ErrorsViasLength`: ranked
+    /// errors, shorts, open connections, vias, length, shrinkages). The shorts after the ranked
+    /// count are a tie-break only (PS1): at the same ranked count the variant with fewer shorts
+    /// wins (KiCad's DRC fails the board on a short and Cleanup removes the track), but they never
+    /// outrank the count. `open` before vias (`ErrorsViasLength`): within the same error count a
+    /// connection drawn with a violation beats one left open (user 2026-11-10, "costly traces made
+    /// can be optimized for, traces that just failed cannot"). O(rank).
     pub fn better(&self, a: &Criteria, b: &Criteria) -> bool {
-        let (ra, rb) = (a.ranked(), b.ranked());
-        if (ra - rb).abs() > 1e-9 {
-            return ra < rb;
-        }
-        if a.shorts != b.shorts {
-            return a.shorts < b.shorts;
-        }
-        if let Objective::ErrorsViasLength { .. } = self {
-            // Within the same error count, a connection drawn with a violation beats one left open:
-            // drawn copper can still be optimised, a dropped trace cannot (user 2026-11-10, "costly
-            // traces made can be optimized for, traces that just failed cannot").
-            if a.open != b.open {
-                return a.open < b.open;
-            }
-            if a.vias != b.vias {
-                return a.vias < b.vias;
-            }
-            if (a.length_mm - b.length_mm).abs() > 1e-9 {
-                return a.length_mm < b.length_mm;
-            }
-            return a.shrinkages < b.shrinkages;
-        }
-        let (va, vb) = (self.ranked_value(a), self.ranked_value(b));
-        va < vb - 1e-9 || (va - vb).abs() <= 1e-9 && a.shrinkages < b.shrinkages
+        self.decider(a, b).is_some_and(|(_, d)| d < 0.0)
     }
     /// The value [`Objective::better`] compares within one ranked error count: `value` (with the
     /// violation price), for `Best` without it unless `penalty` (D5). O(1).
     pub fn ranked_value(&self, c: &Criteria) -> f64 {
-        match *self {
-            Objective::Best { penalty: false, .. } => self.base(c),
+        match self.value {
+            Value::Best { penalty: false, .. } => self.base(c),
             _ => self.value(c),
         }
     }
-    /// The criterion on which [`Objective::better`] decides between `a` and `b`, in the pick
+    /// The criterion on which [`Objective::better`] decides between `a` and `b`, in the rank
     /// order, with `a` minus `b` on it (`a` is better exactly when that is negative); `None` when
-    /// they score the same. Names: `"errors"`, `"shorts"`, `"open"`, `"vias"`, `"length"` (mm),
-    /// `"shrinkages"`, and for the other picks `"score"` (`errors_weighted`: length +
-    /// mm_per_via x vias + the violation price, mm) or `"area"` (mm² + the violation price).
-    /// The progress dialog and the per-round log line say with it why a round is not the best. O(1).
+    /// they score the same. Names: the [`RankKey`] (`"errors"`, `"shorts"`, `"open"`, `"vias"`,
+    /// `"length"` (mm), `"necking"`, `"area"`, `"penalty"` (mm), `"shrinkages"`); the
+    /// `score` key is `"area"` with objective = area, `"necking"` when the necking turns a `Best`
+    /// score, else `"score"` (length + mm_per_via x vias (+ necking, + the violation price)).
+    /// The progress dialog and the per-round log line say with it why a round is not the best. O(rank).
     pub fn decider(&self, a: &Criteria, b: &Criteria) -> Option<(&'static str, f64)> {
-        let d = |x: usize, y: usize| x as f64 - y as f64;
-        let dr = a.ranked() - b.ranked();
-        if dr.abs() > 1e-9 {
-            return Some(("errors", dr));
-        }
-        if a.shorts != b.shorts {
-            return Some(("shorts", d(a.shorts, b.shorts)));
-        }
-        if let Objective::ErrorsViasLength { .. } = self {
-            if a.open != b.open {
-                return Some(("open", d(a.open, b.open)));
+        for &k in self.rank() {
+            let d = self.key(k, a) - self.key(k, b);
+            if d.abs() <= 1e-9 {
+                continue;
             }
-            if a.vias != b.vias {
-                return Some(("vias", d(a.vias, b.vias)));
+            if k != RankKey::Score {
+                return Some((k.name(), d));
             }
-            if (a.length_mm - b.length_mm).abs() > 1e-9 {
-                return Some(("length", a.length_mm - b.length_mm));
-            }
-        } else {
-            let dv = self.ranked_value(a) - self.ranked_value(b);
-            if dv.abs() > 1e-9 {
-                // pick-necks: `Best` adds the necking to length + vias; the necking is named when
-                // it turns the comparison (without it the other one would win or tie).
-                if matches!(self, Objective::Best { .. }) {
-                    let rest = dv - (a.necking - b.necking);
-                    if rest.abs() <= 1e-9 || (rest < 0.0) != (dv < 0.0) {
-                        return Some(("necking", dv));
-                    }
+            // pick-necks: `Best` adds the necking to length + vias; the necking is named when
+            // it turns the comparison (without it the other one would win or tie).
+            if matches!(self.value, Value::Best { .. }) {
+                let rest = d - (a.necking - b.necking);
+                if rest.abs() <= 1e-9 || (rest < 0.0) != (d < 0.0) {
+                    return Some(("necking", d));
                 }
-                return Some((if matches!(self, Objective::Area) { "area" } else { "score" }, dv));
             }
+            return Some((if self.value == Value::Area { "area" } else { "score" }, d));
         }
-        (a.shrinkages != b.shrinkages).then(|| ("shrinkages", d(a.shrinkages, b.shrinkages)))
+        None
+    }
+    /// At least as good as `b` on every Pareto criterion ([`Criteria::covers`]) and on every rank
+    /// key: a variant the pick ranks worse never covers (refuses) one it ranks better (rank-order).
+    /// O(rank).
+    pub fn covers(&self, a: &Criteria, b: &Criteria) -> bool {
+        a.covers(b) && self.rank().iter().all(|&k| self.key(k, a) <= self.key(k, b) + 1e-9)
+    }
+    /// [`Objective::covers`] and better somewhere ([`Criteria::dominates`] or a rank key). O(rank).
+    pub fn dominates(&self, a: &Criteria, b: &Criteria) -> bool {
+        self.covers(a, b) && (a.dominates(b) || self.rank().iter().any(|&k| self.key(k, a) < self.key(k, b) - 1e-9))
     }
 }
 
@@ -516,7 +557,7 @@ impl<T> Archive<T> {
     pub fn offer(&mut self, v: Variant<T>, obj: &Objective) -> bool {
         self.offered += 1;
         let fewest_warn = self.items.iter().all(|o| v.crit.warnings < o.crit.warnings);
-        let covered = self.items.iter().any(|o| o.crit.covers(&v.crit));
+        let covered = self.items.iter().any(|o| obj.covers(&o.crit, &v.crit));
         if covered && !fewest_warn {
             return false;
         }
@@ -525,7 +566,7 @@ impl<T> Archive<T> {
         let mut j = 0;
         while j < self.items.len() {
             let keep_for_warn = min_warn_other(&self.items, j).is_none_or(|m| self.items[j].crit.warnings < m) && self.items[j].crit.warnings < v.crit.warnings;
-            if v.crit.dominates(&self.items[j].crit) && !keep_for_warn {
+            if obj.dominates(&v.crit, &self.items[j].crit) && !keep_for_warn {
                 self.items.remove(j);
             } else {
                 j += 1;
@@ -536,6 +577,10 @@ impl<T> Archive<T> {
             // The worst by the objective (ranked errors, shorts, value) that is no champion and not the
             // variant the pick takes goes (the pick's own order has more keys than the
             // champions, e.g. shorts and open: pruning it would hand KiCad a worse variant).
+            // rank-order: a rank other than the preset prunes the worst by the rank first.
+            // shortcut: the preset keeps the old key (value with the violation price, the default
+            // pick without it) so the default copper stays; aligning it is a backlog item.
+            let custom = obj.rank() != Objective::preset(obj.value);
             let pick = self.pick(obj);
             // TW3: the user's four bests are never pruned (topor-way plan, Appendix F point 9).
             let four = self.bests(obj);
@@ -543,7 +588,11 @@ impl<T> Archive<T> {
                 .filter(|&i| Some(i) != pick && !four.contains(&Some(i)) && self.champions(i).is_empty())
                 .max_by(|&a, &b| {
                     let (ca, cb) = (&self.items[a].crit, &self.items[b].crit);
-                    ca.ranked().total_cmp(&cb.ranked()).then(ca.shorts.cmp(&cb.shorts)).then(obj.value(ca).total_cmp(&obj.value(cb))).then(a.cmp(&b))
+                    let by_rank = || match obj.decider(ca, cb) {
+                        Some((_, d)) if custom => d.total_cmp(&0.0),
+                        _ => std::cmp::Ordering::Equal,
+                    };
+                    by_rank().then(ca.ranked().total_cmp(&cb.ranked())).then(ca.shorts.cmp(&cb.shorts)).then(obj.value(ca).total_cmp(&obj.value(cb))).then(a.cmp(&b))
                 });
             match worst {
                 Some(i) => {
@@ -622,14 +671,38 @@ impl<T> Archive<T> {
     }
 }
 
+/// The order in force as the report and the dialog name it: `[errors, shorts, score, shrinkages]`. O(rank).
+pub fn rank_text(obj: &Objective) -> String {
+    format!("[{}]", obj.rank().iter().map(|k| k.name()).collect::<Vec<_>>().join(", "))
+}
+
+impl RankKey {
+    /// The key's `topor.toml` word (also the decider's name). O(1).
+    pub fn name(self) -> &'static str {
+        match self {
+            RankKey::Errors => "errors",
+            RankKey::Shorts => "shorts",
+            RankKey::Open => "open",
+            RankKey::Vias => "vias",
+            RankKey::Length => "length",
+            RankKey::Necking => "necking",
+            RankKey::Score => "score",
+            RankKey::Area => "area",
+            RankKey::Penalty => "penalty",
+            RankKey::Shrinkages => "shrinkages",
+        }
+    }
+}
+
 /// The variant table as report lines (one per variant).
 pub fn table_text(rows: &[VariantRow], obj: &Objective) -> String {
-    let objective = match obj {
-        Objective::LengthVias { mm_per_via } => format!("length_vias, pick errors_weighted, {mm_per_via} mm/via"),
-        Objective::ErrorsViasLength { .. } => "length_vias, pick errors_vias_length (errors, shorts, open, vias, length)".to_string(),
-        Objective::Area => "area".to_string(),
-        Objective::Best { mm_per_via, penalty } => format!("length_vias, pick best (errors, shorts, then length + {mm_per_via} mm/via + necking{})", if *penalty { " + violation price" } else { "" }),
+    let objective = match obj.value {
+        Value::LengthVias { mm_per_via } => format!("length_vias, pick errors_weighted (score = length + {mm_per_via} mm/via + violation price)"),
+        Value::ErrorsViasLength { .. } => "length_vias, pick errors_vias_length".to_string(),
+        Value::Area => "area (score = area + violation price)".to_string(),
+        Value::Best { mm_per_via, penalty } => format!("length_vias, pick best (score = length + {mm_per_via} mm/via + necking{})", if penalty { " + violation price" } else { "" }),
     };
+    let objective = format!("{objective}, rank {}", rank_text(obj));
     let mut s = format!("variants ({} kept, objective {objective}; errors (violations, shorts) / vias / length mm / shrinkages / necking mm-eq (necked mm2 + neck vias) / warnings / area mm2 / mm per via / ranked errors [short hole clearance edge width] open / pick value):", rows.len());
     for r in rows {
         s.push_str(&format!(
@@ -673,7 +746,7 @@ mod tests {
 
     fn arch(cs: &[Criteria]) -> Archive<usize> {
         let mut a = Archive::new(16);
-        let obj = Objective::LengthVias { mm_per_via: 25.0 };
+        let obj = Objective::from(Value::LengthVias { mm_per_via: 25.0 });
         for (i, x) in cs.iter().enumerate() {
             a.offer(Variant { label: format!("v{i}"), crit: *x, payload: i }, &obj);
         }
@@ -702,7 +775,7 @@ mod tests {
 
     #[test]
     fn the_pick_is_fewest_errors_then_25_mm_per_via() {
-        let obj = Objective::LengthVias { mm_per_via: 25.0 };
+        let obj = Objective::from(Value::LengthVias { mm_per_via: 25.0 });
         // Within 0 errors: 20 vias / 500 mm (1000) vs 18 vias / 540 mm (990): two vias removed for
         // 40 mm (20 mm/via < 25) is worth it; 16 vias / 600 mm (1000) is not (30 mm/via).
         let a = arch(&[c(0, 20, 500.0, 0, 0), c(0, 18, 540.0, 0, 0), c(0, 16, 600.0, 0, 0), c(3, 5, 300.0, 0, 0)]);
@@ -717,14 +790,14 @@ mod tests {
         assert!(t[2].champion.contains(&"fewest vias".to_string()));
         assert!(t[3].champion.is_empty(), "fewest vias overall but not within the fewest errors");
         // The area objective picks the least area within the fewest errors.
-        assert_eq!(a.items[a.pick(&Objective::Area).unwrap()].label, "v0");
+        assert_eq!(a.items[a.pick(&Objective::from(Value::Area)).unwrap()].label, "v0");
     }
 
     #[test]
     fn violations_count_as_errors_and_their_price_ranks_within_a_count() {
         // M-B1 never drop: a drawn connection with one violation (price 3000) against the same
         // connection left open (price 20000, 5 mm shorter): one error each, the drawn one wins.
-        let obj = Objective::LengthVias { mm_per_via: 25.0 };
+        let obj = Objective::from(Value::LengthVias { mm_per_via: 25.0 });
         let drawn = Criteria { errors: 1, violations: 1, penalty: 3000.0, vias: 2, length_mm: 105.0, ..Criteria::default() };
         let open = Criteria { errors: 1, open: 1, penalty: 20000.0, vias: 2, length_mm: 100.0, ..Criteria::default() };
         let clean = Criteria { errors: 0, vias: 9, length_mm: 400.0, ..Criteria::default() };
@@ -743,13 +816,13 @@ mod tests {
         let a = arch(&[c(0, 10, 100.0, 1, 5), c(0, 12, 120.0, 2, 1), c(0, 9, 90.0, 0, 3)]);
         let labels: Vec<&str> = a.items.iter().map(|v| v.label.as_str()).collect();
         assert_eq!(labels, vec!["v1", "v2"], "v0 dominated by v2; v1 dominated too but has the fewest warnings");
-        let t = a.table(None, &Objective::Area);
+        let t = a.table(None, &Objective::from(Value::Area));
         assert!(t.iter().find(|r| r.label == "v1").unwrap().champion.contains(&"fewest warnings".to_string()));
     }
 
     #[test]
     fn the_cap_prunes_the_worst_non_champion() {
-        let obj = Objective::LengthVias { mm_per_via: 25.0 };
+        let obj = Objective::from(Value::LengthVias { mm_per_via: 25.0 });
         let mut a: Archive<usize> = Archive::new(3);
         for (i, x) in [c(0, 10, 100.0, 3, 0), c(0, 9, 140.0, 3, 0), c(0, 8, 200.0, 3, 0), c(0, 7, 400.0, 0, 0)].iter().enumerate() {
             a.offer(Variant { label: format!("v{i}"), crit: *x, payload: i }, &obj);
@@ -812,10 +885,10 @@ mod tests {
     fn errors_vias_length_pick_order() {
         let w = Objective::from_options(ObjectiveKind::LengthVias, 25.0, Pick::ErrorsWeighted);
         let n = Objective::from_options(ObjectiveKind::LengthVias, 25.0, Pick::ErrorsViasLength);
-        assert_eq!(w, Objective::LengthVias { mm_per_via: 25.0 });
-        assert_eq!(n, Objective::ErrorsViasLength { mm_per_via: 25.0 });
-        assert_eq!(Objective::from_options(ObjectiveKind::LengthVias, 25.0, Pick::default()), Objective::Best { mm_per_via: 25.0, penalty: false }, "the default pick (TW3 D5: best)");
-        assert_eq!(Objective::from_options(ObjectiveKind::Area, 25.0, Pick::ErrorsViasLength), Objective::Area, "area ignores pick");
+        assert_eq!(w, Objective::from(Value::LengthVias { mm_per_via: 25.0 }));
+        assert_eq!(n, Objective::from(Value::ErrorsViasLength { mm_per_via: 25.0 }));
+        assert_eq!(Objective::from_options(ObjectiveKind::LengthVias, 25.0, Pick::default()), Objective::from(Value::Best { mm_per_via: 25.0, penalty: false }), "the default pick (TW3 D5: best)");
+        assert_eq!(Objective::from_options(ObjectiveKind::Area, 25.0, Pick::ErrorsViasLength), Objective::from(Value::Area), "area ignores pick");
         // (1 error, 0 vias, short) loses to (0 errors, 9 vias, long): errors first, in both modes.
         let (e1, e0) = (c(1, 0, 10.0, 0, 0), c(0, 9, 900.0, 0, 0));
         assert!(n.better(&e0, &e1) && w.better(&e0, &e1));
@@ -856,7 +929,7 @@ mod tests {
         assert!(dn == "length" && (dl - 30.0).abs() < 1e-9);
         assert_eq!(n.decider(&Criteria { shrinkages: 1, ..base }, &base), Some(("shrinkages", -3.0)));
         assert_eq!(w.decider(&Criteria { vias: 167, ..base }, &base), Some(("score", 25.0)));
-        assert_eq!(Objective::Area.decider(&Criteria { area_mm2: 2.0, ..base }, &base), Some(("area", 2.0)));
+        assert_eq!(Objective::from(Value::Area).decider(&Criteria { area_mm2: 2.0, ..base }, &base), Some(("area", 2.0)));
         // The sign of the decider agrees with `better` for every pick, on a grid of criteria.
         let mut grid = Vec::new();
         for errors in 0..3 {
@@ -872,7 +945,7 @@ mod tests {
                 }
             }
         }
-        for obj in [n, w, Objective::Area] {
+        for obj in [n, w, Objective::from(Value::Area)] {
             for a in &grid {
                 for b in &grid {
                     assert_eq!(obj.better(a, b), obj.decider(a, b).is_some_and(|(_, d)| d < 0.0), "{obj:?} {a:?} {b:?}");
@@ -893,7 +966,7 @@ mod tests {
         let short = Criteria { errors: 2, shorts: 1, open: 0, violations: 2, penalty: 4000.0, vias: 10, length_mm: 100.0, ..Criteria::default() };
         let open = Criteria { errors: 2, shorts: 0, open: 1, violations: 1, penalty: 20000.0, vias: 12, length_mm: 130.0, ..Criteria::default() };
         let clear = Criteria { errors: 2, shorts: 0, open: 0, violations: 2, penalty: 9000.0, vias: 14, length_mm: 150.0, ..Criteria::default() };
-        for obj in [n, w, Objective::Area] {
+        for obj in [n, w, Objective::from(Value::Area)] {
             assert!(obj.better(&open, &short) && !obj.better(&short, &open), "{obj:?}: an open beats a short at the same errors");
             assert!(obj.better(&clear, &short) && !obj.better(&short, &clear), "{obj:?}: a clearance violation beats a short");
             assert_eq!(obj.decider(&short, &open), Some(("shorts", 1.0)), "{obj:?}");
@@ -902,7 +975,7 @@ mod tests {
         assert!(n.better(&clear, &open), "same errors and shorts: open decides, as before");
         // Errors stay first: one error that is a short beats two clean-of-shorts errors.
         let one = Criteria { errors: 1, shorts: 1, violations: 1, vias: 30, length_mm: 300.0, ..Criteria::default() };
-        assert!(n.better(&one, &open) && w.better(&one, &open) && Objective::Area.better(&one, &open));
+        assert!(n.better(&one, &open) && w.better(&one, &open) && Objective::from(Value::Area).better(&one, &open));
         // Pareto: more shorts never covers fewer, so the archive keeps the variant the pick takes.
         let cheap_short = Criteria { penalty: 3000.0, vias: 9, length_mm: 90.0, ..short };
         assert!(!cheap_short.covers(&clear) && !clear.covers(&cheap_short));
@@ -925,7 +998,7 @@ mod tests {
         let w = Objective::from_options(ObjectiveKind::LengthVias, 25.0, Pick::ErrorsWeighted);
         let few_err = Criteria { errors: 50, shorts: 25, violations: 50, vias: 190, length_mm: 4700.0, ..Criteria::default() };
         let few_sh = Criteria { errors: 55, shorts: 17, violations: 55, vias: 175, length_mm: 4480.0, ..Criteria::default() };
-        for obj in [n, w, Objective::Area] {
+        for obj in [n, w, Objective::from(Value::Area)] {
             assert!(obj.better(&few_err, &few_sh), "{obj:?}: k = 1: fewer errors win (the 2026-11-12 order)");
             assert_eq!(obj.decider(&few_err, &few_sh), Some(("errors", -5.0)), "{obj:?}");
             // k = 2: 50 + 25 = 75 against 55 + 17 = 72: the one with fewer shorts wins, graded.
@@ -1050,7 +1123,7 @@ mod tests {
     #[test]
     fn a_via_is_priced_at_its_priority_weight() {
         // PL-7 (CB-3): one wide via (ω 3) costs as much as three thin ones in the objective.
-        let obj = Objective::Best { mm_per_via: 25.0, penalty: false };
+        let obj = Objective::from(Value::Best { mm_per_via: 25.0, penalty: false });
         let wide = Criteria { vias: 1, omega_extra: 2.0, length_mm: 100.0, ..Criteria::default() };
         let thin = Criteria { vias: 2, length_mm: 100.0, ..Criteria::default() };
         assert_eq!(obj.base(&wide), 175.0);
@@ -1134,5 +1207,193 @@ mod tests {
         assert!(a.champions(0).contains(&"fewest errors".to_string()));
         assert!(a.champions(1).contains(&"shortest".to_string()), "0.4 deeper: in the band");
         assert!(a.champions(2).is_empty(), "1.2 deeper: out of the band, no role");
+    }
+
+    /// rank-order: the order before `[optimize] rank` (main 6cbfc7fe `Objective::better` /
+    /// `decider`), kept verbatim as the reference the presets must reproduce.
+    fn old_decider(v: Value, a: &Criteria, b: &Criteria) -> Option<(&'static str, f64)> {
+        let obj = Objective::from(v);
+        let d = |x: usize, y: usize| x as f64 - y as f64;
+        let dr = a.ranked() - b.ranked();
+        if dr.abs() > 1e-9 {
+            return Some(("errors", dr));
+        }
+        if a.shorts != b.shorts {
+            return Some(("shorts", d(a.shorts, b.shorts)));
+        }
+        if let Value::ErrorsViasLength { .. } = v {
+            if a.open != b.open {
+                return Some(("open", d(a.open, b.open)));
+            }
+            if a.vias != b.vias {
+                return Some(("vias", d(a.vias, b.vias)));
+            }
+            if (a.length_mm - b.length_mm).abs() > 1e-9 {
+                return Some(("length", a.length_mm - b.length_mm));
+            }
+        } else {
+            let dv = obj.ranked_value(a) - obj.ranked_value(b);
+            if dv.abs() > 1e-9 {
+                if matches!(v, Value::Best { .. }) {
+                    let rest = dv - (a.necking - b.necking);
+                    if rest.abs() <= 1e-9 || (rest < 0.0) != (dv < 0.0) {
+                        return Some(("necking", dv));
+                    }
+                }
+                return Some((if matches!(v, Value::Area) { "area" } else { "score" }, dv));
+            }
+        }
+        (a.shrinkages != b.shrinkages).then(|| ("shrinkages", d(a.shrinkages, b.shrinkages)))
+    }
+
+    fn old_better(v: Value, a: &Criteria, b: &Criteria) -> bool {
+        let obj = Objective::from(v);
+        let (ra, rb) = (a.ranked(), b.ranked());
+        if (ra - rb).abs() > 1e-9 {
+            return ra < rb;
+        }
+        if a.shorts != b.shorts {
+            return a.shorts < b.shorts;
+        }
+        if let Value::ErrorsViasLength { .. } = v {
+            if a.open != b.open {
+                return a.open < b.open;
+            }
+            if a.vias != b.vias {
+                return a.vias < b.vias;
+            }
+            if (a.length_mm - b.length_mm).abs() > 1e-9 {
+                return a.length_mm < b.length_mm;
+            }
+            return a.shrinkages < b.shrinkages;
+        }
+        let (va, vb) = (obj.ranked_value(a), obj.ranked_value(b));
+        va < vb - 1e-9 || (va - vb).abs() <= 1e-9 && a.shrinkages < b.shrinkages
+    }
+
+    /// Criteria on a small grid of every key (ties on each), with weighted kinds and ω.
+    fn rank_grid() -> Vec<Criteria> {
+        let mut g = Vec::new();
+        for i in 0..3usize.pow(9) {
+            let t = |k: u32| (i / 3usize.pow(k)) % 3;
+            g.push(Criteria {
+                errors: 2 + t(0),
+                shorts: t(1).min(1),
+                kinds: [t(1).min(1), 0, t(0).min(1), 0, 0],
+                kind_extra: [1.0, 0.0, 0.5, 0.0, 0.0],
+                open: t(2) % 2,
+                vias: 10 + t(3),
+                length_mm: 100.0 + 25.0 * t(4) as f64,
+                necking: [0.0, 12.5, 25.0][t(5)],
+                penalty: [0.0, 30.0, 0.0][t(6)],
+                shrinkages: t(7),
+                warnings: t(8),
+                area_mm2: 40.0 + 10.0 * t(4) as f64 - 5.0 * t(3) as f64,
+                omega_extra: [0.0, 0.5, 0.0][t(2)],
+                ..Criteria::default()
+            });
+        }
+        g
+    }
+
+    /// rank-order acceptance: every old pick keeps its old order exactly (better and decider,
+    /// names included) as a preset rank list.
+    #[test]
+    fn each_pick_preset_is_its_old_order() {
+        use RankKey::*;
+        let presets: [(ObjectiveKind, Pick, bool, &[RankKey]); 8] = [
+            (ObjectiveKind::LengthVias, Pick::Best, false, &[Errors, Shorts, Score, Shrinkages]),
+            (ObjectiveKind::LengthVias, Pick::Best, true, &[Errors, Shorts, Score, Shrinkages]),
+            (ObjectiveKind::LengthVias, Pick::Errors, false, &[Errors, Shorts, Score, Shrinkages]),
+            (ObjectiveKind::LengthVias, Pick::Shortest, false, &[Errors, Shorts, Score, Shrinkages]),
+            (ObjectiveKind::LengthVias, Pick::Vias, false, &[Errors, Shorts, Score, Shrinkages]),
+            (ObjectiveKind::LengthVias, Pick::ErrorsWeighted, false, &[Errors, Shorts, Score, Shrinkages]),
+            (ObjectiveKind::LengthVias, Pick::ErrorsViasLength, false, &[Errors, Shorts, Open, Vias, Length, Shrinkages]),
+            (ObjectiveKind::Area, Pick::Best, false, &[Errors, Shorts, Score, Shrinkages]),
+        ];
+        let g = rank_grid();
+        for (kind, pick, pen, want) in presets {
+            let o = crate::model::Options { objective: kind, pick, best_penalty: pen, ..crate::model::Options::default() };
+            let obj = Objective::of(&o, 25.0);
+            assert_eq!(obj.rank(), want, "{kind:?} {pick:?}");
+            assert_eq!(obj, Objective::of(&crate::model::Options { rank: want.to_vec(), ..o }, 25.0), "the preset spelled out is the preset");
+            for (i, a) in g.iter().enumerate().step_by(7) {
+                for b in g.iter().skip(i % 5).step_by(11) {
+                    assert_eq!(obj.better(a, b), old_better(obj.value, a, b), "{pick:?} {a:?} {b:?}");
+                    assert_eq!(obj.decider(a, b), old_decider(obj.value, a, b), "{pick:?} {a:?} {b:?}");
+                }
+            }
+        }
+    }
+
+    /// rank-order: a non-default order on a synthetic archive: the pick, the four bests' overall,
+    /// the decider and the table text follow it.
+    #[test]
+    fn a_custom_rank_orders_pick_bests_and_decider() {
+        use RankKey::*;
+        let base = Objective::from_options(ObjectiveKind::LengthVias, 25.0, Pick::Best);
+        let short = Criteria { vias: 9, length_mm: 100.0, ..Criteria::default() };
+        let few_vias = Criteria { vias: 4, length_mm: 300.0, ..Criteria::default() };
+        let broken = Criteria { errors: 1, open: 1, vias: 0, length_mm: 50.0, ..Criteria::default() };
+        let mut a: Archive<usize> = Archive::new(8);
+        let ev = base.with_rank(&[Errors, Vias, Length]);
+        for (i, c) in [short, few_vias, broken].into_iter().enumerate() {
+            a.offer(Variant { label: format!("v{i}"), crit: c, payload: i }, &ev);
+        }
+        assert_eq!(a.pick(&base), Some(0), "preset: 100 + 9 x 25 = 325 < 300 + 4 x 25 = 400");
+        assert_eq!(a.pick(&ev), Some(1), "[errors, vias, length]: the fewest vias");
+        assert_eq!(a.bests(&ev)[0], Some(1));
+        assert_eq!(ev.decider(&few_vias, &short), Some(("vias", -5.0)));
+        assert_eq!(ev.decider(&broken, &short), Some(("errors", 1.0)));
+        assert!(table_text(&a.table(a.pick(&ev), &ev), &ev).contains("rank [errors, vias, length]"));
+        // errors not first: a shorter, less via-heavy result with an open connection wins
+        let lv = base.with_rank(&[Length, Errors]);
+        assert_eq!(a.pick(&lv), Some(2));
+        assert_eq!(lv.decider(&broken, &short), Some(("length", -50.0)));
+        // keys outside today's presets name themselves
+        assert_eq!(base.with_rank(&[Area]).decider(&Criteria { area_mm2: 2.0, ..short }, &short), Some(("area", 2.0)));
+        assert_eq!(base.with_rank(&[Penalty]).decider(&Criteria { penalty: 3.0, ..short }, &short), Some(("penalty", 3.0)));
+    }
+
+    /// rank-order archive invariant: for any rank the archive keeps what the pick prefers: after a
+    /// stream of offers (covers, dominance, cap pruning) the pick is the best of everything offered.
+    #[test]
+    fn the_archive_never_loses_the_rank_best() {
+        use RankKey::*;
+        let ranks: [&[RankKey]; 6] = [&[], &[Errors, Open, Vias, Length], &[Errors, Area], &[Length, Errors], &[Errors, Necking, Score], &[Vias, Penalty, Errors]];
+        let g = rank_grid();
+        for (r, rank) in ranks.iter().enumerate() {
+            let obj = Objective::from_options(ObjectiveKind::LengthVias, 25.0, Pick::Best).with_rank(rank);
+            for seed in 0..20u64 {
+                let mut x = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407 + r as u64);
+                let mut a: Archive<usize> = Archive::new(3);
+                let mut offered = Vec::new();
+                for i in 0..40 {
+                    x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                    let c = g[(x >> 33) as usize % g.len()];
+                    offered.push(c);
+                    a.offer(Variant { label: format!("v{i}"), crit: c, payload: i }, &obj);
+                }
+                let best = offered.iter().copied().reduce(|b, c| if obj.better(&c, &b) { c } else { b }).expect("offers");
+                let pick = a.items[a.pick(&obj).expect("pick")].crit;
+                assert!(!obj.better(&best, &pick), "rank {rank:?} seed {seed}: lost {best:?}, picked {pick:?}");
+            }
+        }
+    }
+
+    /// rank-order: `[optimize] rank` loads only known keys, each once; errors not first warns.
+    #[test]
+    fn rank_option_validation() {
+        let o = |j: &str| crate::model::Options::from_json(&format!(r#"{{"rank": {j}}}"#));
+        let e = o(r#"["errors", "lenght"]"#).expect_err("unknown key");
+        assert!(e.contains("lenght") && e.contains("length"), "{e}");
+        let e = o(r#"["errors", "vias", "errors"]"#).expect_err("twice");
+        assert!(e.contains("`errors` twice"), "{e}");
+        let ok = o(r#"["errors", "vias", "length"]"#).expect("valid");
+        assert_eq!(ok.rank, vec![RankKey::Errors, RankKey::Vias, RankKey::Length]);
+        assert!(ok.load_warnings.is_empty(), "{:?}", ok.load_warnings);
+        let w = o(r#"["length", "errors"]"#).expect("allowed");
+        assert!(w.load_warnings.iter().any(|x| x.contains("starts with `length`")), "{:?}", w.load_warnings);
+        assert!(o("[]").expect("empty = preset").rank.is_empty());
     }
 }
