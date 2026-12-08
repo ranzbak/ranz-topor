@@ -476,3 +476,11 @@ def test_threads_reaches_engine(tmp_path, monkeypatch):
     assert cfg.engine_options()["threads"] == 6
     monkeypatch.setattr("os.cpu_count", lambda: 1)
     assert cfg.engine_options()["threads"] == 1
+
+
+@pytest.mark.parametrize("rank", ['["errors", "lenght"]', '["vias", "errors", "vias"]'])
+def test_bad_rank_list_warns_and_uses_the_preset(tmp_path, rank):
+    (tmp_path / "topor.toml").write_text(f"version = 1\n[optimize]\nrank = {rank}\n")
+    cfg, findings = load_config(tmp_path)
+    assert codes(findings).count("CFG_VALUE") == 1
+    assert cfg.get("optimize", "rank") == []
