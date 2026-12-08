@@ -500,9 +500,9 @@ impl Judge<'_, '_> {
     /// the layer refinement's final model when it was taken for this packer, bottom layer,
     /// price, state and labels ([`super::super::refine::FinalCap`]); otherwise the model is built.
     fn reused(&self, st: &State, lr: &layers::LayerReport) -> Option<((usize, f64), f64, f64)> {
-        let Judge { opts, lay, overflow_mm, .. } = *self;
+        let Judge { lay, overflow_mm, .. } = *self;
         let (packer, bottom) = (&*lay.packer, lay.bottom);
-        let f = lr.fin_cap.filter(|_| opts.measure_reuse)?;
+        let f = lr.fin_cap?;
         if f.packer != packer as *const Packer as usize {
             super::super::refine::meter::REUSE_PTR_MISS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }

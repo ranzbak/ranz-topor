@@ -162,41 +162,26 @@ def _consumers() -> str:
                      for p in sorted((ROOT / base).glob("*.py")) if p.name not in skip)
 
 
-def test_keys_without_effect_say_so():
-    """Ruling C34 / F I-7: a live key that the running version does not apply keeps its key, and its doc string
-    (rendered into topor.toml and configuration.md) ends with the no-effect marker; a key that is applied carries
-    no marker. After A9 / A7 every formerly no-effect key is live, so the marked set is empty; the rule stays
-    checked: marked set == the keys with no consumer (no engine field, never read in plugin/ or toporlib/)."""
+def test_no_key_says_it_has_no_effect():
+    """Ruling C34 / F I-7: every live key is applied (A9 / A7), so no doc string, topor.toml or configuration.md
+    carries the no-effect marker; a key whose 0.4.0 effect is partial ends with the precise statement (PARTIAL)."""
     by = schema.SETTINGS_BY_KEY
-    src = _consumers()
-    marked = {k for k, s in by.items() if NO_EFFECT in s.doc}
-    consumerless = {k for k, s in by.items()
-                    if not s.engine_field and schema.available(s) and s.section != "layers"
-                    and f'"{s.key}"' not in src}
-    assert marked == consumerless, f"marked without effect != no consumer: {sorted(marked ^ consumerless)}"
-    for k in marked:
-        assert by[k].doc.endswith(NO_EFFECT), (k, by[k].doc)
-        assert schema.available(by[k])  # stays a live key: a user's value carries into the next version
+    assert not [k for k, s in by.items() if NO_EFFECT in s.doc]
     for k, words in PARTIAL.items():
         last = by[k].doc.rsplit("(", 1)[-1]
         assert "0.4.0" in last and words in last and by[k].doc.endswith(".)"), (k, by[k].doc)
     md = (ROOT / "docs/user/configuration.md").read_text()
-    text = render_toml(Config.defaults())
-    assert md.count(NO_EFFECT) == len(marked) and text.count(NO_EFFECT) == len(marked)
+    assert NO_EFFECT not in md and NO_EFFECT not in render_toml(Config.defaults())
     assert "| `run.detour_reference` |" in md  # removed in the CL cleanup: listed under Removed keys
 
 
-def test_live_plugin_keys_have_a_consumer_or_the_marker():
-    """Every live key the engine does not take (engine_field None) is read somewhere in plugin/ or toporlib/,
-    or says that it has no effect in 0.4.0."""
+def test_live_plugin_keys_have_a_consumer():
+    """Every live key the engine does not take (engine_field None) is read somewhere in plugin/ or toporlib/."""
     src = _consumers()
     for s in schema.SETTINGS:
         if s.engine_field or not schema.available(s) or s.section == "layers":
             continue
-        if NO_EFFECT in s.doc:
-            assert f'"{s.key}"' not in src, f"{s.section}.{s.key} is read but documented as without effect"
-            continue
-        assert f'"{s.key}"' in src, f"{s.section}.{s.key}: no consumer and no '{NO_EFFECT}'"
+        assert f'"{s.key}"' in src, f"{s.section}.{s.key}: no consumer"
 
 
 def test_timeout_doc_says_what_is_charged():

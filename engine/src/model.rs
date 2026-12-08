@@ -1462,10 +1462,6 @@ pub struct Options {
     /// order (the plans and copper do not depend on it); only the time does.
     #[serde(with = "lanes_opt")]
     pub refine_lanes: usize,
-    /// `[optimize] measure_reuse` (par-refine item 3): the plan's measure takes the violations of
-    /// the capacity model the layer refinement ended with ([`crate::topo::refine::FinalCap`])
-    /// instead of building the model again from the same layers. Default true; false = the measure before par-refine.
-    pub measure_reuse: bool,
     /// `[optimize] loop_judge` (loop-local, docs/dev/design/loop-local.md): how the TopoR loop
     /// prices a re-lay's layering. `"local"` (default) = the moved wires and the wires they cross
     /// are laid on the layers again, every other wire keeps its layers, and the predicted
@@ -1667,10 +1663,6 @@ pub struct Options {
     /// left to the plan and the drawing (the behaviour before 5.10). Not the classic router's
     /// removed `[search] exit_stubs`.
     pub pad_exit_stubs: bool,
-    /// M-C (`topor.toml [vias] reserve_sites`): a via the plan puts in a triangle takes its site
-    /// there; another net's via planned in the same small triangle counts as a via without a site,
-    /// so P3/P4 move it or reroute its wire before the drawing (true, default).
-    pub reserve_via_sites: bool,
     /// thick-layer M3 (`topor.toml [vias] site_planned`): the site test of a planned via also
     /// counts the other nets' planned lanes (their taut paths, half width plus clearance, on every
     /// layer: a through via blocks them all), and an end-traversal site must lie between the two
@@ -1731,11 +1723,6 @@ pub struct Options {
     /// made (a via is round: no exit direction to keep). Below 1, a bend saved beside the via pays
     /// for the turn; 0 = the via leg turns for free (ties then go by form order).
     pub via_turn_share: f64,
-    /// M-45 (`[drawing] octilinear_room`): with the octilinear style, the planner (P3 / P4) and
-    /// the drawing's packing count the room an octilinear wire takes in a passage (the octagon
-    /// around a wrapped corner, the 0/45 degree legs of a slanted stretch; `demand::octi_stretch`)
-    /// instead of the any-angle room.
-    pub octi_room: bool,
     /// P6 (c) (`[drawing] pull_taut`): every drawn run is pulled taut inside its corridor (a
     /// vertex goes where the straight leg keeps every rule and the side of every wire not drawn
     /// yet; `draw::Drawer::pull_taut`).
@@ -1772,11 +1759,6 @@ pub struct Options {
     /// ladder (det s0, 4 boards) it has 12 fewer new DRC items than bends with the same
     /// unconnected, vias and routed (first-draw-45 r9, lead decision 2026-11-21).
     pub octi_order: OctiOrder,
-    /// first-draw-45 P2 (`[drawing] octi_own_portals`): in the first draw's octilinear form, an
-    /// edge the run's own taut path crosses (no portal of its sleeve) opens in the room the plan
-    /// left free there (up to an undrawn wire's planned crossing less the spacing); false = the
-    /// whole edge stays a wall (the behaviour before). Default true.
-    pub octi_own_portals: bool,
     /// first-draw-45 P4 step 2 (`[drawing] octi_straighten`): with style = "octilinear", after the
     /// drawing every wire in the draw (sweep) order, to a fixpoint of at most 4 passes, gets its stretches of two or more bends
     /// redrawn as one straight, elbow or Z form where that is cheaper on the octilinear DP's scale
@@ -2127,7 +2109,6 @@ impl Default for Options {
             loop_time_share: 1.0,
             threads: 0,
             refine_lanes: 0,
-            measure_reuse: true,
             loop_judge: LoopJudge::default(),
             local_depth: 1,
             draw_lanes: 0,
@@ -2175,14 +2156,12 @@ impl Default for Options {
             bend_spacing_mm: 0.5,
             short_leg_mm: 2.0,
             via_turn_share: 0.5,
-            octi_room: true,
             draw_pull_taut: true,
             neck_trim: true,
             pad_tip_anchor: true,
             realise: Realise::default(),
             erbs_conflict_keep: KeepMode::default(),
             octi_order: OctiOrder::default(),
-            octi_own_portals: true,
             octi_straighten: true,
             straighten_passes: 4,
             erbs_gap_keep_max_mm: 0.15,
@@ -2201,7 +2180,6 @@ impl Default for Options {
             grid_track_nm: [0, 0],
             grid_via_nm: [0, 0],
             grid_origin_nm: [0, 0],
-            reserve_via_sites: true,
             // thick-layer A/B tl3/tl4 (det s0): off; reasons in reports/thick-layer-20261123-0215.md.
             via_site_planned: false,
             via_site_lanes: false,
@@ -2365,13 +2343,13 @@ pub const REMOVED_KEYS: &[&str] = &[
     "escape_take", "escape_walk", "existing_copper", "exit_stubs", "expert", "failed_pressure", "feedback_max_rip", "finish_patience", "finish_when_stable",
     "float_wire", "forced_shrink", "free_wire_cross", "history_fade", "initial", "junction_angle_exp",
     "keep_failed_vias", "lane_walls", "layer_direction", "loop_history", "loop_history_fade", "loop_p4",
-    "loop_p4_test_fail", "loop_shadow", "max_vias_per_connection", "min_gain_pct", "mm_per_via", "neck_in_drawing",
+    "loop_p4_test_fail", "loop_shadow", "max_vias_per_connection", "measure_reuse", "min_gain_pct", "mm_per_via", "neck_in_drawing", "octi_own_portals", "octi_room", "octi_own_portals", "octi_room",
     "opt_branch_move", "opt_loop", "opt_site_move", "opt_site_move_detour", "osc_amp_max", "osc_amp_min",
     "oscillation", "overflow_softness", "pad_bridge_max_nm", "partial_routes", "pathfinder_iter_cap", "patience",
     "pattern_moves", "pattern_share", "pattern_stuck", "pinned", "plane_via_max_nm", "plane_via_ring",
     "plane_via_share", "plane_via_share_max_nm", "pour_cut_cost_nm", "pour_listed_via_goals", "preloop_p4",
     "profile", "reduction_len_slack_pct", "refine_reference", "refine_test_window", "refit_forced",
-    "relax_iter_cap", "relay_count_fade", "reserved_keep_neck", "rip_pass", "ripup_growth", "ripup_max_per_pair",
+    "relax_iter_cap", "relay_count_fade", "reserve_via_sites", "reserved_keep_neck", "rip_pass", "ripup_growth", "ripup_max_per_pair",
     "skip_self_check", "soft_cuts", "stable_window", "stitch_pitch_nm", "strict_unfit_edges", "thermal_pad_vias",
     "via_cost_by_code", "via_cost_by_net", "via_cost_nm", "via_pair_hold", "via_pair_min", "via_pair_one_side",
     "via_reduce", "via_reduction", "via_relaxation", "via_shift_mm", "via_shove", "zero_slack_failed",

@@ -1284,7 +1284,7 @@ impl<'d> Drawer<'d> {
         let mut gates: Vec<(Vec2, Vec2, f64, f64, f64)> = Vec::new();
         // fd45 r10: the undrawn wires on the opened edges (their planned paths become walls below).
         let mut opened_for: std::collections::BTreeSet<WireId> = std::collections::BTreeSet::new();
-        if self.opts.octi_own_portals {
+        {
             let mut seen: crate::fxhash::FxHashSet<usize> = crate::fxhash::FxHashSet::default();
             for &t in &region {
                 for &e in &pr.tri_edges[t] {
