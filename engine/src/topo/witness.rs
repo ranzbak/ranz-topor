@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Instant;
 
-pub const MM: f64 = 1e6;
+pub use crate::geom::MM;
 /// Tolerance of the point-on-line tests (nm).
 const TOL: f64 = 1.0;
 

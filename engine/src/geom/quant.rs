@@ -34,6 +34,14 @@ impl IVec2 {
             y: self.y as f64,
         }
     }
+    /// A point of an output item (KiCad frame, y down) in the model's math frame (y up): the
+    /// inverse of `route::kicad`.
+    pub fn math(self) -> Vec2 {
+        Vec2 {
+            x: self.x as f64,
+            y: -(self.y as f64),
+        }
+    }
 }
 
 /// Round half away from zero (KiCad `KiROUND`); saturates at the `i32` range.

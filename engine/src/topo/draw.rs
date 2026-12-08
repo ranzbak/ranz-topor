@@ -1819,7 +1819,7 @@ impl<'a> Drawer<'a> {
                 let li = b.signal_layers.iter().position(|&l| l == t.layer).unwrap_or(0);
                 let clear = self.model.rules.clearance_of(t.net) as f64;
                 self.add_ent(Ent {
-                    core: Core::Seg(Vec2 { x: f64::from(a.x), y: -f64::from(a.y) }, Vec2 { x: f64::from(e.x), y: -f64::from(e.y) }),
+                    core: Core::Seg(a.math(), e.math()),
                     grow: 0.5 * t.width as f64,
                     mask: 1 << li,
                     net: Some(t.net),
@@ -3831,7 +3831,7 @@ pub fn viols_measured(model: &BoardModel, _opts: &Options, checker: &Checker, id
                 }),
                 Item::Track(t) => {
                     let TrackPrim::Seg { a, b } = t.prim else { continue };
-                    let (a, b) = (Vec2 { x: f64::from(a.x), y: -f64::from(a.y) }, Vec2 { x: f64::from(b.x), y: -f64::from(b.y) });
+                    let (a, b) = (a.math(), b.math());
                     let len = (b - a).len();
                     // Probes along the segment: which parameters `t` in [0, 1] are below the
                     // rule against this object. Coarse (every 0.5 mm, at most 48), then every
@@ -4144,7 +4144,7 @@ impl<'a> Drawer<'a> {
             .filter_map(|it| {
                 let Item::Track(t) = it else { return None };
                 let TrackPrim::Seg { a, b } = t.prim else { return None };
-                let (a, b) = (Vec2 { x: f64::from(a.x), y: -f64::from(a.y) }, Vec2 { x: f64::from(b.x), y: -f64::from(b.y) });
+                let (a, b) = (a.math(), b.math());
                 Some(Viol {
                     kind: "connection_width",
                     at: (a + b) * 0.5,
@@ -4290,7 +4290,7 @@ impl<'a> Drawer<'a> {
         items.iter().all(|it| {
             let Item::Track(t) = it else { return true };
             let TrackPrim::Seg { a, b } = t.prim else { return true };
-            let (a, b) = (Vec2 { x: f64::from(a.x), y: -f64::from(a.y) }, Vec2 { x: f64::from(b.x), y: -f64::from(b.y) });
+            let (a, b) = (a.math(), b.math());
             let prim = crate::geom::Prim::Seg(crate::geom::Seg { a, b });
             pads.iter().all(|&i| {
                 let pad = &self.model.pads[i];
@@ -4320,7 +4320,7 @@ impl<'a> Drawer<'a> {
             return true;
         }
         let TrackPrim::Seg { a, b } = t.prim else { return true };
-        let (a, b) = (Vec2 { x: f64::from(a.x), y: -f64::from(a.y) }, Vec2 { x: f64::from(b.x), y: -f64::from(b.y) });
+        let (a, b) = (a.math(), b.math());
         let prim = crate::geom::Prim::Seg(crate::geom::Seg { a, b });
         let tol = self.model.rules.max_error as f64;
         let ok = |d: f64| d - 0.5 * t.width as f64 >= tol || d <= 0.0;
@@ -6041,8 +6041,7 @@ impl<'a> Drawer<'a> {
         if new.is_some() || st.len() != out.necks.len() {
             let at = |k: usize, start: bool| -> Vec2 {
                 let Item::Track(t) = &out.items[k] else { unreachable!("tracks only") };
-                let p = if start { t.prim.start() } else { t.prim.end() };
-                Vec2 { x: p.x as f64, y: -(p.y as f64) }
+                (if start { t.prim.start() } else { t.prim.end() }).math()
             };
             out.necks = st.iter().map(|&(i, j, wn, l)| (if i > 0 && j + 1 == n { at(j, false) } else { at(i, true) }, wn, l)).collect();
             if new.is_none() {

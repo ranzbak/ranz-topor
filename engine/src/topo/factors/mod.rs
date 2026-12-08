@@ -52,7 +52,7 @@ use super::state::{interleave, EdgeId, ObsId, State, TriId, Wire, WireId};
 use crate::geom::Vec2;
 use std::collections::BTreeMap;
 
-const MM: f64 = 1e6;
+use crate::geom::MM;
 
 /// Something a move does. Fields are typed; the unit of each is in its doc.
 #[derive(Clone, Debug, PartialEq)]

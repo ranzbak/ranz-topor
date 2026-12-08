@@ -24,7 +24,7 @@ use crate::geom::Vec2;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
-const MM: f64 = 1e6;
+use crate::geom::MM;
 
 /// Format tag and version of [`plan_json`] (readers: `toporlib/plandump.py`).
 pub const FORMAT: &str = "topor-plan";

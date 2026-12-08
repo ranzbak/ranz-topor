@@ -44,7 +44,7 @@ use crate::geom::Vec2;
 use crate::fxhash::FxHashMap;
 use std::f64::consts::FRAC_PI_4;
 
-const MM: f64 = 1e6;
+use crate::geom::MM;
 /// Most nodes of one run (taut vertices always kept); above it the farthest octagon nodes go.
 const MAX_NODES: usize = 260;
 /// draw-loss-shorts C: the longest via side wall ([`Drawer::via_side_walls`], nm).

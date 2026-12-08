@@ -98,7 +98,7 @@ use self::draw_phase::*;
 mod draw_book;
 use self::draw_book::*;
 
-const MM: f64 = 1e6;
+use crate::geom::MM;
 
 /// Failure reason of a differential pair (counted separately in the gate).
 pub const DIFF_PAIR: &str = "diff pair: not in the rough version";

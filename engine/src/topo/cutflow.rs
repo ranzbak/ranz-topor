@@ -43,7 +43,7 @@ use crate::geom::dist::seg_dist;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
-const MM: f64 = 1e6;
+use crate::geom::MM;
 
 /// The plan to measure: the State with its labels and planned via traversals.
 pub struct Plan<'a> {
