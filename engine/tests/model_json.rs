@@ -527,3 +527,34 @@ fn pour_fills_and_via_options_round_trip() {
     assert_eq!((f.outer[0].x, f.outer[0].y), (1000, -2000));
     assert_eq!((f.outer[1].x, f.outer[1].y), (3000, 4000));
 }
+
+/// O4: a model the engine would route wrongly (or panic on deep in the route) is refused at load, naming the item.
+#[test]
+fn bad_model_fails_loud_at_load() {
+    let head = r#""layers": [ { "id": 0 }, { "id": 2 } ], "nets": [ { "code": 1, "name": "A" } ],"#;
+    let ok = |body: &str| BoardModel::from_json(&format!("{{ {head} {body} }}"));
+    let pad = |net: i32, layer: u32, d: i64| {
+        format!(
+            r#""pads": [ {{ "uuid": "pu", "ref": "U1", "number": "7", "net": {net}, "center": [0, 0], "layers": [{layer}],
+                           "shapes": {{ "{layer}": {{ "kind": "circle", "d": {d} }} }} }} ]"#
+        )
+    };
+    assert!(ok(&pad(1, 2, 1_000_000)).is_ok());
+    assert!(ok(&pad(0, 0, 1_000_000)).is_ok(), "net 0 = no net");
+    let e = ok(&pad(1, 5, 1_000_000)).unwrap_err();
+    assert!(e.contains("U1.7") && e.contains("layer 5"), "{e}");
+    let e = ok(&pad(9, 0, 1_000_000)).unwrap_err();
+    assert!(e.contains("U1.7") && e.contains("net 9"), "{e}");
+    let e = ok(&pad(1, 0, 0)).unwrap_err();
+    assert!(e.contains("U1.7") && e.contains("not positive"), "{e}");
+    let e = ok(r#""vias": [ { "uuid": "v1", "net": 1, "at": [0, 0], "d": 600000, "layers": [0, 7] } ]"#).unwrap_err();
+    assert!(e.contains("via v1") && e.contains("layer 7"), "{e}");
+    let e = ok(r#""kept": [ { "uuid": "k1", "net": 1, "layer": 3, "width": 200000, "prim": { "kind": "seg", "a": [0, 0], "b": [1, 1] } } ]"#).unwrap_err();
+    assert!(e.contains("kept item k1") && e.contains("layer 3"), "{e}");
+    let e = ok(r#""pours": [ { "uuid": "z1", "net": 4, "layers": [0] } ]"#).unwrap_err();
+    assert!(e.contains("pour z1") && e.contains("net 4"), "{e}");
+    let e = ok(r#""keepouts": [ { "name": "KO", "layers": [6] } ]"#).unwrap_err();
+    assert!(e.contains("keepout KO"), "{e}");
+    let e = ok(r#""rules": { "per_net": { "8": { "clearance": 200000, "width": 200000, "via_d": 600000, "via_drill": 300000, "netclass": "", "width_source": "" } } }"#).unwrap_err();
+    assert!(e.contains("rules of net 8"), "{e}");
+}

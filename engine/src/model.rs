@@ -597,8 +597,76 @@ impl BoardModel {
     /// Parse the wire JSON (KiCad frame) and convert to the math frame (`y` negated).
     pub fn from_json(s: &str) -> Result<Self, String> {
         let mut m: BoardModel = serde_json::from_str(s).map_err(|e| format!("model json: {e}"))?;
+        m.validate()?;
         m.flip_y();
         Ok(m)
+    }
+
+    /// Fail fast on a model the engine would route wrongly or panic on deep inside (O4): every layer
+    /// an item names is in `layers`, every net code is in `nets` (0 = no net), per-net rules name known
+    /// nets, sizes are positive and finite. The error names the item. A model without a layer (net)
+    /// table is a bare fixture: that table is not checked. O(items).
+    pub fn validate(&self) -> Result<(), String> {
+        let layer = |what: &str, l: u32| match self.layers.is_empty() || self.layers.iter().any(|x| x.id == l) {
+            true => Ok(()),
+            false => Err(format!("model json: {what} is on layer {l}, which is not in `layers`")),
+        };
+        let net = |what: &str, n: i32| match n == 0 || self.nets.is_empty() || self.nets.iter().any(|x| x.code == n) {
+            true => Ok(()),
+            false => Err(format!("model json: {what} has net {n}, which is not in `nets`")),
+        };
+        let pos = |what: &str, v: i64| if v > 0 { Ok(()) } else { Err(format!("model json: {what} has size {v}, which is not positive")) };
+        for p in &self.pads {
+            let w = format!("pad {}.{} ({})", p.ref_, p.number, p.uuid);
+            net(&w, p.net)?;
+            p.layers.iter().chain(p.shapes.keys()).try_for_each(|&l| layer(&w, l))?;
+            if !p.rotation_deg.is_finite() {
+                return Err(format!("model json: {w} has a rotation that is not finite"));
+            }
+            for sh in p.shapes.values() {
+                match sh {
+                    PadShape::Circle { d } => pos(&w, *d)?,
+                    PadShape::Rect { w: a, h } | PadShape::RoundRect { w: a, h, .. } | PadShape::Oval { w: a, h } => {
+                        pos(&w, *a)?;
+                        pos(&w, *h)?
+                    }
+                    PadShape::Poly { .. } => {}
+                }
+            }
+        }
+        for v in &self.vias {
+            let w = format!("via {}", v.uuid);
+            net(&w, v.net)?;
+            v.layers.iter().try_for_each(|&l| layer(&w, l))?;
+            pos(&w, v.d)?;
+        }
+        for k in &self.kept {
+            let w = format!("kept item {}", k.uuid);
+            net(&w, k.net)?;
+            layer(&w, k.layer)?;
+            pos(&w, k.width)?;
+        }
+        for c in &self.copper_shapes {
+            let w = format!("copper shape {}", c.uuid);
+            net(&w, c.net)?;
+            layer(&w, c.layer)?;
+        }
+        for k in &self.keepouts {
+            k.layers.iter().try_for_each(|&l| layer(&format!("keepout {}", k.name), l))?;
+        }
+        for p in &self.pours {
+            let w = format!("pour {}", p.uuid);
+            net(&w, p.net)?;
+            p.layers.iter().try_for_each(|&l| layer(&w, l))?;
+        }
+        for (&n, r) in &self.rules.per_net {
+            let w = format!("rules of net {n}");
+            net(&w, n)?;
+            if r.clearance < 0 || r.width < 0 || r.via_d < 0 {
+                return Err(format!("model json: {w} has a negative clearance, width or via size"));
+            }
+        }
+        Ok(())
     }
 
     fn flip_y(&mut self) {
