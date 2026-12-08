@@ -98,7 +98,7 @@ use self::draw_phase::*;
 mod draw_book;
 use self::draw_book::*;
 
-const MM: f64 = 1e6;
+use crate::geom::MM;
 
 /// Failure reason of a differential pair (counted separately in the gate).
 pub const DIFF_PAIR: &str = "diff pair: not in the rough version";
@@ -163,6 +163,7 @@ fn round_delta((name, d): (&str, f64)) -> String {
         "score" => format!("weighted score {d:+.1} mm"),
         "necking" => format!("necking {d:+.1} mm-eq"),
         "area" => format!("area {d:+.1} mm²"),
+        "penalty" => format!("violation price {d:+.1} mm"),
         _ => format!("{name} {d:+.0}"),
     }
 }
@@ -427,13 +428,14 @@ pub fn route_topo(model: &BoardModel, opts: &Options, ctl: &RunControl, post: &m
         None => opts,
     };
     let n = opts.runs.max(1);
-    let obj = Objective::from_options(opts.objective, Registry::of(&opts.factors).via_mm(), opts.pick).with_best_penalty(opts.best_penalty);
+    let obj = Objective::of(opts, Registry::of(&opts.factors).via_mm());
     ctl.update("setup", 0, 0, 0, 0, 0.0);
     ctl.with_progress(|p| {
         p.runs = n as u32;
         p.rounds = opts.topo_rounds.max(1) as u32;
         // the run's weights (header hints), not the last written criteria's
         p.error_weights = super::archive::kind_extra(opts).map(|x| x + 1.0);
+        p.rank = obj.rank().iter().map(|k| k.name().to_string()).collect();
     });
     ctl.stage(1, opts.topo_rounds.max(1) as u32, "plane stubs (pads of plane nets onto their pour)");
     ctl.limit.init(opts.wall_clock_s); // live limit (control::TimeLimit): the caller may change it during the run
@@ -564,6 +566,7 @@ pub fn route_topo(model: &BoardModel, opts: &Options, ctl: &RunControl, post: &m
     if let Some(l) = bests_line {
         best.warnings.push(l);
     }
+    best.warnings.push(format!("results judged by rank {} ([optimize] rank; empty = the preset of pick = \"{}\"): the first key that differs decides, lower wins", super::archive::rank_text(&obj), opts.pick));
     if let Some(t) = coord.gate.table.as_ref() {
         let (rows, offers, _) = t.summary();
         let (restarts, new_row) = t.restart_stats();
@@ -718,10 +721,6 @@ pub const OVERRUN_CAP_LINE: &str = "WARNING: time limit overrun cap reached";
 
 /// The reason of a connection the time limit left undrawn (the drawing was the step that ran).
 const DRAW_CUT: &str = "time limit reached before this connection was drawn";
-
-/// The reason of a connection a Cancel / OK left undrawn in a drawing that it ends (a whole-route
-/// cycle of `[optimize] loop = "cycles"`; the TopoR loop's one drawing runs through a Cancel).
-const DRAW_CANCEL: &str = "Accept came before this connection was drawn";
 
 /// The start of the loud line when the time limit, acting as hard, cut a step of the drawing.
 pub const DRAWING_CUT_LINE: &str = "WARNING: the drawing was cut by the hard time limit";
@@ -1238,14 +1237,10 @@ impl<'a> RoundStop<'a> {
     pub(super) fn expired(&self) -> bool {
         (!self.draw_through.get() && self.stop_now()) || self.limit_cut() || self.plan_over() || self.ctl.is_discarded()
     }
-    /// The reason of a connection the drawing did not reach: a Cancel / OK's or the limit's (a
-    /// Cancel wins when both hold; verify-m2c 4: a Cancel wrote the limit's reason before).
+    /// The reason of a connection the drawing did not reach: only the limit's (the one drawing runs
+    /// through a Cancel / OK, `draw_through`).
     fn draw_cut_reason(&self) -> (FailKind, &'static str) {
-        if !self.draw_through.get() && self.stop_now() {
-            (FailKind::Other, DRAW_CANCEL)
-        } else {
-            (FailKind::DrawCut, DRAW_CUT)
-        }
+        (FailKind::DrawCut, DRAW_CUT)
     }
     /// [`RoundStop::expired`] in the initial routing (P2): a Cancel / OK there marks the plan cut.
     pub(super) fn cut_here(&self) -> bool {

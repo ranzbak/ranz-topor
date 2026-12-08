@@ -306,6 +306,8 @@ WORDING: dict[str, dict[str, str]] = {
         "delta_score": "weighted score {d} mm",
         "delta_necking": "necking {d} mm-eq",
         "delta_area": "area {d} mm²",
+        "delta_penalty": "violation price {d} mm",
+        "rank_tip": "Results are judged in this order ([optimize] rank): {rank}. The first key that differs decides.",
     },
     "preview": {
         "title": "Topor — Preview: {board}",
@@ -589,7 +591,7 @@ def score_delta(decider: str, delta: float, kind: str = "") -> str:
         return W["delta_errors_kind"].format(d=d, kind=kind) if kind else W["delta_errors"].format(d=d)
     if decider == "length":
         return W["delta_length"].format(d=f"{delta / 1000:+.3f}")
-    if decider in ("score", "area", "necking"):
+    if decider in ("score", "area", "necking", "penalty"):
         return W[f"delta_{decider}"].format(d=f"{delta:+.1f}")
     key = f"delta_{decider}"
     return W[key].format(d=f"{delta:+.0f}") if key in W else f"{decider} {delta:+g}"
@@ -1712,6 +1714,8 @@ class ProgressDialog(_Base):
         """Fill the score rows from the engine's progress (``score_rows``); the verdict in its tone's colour (green:
         the last round beat the best, amber: worse; ``verdict_tone``)."""
         rows, verdict = score_rows(p)
+        if p.rank and not self.score_verdict.GetToolTipText():
+            self.score_verdict.SetToolTip(WORDING["progress"]["rank_tip"].format(rank=" > ".join(p.rank)))
         weights = tuple(p.error_weights)
         if weights and weights != self._tip_weights:
             self._score_tips(weights)

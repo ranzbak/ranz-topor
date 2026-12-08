@@ -44,7 +44,7 @@ MESSAGES: dict[str, Msg] = {
         "topor.toml could not be created (folder not writable); the built-in defaults are used and no choice can be saved.",
         "Make the project folder writable (KiCad → File → Save As to a folder you own) or accept the built-in defaults."),
     "CFG_PARSE": Msg("warning",
-        "topor.toml is not valid TOML, so the whole file is ignored and the built-in defaults are used.",
+        "topor.toml (the project's or the account-wide one, named in the finding) is not valid TOML, so the whole file is ignored and its keys keep the other file's value or the built-in default.",
         "Fix the syntax at the reported line, or delete topor.toml to get a fresh commented one on the next run (run.timeout_s is the first key)."),
     "CFG_VERSION": Msg("warning",
         "topor.toml carries a version this plugin does not read; keys may be misread.",

@@ -403,7 +403,6 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
         let mo = super::super::cutflow::MeasureOpts::from_options(opts);
         let stops = super::super::erbs::ErbsOpts {
             deadline: if erbs_soft { None } else { ctl.deadline().map(|d| d.max(rstop.floor)) },
-            stop: (!rstop.draw_through.get()).then(|| ctl.cancel.clone()),
             limit: Some(ctl.limit.clone()),
             draw_start: erbs_soft.then_some(t_draw_c),
             floor: Some(rstop.floor),
@@ -417,13 +416,12 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
             Ok(r) => {
                 use super::super::erbs::ErbsStop;
                 // `[run] drawing_grace_s` (soft limit): the stretches the drawing bound cut, for the report: only when
-                // the bound stopped ERBS first (not the cap, not a Cancel).
+                // the bound stopped ERBS first (not the cap).
                 if r.timed_out > 0 && r.stopped == Some(ErbsStop::Bound) {
                     ctl.limit.note_draw_grace_erbs(r.timed_out);
                 }
                 if r.timed_out > 0 {
                     let by = match r.stopped {
-                        Some(ErbsStop::Cancel) => "Accept stopped the run",
                         Some(ErbsStop::Bound) => "[run] drawing_grace_s passed past the time limit",
                         _ if ctl.limit.hard_mode() => "the time limit passed ([run] timeout_mode = hard)",
                         _ => "the overrun cap passed ([run] timeout_overrun_s, or the plugin's CPU-clock cap; the soft limit then acts as the hard one)",
@@ -882,7 +880,7 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
         for it in &items {
             let Item::Track(t) = it else { continue };
             let crate::geom::quant::TrackPrim::Seg { a, b } = t.prim else { continue };
-            let (a, b) = (Vec2 { x: f64::from(a.x), y: -f64::from(a.y) }, Vec2 { x: f64::from(b.x), y: -f64::from(b.y) });
+            let (a, b) = (a.math(), b.math());
             let near = outline
                 .iter()
                 .map(|&(c, d)| super::super::draw::seg_seg_dist(a, b, c, d))
@@ -2074,14 +2072,13 @@ fn trace_src(ri: &RoundIn, st: &State, wire_conn: &[usize], conn_of: &[usize], d
             let runs = wo.runs.iter().enumerate().map(|(r, (l, pts))| (sig.get(*l).copied().unwrap_or(u32::MAX), pts.clone(), wo.run_src.get(r).map_or_else(|| "sequential".to_string(), |s| run_src_name(*s)))).collect();
             let vias = wo.vias.iter().enumerate().map(|(i, &(p, sz))| (p, sz.d, dr.via_why.get(&(w, i)).cloned().unwrap_or(serde_json::Value::Null))).collect();
             let conn = wire_conn.get(w).filter(|&&c| c != usize::MAX).map_or(usize::MAX, |&c| conn_of[c]);
-            let k = |p: crate::geom::quant::IVec2| Vec2 { x: f64::from(p.x), y: -f64::from(p.y) };
             let segs = wo
                 .items
                 .iter()
                 .filter_map(|it| match it {
                     Item::Track(t) => Some((t.layer, match t.prim {
-                        crate::geom::quant::TrackPrim::Seg { a, b } => vec![k(a), k(b)],
-                        crate::geom::quant::TrackPrim::Arc { start, mid, end } => vec![k(start), k(mid), k(end)],
+                        crate::geom::quant::TrackPrim::Seg { a, b } => vec![a.math(), b.math()],
+                        crate::geom::quant::TrackPrim::Arc { start, mid, end } => vec![start.math(), mid.math(), end.math()],
                     })),
                     _ => None,
                 })

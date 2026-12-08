@@ -53,7 +53,6 @@ pub enum K {
     TryLayers,
     PairMove,
     Relabel,
-    FixLayers,
     Junctions,
     StSweep,
     StUncrossReopt,
@@ -105,7 +104,6 @@ const NAMES: &[&str] = &[
     "try_layers",        // Sp::try_layers (measure inside)
     "pair_move",         // Sp::pair_move
     "relabel",           // layers::relabel
-    "fix_layers",        // tree::fix_layers
     "junctions",         // tree::junctions
     "st_sweep",          // cycle lap: the sweep (re-lays one by one)
     "st_uncross_reopt",  // cycle lap: uncross_all + layer re-optimisation + via-rose candidates

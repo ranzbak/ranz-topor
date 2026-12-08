@@ -24,7 +24,7 @@ the wires those cross).
    assignment are recomputed"). Every wire outside F keeps its events and labels. The events of F are built afresh. A
    crossing of an F wire with a held wire becomes a fixed-orientation event (2 layers: `pi = 1 - label`; N layers:
    the mask minus the partner's layer, empty mask = unlayerable). The same solvers run on F alone (exact domain-graph
-   solve for 2 layers, greedy + alpha-beta for N), then the tee rule and `tree::fix_layers` on F's junctions. The
+   solve for 2 layers, greedy + alpha-beta for N), then the tee rule and `tree::fix_layers_only` on F's junctions. The
    capacity refinement runs on a CapModel over W' (every wire with a pass on an edge of F, before or after), with
    every event outside F held at its present layer.
 2. **Local price.** `pred_after = pred_before + Δ`, `vias_after = vias_before + Δ`, each Δ measured the same way on

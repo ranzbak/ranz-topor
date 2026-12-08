@@ -558,11 +558,10 @@ fn leg_in_pad(model: &BoardModel, near: &[usize], t: &Item) -> bool {
 pub fn stub_off_centre(model: &BoardModel, items: &[Item]) -> bool {
     let tracks: Vec<&crate::model::TrackItem> = items.iter().filter_map(|i| if let Item::Track(t) = i { Some(t) } else { None }).collect();
     let Some(t0) = tracks.first() else { return false };
-    let math = |q: crate::geom::quant::IVec2| Vec2 { x: f64::from(q.x), y: -f64::from(q.y) };
-    let ends: Vec<Vec2> = tracks.iter().flat_map(|t| [math(t.prim.start()), math(t.prim.end())]).collect();
+    let ends: Vec<Vec2> = tracks.iter().flat_map(|t| [t.prim.start().math(), t.prim.end().math()]).collect();
     let centres: Vec<Vec2> = model.pads.iter().filter(|q| q.net == t0.net).map(|q| q.center.to_vec2()).filter(|c| ends.iter().any(|e| (*e - *c).len() < 1.0e3)).collect();
     let near = cleanup_pads(model, t0.net, &centres);
-    let kept: Vec<Vec2> = items.iter().filter(|i| matches!(i, Item::Track(_)) && !leg_in_pad(model, &near, i)).flat_map(|i| if let Item::Track(t) = i { vec![math(t.prim.start()), math(t.prim.end())] } else { vec![] }).collect();
+    let kept: Vec<Vec2> = items.iter().filter(|i| matches!(i, Item::Track(_)) && !leg_in_pad(model, &near, i)).flat_map(|i| if let Item::Track(t) = i { vec![t.prim.start().math(), t.prim.end().math()] } else { vec![] }).collect();
     centres.iter().any(|c| !kept.iter().any(|e| (*e - *c).len() < 1.0e3))
 }
 
@@ -1127,18 +1126,13 @@ pub fn bga_footprints(model: &BoardModel, overrides: &[String]) -> Vec<BgaArea> 
     out
 }
 
-/// The areas of [`bga_footprints`] without overrides.
-pub fn bga_areas(model: &BoardModel) -> Vec<crate::geom::Aabb> {
-    bga_footprints(model, &[]).into_iter().map(|b| b.area).collect()
-}
-
-/// Whether `p` stands in one of `areas` ([`bga_areas`]).
+/// Whether `p` stands in one of `areas` (the [`bga_footprints`] areas).
 pub fn in_bga(areas: &[crate::geom::Aabb], p: Vec2) -> bool {
     areas.iter().any(|a| p.x >= a.min.x && p.x <= a.max.x && p.y >= a.min.y && p.y <= a.max.y)
 }
 
 /// Whether [`resite`] may move a shared via whose stubs come from the pads at `members` to `p`:
-/// not into a ball-grid area (`areas`, [`bga_areas`]) unless one of those pads stands in it (the
+/// not into a ball-grid area (`areas`, of [`bga_footprints`]) unless one of those pads stands in it (the
 /// room under a BGA is its balls' fan-out; parts under it, e.g. decoupling caps, keep theirs).
 /// O(areas * members).
 pub fn resite_ok(areas: &[crate::geom::Aabb], members: &[Vec2], p: Vec2) -> bool {
@@ -1477,7 +1471,7 @@ pub fn extras(b: &Board, rq: &Req, o: &Out) -> Vec<Extra> {
     let mut pts = vec![c];
     if let [Item::Track(t1), Item::Track(_), ..] = o.items.as_slice() {
         if let TrackPrim::Seg { b, .. } = t1.prim {
-            pts.push(Vec2 { x: f64::from(b.x), y: -f64::from(b.y) });
+            pts.push(b.math());
         }
     }
     pts.push(p);

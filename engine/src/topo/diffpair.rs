@@ -44,7 +44,7 @@ use crate::model::{BoardModel, DiffPairRule, Item, Options};
 use crate::vias::ViaSize;
 use std::collections::{BTreeMap, BTreeSet};
 
-const MM: f64 = 1e6;
+use crate::geom::MM;
 /// cos 22.5 degrees: the outer track of a 45-degree mitre lies `1 / cos 22.5` x its offset from the
 /// centre line's corner.
 const COS225: f64 = 0.923_879_532_511_286_7;
@@ -982,7 +982,7 @@ pub fn realise(ctx: &Ctx, cp: &Coupled, runs: &[(u32, Vec<Vec2>)], start: Ends, 
         its.iter()
             .filter_map(|it| match it {
                 Item::Track(t) => match t.prim {
-                    crate::geom::quant::TrackPrim::Seg { a, b } => Some((t.layer, Vec2 { x: f64::from(a.x), y: -f64::from(a.y) }, Vec2 { x: f64::from(b.x), y: -f64::from(b.y) })),
+                    crate::geom::quant::TrackPrim::Seg { a, b } => Some((t.layer, a.math(), b.math())),
                     _ => None,
                 },
                 Item::Via(_) => None,

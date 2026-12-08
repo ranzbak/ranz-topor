@@ -1,3 +1,6 @@
+/// Nanometres per millimetre: the engine's unit is the nm (model, geometry); every mm <-> nm
+/// conversion in the engine uses this one constant.
+pub const MM: f64 = 1e6;
 /// Arc sagitta below which an arc is emitted as a segment (23 §4.3), nm.
 pub const MIN_SAGITTA_NM: f64 = 5.0;
 /// Arc chord below which an arc is emitted as a segment (23 §4.3), nm.

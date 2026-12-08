@@ -13,7 +13,7 @@
 //!   (Luzin, Popov & Popov 2012, p. 118 fig. 6).
 //!
 //! The k-1 searches per net stay k-1 (one per decomposition connection), so no loop can form.
-//! A junction couples the layers of the trunk and the branch ([`fix_layers`]: the tee rule of
+//! A junction couples the layers of the trunk and the branch ([`fix_layers_only`]: the tee rule of
 //! Polubasov 2001 §5, two arms on one layer, a via on the third arm). When a trunk is ripped up
 //! its branches go with it ([`dependents`]): their junction is gone.
 //!
@@ -334,18 +334,8 @@ pub fn junctions(st: &State) -> Vec<(WireId, usize, WireId, usize, VertId)> {
 /// interval next to the junction). `events` are P3's per-wire `(k, s, label)` lists, `mask` and
 /// `partner` the matching per-event lists; `bottom` is the label of a wire without events.
 /// Returns how many branch ends had to change layer. O(junctions x events).
-pub fn fix_layers(
-    st: &State,
-    events: &mut [Vec<(usize, f64, i32)>],
-    mask: &mut [Vec<u64>],
-    partner: &mut [Vec<Option<(WireId, usize)>>],
-    bottom: i32,
-) -> usize {
-    fix_layers_only(st, events, mask, partner, bottom, None)
-}
-
-/// [`fix_layers`] at the junctions whose branch or trunk is `only[w]` (loop-local: the trees laid
-/// out again; the held trees keep their pins). `None` = every junction.
+/// Only at the junctions whose branch or trunk is `only[w]` (loop-local: the trees laid out
+/// again; the held trees keep their pins). `None` = every junction.
 pub fn fix_layers_only(
     st: &State,
     events: &mut [Vec<(usize, f64, i32)>],

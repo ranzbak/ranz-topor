@@ -452,7 +452,7 @@ fn optimise_in<S: Space>(sp: &mut S, arch: &mut Archive<Gen<S::Var>>, p: &LoopPa
         let _pg = super::prof::g(super::prof::K::Offer);
         let crit = sp.criteria();
         rep.offered += 1;
-        let kept = if arch.items.iter().any(|o| o.crit.covers(&crit)) {
+        let kept = if arch.items.iter().any(|o| obj.covers(&o.crit, &crit)) {
             arch.offered += 1;
             false
         } else {
@@ -1100,7 +1100,7 @@ mod tests {
             stable_patience: 0,
             stop_at_stable: true,
             emphasis: Emphasis::default(),
-            obj: Objective::LengthVias { mm_per_via: 25.0 },
+            obj: Objective::from(crate::topo::archive::Value::LengthVias { mm_per_via: 25.0 }),
             restart: Restart::Stall,
             restart_relays: 2400,
             restart_min_cycles: 8,

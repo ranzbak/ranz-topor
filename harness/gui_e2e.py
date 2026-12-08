@@ -116,7 +116,8 @@ class E2E:
         e.update(HOME=h, XDG_CONFIG_HOME=f"{h}/.config", XDG_DATA_HOME=f"{h}/.local/share",
                  XDG_CACHE_HOME=f"{h}/.cache", XDG_STATE_HOME=f"{h}/.local/state", TMPDIR=str(self.tmpdir()),
                  XDG_RUNTIME_DIR=f"{h}/run", KICAD_CONFIG_HOME=f"{h}/.config/kicad", DISPLAY=self.display,
-                 GDK_BACKEND="x11", NO_AT_BRIDGE="1", RAYON_NUM_THREADS=e.get("RAYON_NUM_THREADS", "4"))
+                 GDK_BACKEND="x11", NO_AT_BRIDGE="1", RAYON_NUM_THREADS=e.get("RAYON_NUM_THREADS", "4"),
+                 TOPOR_NO_ACCOUNT_CONFIG="1")  # the plugin in this KiCad: no account topor.toml, results hermetic
         # KiCad's location variables an `import harness` process carries (harness/kicad_env.PROCESS_VARS) point at
         # the shared scratch home: KiCad must use THIS session home (KICAD_DOCUMENTS_HOME moves the scripting
         # plugin folder: the GUI helper / plugin never loaded, verify r3 V1)

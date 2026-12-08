@@ -109,7 +109,7 @@ fn bga_balls_get_a_via_each_by_default() {
         }
     }
     let m = board(24.0, 24.0, &pads, &[(1, 2, 0.5, 0.5, 23.5, 23.5, &[])]);
-    assert_eq!(topor_engine::topo::planes::bga_areas(&m).len(), 1);
+    assert_eq!(bga_areas(&m).len(), 1);
     let def = route_with(&m, &Options::default(), &RunControl::new());
     assert_eq!(vias(&def.items).len(), def.routed, "one via per ball: {:?}", def.warnings);
     let always = route_with(&m, &Options { plane_share_vias: topor_engine::model::ShareVias::Always, ..Options::default() }, &RunControl::new());
@@ -290,7 +290,7 @@ fn caps_under_a_bga_share_among_themselves() {
     pads.push(("CA", 1, 13.6, 10.4, 0.5));
     pads.push(("CB", 1, 14.8, 11.6, 0.5));
     let m = board(30.0, 30.0, &pads, &[(1, 2, 0.5, 0.5, 29.5, 29.5, &[])]);
-    let areas = topor_engine::topo::planes::bga_areas(&m);
+    let areas = bga_areas(&m);
     assert!(areas.len() == 1 && topor_engine::topo::planes::in_bga(&areas, m.pads.iter().find(|p| p.ref_ == "CA").unwrap().center.to_vec2()));
     let run = |mode: topor_engine::model::ShareVias| {
         let r = route_with(&m, &Options { plane_share_vias: mode, ..Options::default() }, &RunControl::new());
@@ -318,7 +318,7 @@ fn a_shared_via_of_pads_outside_is_not_resited_into_the_bga() {
     pads.push(("RA", 1, 16.3, 11.0, 1.0));
     pads.push(("RB", 1, 14.0, 8.7, 1.0));
     let m = board(30.0, 30.0, &pads, &[(1, 2, 0.5, 0.5, 29.5, 29.5, &[])]);
-    let areas = topor_engine::topo::planes::bga_areas(&m);
+    let areas = bga_areas(&m);
     assert_eq!(areas.len(), 1);
     let inside = |v: &(f64, f64)| (9.5..=15.5).contains(&v.0) && (9.5..=15.5).contains(&v.1);
     let always = route_with(&m, &Options { plane_share_vias: topor_engine::model::ShareVias::Always, ..Options::default() }, &RunControl::new());
@@ -347,7 +347,7 @@ fn a_ball_does_not_end_on_a_shareable_via_outside() {
     let corner = m.pads.iter().max_by_key(|p| (p.center.x - cx) + (p.center.y - cy)).unwrap().center;
     let at = topor_engine::model::Pt { x: corner.x + MM as i64, y: corner.y + MM as i64 };
     m.vias.push(topor_engine::model::Via { uuid: "v1".into(), net: 1, at, d: 600_000, drill: 300_000, layers: vec![], free: false, locked: false });
-    let area = topor_engine::topo::planes::bga_areas(&m);
+    let area = bga_areas(&m);
     assert!(area.len() == 1 && !topor_engine::topo::planes::in_bga(&area, at.to_vec2()), "the via stands outside the BGA area");
     let def = route_with(&m, &Options::default(), &RunControl::new());
     assert_eq!((def.routed, vias(&def.items).len()), (16, 16), "{:?}", def.warnings);
@@ -360,4 +360,9 @@ fn a_ball_does_not_end_on_a_shareable_via_outside() {
     let nv = vias(&cheap.items).len();
     let warned = cheap.warnings.iter().filter(|w| w.starts_with("BGA ball shares a plane via")).count();
     assert!(nv < 16 && warned >= 1, "{nv} vias, {warned} warnings: {:?}", cheap.warnings);
+}
+
+/// The ball-grid areas of `m` without overrides.
+fn bga_areas(m: &BoardModel) -> Vec<topor_engine::geom::Aabb> {
+    topor_engine::topo::planes::bga_footprints(m, &[]).into_iter().map(|b| b.area).collect()
 }

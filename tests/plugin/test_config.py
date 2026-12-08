@@ -54,7 +54,7 @@ def test_unknown_key_is_an_error_with_the_closest_key(tmp_path):
     unknown = {f.items[0]: f for f in findings if f.code == "CFG_UNKNOWN_KEY"}
     assert set(unknown) == {"run.timeut_s", "optimise", "bogus"}
     assert all(f.severity == "error" for f in unknown.values())
-    assert unknown["run.timeut_s"].message.endswith("Unknown key 'timeut_s' in [run] of topor.toml; did you mean 'run.timeout_s'?")
+    assert unknown["run.timeut_s"].message.endswith("Unknown key 'timeut_s' in [run] of topor.toml (line 3); did you mean 'run.timeout_s'?")
     assert unknown["optimise"].message.endswith("did you mean 'optimize'?")
     assert unknown["bogus"].message.endswith("Unknown section or key 'bogus' in topor.toml.")
     assert [f.severity for f in findings if f.code == "CFG_REMOVED_KEY"] == ["warning"]
@@ -476,3 +476,11 @@ def test_threads_reaches_engine(tmp_path, monkeypatch):
     assert cfg.engine_options()["threads"] == 6
     monkeypatch.setattr("os.cpu_count", lambda: 1)
     assert cfg.engine_options()["threads"] == 1
+
+
+@pytest.mark.parametrize("rank", ['["errors", "lenght"]', '["vias", "errors", "vias"]'])
+def test_bad_rank_list_warns_and_uses_the_preset(tmp_path, rank):
+    (tmp_path / "topor.toml").write_text(f"version = 1\n[optimize]\nrank = {rank}\n")
+    cfg, findings = load_config(tmp_path)
+    assert codes(findings).count("CFG_VALUE") == 1
+    assert cfg.get("optimize", "rank") == []
