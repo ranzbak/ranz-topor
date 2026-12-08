@@ -2359,7 +2359,7 @@ pub const REMOVED_KEYS: &[&str] = &[
     "escape_take", "escape_walk", "existing_copper", "exit_stubs", "expert", "failed_pressure", "feedback_max_rip", "finish_patience", "finish_when_stable",
     "float_wire", "forced_shrink", "free_wire_cross", "history_fade", "initial", "junction_angle_exp",
     "keep_failed_vias", "lane_walls", "layer_direction", "loop_history", "loop_history_fade", "loop_p4",
-    "loop_p4_test_fail", "loop_shadow", "max_vias_per_connection", "measure_reuse", "min_gain_pct", "mm_per_via", "neck_in_drawing", "octi_own_portals", "octi_room", "octi_own_portals", "octi_room",
+    "loop_p4_test_fail", "loop_shadow", "max_vias_per_connection", "measure_reuse", "min_gain_pct", "mm_per_via", "neck_in_drawing", "octi_own_portals", "octi_room",
     "opt_branch_move", "opt_loop", "opt_site_move", "opt_site_move_detour", "osc_amp_max", "osc_amp_min",
     "oscillation", "overflow_softness", "pad_bridge_max_nm", "partial_routes", "pathfinder_iter_cap", "patience",
     "pattern_moves", "pattern_share", "pattern_stuck", "pinned", "plane_via_max_nm", "plane_via_ring",

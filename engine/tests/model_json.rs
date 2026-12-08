@@ -549,6 +549,18 @@ fn bad_model_fails_loud_at_load() {
     assert!(e.contains("U1.7") && e.contains("not positive"), "{e}");
     let e = ok(r#""vias": [ { "uuid": "v1", "net": 1, "at": [0, 0], "d": 600000, "layers": [0, 7] } ]"#).unwrap_err();
     assert!(e.contains("via v1") && e.contains("layer 7"), "{e}");
+    let e = ok(r#""vias": [ { "uuid": "v2", "net": 9, "at": [0, 0], "d": 600000, "layers": [0, 2] } ]"#).unwrap_err();
+    assert!(e.contains("via v2") && e.contains("net 9"), "{e}");
+    let e = ok(r#""vias": [ { "uuid": "v3", "net": 1, "at": [0, 0], "d": 0, "layers": [0, 2] } ]"#).unwrap_err();
+    assert!(e.contains("via v3") && e.contains("not positive"), "{e}");
+    let e = ok(r#""kept": [ { "uuid": "k2", "net": 1, "layer": 0, "width": 0, "prim": { "kind": "seg", "a": [0, 0], "b": [1, 1] } } ]"#).unwrap_err();
+    assert!(e.contains("kept item k2") && e.contains("not positive"), "{e}");
+    let e = ok(r#""copper_shapes": [ { "uuid": "c1", "net": 6, "layer": 0, "poly": [[0, 0], [1, 0], [1, 1]] } ]"#).unwrap_err();
+    assert!(e.contains("copper shape c1") && e.contains("net 6"), "{e}");
+    let e = ok(r#""pours": [ { "uuid": "z2", "net": 1, "layers": [5] } ]"#).unwrap_err();
+    assert!(e.contains("pour z2") && e.contains("layer 5"), "{e}");
+    let e = ok(r#""rules": { "per_net": { "1": { "clearance": -1, "width": 200000, "via_d": 600000, "via_drill": 300000, "netclass": "", "width_source": "" } } }"#).unwrap_err();
+    assert!(e.contains("rules of net 1") && e.contains("negative"), "{e}");
     let e = ok(r#""kept": [ { "uuid": "k1", "net": 1, "layer": 3, "width": 200000, "prim": { "kind": "seg", "a": [0, 0], "b": [1, 1] } } ]"#).unwrap_err();
     assert!(e.contains("kept item k1") && e.contains("layer 3"), "{e}");
     let e = ok(r#""pours": [ { "uuid": "z1", "net": 4, "layers": [0] } ]"#).unwrap_err();
