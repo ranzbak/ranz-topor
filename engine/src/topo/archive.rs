@@ -1381,6 +1381,20 @@ mod tests {
         }
     }
 
+    /// rank-order: with a custom rank the cap prunes the worst by that rank (never one the pick ranks
+    /// better than a kept one); the old key would prune by the error count first.
+    #[test]
+    fn a_custom_rank_prunes_by_the_rank() {
+        use RankKey::*;
+        let obj = Objective::from_options(ObjectiveKind::LengthVias, 25.0, Pick::Best).with_rank(&[Length, Errors]);
+        let mut a: Archive<usize> = Archive::new(3);
+        for (i, (errors, length_mm)) in [(0, 500.0), (1, 300.0), (2, 200.0), (3, 100.0)].into_iter().enumerate() {
+            a.offer(Variant { label: format!("v{i}"), crit: Criteria { errors, open: errors, vias: 10, length_mm, ..Criteria::default() }, payload: i }, &obj);
+        }
+        let kept: Vec<&str> = a.items.iter().map(|v| v.label.as_str()).collect();
+        assert_eq!(kept, ["v0", "v2", "v3"], "v1 (300 mm) is the worst by [length, errors]; v0 is the errors champion, v3 the pick");
+    }
+
     /// rank-order: `[optimize] rank` loads only known keys, each once; errors not first warns.
     #[test]
     fn rank_option_validation() {
