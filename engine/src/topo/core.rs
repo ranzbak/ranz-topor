@@ -163,6 +163,7 @@ fn round_delta((name, d): (&str, f64)) -> String {
         "score" => format!("weighted score {d:+.1} mm"),
         "necking" => format!("necking {d:+.1} mm-eq"),
         "area" => format!("area {d:+.1} mm²"),
+        "penalty" => format!("violation price {d:+.1} mm"),
         _ => format!("{name} {d:+.0}"),
     }
 }
@@ -427,13 +428,14 @@ pub fn route_topo(model: &BoardModel, opts: &Options, ctl: &RunControl, post: &m
         None => opts,
     };
     let n = opts.runs.max(1);
-    let obj = Objective::from_options(opts.objective, Registry::of(&opts.factors).via_mm(), opts.pick).with_best_penalty(opts.best_penalty);
+    let obj = Objective::of(opts, Registry::of(&opts.factors).via_mm());
     ctl.update("setup", 0, 0, 0, 0, 0.0);
     ctl.with_progress(|p| {
         p.runs = n as u32;
         p.rounds = opts.topo_rounds.max(1) as u32;
         // the run's weights (header hints), not the last written criteria's
         p.error_weights = super::archive::kind_extra(opts).map(|x| x + 1.0);
+        p.rank = obj.rank().iter().map(|k| k.name().to_string()).collect();
     });
     ctl.stage(1, opts.topo_rounds.max(1) as u32, "plane stubs (pads of plane nets onto their pour)");
     ctl.limit.init(opts.wall_clock_s); // live limit (control::TimeLimit): the caller may change it during the run
@@ -564,6 +566,7 @@ pub fn route_topo(model: &BoardModel, opts: &Options, ctl: &RunControl, post: &m
     if let Some(l) = bests_line {
         best.warnings.push(l);
     }
+    best.warnings.push(format!("results judged by rank {} ([optimize] rank; empty = the preset of pick = \"{}\"): the first key that differs decides, lower wins", super::archive::rank_text(&obj), opts.pick));
     if let Some(t) = coord.gate.table.as_ref() {
         let (rows, offers, _) = t.summary();
         let (restarts, new_row) = t.restart_stats();

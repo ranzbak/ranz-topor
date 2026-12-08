@@ -1157,7 +1157,7 @@ def test_score_delta_has_a_text_for_every_decider():
     """Every criterion `Objective::decider` can name has its own wording (rule 13); a sub-mm necking delta
     never prints as "-0" (pick-necks)."""
     words = ui_wx.WORDING["progress"]
-    for decider in ("errors", "shorts", "open", "vias", "length", "shrinkages", "score", "area", "necking"):
+    for decider in ("errors", "shorts", "open", "vias", "length", "shrinkages", "score", "area", "necking", "penalty"):
         assert f"delta_{decider}" in words, decider
         assert ui_wx.score_delta(decider, 2.0), decider
     assert ui_wx.score_delta("necking", -0.4) == "necking -0.4 mm-eq"
@@ -1169,19 +1169,24 @@ def test_score_table_has_a_column_for_every_pick_key_in_the_comparator_order():
     every key `Objective::decider` (engine archive.rs, the pick's comparator) can name is a column, in the order the
     comparator reads them, and the kinds are the engine's. Fails when a key is added there without a column."""
     src = (Path(__file__).resolve().parents[2] / "engine" / "src" / "topo" / "archive.rs").read_text()
+    # rank-order: the keys are the RankKey names (any order the user sets) plus the names the score key takes
+    names = src.split("pub fn name(self) -> &'static str {", 2)[2].split("\n    }\n", 1)[0]
     body = src.split("pub fn decider(", 1)[1].split("\n    }\n", 1)[0]
-    keys = re.findall(r'Some\(\("(\w+)"|\{ "(\w+)" \}|else \{ "(\w+)" \}|\|\| \("(\w+)"', body)
-    keys = [next(k for k in t if k) for t in keys]
-    assert {"errors", "shorts", "open", "vias", "length", "necking", "area", "score", "shrinkages"} <= set(keys), keys
+    keys = re.findall(r'RankKey::\w+ => "(\w+)"', names) + re.findall(r'Some\(\("(\w+)"|\{ "(\w+)" \}', body)
+    keys = [k if isinstance(k, str) else next(x for x in k if x) for k in keys]
+    assert {"errors", "shorts", "open", "vias", "length", "necking", "area", "score", "penalty", "shrinkages"} <= set(keys), keys
     cols = [c for c, *_ in ui_wx.ProgressDialog.SCORE_COLS]
     assert tuple(cols) == ui_wx.SCORE_KEYS
     keys = ["short" if k == "shorts" else k for k in keys]  # the pick's shorts = the short kind column (equal)
     missing = [k for k in keys if k not in cols]
     assert not missing, f"pick keys without a column: {missing}"
-    seen = list(dict.fromkeys(keys))
-    for part in (ui_wx.PLAN_KEYS, ui_wx.DRAWN_KEYS):  # user 2026-12-05: two tables, each in the pick order
-        sub = [k for k in seen if k in part]
-        assert [cols.index(k) for k in sub] == sorted(cols.index(k) for k in sub), f"not in pick order: {sub}"
+    presets = re.findall(r"=> &\[([A-Za-z, ]+)\]", src.split("pub fn preset(", 1)[1].split("\n    }\n", 1)[0])
+    assert len(presets) == 2, presets
+    for preset in presets:  # user 2026-12-05: two tables, each in the (preset) pick order
+        seen = ["short" if k == "shorts" else k for k in (w.strip().lower() for w in preset.split(","))]
+        for part in (ui_wx.PLAN_KEYS, ui_wx.DRAWN_KEYS):
+            sub = [k for k in seen if k in part]
+            assert [cols.index(k) for k in sub] == sorted(cols.index(k) for k in sub), f"not in pick order: {sub}"
     assert set(ui_wx.DRAWN_KEYS) == {"hole", "edge", "width", "open", "necking"}, "what a plan leaves '-' is drawn-only"
     kinds = re.search(r'pub const KINDS: \[&str; 5\] = \[([^\]]*)\]', src).group(1)
     assert tuple(re.findall(r'"(\w+)"', kinds)) == ui_wx.KINDS

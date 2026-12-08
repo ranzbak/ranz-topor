@@ -976,6 +976,9 @@ choice!(
     /// `[optimize] pick` ([`Options::pick`]).
     Pick { #[default] Best, Errors, Shortest, Vias, ErrorsWeighted, ErrorsViasLength });
 choice!(
+    /// rank-order: one key of `[optimize] rank` ([`Options::rank`], [`crate::topo::archive::Objective::key`]).
+    RankKey { #[default] Errors, Shorts, Open, Vias, Length, Necking, Score, Area, Penalty, Shrinkages });
+choice!(
     /// `[vias] site_window` ([`Options::via_site_window`]).
     ViaSiteWindow { #[default] Farthest, Taut });
 choice!(
@@ -1540,6 +1543,11 @@ pub struct Options {
     /// width reduced * length * constant"): K, the price in mm of length + vias per mm2 of
     /// necked copper (`(class width - drawn width) x length`, every drawn segment at its own width).
     pub neck_mm_per_mm2: f64,
+    /// Topological core (`topor.toml [optimize] rank`, rank-order, user 2026-12-08): the order results
+    /// are judged by, a lexicographic list of [`RankKey`]s (the first key that differs decides, lower
+    /// wins). Empty (default) = the preset of `pick` (docs/dev/design/rank-order.md). A key named twice
+    /// is an error; a list not starting with `errors` loads with a warning.
+    pub rank: Vec<RankKey>,
     /// Topological core (`topor.toml [optimize] nosite_depth`, graded-nosite-pick,
     /// docs/dev/design/via-sites.md "Graded no-site depth"): k, the weight of a planned via's shortfall when it
     /// has no site: it counts `1 + k x deficit / (via diameter + clearance)` in the TopoR loop's
@@ -2096,6 +2104,7 @@ impl Default for Options {
             error_weights: BTreeMap::new(),
             neck_via_mm: 10.0,
             neck_mm_per_mm2: 10.0,
+            rank: Vec::new(),
             nosite_depth: 1.0,
             variants: 8,
             moves: false,
@@ -2284,6 +2293,13 @@ impl Options {
     fn checked(mut self, warnings: Vec<String>) -> Result<Self, String> {
         crate::topo::factors::Registry::from_config(crate::topo::factors::standard_factors(), &self.factors).map_err(|e| format!("options json: {e}"))?;
         self.load_warnings = warnings;
+        if let Some(k) = self.rank.iter().enumerate().find(|(i, k)| self.rank[..*i].contains(k)).map(|(_, k)| k) {
+            return Err(format!("options json: `rank` names `{k}` twice; each key at most once"));
+        }
+        if self.rank.first().is_some_and(|&k| k != RankKey::Errors) {
+            // Polubasov 2010, «Многовариантная оптимизация»: a violation cannot be compensated by length
+            self.load_warnings.push(format!("options: `rank` starts with `{}`, not `errors`: a result with more errors can win; TopoR ranks violations first", self.rank[0]));
+        }
         Ok(self)
     }
 }

@@ -258,7 +258,7 @@ fn a_reroute_pays_exactly_the_archives_violation_measure_and_gains_it_back() {
     assert!((out.viol_new - viol_mm * p1.graded).abs() < 1e-9 && out.viol_old == 0.0, "{out:?} {p1:?}");
     let c1 = criteria_of(p1, viol_mm, 0, 0.0, 0, 0.0);
     assert_eq!(c1.errors, p1.count, "the archive counts the same violations");
-    let obj = Objective::LengthVias { mm_per_via: 25.0 };
+    let obj = Objective::from(topor_engine::topo::archive::Value::LengthVias { mm_per_via: 25.0 });
     assert!((evaluation(&obj, &c1, viol_mm) - out.viol_new).abs() < 1e-9, "the archive's evaluation of them is the move's price");
     assert!(out.new - out.viol_new < out.old - out.viol_old, "net 3 is shorter through the door: {out:?}");
     assert!(!out.kept, "but a violation costs more than the length it saves: {out:?}");
@@ -310,7 +310,7 @@ fn the_archive_criteria_and_the_move_price_are_one_measure() {
     assert_eq!(p.penalty(1000.0), 500.0);
     let c = criteria_of(p, 1000.0, 3, 100.0, 1, 0.0);
     assert_eq!((c.errors, c.shorts, c.violations, c.vias, c.shrinkages), (4, 1, 4, 3, 1));
-    let obj = Objective::LengthVias { mm_per_via: 25.0 };
+    let obj = Objective::from(topor_engine::topo::archive::Value::LengthVias { mm_per_via: 25.0 });
     // length + 25 mm/via + 1000 mm x graded.
     assert!((evaluation(&obj, &c, 1000.0) - (100.0 + 75.0 + 4500.0)).abs() < 1e-9);
     // One more violation 0.3 over adds 1300 mm, whatever else changes.
