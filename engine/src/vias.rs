@@ -177,7 +177,8 @@ pub fn rule_size(rules: &Rules, width: i64, grid: i64, allowed: &[i64]) -> ViaSi
 }
 
 /// [`rule_size`] with the minimums of `net` ([`Rules::via_min_of`]: a matching custom rule's
-/// `via_diameter` / `hole_size` minimum replaces the Board Setup one, as in KiCad's DRC). O(|allowed|).
+/// `via_diameter` minimum replaces the Board Setup one, as in KiCad's DRC; its `hole_size` minimum only raises
+/// the Board Setup minimum through hole, never lowers it). O(|allowed|).
 pub fn net_rule_size(rules: &Rules, net: i32, width: i64, grid: i64, allowed: &[i64]) -> ViaSize {
     size_with_min(rules, rules.via_min_of(net), width, grid, allowed)
 }

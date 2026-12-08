@@ -351,15 +351,30 @@ pub struct BlindCounters {
 
 /// pour-pads (`[planes] fanout`): the plane stage's pad-to-pour joins by rung. `none` = fan-out pads
 /// with no via site and no track, joined by their spokes only; `exit_intrusions` = stubs whose via
-/// or track reaches into a signal pad's exit rectangle (a subset of the others).
+/// or track reaches into a signal pad's exit rectangle (a subset of the others); `pad_join` = fan-out
+/// pads with no via site joined to a nearby 2-pad part's pad (and its via) instead; `fanout_track` =
+/// fan-out pads with neither, joined by a track into their own-layer pour (a subset of `track`).
+/// fanout-via-size: `via_sizes` counts the own vias per size ("d/drill" mm), `stub_um_sum` /
+/// `stub_um_max` their drawn lengths (um, rounded per stub; both legs of an octilinear elbow).
+/// stub-angles: `stub_off_grid` = the stubs' track segments off the 45 degree grid (0 in the
+/// octilinear style).
 #[derive(Clone, Debug, Serialize, Default, PartialEq)]
 pub struct PlaneRungs {
     pub own_via: usize,
     pub shared: usize,
     pub track: usize,
     pub none: usize,
+    pub pad_join: usize,
+    pub fanout_track: usize,
     pub exit_intrusions: usize,
     pub course_intrusions: usize,
+    pub via_sizes: std::collections::BTreeMap<String, usize>,
+    pub stub_um_sum: u64,
+    pub stub_um_max: u64,
+    pub stub_off_grid: usize,
+    /// stub-angles r6d: stubs that lose a pad-centre end in KiCad's Cleanup (a leg wholly inside a pad of
+    /// their net, `planes::stub_off_centre`); 0 by construction.
+    pub stub_off_centre: usize,
 }
 
 /// The final wire vias of the drawn wires by placement rung (a wire drawn again counts once, with its last

@@ -542,12 +542,14 @@ impl Rules {
     }
 
     /// The least via `(diameter, drill)` KiCad's DRC accepts on `net`: the net's custom-rule
-    /// minimum where one matches ([`NetRule::via_d_min`]), else the Board Setup minimum. O(1).
+    /// minimum where one matches ([`NetRule::via_d_min`]), else the Board Setup minimum. The drill
+    /// never below the Board Setup minimum through hole (`min_via_drill`, user 2026-12-07: the
+    /// board's minimum hole is the real minimum, the fab charges extra below it; a custom rule may
+    /// raise it, not lower it). O(1).
     pub fn via_min_of(&self, net: i32) -> (i64, i64) {
         let nr = self.net_rule(net);
         let d = if nr.via_d_min > 0 { nr.via_d_min } else { self.min_via_diameter };
-        let r = if nr.via_drill_min > 0 { nr.via_drill_min } else { self.min_via_drill };
-        (d, r)
+        (d, nr.via_drill_min.max(self.min_via_drill))
     }
 
     /// Whether a via of `net` is a pair's two-via disc ([`NetRule::pair_disc`]). O(log N).
@@ -1319,6 +1321,9 @@ pub struct Options {
     /// plane stub's via or stub lying fully on a signal pin's straight fan-out course at its pad
     /// (graded by depth and by distance along the course).
     pub plane_fanout_course_cost: f64,
+    /// fanout-via-size (`topor.toml [planes] small_via_mm`, default 2): price, in mm of stub per mm of
+    /// via diameter below the net class via, of a plane stub's smaller Board Setup via.
+    pub plane_small_via_mm: f64,
     /// `topor.toml [output] cleanup_safe`: the written copper is made stable under KiCad's Edit ->
     /// Cleanup Tracks & Vias ([`crate::topo::tidy`]): no null, duplicate or in-pad segments, T
     /// junctions as exact vertices, collinear segments merged.
@@ -2050,6 +2055,7 @@ impl Default for Options {
             plane_fanout_side_mm: 0.5,
             plane_fanout_share_excess: 1.0,
             plane_fanout_course_cost: 0.0,
+            plane_small_via_mm: 2.0,
             cleanup_safe: true,
             net_tree: NetTree::default(),
             steiner: false,

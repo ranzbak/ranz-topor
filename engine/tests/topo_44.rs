@@ -84,7 +84,12 @@ fn three_plane_pads_share_one_via_unless_never() {
     let v = vias(&def.items);
     assert_eq!(def.routed, 3, "{:?}", def.warnings);
     assert_eq!(v.len(), 1, "one shared plane via: {v:?}");
-    assert!((v[0].0 - 12.0).hypot(v[0].1 - 12.0) < 0.15, "the via stands at the pads' median: {v:?}");
+    // octilinear (default): the median by the stubs' real length on the 45 degree grid (R1 straight
+    // up 0.95 mm, R2 and R3 on the diagonal), not the straight-line median (12, 12)
+    assert!((v[0].0 - 12.0).hypot(v[0].1 - 11.45) < 0.15, "the via stands at the pads' octilinear median: {v:?}");
+    let smooth = route_with(&m, &Options { draw_style: topor_engine::model::DrawStyle::Smooth, ..Options::default() }, &RunControl::new());
+    let vs = vias(&smooth.items);
+    assert!(vs.len() == 1 && (vs[0].0 - 12.0).hypot(vs[0].1 - 12.0) < 0.15, "free angle: the via stands at the pads' median: {vs:?}");
     let never = route_with(&m, &Options { plane_share_vias: topor_engine::model::ShareVias::Never, ..Options::default() }, &RunControl::new());
     assert_eq!((never.routed, vias(&never.items).len()), (3, 3), "one via per plane pad: {:?}", never.warnings);
     // planes.terminals off (stubs into any fill): the sharing is the same.

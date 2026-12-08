@@ -5,10 +5,10 @@
 //! the via checked as a foreign item against the board and all copper accepted so far). They are
 //! placed once per route on the static board, before any topology (D6a), and enter the
 //! projection as obstacles ([`extras`]): the planner routes around them instead of the drawing
-//! finding them in the way (wiccon-2023 GPIO0 against the MODE1.2 GND stub, D5). Of the sites of
-//! the largest via size that has one, the cheapest wins: stub length plus the `via_squeeze` price
-//! of the room left around the via (a via between pads takes their fanout room; the user's
-//! power-via rules 5 and 7).
+//! finding them in the way (wiccon-2023 GPIO0 against the MODE1.2 GND stub, D5). The cheapest site
+//! of any allowed via size wins: stub length plus the `via_squeeze` price of the room left around
+//! the via (a via between pads takes their fanout room; the user's power-via rules 5 and 7) plus
+//! `[planes] small_via_mm` per mm of diameter below the net class via (fanout-via-size.md).
 //!
 //! After routing, [`islands`] checks the plane nets' integrity: every pad and via of a plane
 //! connection must lie inside the pour's filled copper (outer ring of a fill on a pour layer
@@ -24,9 +24,10 @@ use crate::check::point_in_poly;
 use crate::geom::prim::Aabb;
 use crate::geom::Vec2;
 use crate::geom::dist::seg_dist;
+use crate::geom::quant::TrackPrim;
 use crate::model::{BoardModel, Item};
 use super::factors::{Event, Registry, WireCtx};
-use crate::vias::{via_sizes, ViaSize};
+use crate::vias::{carrying_sizes, via_sizes, ViaSize};
 
 /// One pad that needs a via into a pour.
 #[derive(Clone, Copy, Debug)]
@@ -69,12 +70,18 @@ pub struct Out {
     /// pour-pads: how deep the chosen via or stub reaches into a signal pad's exit rectangle
     /// (0 = clear, 1 = a full via + clearance width; [`exit_depth`]).
     pub exit: f64,
+    /// The site price of the chosen option (mm-equivalent; [`place`], [`place_track`], [`join_pad`]): the
+    /// join competes with it (stub-angles r6b).
+    pub price: f64,
     /// pour-pads: the stub length of the pad's own via site found by [`place`] (None: none), the
     /// base of [`SiteCost::share_excess`] when its via is shared or re-sited.
     pub own_nm: Option<f64>,
     /// pour-pads: the weighted depth of the chosen via or stub on signal pins' fan-out courses
     /// (sum over courses, 0 = clear; [`SiteCost::fanout_price`]).
     pub course: f64,
+    /// fanout-via-size: the stub ends at the centre of this pad of a 2-pad part (index into
+    /// `model.pads`, and its obstacle), whose own stub reaches the plane through a via ([`join_pad`]).
+    pub joined: Option<(usize, ObsId)>,
 }
 
 /// Own-net copper on a plane that a plane pad's stub may end on (4.4, planes as terminals, user
@@ -147,6 +154,12 @@ pub struct SiteCost<'r> {
     /// pour-pads: the pads of 2-pad footprints (R/C/L; index into `model.pads`), whose via goes
     /// off the pad's long side ([`SiteCost::fanout_price`]).
     pub two_pad: std::collections::BTreeSet<usize>,
+    /// `[planes] small_via_mm`: mm of stub a plane stub's via pays per mm of diameter below the net
+    /// class via ([`place`]).
+    pub small_via_mm: f64,
+    /// `[drawing] style = "octilinear"`: every plane stub lies on the 45 degree grid, an elbow where
+    /// its end is off it ([`stub_legal`]), priced by its real length ([`stub_len`]).
+    pub octi: bool,
 }
 
 impl SiteCost<'_> {
@@ -154,6 +167,9 @@ impl SiteCost<'_> {
     fn via(&self) -> f64 {
         self.reg.price(&Event::Via { wire: 0, count: 1, at: None }, &WireCtx::default())
     }
+    /// `via_squeeze` of a stub via of diameter `d` with `slack` next to it: the factor's own price, linear in the
+    /// squeezed share (stub-angles r7, lead 2026-12-07: the r6b square grading moved esp's VBUS via out to the class
+    /// size and cut the TOP_GND pour, +11 unconnected; the approved fanout_via patterns hold under linear).
     fn squeeze(&self, slack: f64, d: f64) -> f64 {
         self.reg.price(&Event::ViaSqueeze { wire: 0, at: Vec2::default(), slack_nm: slack, via_nm: d }, &WireCtx::default())
     }
@@ -202,7 +218,7 @@ impl SiteCost<'_> {
     /// The resite's price of one member `rq` of a shared via of radius `r` at `p` ([`resite`]): its
     /// stub length, its fan-out terms and its share excess over its own via site `own`.
     pub fn member_price(&self, b: &Board, rq: &Req, p: Vec2, r: f64, own: Option<f64>) -> f64 {
-        let len = (b.proj.obstacles[rq.obs].center - p).len();
+        let len = stub_len(self.octi, p - b.proj.obstacles[rq.obs].center);
         self.mm * len / 1e6 + self.fanout_price(b, rq, p, r).0 + self.share_excess(rq, len, own)
     }
     /// pour-pads: the graded fan-out terms of a stub of `rq` from its pad to `p` with a via of radius
@@ -222,6 +238,8 @@ impl SiteCost<'_> {
         let ob = &b.proj.obstacles[rq.obs];
         let c = ob.center;
         let mut depth: f64 = 0.0;
+        // shortcut: samples the straight pad-to-p line, not an octilinear elbow (its order is chosen
+        // later by legality); upgrade if exit/course terms on elbow stubs mislead the site choice
         let len = (p - c).len();
         let n = ((len / 0.05e6).ceil() as usize).max(1);
         for (_, poly, clr) in self.exits.iter().filter(|e| e.0 != rq.net) {
@@ -490,14 +508,105 @@ impl FillIndex {
     }
 }
 
+/// The stub of a pad at `c` to `p`, legal under the static checks ([`Drawer::check_ok`], [`Drawer::stub_own_ok`]):
+/// one segment, or, in the octilinear style (user 2026-12-05, root-causes action 11), two on the
+/// 45 degree grid, the axis leg off the pad and then the diagonal, or the other way round. The
+/// sites stay those of all 32 directions; a stub off the grid becomes an elbow, never a lost site.
+#[allow(clippy::too_many_arguments)]
+fn stub_legal(dr: &Drawer, octi: bool, net: i32, layer: u32, w: f64, c: Vec2, p: Vec2, pad: usize, vias: &[(Vec2, f64)]) -> Option<Vec<Item>> {
+    let d = p - c;
+    let k = d.x.abs().min(d.y.abs());
+    let axis = Vec2 { x: d.x.signum() * (d.x.abs() - k), y: d.y.signum() * (d.y.abs() - k) };
+    let mids = if !octi || on_grid(d) { vec![None] } else { vec![Some(c + axis), Some(p - axis)] };
+    let legal: Vec<Vec<Item>> = mids
+        .into_iter()
+        .map(|m| match m {
+            None => vec![track_item(net, layer, w, c, p, None)],
+            Some(m) => vec![track_item(net, layer, w, c, m, None), track_item(net, layer, w, m, p, None)],
+        })
+        .filter(|st| st.iter().all(|t| dr.check_ok(t) && dr.stub_own_ok(t, pad, vias)))
+        .collect();
+    if legal.len() == 1 && legal[0].len() == 1 {
+        return legal.into_iter().next();
+    }
+    // stub-angles r6c/r6d: an elbow leg wholly inside a pad of the net is deleted by KiCad's Cleanup (tidy step 2a),
+    // which leaves the stub's end off that pad's centre, so such an elbow is no legal stub (the site search goes on)
+    let near = cleanup_pads(dr.model, net, &[c, p]);
+    legal.into_iter().find(|st| !st.iter().any(|t| leg_in_pad(dr.model, &near, t)))
+}
+
+/// The pads of `net` within 3 mm of one of `at`: the candidates of [`leg_in_pad`] for a stub whose legs end there.
+fn cleanup_pads(model: &BoardModel, net: i32, at: &[Vec2]) -> Vec<usize> {
+    (0..model.pads.len()).filter(|&i| model.pads[i].net == net && at.iter().any(|&q| (model.pads[i].center.to_vec2() - q).len() < 3.0e6)).collect()
+}
+
+/// Whether KiCad's Cleanup deletes stub track `t` as lying wholly inside one of the pads `near` ([`super::tidy::track_in_pad`]).
+fn leg_in_pad(model: &BoardModel, near: &[usize], t: &Item) -> bool {
+    matches!(t, Item::Track(t) if near.iter().any(|&i| super::tidy::track_in_pad(model, i, t.layer, t.prim.start(), t.prim.end(), t.width as f64)))
+}
+
+/// Plane stub counter (stub-angles r6d): the stub `items` lose a pad-centre end in KiCad's Cleanup — a track end on
+/// the centre of a pad of their net that only legs Cleanup deletes ([`leg_in_pad`]) reach. KiCad's tools are the spec:
+/// a trace ends at its pad's centre.
+pub fn stub_off_centre(model: &BoardModel, items: &[Item]) -> bool {
+    let tracks: Vec<&crate::model::TrackItem> = items.iter().filter_map(|i| if let Item::Track(t) = i { Some(t) } else { None }).collect();
+    let Some(t0) = tracks.first() else { return false };
+    let math = |q: crate::geom::quant::IVec2| Vec2 { x: f64::from(q.x), y: -f64::from(q.y) };
+    let ends: Vec<Vec2> = tracks.iter().flat_map(|t| [math(t.prim.start()), math(t.prim.end())]).collect();
+    let centres: Vec<Vec2> = model.pads.iter().filter(|q| q.net == t0.net).map(|q| q.center.to_vec2()).filter(|c| ends.iter().any(|e| (*e - *c).len() < 1.0e3)).collect();
+    let near = cleanup_pads(model, t0.net, &centres);
+    let kept: Vec<Vec2> = items.iter().filter(|i| matches!(i, Item::Track(_)) && !leg_in_pad(model, &near, i)).flat_map(|i| if let Item::Track(t) = i { vec![math(t.prim.start()), math(t.prim.end())] } else { vec![] }).collect();
+    centres.iter().any(|c| !kept.iter().any(|e| (*e - *c).len() < 1.0e3))
+}
+
+/// Length of the stub whose end is `d` from its pad: both legs of the elbow in the octilinear style.
+fn stub_len(octi: bool, d: Vec2) -> f64 {
+    let (a, b) = (d.x.abs(), d.y.abs());
+    if octi && !on_grid(d) { (a - b).abs() + std::f64::consts::SQRT_2 * a.min(b) } else { d.len() }
+}
+
+/// Is the stretch `d` on the 45 degree grid, to within 10 um across its length (a zero-length one is)? A
+/// tighter test made a 0.3 um miss an elbow with a leg of that length (esp r4: a zero-length track).
+fn on_grid(d: Vec2) -> bool {
+    let a = d.y.atan2(d.x) / std::f64::consts::FRAC_PI_4;
+    d.len() * ((a - a.round()).abs() * std::f64::consts::FRAC_PI_4).sin() < 10_000.0
+}
+
+/// Plane stub counter: the track segments of `items` off the 45 degree grid.
+pub fn off_grid_stubs(items: &[Item]) -> usize {
+    items.iter().filter(|i| matches!(i, Item::Track(t) if matches!(t.prim, TrackPrim::Seg { a, b } if !on_grid(Vec2 { x: (b.x - a.x) as f64, y: (b.y - a.y) as f64 })))).count()
+}
+
+/// The pads of `net` (with each of their layers) whose centre lies within `reach` of `c`: the
+/// candidates of [`off_own_pads`] around a search.
+fn own_pads_near(model: &BoardModel, net: i32, c: Vec2, reach: f64) -> Vec<(&crate::model::Pad, u32)> {
+    model.pads.iter().filter(|q| q.net == net && (q.center.to_vec2() - c).len() < reach).flat_map(|q| q.layers.iter().map(move |&l| (q, l))).collect()
+}
+
+/// A stub via of radius `r` at `p` stays off the pads `near` of its net (the stitch rule, stitch.rs
+/// `own_pad_ok`): no via in a pad unless `[vias] via_in_pad` (then centred inside it), never dipping
+/// partly into one.
+fn off_own_pads(dr: &Drawer, near: &[(&crate::model::Pad, u32)], p: Vec2, r: f64) -> bool {
+    let tol = dr.model.rules.max_error.max(0) as f64;
+    near.iter().all(|&(q, l)| {
+        let d = crate::geom::point_skeleton(p, &dr.model.skeleton(q, l));
+        d >= r + tol || (dr.opts.via_in_pad && d <= 0.0)
+    })
+}
+
 /// Place the stub and via of `rq` (see the module doc); the copper is indexed in `dr`. The via
 /// stands inside the pour's fill ([`in_fill`]); a pad with no such site within reach is no
 /// plane pad (the caller joins it by a signal connection instead, D6b).
 ///
-/// Of the sites of the largest via size that has one, the cheapest: the stub's length price plus
-/// the `via_squeeze` price of the room the via leaves (a via in a narrow pass between pads takes
-/// the way other pads fan out by, power-via rules 5 and 7). The rings are searched outward until
-/// the length price alone exceeds the best site's price (the squeeze price is never negative).
+/// Of the sites of every allowed via size (the net class via, and each smaller Board Setup via
+/// whose pi x drill covers the pad's narrow side, [`carrying_sizes`]; user 2026-12-07), the
+/// cheapest: the stub's length price plus the `via_squeeze` price of the room the via leaves (a via
+/// in a narrow pass between pads takes the way other pads fan out by, power-via rules 5 and 7) plus
+/// `small_via_mm` per mm of diameter below the class via (ties keep the class via). The rings start
+/// at the pad edge, per direction where the ray leaves the pad (sites in or on the pad are
+/// skipped), 0.1 mm apart, and are searched outward until
+/// the length price alone exceeds the best site's price (the squeeze price is never negative). A
+/// fan-out pad gets no track-only stub (its spokes already join its own-layer fill).
 /// `vias`: the stub vias placed before (centre, radius); a stub keeps off them and off the
 /// other pads of its net (no sliver connection, [`Drawer::stub_own_ok`]), its via keeps a gap
 /// to them (or KiCad's minimum connection width check flags the lens between the two discs).
@@ -520,92 +629,84 @@ pub fn place(dr: &mut Drawer, rq: &Req, cost: &SiteCost, vias: &[(Vec2, f64)], s
     let c = ob.center;
     let zs = cost.pours_of(model, rq);
     let rpad = ob.poly.iter().map(|&p| (p - c).len()).fold(0.0, f64::max);
+    // The pad's inradius: the ring of sites starts at the pad edge, and 2x it is the pad's narrow side.
+    let edge = |p: Vec2| (0..ob.poly.len()).map(|i| seg_dist(p, ob.poly[i], ob.poly[(i + 1) % ob.poly.len()])).fold(f64::INFINITY, f64::min);
+    let rin = edge(c).min(rpad);
+    // a site centred in or on the pad (the ring starts at its edge; `via_own_pad_ok` passes a centre
+    // inside the pad): never a via of this ring, as before the ring started at the pad edge
+    let in_pad = |p: Vec2| point_in_poly(p, &ob.poly) || edge(p) < 1.0;
+    // The via stays off the pads of its net (the stitch rule, stitch.rs `own_pad_ok`): no via in a
+    // pad unless `[vias] via_in_pad` (then centred inside it), never dipping partly into one. Needed
+    // since the ring starts at the pad edge (a 0.8 mm via half over a 3 x 2 mm pad), and it keeps a
+    // pin's via out of its decoupling cap's pad (fanout_via_join). Own-net pads within reach only.
+    let near = own_pads_near(model, rq.net, pad.center.to_vec2(), 2.0 * rpad + 8.0e6);
+    let off_pads = |p: Vec2, r: f64| off_own_pads(dr, &near, p, r);
     let sizes = via_sizes(&model.rules, rq.net, dr.opts);
     let step = 0.1e6;
+    let octi = cost.octi;
     let dirs: Vec<Vec2> = (0..32)
         .map(|i| {
             let a = i as f64 * std::f64::consts::PI / 16.0;
             Vec2 { x: a.cos(), y: a.sin() }
         })
         .collect();
-    // A track alone (D6b): where the pour has a fill on a layer the pad has copper on, a stub on
-    // that layer ending inside the fill joins the pad with no via (qmtech C7.1 beside the F.Cu-only
-    // 1V8 pour). Priced by length only; a via site pays the `via` factor on top.
-    let mut best_track: Option<(f64, Vec2, u32)> = None;
-    for l in (0..b.signal_layers.len()).filter(|&l| ob.layers.has(l)) {
-        let tl = b.signal_layers[l];
-        if !zs.iter().any(|&k| model.pours[k].fills.iter().any(|f| f.layer == tl)) {
-            continue;
-        }
-        let mut d = step;
-        while d <= rpad + 3.0e6 {
-            if best_track.is_some_and(|(bc, ..)| cost.mm * d / 1e6 >= bc) {
-                break;
-            }
-            for u in &dirs {
-                let p = c + *u * d;
-                if point_in_poly(p, &ob.poly) || !cost.track_ok_at(model, &zs, tl, p, 0.5 * rq.w) {
-                    continue;
-                }
-                let price = cost.mm * d / 1e6 + cost.fanout_price(b, rq, p, 0.0).0;
-                if best_track.is_some_and(|(bc, ..)| price >= bc) {
-                    continue;
-                }
-                let stub = track_item(rq.net, tl, rq.w, c, p, None);
-                if !dr.check_ok(&stub) || !dr.stub_own_ok(&stub, rq.pad, vias) {
-                    continue;
-                }
-                best_track = Some((price, p, tl));
-            }
-            d += step;
-        }
-    }
+    // A track alone (D6b): see [`best_track`]. A fan-out pad: its spokes already join that fill
+    // (RCA A1), so the track is its last fallback after a joined passive pad ([`place_track`]).
+    let best_track = if rq.fanout { None } else { best_track(dr, rq, cost, vias, &dirs) };
     let via_price = cost.via();
     let mut best_via: Option<(f64, Vec2, ViaSize)> = None;
-    for &sz in &sizes {
-        let mut d = rpad + 0.5 * sz.d as f64 * 0.5;
-        let dmax = rpad + 3.0e6;
+    // Every size compares at its best site (user 2026-12-07): the net class via first, a smaller one
+    // only while pi x drill >= the pad's narrow side, priced `small_via_mm` per mm of diameter below
+    // the class via (ties keep the class via).
+    let class_d = sizes.first().map_or(0, |s| s.d);
+    // per direction the ring starts at the pad edge (the ray's exit from the pad outline)
+    let starts: Vec<f64> = dirs.iter().map(|&u| ray_exit(&ob.poly, c, u).unwrap_or(rin)).collect();
+    let dmax = rpad + 3.0e6;
+    for &sz in &carrying_sizes(&sizes, 2.0 * rin) {
+        let extra = via_price + cost.small_via_mm * (class_d - sz.d) as f64 / 1e6;
         let mut best: Option<(f64, Vec2)> = None;
-        while d <= dmax {
-            if best.is_some_and(|(bc, _)| cost.mm * d / 1e6 >= bc) {
+        // below the cheapest site of this size so far, and of the sizes before it
+        let bound = |best: Option<(f64, Vec2)>| best.map_or(f64::INFINITY, |(bc, _)| bc).min(best_via.map_or(f64::INFINITY, |(bv, ..)| bv - extra));
+        for k in 0.. {
+            // every direction's start is at least the inradius
+            let lo = rin + k as f64 * step;
+            if lo > dmax || cost.mm * lo / 1e6 >= bound(best) {
                 break;
             }
-            for u in &dirs {
+            for (u, &e) in dirs.iter().zip(&starts) {
+                let d = e + k as f64 * step;
                 let p = c + *u * d;
-                if !dr.opts.via_in_pad && point_in_poly(p, &ob.poly) {
+                if d > dmax || in_pad(p) {
                     continue;
                 }
                 if !cost.via_ok_for(model, &zs, rq, p, 0.5 * sz.d as f64) {
                     continue;
                 }
-                let price = cost.mm * d / 1e6 + cost.squeeze(dr.point_room(p, sz, rq.net), sz.d as f64) + cost.fanout_price(b, rq, p, 0.5 * sz.d as f64).0;
-                if best.is_some_and(|(bc, _)| price >= bc) {
+                let price = cost.mm * stub_len(octi, *u * d) / 1e6 + cost.squeeze(dr.point_room(p, sz, rq.net), sz.d as f64) + cost.fanout_price(b, rq, p, 0.5 * sz.d as f64).0;
+                if price >= bound(best) {
                     continue;
                 }
                 // The pour must flow around the via: keep the pour's minimum width extra clearance.
                 let crowd = via_item(rq.net, p, ViaSize { d: sz.d + 2 * pour.min_thickness.max(0), drill: sz.drill }, None);
-                let stub = track_item(rq.net, lid, rq.w, c, p, None);
                 // The via must not dip partly into its own pad either (KiCad connection width;
                 // a 0.5 mm pitch FPC connector: a GND stub via 3 um into the 0.3 mm oval pad, 0.09 mm).
                 let r = 0.5 * sz.d as f64;
                 if vias.iter().any(|&(q, rq2)| (q - p).len() < r + rq2 + 1_000.0) {
                     continue;
                 }
-                if !dr.check_ok(&crowd) || !dr.via_hole_ok(p, sz, rq.net) || !dr.via_own_pad_ok(p, sz, rq.net) || !dr.check_ok(&stub) || !dr.stub_own_ok(&stub, rq.pad, vias) {
+                if !off_pads(p, r) || !dr.check_ok(&crowd) || !dr.via_hole_ok(p, sz, rq.net) || !dr.via_own_pad_ok(p, sz, rq.net) || stub_legal(dr, octi, rq.net, lid, rq.w, c, p, rq.pad, vias).is_none() {
                     continue;
                 }
                 best = Some((price, p));
             }
-            d += step;
         }
         if let Some((price, p)) = best {
-            best_via = Some((price + via_price, p, sz));
-            break;
+            best_via = Some((price + extra, p, sz));
         }
     }
     // 4.4: own-net copper already on the plane within the same reach. The stub ends on that via's
     // centre (no sliver); it pays its length and the via's load, not a via.
-    let own_nm = best_via.map(|(_, p, _)| (p - c).len());
+    let own_nm = best_via.map(|(_, p, _)| stub_len(octi, p - c));
     let mut best_share: Option<(f64, usize)> = None;
     for (k, v) in shared.iter().enumerate() {
         let len = (v.at - c).len();
@@ -615,13 +716,12 @@ pub fn place(dr: &mut Drawer, rq: &Req, cost: &SiteCost, vias: &[(Vec2, f64)], s
         // pour-pads: the excess is priced at the stub this pad keeps once the re-site moves the via
         // to its members' Weber point (plane_via_3r: 3 pads 1.5 mm round a centre share one via),
         // not at the owner's site where it stands now.
-        let moved = if v.pts.is_empty() { len } else { (weber(&[v.pts.as_slice(), &[c]].concat()) - c).len() };
-        let price = cost.mm * len / 1e6 + load_price(v, rq.w, via_price) + if ball || v.ball { last_resort * via_price } else { 0.0 } + cost.fanout_price(b, rq, v.at, 0.5 * v.size.d as f64).0 + cost.share_excess(rq, moved, own_nm);
+        let moved = stub_len(octi, if v.pts.is_empty() { v.at } else { weber(&[v.pts.as_slice(), &[c]].concat()) } - c);
+        let price = cost.mm * stub_len(octi, v.at - c) / 1e6 + load_price(v, rq.w, via_price) + if ball || v.ball { last_resort * via_price } else { 0.0 } + cost.fanout_price(b, rq, v.at, 0.5 * v.size.d as f64).0 + cost.share_excess(rq, moved, own_nm);
         if best_share.is_some_and(|(bc, _)| price >= bc) {
             continue;
         }
-        let stub = track_item(rq.net, lid, rq.w, c, v.at, None);
-        if !dr.check_ok(&stub) || !dr.stub_own_ok(&stub, rq.pad, vias) {
+        if stub_legal(dr, octi, rq.net, lid, rq.w, c, v.at, rq.pad, vias).is_none() {
             continue;
         }
         best_share = Some((price, k));
@@ -656,25 +756,27 @@ pub fn place(dr: &mut Drawer, rq: &Req, cost: &SiteCost, vias: &[(Vec2, f64)], s
     });
     dec["chosen"] = serde_json::Value::from(if take_track { "track" } else if share_wins { "share" } else if best_via.is_some() { "own_via" } else { "none" });
     match (best_track, best_via) {
-        (Some((_, p, tl)), _) if take_track => {
-            let stub = track_item(rq.net, tl, rq.w, c, p, None);
-            let h = dr.commit(&stub);
+        (Some((price, p, tl)), _) if take_track => {
+            let stub = stub_legal(dr, octi, rq.net, tl, rq.w, c, p, rq.pad, vias).expect("searched legal");
+            let h: Vec<_> = stub.iter().map(|t| dr.commit(t)).collect();
             let (_, exit, course) = cost.fanout_price(b, rq, p, 0.0);
-            return Ok(Out { items: vec![stub], via: None, size: sizes.first().copied().unwrap_or(ViaSize { d: 0, drill: 0 }), end: p, layer: tl, stub_nm: (p - c).len(), shared: None, handles: vec![h], dec, exit, own_nm, course });
+            return Ok(Out { items: stub, via: None, size: sizes.first().copied().unwrap_or(ViaSize { d: 0, drill: 0 }), end: p, layer: tl, stub_nm: stub_len(cost.octi, p - c), shared: None, handles: h, dec, exit, own_nm, course, joined: None, price });
         }
-        (_, Some((_, p, sz))) if share_wins => {
-            let stub = track_item(rq.net, lid, rq.w, c, p, None);
-            let h = dr.commit(&stub);
+        (_, Some((price, p, sz))) if share_wins => {
+            let stub = stub_legal(dr, octi, rq.net, lid, rq.w, c, p, rq.pad, vias).expect("searched legal");
+            let h: Vec<_> = stub.iter().map(|t| dr.commit(t)).collect();
             let (_, exit, course) = cost.fanout_price(b, rq, p, 0.5 * sz.d as f64);
-            return Ok(Out { items: vec![stub], via: None, size: sz, end: p, layer: lid, stub_nm: (p - c).len(), shared: best_share.map(|(_, k)| k), handles: vec![h], dec, exit, own_nm, course });
+            return Ok(Out { items: stub, via: None, size: sz, end: p, layer: lid, stub_nm: stub_len(cost.octi, p - c), shared: best_share.map(|(_, k)| k), handles: h, dec, exit, own_nm, course, joined: None, price });
         }
-        (_, Some((_, p, sz))) => {
+        (_, Some((price, p, sz))) => {
             let vi = via_item(rq.net, p, sz, None);
-            let stub = track_item(rq.net, lid, rq.w, c, p, None);
+            let mut stub = stub_legal(dr, octi, rq.net, lid, rq.w, c, p, rq.pad, vias).expect("searched legal");
             let hv = dr.commit(&vi);
-            let hs = dr.commit(&stub);
+            let mut handles: Vec<_> = stub.iter().map(|t| dr.commit(t)).collect();
+            handles.push(hv);
+            stub.push(vi);
             let (_, exit, course) = cost.fanout_price(b, rq, p, 0.5 * sz.d as f64);
-            return Ok(Out { items: vec![stub, vi], via: Some(p), size: sz, end: p, layer: lid, stub_nm: (p - c).len(), shared: None, handles: vec![hs, hv], dec, exit, own_nm, course });
+            return Ok(Out { items: stub, via: Some(p), size: sz, end: p, layer: lid, stub_nm: stub_len(cost.octi, p - c), shared: None, handles, dec, exit, own_nm, course, joined: None, price });
         }
         _ => {}
     }
@@ -685,11 +787,11 @@ pub fn place(dr: &mut Drawer, rq: &Req, cost: &SiteCost, vias: &[(Vec2, f64)], s
         let mut static_ok = 0usize;
         let mut tried = 0usize;
         for &sz in &sizes {
-            let mut d = rpad + 0.5 * sz.d as f64 * 0.5;
+            let mut d = rin;
             while d <= rpad + 3.0e6 {
                 for u in &dirs {
                     let p = c + *u * d;
-                    if !dr.opts.via_in_pad && point_in_poly(p, &ob.poly) {
+                    if in_pad(p) {
                         continue;
                     }
                     tried += 1;
@@ -705,6 +807,140 @@ pub fn place(dr: &mut Drawer, rq: &Req, cost: &SiteCost, vias: &[(Vec2, f64)], s
         eprintln!("PLANEDBG pad {}.{} net {} at ({:.3},{:.3}) sites {tried} clean-on-static-board {static_ok}", pad.ref_, pad.number, rq.net, c.x / 1e6, -c.y / 1e6);
     }
     Err(format!("pad {}.{}: no via site inside the pour's fill and no track into a fill on its own layer within 3 mm for a stub into its plane", pad.ref_, pad.number))
+}
+
+/// A track alone (D6b): where the pour has a fill on a layer the pad has copper on, a stub on
+/// that layer ending inside the fill joins the pad with no via (qmtech C7.1 beside the F.Cu-only
+/// 1V8 pour). Priced by length only; a via site pays the `via` factor on top. (price, end, layer).
+fn best_track(dr: &Drawer, rq: &Req, cost: &SiteCost, vias: &[(Vec2, f64)], dirs: &[Vec2]) -> Option<(f64, Vec2, u32)> {
+    let (model, b) = (dr.model, dr.b);
+    let ob = &b.proj.obstacles[rq.obs];
+    let c = ob.center;
+    let zs = cost.pours_of(model, rq);
+    let rpad = ob.poly.iter().map(|&p| (p - c).len()).fold(0.0, f64::max);
+    let step = 0.1e6;
+    let mut best_track: Option<(f64, Vec2, u32)> = None;
+    for l in (0..b.signal_layers.len()).filter(|&l| ob.layers.has(l)) {
+        let tl = b.signal_layers[l];
+        if !zs.iter().any(|&k| model.pours[k].fills.iter().any(|f| f.layer == tl)) {
+            continue;
+        }
+        let mut d = step;
+        while d <= rpad + 3.0e6 {
+            if best_track.is_some_and(|(bc, ..)| cost.mm * d / 1e6 >= bc) {
+                break;
+            }
+            for u in dirs {
+                let p = c + *u * d;
+                if point_in_poly(p, &ob.poly) || !cost.track_ok_at(model, &zs, tl, p, 0.5 * rq.w) {
+                    continue;
+                }
+                let price = cost.mm * stub_len(cost.octi, p - c) / 1e6 + cost.fanout_price(b, rq, p, 0.0).0;
+                if best_track.is_some_and(|(bc, ..)| price >= bc) {
+                    continue;
+                }
+                if stub_legal(dr, cost.octi, rq.net, tl, rq.w, c, p, rq.pad, vias).is_none() {
+                    continue;
+                }
+                best_track = Some((price, p, tl));
+            }
+            d += step;
+        }
+    }
+    best_track
+}
+
+/// fanout-via-size (lead 2026-12-07, never drop): a fan-out pad with no via site of any size and no
+/// passive pad's via to join takes the track into its own-layer fill as the last fallback before
+/// its spokes alone (qm ADV7511.18: the routes cut every spoke).
+pub fn place_track(dr: &mut Drawer, rq: &Req, cost: &SiteCost, vias: &[(Vec2, f64)]) -> Option<Out> {
+    let dirs: Vec<Vec2> = (0..32)
+        .map(|i| {
+            let a = i as f64 * std::f64::consts::PI / 16.0;
+            Vec2 { x: a.cos(), y: a.sin() }
+        })
+        .collect();
+    let (price, p, tl) = best_track(dr, rq, cost, vias, &dirs)?;
+    let c = dr.b.proj.obstacles[rq.obs].center;
+    let stub = stub_legal(dr, cost.octi, rq.net, tl, rq.w, c, p, rq.pad, vias).expect("searched legal");
+    let h: Vec<_> = stub.iter().map(|t| dr.commit(t)).collect();
+    let (_, exit, course) = cost.fanout_price(dr.b, rq, p, 0.0);
+    let sz = via_sizes(&dr.model.rules, rq.net, dr.opts).first().copied().unwrap_or(ViaSize { d: 0, drill: 0 });
+    let dec = serde_json::json!({"chosen": "track", "rule": "fan-out pad: no via site and no passive pad's via to join; the track into its own-layer fill is the last fallback"});
+    Some(Out { items: stub, via: None, size: sz, end: p, layer: tl, stub_nm: stub_len(cost.octi, p - c), shared: None, handles: h, dec, exit, own_nm: None, course, joined: None, price })
+}
+
+/// Distance from `c` (inside `poly`) along the unit direction `u` to where the ray leaves the
+/// outline (the nearest edge it crosses); `None` if it crosses none. O(vertices).
+fn ray_exit(poly: &[Vec2], c: Vec2, u: Vec2) -> Option<f64> {
+    let cross = |a: Vec2, b: Vec2| a.x * b.y - a.y * b.x;
+    (0..poly.len())
+        .filter_map(|i| {
+            let (a, e) = (poly[i], poly[(i + 1) % poly.len()] - poly[i]);
+            let den = cross(u, e);
+            if den.abs() < 1e-9 {
+                return None;
+            }
+            let w = a - c;
+            let (t, s) = (cross(w, e) / den, cross(w, u) / den);
+            (t >= 0.0 && (0.0..=1.0).contains(&s)).then_some(t)
+        })
+        .reduce(f64::min)
+}
+
+/// fanout-via-size (user 2026-12-07): a fan-out pad with no via site of any size joins the via of a
+/// same-net pad of a 2-pad part (its decoupling capacitor) within the stub reach (3 mm past the pad):
+/// a stub on the pad's layer to that pad's centre (traces end at pad centre), priced by length and
+/// the fan-out terms; the cheapest wins. `outs`: the stage's stubs by request; the joined pad's stub
+/// must reach the plane through a via (its own or a shared one). The stub is checked laid from the
+/// joined pad's centre: [`Drawer::stub_own_ok`] counts the pad a stub starts in as its own copper,
+/// so it still keeps off every other own-net pad and the stub vias. O(requests x checker queries).
+pub fn join_pad(dr: &mut Drawer, rq: &Req, cost: &SiteCost, reqs: &[Req], outs: &[Option<Out>], vias: &[(Vec2, f64)]) -> Option<Out> {
+    let (price, k, stub) = best_join(dr, rq, cost, reqs, outs, vias)?;
+    let (b, q) = (dr.b, &reqs[k]);
+    let c = b.proj.obstacles[rq.obs].center;
+    let p = b.proj.obstacles[q.obs].center;
+    let lid = b.signal_layers[b.smd_layer(rq.obs).unwrap_or(0)];
+    let h: Vec<_> = stub.iter().map(|t| dr.commit(t)).collect();
+    let (_, exit, course) = cost.fanout_price(b, rq, p, 0.0);
+    let pd = &dr.model.pads[q.pad];
+    let dec = serde_json::json!({"chosen": "join_pad", "pad": format!("{}.{}", pd.ref_, pd.number), "price_mm": (price * 1e3).round() / 1e3, "len_mm": (((p - c).len() / 1e3).round() / 1e3),
+        "rule": "a stub to the centre of a same-net 2-pad part's pad whose stub has a via, priced with its share of that via"});
+    Some(Out { items: stub, via: None, size: ViaSize { d: 0, drill: 0 }, end: p, layer: lid, stub_nm: stub_len(cost.octi, p - c), shared: None, handles: h, dec, exit, own_nm: None, course, joined: Some((q.pad, q.obs)), price })
+}
+
+/// The cheapest join of [`join_pad`], not committed: (price, index of the joined pad's request, stub). Price =
+/// the stub's real length + its fan-out terms + the `via` price divided by the pads that via then serves (stub-angles
+/// r6b: the join competes with the pad's own via, user 2026-12-07). O(requests x (requests + checker queries)).
+pub fn best_join(dr: &Drawer, rq: &Req, cost: &SiteCost, reqs: &[Req], outs: &[Option<Out>], vias: &[(Vec2, f64)]) -> Option<(f64, usize, Vec<Item>)> {
+    let b = dr.b;
+    let ob = &b.proj.obstacles[rq.obs];
+    let c = ob.center;
+    let layer_idx = b.smd_layer(rq.obs).unwrap_or(0);
+    let lid = b.signal_layers[layer_idx];
+    let reach = ob.poly.iter().map(|&p| (p - c).len()).fold(0.0, f64::max) + 3.0e6;
+    // pads a via at `at` serves: its owner, its sharers, and the pads joined to one of them
+    let served = |at: Vec2| {
+        let on: Vec<usize> = outs.iter().enumerate().filter(|(_, o)| o.as_ref().is_some_and(|o| o.via == Some(at) || (o.shared.is_some() && (o.end - at).len() <= 1.0))).map(|(i, _)| reqs[i].pad).collect();
+        on.len() + outs.iter().filter(|o| o.as_ref().is_some_and(|o| o.joined.is_some_and(|(jp, _)| on.contains(&jp)))).count()
+    };
+    let mut best: Option<(f64, usize, Vec<Item>)> = None;
+    for (k, (q, o)) in reqs.iter().zip(outs).enumerate() {
+        let Some(o) = o else { continue };
+        let p = b.proj.obstacles[q.obs].center;
+        let len = (p - c).len();
+        if q.net != rq.net || q.pad == rq.pad || !cost.two_pad.contains(&q.pad) || (o.via.is_none() && o.shared.is_none()) || len > reach || !b.proj.obstacles[q.obs].layers.has(layer_idx) {
+            continue;
+        }
+        let price = cost.mm * stub_len(cost.octi, p - c) / 1e6 + cost.fanout_price(b, rq, p, 0.0).0 + cost.via() / (served(o.end) + 1) as f64;
+        if best.as_ref().is_some_and(|(bp, ..)| price >= *bp) {
+            continue;
+        }
+        if let Some(stub) = stub_legal(dr, cost.octi, rq.net, lid, rq.w, p, c, rq.pad, vias) {
+            best = Some((price, k, stub));
+        }
+    }
+    best
 }
 
 /// Where a wire from a plane pad that no stub serves ends on its pour (4.4, planes as terminals):
@@ -1109,7 +1345,14 @@ pub fn resite(dr: &mut Drawer, reqs: &[Req], outs: &mut [Option<Out>], v: &mut P
         }
     }
     let others: Vec<(Vec2, f64)> = vias.iter().copied().filter(|&(q, _)| (q - v.at).len() > 1.0).collect();
+    let octi = cost.octi;
     let own: Vec<Option<f64>> = members.iter().map(|&i| outs[i].as_ref().and_then(|o| o.own_nm)).collect();
+    // the resite keeps the place's own-net pad keepout (a moved via landed in C1.1's pad, fanout_via_join)
+    // (the sites lie within the members' spread of their Weber point; a pad's extent within 8 mm, as in [`place`])
+    let pts: Vec<Vec2> = members.iter().map(|&i| ctr(i)).collect();
+    let w = weber(&pts);
+    let rmax = pts.iter().map(|&p| (p - w).len()).fold(0.0, f64::max);
+    let near = own_pads_near(model, v.net, w, rmax + 2.0 * r + 8.0e6);
     let price_at = |dr: &Drawer, p: Vec2| -> f64 { members.iter().zip(&own).map(|(&i, &o)| cost.member_price(b, &reqs[i], p, r, o)).sum::<f64>() + cost.squeeze(dr.point_room(p, sz, v.net), sz.d as f64) };
     let legal = |dr: &Drawer, p: Vec2| -> bool {
         if !site_ok(p) {
@@ -1122,18 +1365,14 @@ pub fn resite(dr: &mut Drawer, reqs: &[Req], outs: &mut [Option<Out>], v: &mut P
             return false;
         }
         let crowd = via_item(v.net, p, ViaSize { d: sz.d + 2 * pour.min_thickness.max(0), drill: sz.drill }, None);
-        if !dr.check_ok(&crowd) || !dr.via_hole_ok(p, sz, v.net) || !dr.via_own_pad_ok(p, sz, v.net) {
+        if !off_own_pads(dr, &near, p, r) || !dr.check_ok(&crowd) || !dr.via_hole_ok(p, sz, v.net) || !dr.via_own_pad_ok(p, sz, v.net) {
             return false;
         }
         members.iter().all(|&i| {
-            let stub = track_item(v.net, lid(i), reqs[i].w, ctr(i), p, None);
-            dr.check_ok(&stub) && dr.stub_own_ok(&stub, reqs[i].pad, &others)
+            stub_legal(dr, octi, v.net, lid(i), reqs[i].w, ctr(i), p, reqs[i].pad, &others).is_some()
         })
     };
     let now = price_at(dr, v.at);
-    let pts: Vec<Vec2> = members.iter().map(|&i| ctr(i)).collect();
-    let w = weber(&pts);
-    let rmax = pts.iter().map(|&p| (p - w).len()).fold(0.0, f64::max);
     let mut best: Option<(f64, Vec2)> = None;
     let step = 0.05e6;
     let mut d = 0.0;
@@ -1154,21 +1393,20 @@ pub fn resite(dr: &mut Drawer, reqs: &[Req], outs: &mut [Option<Out>], v: &mut P
     for &i in &members {
         let o = outs[i].as_mut().expect("member placed");
         let c = ctr(i);
-        let stub = track_item(v.net, lid(i), reqs[i].w, c, at, None);
+        let mut stub = stub_legal(dr, octi, v.net, lid(i), reqs[i].w, c, at, reqs[i].pad, &others)
+            // not moved (`legal` holds for a moved site): the stub placed before, on the grid
+            .unwrap_or_else(|| o.items.iter().filter(|it| matches!(it, Item::Track(_))).cloned().collect());
+        let mut handles: Vec<_> = stub.iter().map(|t| dr.commit(t)).collect();
         if i == owner {
             let vi = via_item(v.net, at, sz, None);
-            let hv = dr.commit(&vi);
-            let hs = dr.commit(&stub);
-            o.items = vec![stub, vi];
+            handles.push(dr.commit(&vi));
+            stub.push(vi);
             o.via = Some(at);
-            o.handles = vec![hs, hv];
-        } else {
-            let hs = dr.commit(&stub);
-            o.items = vec![stub];
-            o.handles = vec![hs];
         }
+        o.items = stub;
+        o.handles = handles;
         o.end = at;
-        o.stub_nm = (at - c).len();
+        o.stub_nm = stub_len(octi, at - c);
         (_, o.exit, o.course) = cost.fanout_price(b, &reqs[i], at, r);
         if (at - v.at).len() > 1.0 {
             // copper-trace: the resite, its price terms (length of every member's stub + squeeze) and the Weber point
@@ -1228,22 +1466,42 @@ pub fn extras(b: &Board, rq: &Req, o: &Out) -> Vec<Extra> {
         None if o.shared.is_some() => (o.end, 0.5 * o.size.d as f64, Vec::new()),
         None => (o.end, 0.0, Vec::new()),
     };
-    let l = (p - c).len();
-    if l <= r {
-        return out;
+    // The points of the stub: pad centre, the elbow of a two-segment stub, its end.
+    let mut pts = vec![c];
+    if let [Item::Track(t1), Item::Track(_), ..] = o.items.as_slice() {
+        if let TrackPrim::Seg { b, .. } = t1.prim {
+            pts.push(Vec2 { x: f64::from(b.x), y: -f64::from(b.y) });
+        }
     }
-    let u = (p - c) * (1.0 / l);
-    let nrm = Vec2 { x: -u.y, y: u.x } * (0.5 * rq.w);
+    pts.push(p);
     let inside = |q: Vec2| point_in_poly(q, &ob.poly);
-    // The first point along the stub where its whole width has left the pad polygon.
-    let step = 0.01e6;
-    let mut t = 0.0;
-    while t < l - r && (inside(c + u * t) || inside(c + u * t + nrm) || inside(c + u * t - nrm)) {
-        t += step;
-    }
-    let t1 = l - r;
-    if t1 - t > step {
-        out.push(Extra::Track { net: rq.net, layer: o.layer, a: c + u * t, b: c + u * t1, width: rq.w });
+    for (k, w) in pts.windows(2).enumerate() {
+        let (a, bb) = (w[0], w[1]);
+        let last = k + 2 == pts.len();
+        let l = (bb - a).len();
+        if l <= if last { r } else { 0.0 } {
+            continue;
+        }
+        let u = (bb - a) * (1.0 / l);
+        let nrm = Vec2 { x: -u.y, y: u.x } * (0.5 * rq.w);
+        // The first point along the leg where its whole width has left the pad polygon (first leg only).
+        let step = 0.01e6;
+        let mut t = 0.0;
+        let mut t1 = if last { l - r } else { l };
+        while k == 0 && t < t1 && (inside(a + u * t) || inside(a + u * t + nrm) || inside(a + u * t - nrm)) {
+            t += step;
+        }
+        // a stub joined to another pad ([`join_pad`]) ends where it starts to enter that pad
+        if let (true, Some((_, qo))) = (last, o.joined) {
+            let qp = &b.proj.obstacles[qo].poly;
+            let inq = |q: Vec2| point_in_poly(q, qp);
+            while t1 > t && (inq(a + u * t1) || inq(a + u * t1 + nrm) || inq(a + u * t1 - nrm)) {
+                t1 -= step;
+            }
+        }
+        if t1 - t > step {
+            out.push(Extra::Track { net: rq.net, layer: o.layer, a: a + u * t, b: a + u * t1, width: rq.w });
+        }
     }
     out
 }
@@ -1479,7 +1737,13 @@ mod tests {
         let b = super::super::board::build(&m, &super::super::board::BuildOpts::default()).expect("board");
         let opts = crate::model::Options::default();
         let reg = Registry::of(&opts.factors);
-        let mut cost = SiteCost { mm: 1.0, reg: &reg, live: None, fills: FillIndex::new(&m), exits: Vec::new(), exit_cost: 100.0, side_mm: 0.5, share_excess: 1.0, courses: Vec::new(), course_cost: 2.0, two_pad: [0usize, 1, 2].into_iter().collect() };
+        let mut cost = SiteCost { mm: 1.0, reg: &reg, live: None, fills: FillIndex::new(&m), exits: Vec::new(), exit_cost: 100.0, side_mm: 0.5, share_excess: 1.0, courses: Vec::new(), course_cost: 2.0, two_pad: [0usize, 1, 2].into_iter().collect(), small_via_mm: 2.0, octi: false };
+        // stub-angles r7: the stub site's via_squeeze is the factor's linear price (weight 5):
+        // free at a via diameter of slack, 5 x 0.5 at half, the full 5 when closed
+        let d = 500_000.0;
+        assert_eq!(cost.squeeze(d, d), 0.0);
+        assert!((cost.squeeze(0.5 * d, d) - 2.5).abs() < 1e-9);
+        assert!((cost.squeeze(0.0, d) - 5.0).abs() < 1e-9);
         let obs = |pi: usize| (0..b.proj.obstacles.len()).find(|&o| b.pad_of[o] == pi).expect("pad obstacle");
         let rq = |pi: usize| Req { conn: 0, pad: pi, obs: obs(pi), net: 1, w: 250_000.0, pour: 0, fanout: true };
         let c = b.proj.obstacles[obs(0)].center;

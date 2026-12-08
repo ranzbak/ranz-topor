@@ -389,6 +389,7 @@ fn no_band_pass_is_main() {
 /// kept lets its partner yield in the next pass: 3 stretches move, 21 -> 19 violations. Without
 /// the swap only 2 move and the violations stay at 21 (verifier r1 mutant a3_no_swap).
 #[test]
+#[ignore = "stub-angles r8 (2026-12-08): with octilinear stub copper the dvn_crop_q2 conflict this needs is gone (1 stretch moves, 23 -> 23 violations on and off). [drawing] band_passes is off by default and waits for the K-11/O1 promote-or-delete decision: find a new fixture or delete with the option (backlog)."]
 fn a_band_pass_lets_the_partner_yield_when_the_first_yielder_is_put_back() {
     let m = fixture("dvn", "dvn_crop_q2");
     let o = one_cycle("smooth");

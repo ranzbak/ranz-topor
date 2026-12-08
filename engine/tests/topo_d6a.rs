@@ -189,12 +189,14 @@ fn plane_stub_may_not_graze_an_own_net_pad() {
     let clear = track_item(1, 2, 0.2 * MM, c, Vec2 { x: 21.6 * MM, y: -10.0 * MM }, None);
     assert!(!dr.stub_own_ok(&graze, own, &[]));
     assert!(dr.stub_own_ok(&clear, own, &[]));
-    // Off without a minimum connection width.
+    // Also without a minimum connection width (stub-angles r6, lead 2026-12-07: a stub grazing another pad of
+    // its net is an off-centre join, not a stub; before, the keepoff was off at min_connection 0).
     let mut m0 = m.clone();
     m0.rules.min_connection = 0;
     let ck0 = Checker::new(&m0, &o);
     let dr0 = Drawer::new(&m0, &o, &b, &st, &ck0);
-    assert!(dr0.stub_own_ok(&graze, own, &[]));
+    assert!(!dr0.stub_own_ok(&graze, own, &[]));
+    assert!(dr0.stub_own_ok(&clear, own, &[]));
 }
 
 #[test]
