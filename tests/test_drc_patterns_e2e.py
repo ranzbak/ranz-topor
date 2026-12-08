@@ -36,8 +36,6 @@ def _route(name: str, tmp_path: Path, sets: tuple[str, ...] = ()) -> tuple[dict,
     return json.loads((out / f"{name}--metrics.json").read_text()), out
 
 
-@pytest.mark.xfail(strict=True, reason="main 06549dff: in the canonical footprint order the route is clean but off the "
-                   "expected answer (detour x1.10); it matched in another file order (round 2): order-sensitive")
 def test_via_in_fanin_matches_expected(tmp_path):
     """K7 (approved round 3): VX's via stays out of the SDA / SCL fan-in corridor (at or below y via_y_min, between its
     pin and the bundle), SDA / SCL run clean 45 deg, 1 via, no DRC, no detour beyond 5 %."""

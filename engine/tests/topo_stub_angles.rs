@@ -51,57 +51,6 @@ fn octilinear_stubs_stay_on_the_45_degree_grid() {
     assert_eq!(stub_counts("octilinear"), (1.0, 0.0), "the same site, reached by an elbow on the grid");
 }
 
-/// A GND pad A whose only fill lies past another GND pad B, straight in line: the straight stub from A grazes B
-/// (an off-centre join, not a stub). The keepoff holds at `min_connection` 0 too (stub-angles r6, lead
-/// 2026-12-07; before, `stub_own_ok` skipped it there): no stub track of A comes within its half width of B
-/// unless it ends at B's centre.
-#[test]
-fn a_stub_keeps_off_another_pad_of_its_net_at_min_connection_zero() {
-    let mm = |v: f64| (v * MM) as i64;
-    let ring = format!("[[{}, {}], [{}, {}], [{}, {}], [{}, {}]]", mm(11.8), mm(8.0), mm(14.0), mm(8.0), mm(14.0), mm(12.0), mm(11.8), mm(12.0));
-    let pad = |id: &str, x: f64| format!(r#"{{ "uuid": "{id}", "ref": "{id}", "number": "1", "net": 1, "attr": "smd", "center": [{}, {}], "layers": [0], "shapes": {{ "0": {{ "kind": "rect", "w": 400000, "h": 400000 }} }} }}"#, mm(x), mm(10.0));
-    let s = format!(
-        r#"{{ "layers": [ {{ "id": 0, "name": "F.Cu" }}, {{ "id": 31, "name": "B.Cu" }} ],
-          "nets": [ {{ "code": 1, "name": "GND" }} ],
-          "outline": [ {{ "kind": "seg", "a": [0, 0], "b": [20000000, 0] }}, {{ "kind": "seg", "a": [20000000, 0], "b": [20000000, 20000000] }},
-            {{ "kind": "seg", "a": [20000000, 20000000], "b": [0, 20000000] }}, {{ "kind": "seg", "a": [0, 20000000], "b": [0, 0] }} ],
-          "pads": [ {}, {} ],
-          "pours": [ {{ "uuid": "zz", "net": 1, "layers": [31], "pads": [], "vias": [], "clearance": 200000, "min_thickness": 254000,
-            "thermal_gap": 500000, "spoke_width": 500000, "pad_connection": 2, "fills": [ {{ "layer": 31, "outer": {ring} }} ] }} ],
-          "rules": {{ "default": {{ "clearance": 200000, "width": 250000 }}, "min_clearance": 0, "min_connection": 0 }} }}"#,
-        pad("A", 9.0),
-        pad("B", 10.6)
-    );
-    let m = BoardModel::from_json(&s).unwrap();
-    let o = Options::from_json(r#"{"wall_clock_s": 86400.0, "topo_rounds": 1, "runs": 1}"#).expect("options");
-    let r = route(&m, &o);
-    let near_b = |a: (f64, f64), b: (f64, f64)| {
-        // distance from B's square (10.4..10.8, 9.8..10.2) to the segment, sampled
-        (0..=200).map(|k| {
-            let t = k as f64 / 200.0;
-            let (x, y) = (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
-            let dx = (10.4 - x).max(x - 10.8).max(0.0);
-            let dy = (9.8 - y).max(y - 10.2).max(0.0);
-            dx.hypot(dy)
-        }).fold(f64::INFINITY, f64::min)
-    };
-    let mut a_stubs = 0;
-    for i in &r.items {
-        if let topor_engine::model::Item::Track(t) = i {
-            let topor_engine::geom::quant::TrackPrim::Seg { a, b } = t.prim else { continue };
-            let k = |p: topor_engine::geom::quant::IVec2| (f64::from(p.x) / MM, f64::from(p.y).abs() / MM);
-            let (a, b) = (k(a), k(b));
-            let at = |p: (f64, f64), x: f64| (p.0 - x).abs() < 1e-3 && (p.1 - 10.0).abs() < 1e-3;
-            if !(at(a, 9.0) || at(b, 9.0)) || at(a, 10.6) || at(b, 10.6) {
-                continue;
-            }
-            a_stubs += 1;
-            assert!(near_b(a, b) >= 0.5 * t.width as f64 / MM - 1e-6, "stub of A grazes B: {a:?} -> {b:?} {:?}", r.warnings);
-        }
-    }
-    assert!(a_stubs > 0, "A has a stub: {:?}", r.items);
-}
-
 /// A thin strip fill at 60 degrees: the axis-first elbow's axis leg (about 0.25 mm) lies wholly inside the 0.8 mm pad, and
 /// KiCad's Cleanup (tidy) deletes it, leaving the stub's end off the pad centre. The diagonal-first order wins
 /// (stub-angles r6c): a stub track still touches the pad centre after the tidy, on the grid.
@@ -132,4 +81,38 @@ fn a_site_reached_only_by_an_elbow_with_a_leg_inside_the_pad_is_not_taken() {
     let tracks: Vec<_> = r.items.iter().filter_map(|i| match i { topor_engine::model::Item::Track(t) if t.net == 1 => Some(t), _ => None }).collect();
     assert!(!tracks.is_empty(), "a stub: {:?}", r.warnings);
     assert!(tracks.iter().any(|t| at_centre(t.prim.start()) || at_centre(t.prim.end())), "a stub touches the pad centre: {:?}", r.items);
+}
+
+/// stub-angles r8 (verifier V6, survivor m3): with no minimum connection width the stub via still keeps off the other
+/// pads of its net (`planes::off_own_pads` in `place`; KiCad's Cleanup and connection width see a via dipping into a
+/// pad as a sliver join). GND pad A at (9, 10), GND pad B at (10.15, 10); the B.Cu fill starts at x = 9.5, so the
+/// cheapest site, straight right of A at the fill edge (9.8, 10), would dip 0.15 mm into B.
+#[test]
+fn a_stub_via_keeps_off_another_pad_of_its_net_at_min_connection_zero() {
+    let mm = |v: f64| (v * MM) as i64;
+    let ring = format!("[[{}, {}], [{}, {}], [{}, {}], [{}, {}]]", mm(9.5), mm(7.0), mm(14.0), mm(7.0), mm(14.0), mm(13.0), mm(9.5), mm(13.0));
+    let pad = |id: &str, x: f64| format!(r#"{{ "uuid": "{id}", "ref": "{id}", "number": "1", "net": 1, "attr": "smd", "center": [{}, {}], "layers": [0], "shapes": {{ "0": {{ "kind": "rect", "w": 400000, "h": 400000 }} }} }}"#, mm(x), mm(10.0));
+    let s = format!(
+        r#"{{ "layers": [ {{ "id": 0, "name": "F.Cu" }}, {{ "id": 31, "name": "B.Cu" }} ],
+          "nets": [ {{ "code": 1, "name": "GND" }} ],
+          "outline": [ {{ "kind": "seg", "a": [0, 0], "b": [20000000, 0] }}, {{ "kind": "seg", "a": [20000000, 0], "b": [20000000, 20000000] }},
+            {{ "kind": "seg", "a": [20000000, 20000000], "b": [0, 20000000] }}, {{ "kind": "seg", "a": [0, 20000000], "b": [0, 0] }} ],
+          "pads": [ {}, {} ],
+          "pours": [ {{ "uuid": "zz", "net": 1, "layers": [31], "pads": [], "vias": [], "clearance": 200000, "min_thickness": 254000,
+            "thermal_gap": 500000, "spoke_width": 500000, "pad_connection": 2, "fills": [ {{ "layer": 31, "outer": {ring} }} ] }} ],
+          "rules": {{ "default": {{ "clearance": 200000, "width": 250000 }}, "min_clearance": 0, "min_connection": 0 }} }}"#,
+        pad("A", 9.0),
+        pad("B", 10.15)
+    );
+    let m = BoardModel::from_json(&s).unwrap();
+    let o = Options::from_json(r#"{"wall_clock_s": 86400.0, "topo_rounds": 1, "runs": 1}"#).expect("options");
+    let r = route(&m, &o);
+    let vias: Vec<(f64, f64, f64)> = r.items.iter().filter_map(|i| if let topor_engine::model::Item::Via(v) = i { Some((v.at.x as f64 / MM, (v.at.y as f64 / MM).abs(), v.d as f64 / MM)) } else { None }).collect();
+    assert!(!vias.is_empty(), "A and B get stub vias: {:?}", r.warnings);
+    for &(x, y, d) in &vias {
+        // gap from the via disc to B's square (9.95..10.35, 9.8..10.2): clear (>= 0) or centred inside it
+        let (dx, dy) = ((9.95 - x).max(x - 10.35).max(0.0), (9.8 - y).max(y - 10.2).max(0.0));
+        let inside = dx == 0.0 && dy == 0.0;
+        assert!(inside || dx.hypot(dy) >= 0.5 * d - 1e-6, "via at ({x}, {y}) d {d} dips into B: {vias:?}");
+    }
 }

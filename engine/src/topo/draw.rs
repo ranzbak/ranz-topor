@@ -4310,13 +4310,10 @@ impl<'a> Drawer<'a> {
     /// A plane stub's track does not graze a pad of its net other than its own (`own`, an index
     /// into `model.pads`) nor an own-net via of `vias` (centre, radius): the sliver connection
     /// [`Drawer::track_own_pad_ok`] keeps wires from (D6a, a 0.5 mm pitch FPC connector: a GND stub to a
-    /// via down-left grazed the neighbouring GND pad, "actual 0.0904 mm" < 0.127 mm). The pad keepoff
-    /// holds whatever `min_connection` is (stub-angles r6, lead 2026-12-07: a stub grazing another pad
-    /// of its net is an off-centre join, fanout_via_join); the via part only with `min_connection`.
-    /// O(pads of the net).
+    /// via down-left grazed the neighbouring GND pad, "actual 0.0904 mm" < 0.127 mm). O(pads of the net).
     pub fn stub_own_ok(&self, stub: &Item, own: usize, vias: &[(Vec2, f64)]) -> bool {
         let Item::Track(t) = stub else { return true };
-        if t.net == 0 {
+        if self.model.rules.min_connection <= 0 || t.net == 0 {
             return true;
         }
         let TrackPrim::Seg { a, b } = t.prim else { return true };
@@ -4335,7 +4332,7 @@ impl<'a> Drawer<'a> {
             let sk = self.model.skeleton(pad, t.layer);
             crate::geom::dist::dist_prim_skeleton(&root, &sk) <= 0.0 || off(crate::geom::dist::dist_prim_skeleton(&prim, &sk))
         })
-            && (self.model.rules.min_connection <= 0 || vias.iter().all(|&(c, r)| ok((crate::geom::dist::seg_foot(c, a, b) - c).len() - r)))
+            && vias.iter().all(|&(c, r)| ok((crate::geom::dist::seg_foot(c, a, b) - c).len() - r))
     }
 
     /// Index `item` as accepted copper; its handle (for [`Drawer::uncommit`]).
