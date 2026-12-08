@@ -719,7 +719,7 @@ impl<'a> Packer<'a> {
         p.via_hk0 = hk(0);
         p.via_hk = model.nets.iter().map(|n| (n.code, hk(n.code))).collect();
         p.via_h2h = model.rules.hole_to_hole as f64;
-        p.reserve_sites = opts.reserve_via_sites;
+        p.reserve_sites = true;
         p.site_planned = opts.via_site_planned;
         p.site_lanes = opts.via_site_lanes && opts.via_site_planned; // documented "with site_planned" (r5 L3)
         p.site_slack = opts.via_site_slack.clamp(0.0, 1.0);
@@ -737,7 +737,7 @@ impl<'a> Packer<'a> {
         let floor = |net: i32| neck_floor(&model.rules, net, f64::INFINITY);
         p.exit_floor0 = floor(0);
         p.exit_floor = model.nets.iter().map(|n| (n.code, floor(n.code))).collect();
-        p.octi = opts.draw_style == crate::model::DrawStyle::Octilinear && opts.octi_room;
+        p.octi = opts.draw_style == crate::model::DrawStyle::Octilinear;
         p
     }
 

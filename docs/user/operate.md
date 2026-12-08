@@ -169,7 +169,6 @@ type, default, unit, range and the KiCad place that influences it.
 | `[factors]` | weight, scope and report level of each social factor (via, crossing, squeeze, …; [docs/dev/factors.md](../dev/factors.md)) |
 | `[output]` | arcs or straight segments, Cleanup-safe output, report folder, compass, plan file |
 | `[debug]` | `stage_snapshots`: one picture per engine stage ([troubleshoot.md](troubleshoot.md#which-step-made-this-track-or-via)) |
-| `[expert]` | settings of the developer harness; the plugin does not read them |
 
 The file is read on every run; edit it with any text editor (comments are kept when topor writes to it).
 Settings you want in every project go into the account-wide `~/.config/kicad-topor/topor.toml` (or under
@@ -539,7 +538,7 @@ only: such connections are reported unrouted and nothing of them is written.
   the planned widths only: the full width where it fits, the minimum only inside the planned stretches. Every
   narrowed stretch is a warning in the report with its width and length.
 - **Via room.** A via the plan puts at a layer change takes its spot: another net's via planned in the same small
-  spot is moved or its trace rerouted before the drawing (`[vias] reserve_sites`). The via room the plan and the via
+  spot is moved or its trace rerouted before the drawing. The via room the plan and the via
   relocation read is the one KiCad's DRC checks (clearance, hole clearance, hole to hole to every drill of any net,
   copper to edge; custom clearance areas, also layer-bound ones), and two planned vias of other nets keep their
   clearance and hole to hole even with nothing between them. Where a via goes when its planned site is taken:
@@ -555,7 +554,7 @@ gave it in each passage, so it takes no room planned for a trace drawn later): f
 elongated pad left along its long axis until past its tip. A trace that passes a pad or another trace runs parallel
 to it at the clearance, and it follows a trace drawn beside it (`[drawing] bundle_pull`), so a bundle keeps its
 pitch through its bends; each such bend makes the outer trace 0.83 x pitch longer (the report's *bundles* line). The
-layer assignment and rip-up count the room an octilinear trace takes (`[drawing] octilinear_room`). Where 45 degrees
+layer assignment and rip-up count the room an octilinear trace takes. Where 45 degrees
 does not fit (a passage at another angle, just wide enough), that stretch keeps its angle: it costs the *any_angle*
 factor and is a warning with its place and angle (`[drawing] any_angle = "forbidden"` sends such a trace back to the
 router instead); a bend sharper than 90 degrees costs *acute_bend* and is a warning too (`[drawing] acute`). The

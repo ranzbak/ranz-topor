@@ -23,7 +23,7 @@ The forced (never-drop) DP is in [forced-draw.md](forced-draw.md), fork zones an
   but in the first draw it pays its clearance below the rule at the forced DP's price (`violation` weight; a short at
   `SHORT_FIRST` times it). Costly, not failed: a legal connector wins wherever one exists. Each octilinear piece kept
   where the leg test refused it is counted (`OctiOut::asis` / `asis_below`, a warning line per run).
-- **P2 the run's own taut crossings are portals** (`[drawing] octi_own_portals`, default true). An edge the run's taut
+- **P2 the run's own taut crossings are portals**. An edge the run's taut
   path crosses is no wall for that run, but only in the room the plan left free: the wall starts at the undrawn
   wire's planned crossing less the lane spacing (`neighbour_bound`'s rule, extended to non-portal edges). Only an inner
   edge of the strip's region opens; an edge the taut path crosses on both sides of a planned crossing stays a wall.

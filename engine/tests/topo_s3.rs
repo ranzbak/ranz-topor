@@ -65,7 +65,7 @@ fn board(outline: (f64, f64, f64, f64), pads: &[(i32, f64, f64, bool, f64)], per
     let s = format!(
         r#"{{"units":"nm","board":"t",
             "layers":[{{"id":0,"name":"F.Cu","kind":"signal"}},{{"id":2,"name":"B.Cu","kind":"signal"}}],
-            "nets":[{{"code":1,"name":"A"}},{{"code":2,"name":"B"}}],
+            "nets":[{{"code":1,"name":"A"}},{{"code":2,"name":"B"}},{{"code":3,"name":"N3"}},{{"code":4,"name":"N4"}},{{"code":5,"name":"N5"}},{{"code":6,"name":"N6"}},{{"code":7,"name":"N7"}},{{"code":8,"name":"N8"}},{{"code":9,"name":"N9"}},{{"code":10,"name":"N10"}},{{"code":11,"name":"N11"}},{{"code":12,"name":"N12"}}],
             "pads":[{}],"outline":[{}],"rules":{{"per_net":{{{per_net}}}}}}}"#,
         pads.join(","),
         segs.join(",")

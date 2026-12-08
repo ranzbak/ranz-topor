@@ -597,8 +597,76 @@ impl BoardModel {
     /// Parse the wire JSON (KiCad frame) and convert to the math frame (`y` negated).
     pub fn from_json(s: &str) -> Result<Self, String> {
         let mut m: BoardModel = serde_json::from_str(s).map_err(|e| format!("model json: {e}"))?;
+        m.validate()?;
         m.flip_y();
         Ok(m)
+    }
+
+    /// Fail fast on a model the engine would route wrongly or panic on deep inside (O4): every layer
+    /// an item names is in `layers`, every net code is in `nets` (0 = no net), per-net rules name known
+    /// nets, sizes are positive and finite. The error names the item. A model without a layer (net)
+    /// table is a bare fixture: that table is not checked. O(items).
+    pub fn validate(&self) -> Result<(), String> {
+        let layer = |what: &str, l: u32| match self.layers.is_empty() || self.layers.iter().any(|x| x.id == l) {
+            true => Ok(()),
+            false => Err(format!("model json: {what} is on layer {l}, which is not in `layers`")),
+        };
+        let net = |what: &str, n: i32| match n == 0 || self.nets.is_empty() || self.nets.iter().any(|x| x.code == n) {
+            true => Ok(()),
+            false => Err(format!("model json: {what} has net {n}, which is not in `nets`")),
+        };
+        let pos = |what: &str, v: i64| if v > 0 { Ok(()) } else { Err(format!("model json: {what} has size {v}, which is not positive")) };
+        for p in &self.pads {
+            let w = format!("pad {}.{} ({})", p.ref_, p.number, p.uuid);
+            net(&w, p.net)?;
+            p.layers.iter().chain(p.shapes.keys()).try_for_each(|&l| layer(&w, l))?;
+            if !p.rotation_deg.is_finite() {
+                return Err(format!("model json: {w} has a rotation that is not finite"));
+            }
+            for sh in p.shapes.values() {
+                match sh {
+                    PadShape::Circle { d } => pos(&w, *d)?,
+                    PadShape::Rect { w: a, h } | PadShape::RoundRect { w: a, h, .. } | PadShape::Oval { w: a, h } => {
+                        pos(&w, *a)?;
+                        pos(&w, *h)?
+                    }
+                    PadShape::Poly { .. } => {}
+                }
+            }
+        }
+        for v in &self.vias {
+            let w = format!("via {}", v.uuid);
+            net(&w, v.net)?;
+            v.layers.iter().try_for_each(|&l| layer(&w, l))?;
+            pos(&w, v.d)?;
+        }
+        for k in &self.kept {
+            let w = format!("kept item {}", k.uuid);
+            net(&w, k.net)?;
+            layer(&w, k.layer)?;
+            pos(&w, k.width)?;
+        }
+        for c in &self.copper_shapes {
+            let w = format!("copper shape {}", c.uuid);
+            net(&w, c.net)?;
+            layer(&w, c.layer)?;
+        }
+        for k in &self.keepouts {
+            k.layers.iter().try_for_each(|&l| layer(&format!("keepout {}", k.name), l))?;
+        }
+        for p in &self.pours {
+            let w = format!("pour {}", p.uuid);
+            net(&w, p.net)?;
+            p.layers.iter().try_for_each(|&l| layer(&w, l))?;
+        }
+        for (&n, r) in &self.rules.per_net {
+            let w = format!("rules of net {n}");
+            net(&w, n)?;
+            if r.clearance < 0 || r.width < 0 || r.via_d < 0 {
+                return Err(format!("model json: {w} has a negative clearance, width or via size"));
+            }
+        }
+        Ok(())
     }
 
     fn flip_y(&mut self) {
@@ -884,17 +952,6 @@ impl Scope {
     }
 }
 
-/// A circular obstacle that only `net` must avoid (harness DRC loop: KiCad flagged copper of
-/// `net` at `at` on `layer`; the router keeps `r` nm from `at`). `at` is in the KiCad frame.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct DrcSpot {
-    pub layer: u32,
-    pub at: Pt,
-    pub r: i64,
-    pub net: i32,
-}
-
 /// One choice option of [`Options`] (OP-8): a serde enum whose JSON form is the snake_case
 /// variant name, so an unknown value fails [`Options::from_json`] loudly (fail fast) instead of
 /// picking an arm silently. The variant marked `#[default]` is the engine default.
@@ -1138,8 +1195,6 @@ pub struct Options {
     /// puts them in the result. Not an option (never read from or written to JSON).
     #[serde(skip)]
     pub load_warnings: Vec<String>,
-    /// Router: per-net circular obstacles from the harness DRC loop.
-    pub drc_spots: Vec<DrcSpot>,
     /// Router (A14, `topor.toml [search] dangling_ends`): what a connection that starts at the free
     /// end of a hand-started track does. `"continue"` (default): the new copper leaves the end
     /// along the hand direction (G1); `"fixed"`: M3 behaviour, the end is
@@ -1410,10 +1465,6 @@ pub struct Options {
     /// order (the plans and copper do not depend on it); only the time does.
     #[serde(with = "lanes_opt")]
     pub refine_lanes: usize,
-    /// `[optimize] measure_reuse` (par-refine item 3): the plan's measure takes the violations of
-    /// the capacity model the layer refinement ended with ([`crate::topo::refine::FinalCap`])
-    /// instead of building the model again from the same layers. Default true; false = the measure before par-refine.
-    pub measure_reuse: bool,
     /// `[optimize] loop_judge` (loop-local, docs/dev/design/loop-local.md): how the TopoR loop
     /// prices a re-lay's layering. `"local"` (default) = the moved wires and the wires they cross
     /// are laid on the layers again, every other wire keeps its layers, and the predicted
@@ -1620,10 +1671,6 @@ pub struct Options {
     /// left to the plan and the drawing (the behaviour before 5.10). Not the classic router's
     /// removed `[search] exit_stubs`.
     pub pad_exit_stubs: bool,
-    /// M-C (`topor.toml [vias] reserve_sites`): a via the plan puts in a triangle takes its site
-    /// there; another net's via planned in the same small triangle counts as a via without a site,
-    /// so P3/P4 move it or reroute its wire before the drawing (true, default).
-    pub reserve_via_sites: bool,
     /// thick-layer M3 (`topor.toml [vias] site_planned`): the site test of a planned via also
     /// counts the other nets' planned lanes (their taut paths, half width plus clearance, on every
     /// layer: a through via blocks them all), and an end-traversal site must lie between the two
@@ -1684,11 +1731,6 @@ pub struct Options {
     /// made (a via is round: no exit direction to keep). Below 1, a bend saved beside the via pays
     /// for the turn; 0 = the via leg turns for free (ties then go by form order).
     pub via_turn_share: f64,
-    /// M-45 (`[drawing] octilinear_room`): with the octilinear style, the planner (P3 / P4) and
-    /// the drawing's packing count the room an octilinear wire takes in a passage (the octagon
-    /// around a wrapped corner, the 0/45 degree legs of a slanted stretch; `demand::octi_stretch`)
-    /// instead of the any-angle room.
-    pub octi_room: bool,
     /// P6 (c) (`[drawing] pull_taut`): every drawn run is pulled taut inside its corridor (a
     /// vertex goes where the straight leg keeps every rule and the side of every wire not drawn
     /// yet; `draw::Drawer::pull_taut`).
@@ -1725,11 +1767,6 @@ pub struct Options {
     /// ladder (det s0, 4 boards) it has 12 fewer new DRC items than bends with the same
     /// unconnected, vias and routed (first-draw-45 r9, lead decision 2026-11-21).
     pub octi_order: OctiOrder,
-    /// first-draw-45 P2 (`[drawing] octi_own_portals`): in the first draw's octilinear form, an
-    /// edge the run's own taut path crosses (no portal of its sleeve) opens in the room the plan
-    /// left free there (up to an undrawn wire's planned crossing less the spacing); false = the
-    /// whole edge stays a wall (the behaviour before). Default true.
-    pub octi_own_portals: bool,
     /// first-draw-45 P4 step 2 (`[drawing] octi_straighten`): with style = "octilinear", after the
     /// drawing every wire in the draw (sweep) order, to a fixpoint of at most 4 passes, gets its stretches of two or more bends
     /// redrawn as one straight, elbow or Z form where that is cheaper on the octilinear DP's scale
@@ -2025,7 +2062,6 @@ impl Default for Options {
             scope: Scope::default(),
             test: TestOpts::default(),
             load_warnings: Vec::new(),
-            drc_spots: Vec::new(),
             dangling_ends: DanglingEnds::default(),
             plane_signals: Permit::default(),
             allowed_drills_nm: Vec::new(),
@@ -2081,7 +2117,6 @@ impl Default for Options {
             loop_time_share: 1.0,
             threads: 0,
             refine_lanes: 0,
-            measure_reuse: true,
             loop_judge: LoopJudge::default(),
             local_depth: 1,
             draw_lanes: 0,
@@ -2130,14 +2165,12 @@ impl Default for Options {
             bend_spacing_mm: 0.5,
             short_leg_mm: 2.0,
             via_turn_share: 0.5,
-            octi_room: true,
             draw_pull_taut: true,
             neck_trim: true,
             pad_tip_anchor: true,
             realise: Realise::default(),
             erbs_conflict_keep: KeepMode::default(),
             octi_order: OctiOrder::default(),
-            octi_own_portals: true,
             octi_straighten: true,
             straighten_passes: 4,
             erbs_gap_keep_max_mm: 0.15,
@@ -2156,7 +2189,6 @@ impl Default for Options {
             grid_track_nm: [0, 0],
             grid_via_nm: [0, 0],
             grid_origin_nm: [0, 0],
-            reserve_via_sites: true,
             // thick-layer A/B tl3/tl4 (det s0): off; reasons in reports/thick-layer-20261123-0215.md.
             via_site_planned: false,
             via_site_lanes: false,
@@ -2323,17 +2355,17 @@ pub const REMOVED_KEYS: &[&str] = &[
     "scope.unrouted_only",
     "blame_vias", "capacity_model", "continue_rounds", "crossing_split", "detour_reference",
     "detour_reference_budget_pct", "direction_cost", "draw_test_drawonly", "draw_test_reverse", "drawing_feedback",
-    "drc_loop_cap", "edges_test", "escape", "escape_budget", "escape_kappa", "escape_offer", "escape_share",
+    "drc_loop_cap", "drc_spots", "edges_test", "escape", "escape_budget", "escape_kappa", "escape_offer", "escape_share",
     "escape_take", "escape_walk", "existing_copper", "exit_stubs", "expert", "failed_pressure", "feedback_max_rip", "finish_patience", "finish_when_stable",
     "float_wire", "forced_shrink", "free_wire_cross", "history_fade", "initial", "junction_angle_exp",
     "keep_failed_vias", "lane_walls", "layer_direction", "loop_history", "loop_history_fade", "loop_p4",
-    "loop_p4_test_fail", "loop_shadow", "max_vias_per_connection", "min_gain_pct", "mm_per_via", "neck_in_drawing",
+    "loop_p4_test_fail", "loop_shadow", "max_vias_per_connection", "measure_reuse", "min_gain_pct", "mm_per_via", "neck_in_drawing", "octi_own_portals", "octi_room",
     "opt_branch_move", "opt_loop", "opt_site_move", "opt_site_move_detour", "osc_amp_max", "osc_amp_min",
     "oscillation", "overflow_softness", "pad_bridge_max_nm", "partial_routes", "pathfinder_iter_cap", "patience",
     "pattern_moves", "pattern_share", "pattern_stuck", "pinned", "plane_via_max_nm", "plane_via_ring",
     "plane_via_share", "plane_via_share_max_nm", "pour_cut_cost_nm", "pour_listed_via_goals", "preloop_p4",
     "profile", "reduction_len_slack_pct", "refine_reference", "refine_test_window", "refit_forced",
-    "relax_iter_cap", "relay_count_fade", "reserved_keep_neck", "rip_pass", "ripup_growth", "ripup_max_per_pair",
+    "relax_iter_cap", "relay_count_fade", "reserve_via_sites", "reserved_keep_neck", "rip_pass", "ripup_growth", "ripup_max_per_pair",
     "skip_self_check", "soft_cuts", "stable_window", "stitch_pitch_nm", "strict_unfit_edges", "thermal_pad_vias",
     "via_cost_by_code", "via_cost_by_net", "via_cost_nm", "via_pair_hold", "via_pair_min", "via_pair_one_side",
     "via_reduce", "via_reduction", "via_relaxation", "via_shift_mm", "via_shove", "zero_slack_failed",

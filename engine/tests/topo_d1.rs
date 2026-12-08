@@ -40,7 +40,7 @@ fn board(outline: (f64, f64, f64, f64), pads: &[(i32, f64, f64, bool, f64)]) -> 
     let s = format!(
         r#"{{"units":"nm","board":"t",
             "layers":[{{"id":0,"name":"F.Cu","kind":"signal"}},{{"id":2,"name":"B.Cu","kind":"signal"}}],
-            "nets":[{{"code":1,"name":"A"}},{{"code":2,"name":"B"}}],
+            "nets":[{{"code":1,"name":"A"}},{{"code":2,"name":"B"}},{{"code":3,"name":"N3"}},{{"code":4,"name":"N4"}},{{"code":5,"name":"N5"}},{{"code":6,"name":"N6"}},{{"code":7,"name":"N7"}},{{"code":8,"name":"N8"}},{{"code":9,"name":"N9"}},{{"code":10,"name":"N10"}},{{"code":11,"name":"N11"}},{{"code":12,"name":"N12"}},{{"code":13,"name":"N13"}},{{"code":14,"name":"N14"}},{{"code":15,"name":"N15"}},{{"code":16,"name":"N16"}},{{"code":17,"name":"N17"}},{{"code":18,"name":"N18"}},{{"code":19,"name":"N19"}},{{"code":20,"name":"N20"}},{{"code":21,"name":"N21"}},{{"code":22,"name":"N22"}},{{"code":23,"name":"N23"}},{{"code":24,"name":"N24"}},{{"code":25,"name":"N25"}},{{"code":26,"name":"N26"}},{{"code":27,"name":"N27"}},{{"code":28,"name":"N28"}},{{"code":29,"name":"N29"}},{{"code":30,"name":"N30"}},{{"code":31,"name":"N31"}},{{"code":32,"name":"N32"}},{{"code":33,"name":"N33"}},{{"code":34,"name":"N34"}},{{"code":35,"name":"N35"}},{{"code":36,"name":"N36"}},{{"code":37,"name":"N37"}},{{"code":38,"name":"N38"}},{{"code":39,"name":"N39"}},{{"code":40,"name":"N40"}}],
             "pads":[{}],"outline":[{}],"rules":{{"per_net":{{}}}}}}"#,
         pads.join(","),
         segs.join(",")
