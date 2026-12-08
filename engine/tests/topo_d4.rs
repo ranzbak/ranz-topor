@@ -216,6 +216,30 @@ fn an_island_join_ends_clear_of_own_net_vias() {
     assert_eq!((t0.prim.start().x, t0.prim.start().y), (19_000_000, 15_000_000), "from the pad centre");
 }
 
+/// stub-residual r2 (vfy F1): every leg of an island-join elbow is checked, not only the first. The fixture of
+/// [`an_island_join_ends_clear_of_own_net_vias`] joins by the axis leg (19, 15) -> (22, 15) and the diagonal to
+/// (22.375, 14.625); a net-2 via on that diagonal's middle leaves the axis leg legal. The join must take another elbow
+/// or site whose every leg keeps the clearance to that via.
+#[test]
+fn an_island_join_elbow_keeps_its_second_leg_clear() {
+    use topor_engine::model::{Pt, ViaItem};
+    let m = island_model(22.0);
+    let via = |net: i32, x: i64, y: i64, d: i64| Item::Via(ViaItem { kind: "via".into(), net, at: Pt { x, y }, d, drill: d / 2, layers: vec![], group: None, wire: None });
+    let (fx, fy, fd) = (22_190_000i64, 14_810_000i64, 300_000i64);
+    let s = stitch(&m, &Options::default(), &reg(), &[via(1, 22_600_000, 15_000_000, 600_000), via(2, fx, fy, fd)], &[], None);
+    assert_eq!(s.island_joins, 1, "{:?}", s.notes);
+    assert_eq!(off_grid_stubs(&s.items), 0, "{:?}", s.items);
+    for it in &s.items {
+        let Item::Track(t) = it else { continue };
+        let (a, b) = (t.prim.start(), t.prim.end());
+        let (ax, ay, bx, by) = (a.x as f64, a.y as f64, b.x as f64, b.y as f64);
+        let (dx, dy) = (bx - ax, by - ay);
+        let u = (((fx as f64 - ax) * dx + (fy as f64 - ay) * dy) / (dx * dx + dy * dy).max(1.0)).clamp(0.0, 1.0);
+        let gap = (ax + u * dx - fx as f64).hypot(ay + u * dy - fy as f64) - 0.5 * fd as f64 - 0.5 * t.width as f64;
+        assert!(gap >= 200_000.0 - 1.0, "leg {a:?} -> {b:?} is {:.3} mm from the net-2 via: {:?}", gap / 1e6, s.items);
+    }
+}
+
 /// stub-residual (esp-rust-board D9.3: a 1.3 mm pad stub at 11.25 degrees): the stitching's pad stub is octilinear
 /// like the plane stubs, one on-grid segment or a 45 degree elbow from the pad centre to its via. The boxed pad's
 /// only site lies 0.03..0.10 mm right of the pad centre and about 0.6 mm above it: off the grid, so an elbow.
