@@ -33,7 +33,7 @@ fn ttimes() -> bool {
 }
 
 const EPS: f64 = 1e-9;
-const MM: f64 = 1e6;
+use crate::geom::MM;
 
 #[derive(Clone, Debug)]
 enum Step {

@@ -27,7 +27,7 @@ use std::hash::{Hash, Hasher};
 pub const FORMAT: &str = "topor-trace";
 pub const VERSION: u32 = 1;
 
-const MM: f64 = 1e6;
+use crate::geom::MM;
 
 fn mm(x: f64) -> f64 {
     (x / MM * 1e3).round() / 1e3

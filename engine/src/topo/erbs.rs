@@ -97,10 +97,6 @@ pub struct ErbsOpts {
     /// The run's time limit: a stretch not started by then has no ERBS (its runs are drawn by the
     /// sequential ladder, counted in `timed_out`, with a warning). `None`: no limit.
     pub deadline: Option<std::time::Instant>,
-    /// The run's cancel flag (the user's Cancel, the CPU-clock limit), as the deadline. The
-    /// drawing passes it only while a Cancel may still stop the drawing (not in the TopoR loop's
-    /// one drawing, which runs through, core.rs `draw_through`).
-    pub stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// The run's time limit, read live: its overrun cap firing (from `floor` on, on the wall clock and on the
     /// plugin's CPU clock via `harden` alike) stops ERBS even after `deadline` was taken as
     /// a snapshot, and so does the drawing bound from `draw_start` (soft limit).
@@ -136,12 +132,12 @@ pub struct ErbsOpts {
 
 impl Default for ErbsOpts {
     fn default() -> Self {
-        ErbsOpts { arc_step_deg: 22.5, deadline: None, stop: None, limit: None, draw_start: None, floor: None, fail_first: false, margin: 0.0, octi_order: OctiOrder::Sweep, band_passes: 0, via_band_side: false }
+        ErbsOpts { arc_step_deg: 22.5, deadline: None, limit: None, draw_start: None, floor: None, fail_first: false, margin: 0.0, octi_order: OctiOrder::Sweep, band_passes: 0, via_band_side: false }
     }
 }
 
 impl ErbsOpts {
-    /// What stops ERBS now, if anything: the Cancel flag, the hard deadline, the overrun cap or the
+    /// What stops ERBS now, if anything: the hard deadline, the overrun cap or the
     /// drawing bound (both read live). With the cap and the bound both passed, the earlier one
     /// (a CPU-clock `harden` has no instant: the bound, when it passed, came first). O(1).
     pub fn expired(&self) -> Option<ErbsStop> {
@@ -151,9 +147,6 @@ impl ErbsOpts {
             l.hold();
         }
         let now = self.limit.as_ref().map_or_else(std::time::Instant::now, |l| l.now());
-        if self.stop.as_ref().is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
-            return Some(ErbsStop::Cancel);
-        }
         if self.deadline.is_some_and(|d| now >= d) {
             return Some(ErbsStop::Deadline);
         }
@@ -175,8 +168,6 @@ impl ErbsOpts {
 /// sequential way (`timed_out`), and the erbs_timeout warning names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErbsStop {
-    /// The run's Cancel flag ([`ErbsOpts::stop`]).
-    Cancel,
     /// The hard limit ([`ErbsOpts::deadline`]).
     Deadline,
     /// The overrun cap (wall clock) or the plugin's CPU-clock cap (`harden`), both from the round's floor on.

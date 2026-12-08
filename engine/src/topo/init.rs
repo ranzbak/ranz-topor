@@ -13,7 +13,7 @@ use crate::geom::Vec2;
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
-const MM: f64 = 1e6;
+use crate::geom::MM;
 
 /// A searched path: the gaps `(edge, g)` it takes and the triangles it traverses.
 pub type Path = (Vec<(EdgeId, usize)>, Vec<TriId>);

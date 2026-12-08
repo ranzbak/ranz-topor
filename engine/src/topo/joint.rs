@@ -369,7 +369,7 @@ impl<'a> Drawer<'a> {
                                 // The violation is the model gap only where an ERBS gap spot of either band
                                 // lies within the clearance zone of the violating track (not elsewhere on the band).
                                 // shortcut: an arc is judged by its chord; enough for the zone test, exact if arcs miss a gap.
-                                let (sf, ef) = (Vec2 { x: s.x as f64, y: -(s.y as f64) }, Vec2 { x: e.x as f64, y: -(e.y as f64) });
+                                let (sf, ef) = (s.math(), e.math());
                                 let zone = (v.required + t.width) as f64;
                                 let at_gap = bands[bi].gaps.iter().chain(&bands[bj].gaps).any(|&g| crate::geom::dist::seg_dist(g, sf, ef) <= zone);
                                 (((s.x as i64 + e.x as i64) / 2, (s.y as i64 + e.y as i64) / 2), at_gap)

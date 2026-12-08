@@ -18,7 +18,7 @@ use crate::geom::dist::seg_dist;
 use crate::model::{BoardModel, PadAttr};
 use std::collections::{BTreeMap, BTreeSet};
 
-const MM: f64 = 1e6;
+use crate::geom::MM;
 
 #[derive(Clone, Copy, Debug)]
 pub struct BuildOpts {
