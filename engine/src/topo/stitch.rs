@@ -1156,6 +1156,7 @@ pub fn stitch_until(model: &BoardModel, opts: &Options, reg: &Registry, items: &
         return out;
     }
     let mut cx = Ctx::new(model, opts, reg, items);
+    let octi = opts.draw_style == crate::model::DrawStyle::Octilinear;
     let expired = || deadline.is_some_and(|d| std::time::Instant::now() >= d) || crate::control::cancelled() || stop();
     let mut unplaced: Vec<String> = Vec::new();
     // Coarse passes first; once they are over, the fine lattice's own passes. `again`: the last
@@ -1326,11 +1327,10 @@ pub fn stitch_until(model: &BoardModel, opts: &Options, reg: &Registry, items: &
                                     continue;
                                 }
                                 tries += 1;
-                                let mut its = vec![track_item(c.net, sl, w, cpos, p, None)];
-                                if via_ok {
-                                    its.push(via_item(c.net, p, sz, None));
-                                }
-                                if cx.ok(&its) {
+                                // stub-residual: octilinear like the plane stubs (one on-grid segment or a 45 degree elbow)
+                                let via: Vec<Item> = if via_ok { vec![via_item(c.net, p, sz, None)] } else { Vec::new() };
+                                let legal = super::planes::stub_shapes(octi, c.net, sl, w, cpos, p).into_iter().filter(|st| cx.ok(&[st.as_slice(), &via].concat())).collect();
+                                if let Some(its) = super::planes::pick_stub(model, c.net, cpos, p, legal).map(|st| [st, via].concat()) {
                                     out.note(format!(
                                         "pad stub {}.{} -> {} ({:.3} mm{}) for {}",
                                         pad.ref_,
@@ -1403,7 +1403,7 @@ pub fn stitch_until(model: &BoardModel, opts: &Options, reg: &Registry, items: &
             // the net, by a track from the pad into the island (shortest first).
             if !done && c.pads.is_empty() && opts.plane_join_islands {
                 let site_ok = |p: Vec2, r: f64| cx.own_copper_ok(p, r, c.net);
-                let joined = join_island(model, &reach, c, &|it: &Item| cx.ok(std::slice::from_ref(it)), &site_ok);
+                let joined = join_island(model, &reach, c, octi, &|its: &[Item]| cx.ok(its), &site_ok);
                 if let Some(it) = joined {
                     let (pi, len) = (it.1, it.2);
                     out.note(format!(
@@ -1424,8 +1424,10 @@ pub fn stitch_until(model: &BoardModel, opts: &Options, reg: &Registry, items: &
                             STUB_MAX_NM / 1e6
                         ));
                     }
-                    cx.add(&it.0);
-                    out.items.push(it.0);
+                    for t in it.0 {
+                        cx.add(&t);
+                        out.items.push(t);
+                    }
                     out.island_joins += 1;
                     done = true;
                 }
@@ -1905,9 +1907,10 @@ pub fn join_price(len: f64, edge: f64) -> f64 {
 /// net in the main component with copper on a routable layer of one of `c`'s islands, a site of
 /// that island at least w/2 + the zone's minimum width deep whose track end keeps a gap to the net's other vias and tracks,
 /// `site_ok(end, w/2)`, the D4 sliver rule), priced by [`join_price`]; tried cheapest first, the
-/// first track `ok` accepts wins. Returns (track, pad index, length nm, end point math frame,
-/// distance from the pad edge nm). O(sites x pads log + MAX_TRIES checker queries).
-fn join_island(model: &BoardModel, reach: &PourReach, c: &Cut, ok: &dyn Fn(&Item) -> bool, site_ok: &dyn Fn(Vec2, f64) -> bool) -> Option<(Item, usize, f64, Vec2, f64)> {
+/// first track `ok` accepts wins, octilinear with `octi` like the plane stubs ([`super::planes::stub_shapes`]). Returns
+/// (tracks, pad index, length nm, end point math frame, distance from the pad edge nm). O(sites x pads log + MAX_TRIES
+/// checker queries).
+fn join_island(model: &BoardModel, reach: &PourReach, c: &Cut, octi: bool, ok: &dyn Fn(&[Item]) -> bool, site_ok: &dyn Fn(Vec2, f64) -> bool) -> Option<(Vec<Item>, usize, f64, Vec2, f64)> {
     let w = model.rules.net_rule(c.net).width.max(1) as f64;
     let mut main: Vec<usize> = model
         .pours
@@ -1944,8 +1947,9 @@ fn join_island(model: &BoardModel, reach: &PourReach, c: &Cut, ok: &dyn Fn(&Item
     }
     cand.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.3.x.total_cmp(&b.3.x)).then(a.3.y.total_cmp(&b.3.y)));
     for &(_, pi, l, p, len, edge) in cand.iter().take(MAX_TRIES) {
-        let t = track_item(c.net, l, w, model.pads[pi].center.to_vec2(), p, None);
-        if ok(&t) {
+        let cp = model.pads[pi].center.to_vec2();
+        let legal = super::planes::stub_shapes(octi, c.net, l, w, cp, p).into_iter().filter(|st| ok(st)).collect();
+        if let Some(t) = super::planes::pick_stub(model, c.net, cp, p, legal) {
             return Some((t, pi, len, p, edge));
         }
     }

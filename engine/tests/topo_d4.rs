@@ -4,6 +4,7 @@ use topor_engine::geom::quant::{IVec2, TrackPrim};
 use topor_engine::model::{BoardModel, Item, Options, TrackItem};
 use topor_engine::pourcheck::check_pour_reach;
 use topor_engine::topo::factors::{standard_factors, FactorConfig, Registry};
+use topor_engine::topo::planes::off_grid_stubs;
 use topor_engine::topo::stitch::{lattice_pitch, stitch, want_vias};
 
 const MM: i64 = 1_000_000;
@@ -204,10 +205,34 @@ fn an_island_join_ends_clear_of_own_net_vias() {
     let via = Item::Via(ViaItem { kind: "via".into(), net: 1, at: Pt { x: 22_600_000, y: 15_000_000 }, d: 600_000, drill: 300_000, layers: vec![], group: None, wire: None });
     let s = stitch(&m, &Options::default(), &reg(), &[via], &[], None);
     assert_eq!(s.island_joins, 1, "{:?}", s.notes);
-    let Item::Track(t) = &s.items[0] else { panic!("{:?}", s.items) };
+    let Some(Item::Track(t)) = s.items.last() else { panic!("{:?}", s.items) };
     let b = t.prim.end();
     let d = ((b.x as f64 - 22.6e6).powi(2) + (b.y as f64 - 15e6).powi(2)).sqrt();
     assert!(d >= 0.3e6 + 0.125e6, "the join end keeps off the via: {b:?}, {:.3} mm", d / 1e6);
+    // stub-residual: the join off the pad's axis is an octilinear elbow like the plane stubs, from the pad centre
+    assert_eq!(s.items.len(), 2, "an elbow: {:?}", s.items);
+    assert_eq!(off_grid_stubs(&s.items), 0, "{:?}", s.items);
+    let Item::Track(t0) = &s.items[0] else { panic!("{:?}", s.items) };
+    assert_eq!((t0.prim.start().x, t0.prim.start().y), (19_000_000, 15_000_000), "from the pad centre");
+}
+
+/// stub-residual (esp-rust-board D9.3: a 1.3 mm pad stub at 11.25 degrees): the stitching's pad stub is octilinear
+/// like the plane stubs, one on-grid segment or a 45 degree elbow from the pad centre to its via. The boxed pad's
+/// only site lies 0.03..0.10 mm right of the pad centre and about 0.6 mm above it: off the grid, so an elbow.
+#[test]
+fn a_pad_stub_off_the_45_degree_grid_is_an_elbow() {
+    let m = boxed_model();
+    let items = boxed_items();
+    let s = stitch(&m, &Options::default(), &reg(), &items, &[], None);
+    assert_eq!((s.after, s.pad_stubs), (0, 1), "{:?}", s.notes);
+    let tracks: Vec<&TrackItem> = s.items.iter().filter_map(|it| if let Item::Track(t) = it { Some(t) } else { None }).collect();
+    assert_eq!(tracks.len(), 2, "an elbow: {:?}", s.items);
+    assert_eq!(off_grid_stubs(&s.items), 0, "{:?}", s.items);
+    let v = s.items.iter().find_map(|it| if let Item::Via(v) = it { Some(v) } else { None }).expect("a stub via");
+    let (a, e) = (tracks[0].prim.start(), tracks[1].prim.end());
+    assert_eq!((a.x as i64, a.y as i64), (10 * MM, 15 * MM), "from the pad centre");
+    assert_eq!((e.x as i64, e.y as i64), (v.at.x, v.at.y), "to the via");
+    assert_eq!(tracks[0].prim.end(), tracks[1].prim.start(), "one chain");
 }
 
 /// GND (net 1) poured on F.Cu and B.Cu; GND SMD pad C1.1 (F.Cu, 0.6 mm round) at (10, 15) mm, boxed in

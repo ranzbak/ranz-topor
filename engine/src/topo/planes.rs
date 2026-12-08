@@ -508,31 +508,38 @@ impl FillIndex {
     }
 }
 
-/// The stub of a pad at `c` to `p`, legal under the static checks ([`Drawer::check_ok`], [`Drawer::stub_own_ok`]):
-/// one segment, or, in the octilinear style (user 2026-12-05, root-causes action 11), two on the
-/// 45 degree grid, the axis leg off the pad and then the diagonal, or the other way round. The
-/// sites stay those of all 32 directions; a stub off the grid becomes an elbow, never a lost site.
+/// The stub of a pad at `c` to `p`, legal under the static checks ([`Drawer::check_ok`], [`Drawer::stub_own_ok`]),
+/// of the shapes [`stub_shapes`] gives, picked by [`pick_stub`]. The sites stay those of all 32 directions; a stub
+/// off the grid becomes an elbow, never a lost site.
 #[allow(clippy::too_many_arguments)]
 fn stub_legal(dr: &Drawer, octi: bool, net: i32, layer: u32, w: f64, c: Vec2, p: Vec2, pad: usize, vias: &[(Vec2, f64)]) -> Option<Vec<Item>> {
+    let legal = stub_shapes(octi, net, layer, w, c, p).into_iter().filter(|st| st.iter().all(|t| dr.check_ok(t) && dr.stub_own_ok(t, pad, vias))).collect();
+    pick_stub(dr.model, net, c, p, legal)
+}
+
+/// The shapes of a stub from a pad at `c` to `p`, as track items: one segment, or, in the octilinear style (user
+/// 2026-12-05, root-causes action 11) off the 45 degree grid, the two elbows on it: the axis leg off the pad and then
+/// the diagonal, or the other way round. Plane stubs and the stitching's pad stubs and island joins. O(1).
+pub(super) fn stub_shapes(octi: bool, net: i32, layer: u32, w: f64, c: Vec2, p: Vec2) -> Vec<Vec<Item>> {
     let d = p - c;
     let k = d.x.abs().min(d.y.abs());
     let axis = Vec2 { x: d.x.signum() * (d.x.abs() - k), y: d.y.signum() * (d.y.abs() - k) };
-    let mids = if !octi || on_grid(d) { vec![None] } else { vec![Some(c + axis), Some(p - axis)] };
-    let legal: Vec<Vec<Item>> = mids
-        .into_iter()
-        .map(|m| match m {
-            None => vec![track_item(net, layer, w, c, p, None)],
-            Some(m) => vec![track_item(net, layer, w, c, m, None), track_item(net, layer, w, m, p, None)],
-        })
-        .filter(|st| st.iter().all(|t| dr.check_ok(t) && dr.stub_own_ok(t, pad, vias)))
-        .collect();
+    if !octi || on_grid(d) {
+        return vec![vec![track_item(net, layer, w, c, p, None)]];
+    }
+    [c + axis, p - axis].into_iter().map(|m| vec![track_item(net, layer, w, c, m, None), track_item(net, layer, w, m, p, None)]).collect()
+}
+
+/// Of the `legal` shapes ([`stub_shapes`]) of a stub of `net` from `c` to `p`, the one to draw: the straight one,
+/// else the first elbow with no leg wholly inside a pad of the net (stub-angles r6c/r6d: KiCad's Cleanup deletes such
+/// a leg (tidy step 2a), which leaves the stub's end off that pad's centre, so that elbow is no legal stub and the
+/// site search goes on). O(legs x pads of the net within 3 mm).
+pub(super) fn pick_stub(model: &BoardModel, net: i32, c: Vec2, p: Vec2, legal: Vec<Vec<Item>>) -> Option<Vec<Item>> {
     if legal.len() == 1 && legal[0].len() == 1 {
         return legal.into_iter().next();
     }
-    // stub-angles r6c/r6d: an elbow leg wholly inside a pad of the net is deleted by KiCad's Cleanup (tidy step 2a),
-    // which leaves the stub's end off that pad's centre, so such an elbow is no legal stub (the site search goes on)
-    let near = cleanup_pads(dr.model, net, &[c, p]);
-    legal.into_iter().find(|st| !st.iter().any(|t| leg_in_pad(dr.model, &near, t)))
+    let near = cleanup_pads(model, net, &[c, p]);
+    legal.into_iter().find(|st| !st.iter().any(|t| leg_in_pad(model, &near, t)))
 }
 
 /// The pads of `net` within 3 mm of one of `at`: the candidates of [`leg_in_pad`] for a stub whose legs end there.
