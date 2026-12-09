@@ -142,10 +142,7 @@ Board Setup is looser than what you will order; KiCad's DRC still judges the res
   the plan's topological class: the trace must reach the site on each of the via's layers without running over a
   trace of another net that the plan does not cross at that spot (same layer, same place along the trace). A site on
   the far side of such a trace is used only when no site in the class exists (counted in the run report's
-  "vias, plan vs drawn" line, "out of the plan's class"). `[vias] reach_price = true` additionally prefers the site the
-  trace reaches with the fewest clearance grazes (graded price); it is off by default because, measured on the test
-  boards, it moves vias that were fine and costs more violations than it saves until the planner's own via-site room
-  check is improved.
+  "vias, plan vs drawn" line, "out of the plan's class").
 
 ### topor.toml
 
@@ -947,7 +944,7 @@ running KiCad and are in [gui-test-checklist.md](gui-test-checklist.md#unverifie
   `stitch_pitch_y_mm`, `stitch_lattice`, from KiCad → Place → Grid Origin, on your KiCad via grid with
   `stitch_on_grid`). Only a connection via (a pad stub, or the first via of a cut-off piece) goes off the grid where
   no grid point fits, named in the report. After the pick, islands KiCad would drop (`stitch_dropped`), pour parts
-  behind thin necks (`stitch_thin_mm`) and, as an option, the whole pour area (`stitch_area`) get vias by the same
+  behind thin necks (`stitch_thin_mm`) get vias by the same
   rule (`STITCH_VIAS`). A kept island that holds no pad and that no stitching via reaches is joined to the nearest
   connected pad of its net by a short track (`[planes] join_islands`). The report lists each piece and each
   stitch, and the pieces it could not join; every key: [configuration.md](configuration.md#planes). KiCad's DRC is

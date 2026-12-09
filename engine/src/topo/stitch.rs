@@ -1961,10 +1961,9 @@ fn join_island(model: &BoardModel, reach: &PourReach, c: &Cut, octi: bool, ok: &
 pub struct RegionOut {
     /// New vias (KiCad frame).
     pub items: Vec<Item>,
-    /// Per class (dropped, thin, area): pieces looked at, pieces that got a via, vias placed.
+    /// Per class (dropped, thin): pieces looked at, pieces that got a via, vias placed.
     pub dropped: [usize; 3],
     pub thin: [usize; 3],
-    pub area: [usize; 3],
     /// Report lines (one per piece and a summary).
     pub notes: Vec<String>,
     /// copper-trace: per item, the report line of its piece (the note pushed after it).
@@ -1992,7 +1991,7 @@ impl RegionOut {
     }
 
     pub fn vias(&self) -> usize {
-        self.dropped[2] + self.thin[2] + self.area[2]
+        self.dropped[2] + self.thin[2]
     }
 }
 
@@ -2043,8 +2042,6 @@ fn anchors_on(model: &BoardModel, all: &[Item], net: i32, layer: u32) -> Vec<(Ve
 /// 3. **thin** (`[planes] stitch_thin_mm` > 0): the cores of the main islands (cells at least
 ///    thin/2 deep, so a neck narrower than `thin` separates them) that hold no via or
 ///    through-hole pad of the net, of at least pitch²/4, get [`want_vias`] vias;
-/// 4. **area** (`[planes] stitch_area`): every lattice site of a main island farther than the
-///    pitch from every via of its net (classic area stitching).
 ///
 /// Every via: the net's class via, on the lattice (pitch from the board's grid origin) where a
 /// site is legal, standing in solid fill of the net on two layers (never dangling), checker-legal,
@@ -2056,7 +2053,7 @@ fn anchors_on(model: &BoardModel, all: &[Item], net: i32, layer: u32) -> Vec<(Ve
 /// O(classes x (pour check + candidates x placed + checker queries)).
 pub fn stitch_regions(model: &BoardModel, opts: &Options, reg: &Registry, items: &[Item], routed_pads: &[usize], deadline: Option<std::time::Instant>, stop: &dyn Fn() -> bool) -> RegionOut {
     let mut out = RegionOut::default();
-    let on = opts.stitch_dropped || opts.stitch_thin_nm > 0 || opts.stitch_area;
+    let on = opts.stitch_dropped || opts.stitch_thin_nm > 0;
     if !on || model.pours.iter().all(|z| z.fills.is_empty()) {
         return out;
     }
@@ -2156,42 +2153,10 @@ pub fn stitch_regions(model: &BoardModel, opts: &Options, reg: &Registry, items:
             }
         }
     }
-    // Class 4: area stitching on the lattice.
-    if opts.stitch_area && !expired() {
-        let reach = check_pour_reach_until(model, &cx.all, routed_pads, deadline);
-        for (zi, z) in model.pours.iter().enumerate() {
-            if expired() || !multi_layer(model, z.net) {
-                continue;
-            }
-            let Some((sz, need)) = via_need(model, opts, z.net) else { continue };
-            for &l in &z.layers {
-                let Some(ras) = reach.raster(zi, l) else { continue };
-                let anchors: Vec<Vec2> = anchors_on(model, &cx.all, z.net, l).into_iter().map(|a| a.0).collect();
-                let isls: Vec<(usize, u32, u32)> = (1..=ras.islands() as u32).filter(|&i| reach.island_in_main(zi, l, i)).map(|i| (zi, l, i)).collect();
-                if isls.is_empty() {
-                    continue;
-                }
-                out.area[0] += isls.len();
-                let placed = cx.place_lattice(&reach, z.net, sz, need, &isls, &|_, _| true, &anchors, usize::MAX, Some(pitch), pitch);
-                out.area[1] += usize::from(!placed.is_empty());
-                out.area[2] += placed.len();
-                out.items.extend(cx.take_new());
-                out.note(format!(
-                    "stitch (area, lattice {:.2} x {:.2} mm): {} on {}: {} via(s){}",
-                    cx.px / 1e6,
-                    cx.py / 1e6,
-                    net_name(z.net),
-                    layer_name(l),
-                    placed.len(),
-                    placed.iter().map(|p| format!(" {}", kicad_mm(*p))).collect::<String>()
-                ));
-            }
-        }
-    }
     out.notes.insert(
         0,
         format!(
-            "stitching vias (lattice {:.2} x {:.2} mm {} from the grid origin{}, at least {} per piece): dropped islands {} of {} stitched ({} vias), thin-neck cores {} of {} ({} vias), area {} vias; {} vias in all",
+            "stitching vias (lattice {:.2} x {:.2} mm {} from the grid origin{}, at least {} per piece): dropped islands {} of {} stitched ({} vias), thin-neck cores {} of {} ({} vias); {} vias in all",
             cx.px / 1e6,
             cx.py / 1e6,
             if cx.staggered { "staggered" } else { "straight" },
@@ -2206,7 +2171,6 @@ pub fn stitch_regions(model: &BoardModel, opts: &Options, reg: &Registry, items:
             out.thin[1],
             out.thin[0],
             out.thin[2],
-            out.area[2],
             out.vias()
         ),
     );

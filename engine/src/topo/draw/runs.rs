@@ -358,13 +358,6 @@ impl<'a> Drawer<'a> {
         if (self.test.fail_via_wire || (self.test.fail_via_wire_main && !self.force)) && plan.layers.len() > 1 {
             return WireOut { reason: "drawing: injected by the test hook (fail via wire)".to_string(), ..WireOut::default() };
         }
-        // 5.4 `[search] branch_relocate`: a junction point the plan moved splits the run it lies
-        // in, like a via that keeps the layer (a zero-size via, never emitted).
-        let split = self.split_plan(w, plan, vias);
-        let (plan, vias) = match &split {
-            None => (plan, vias),
-            Some((p, v)) => (p, &v[..]),
-        };
         let st = self.st;
         let wi = &st.wires[w];
         let n = wi.passes.len();
@@ -421,29 +414,6 @@ impl<'a> Drawer<'a> {
             }
         }
         self.finish_wire(w, vias, out, committed, ids)
-    }
-
-    /// 5.4 `[search] branch_relocate`: the plan and vias of wire `w` with the junction points the
-    /// plan moved as zero-size vias that keep the layer (never emitted); `None`: no junction moved. O(vias).
-    #[allow(clippy::type_complexity)]
-    pub(super) fn split_plan(&self, w: WireId, plan: &Plan, vias: &[(usize, Vec2, ViaSize)]) -> Option<(Plan, Vec<(usize, Vec2, ViaSize)>)> {
-        let sp = self.split_at.get(&w).filter(|v| !v.is_empty())?;
-        let mut ev: Vec<(usize, Vec2, ViaSize, Option<usize>)> = vias.iter().enumerate().map(|(i, v)| (v.0, v.1, v.2, Some(i))).collect();
-        for &(k, p) in sp {
-            if !vias.iter().any(|v| v.0 == k) {
-                ev.push((k, p, ViaSize { d: 0, drill: 0 }, None));
-            }
-        }
-        ev.sort_by_key(|e| (e.0, e.3.is_some()));
-        let mut layers = vec![plan.layers[0]];
-        for e in &ev {
-            let l = match e.3 {
-                Some(i) => plan.layers[i + 1],
-                None => *layers.last().expect("one layer"),
-            };
-            layers.push(l);
-        }
-        Some((Plan { layers, vias: ev.iter().map(|e| (e.0, e.0)).collect(), at: ev.iter().map(|e| e.0).collect() }, ev.iter().map(|e| (e.0, e.1, e.2)).collect()))
     }
 
     /// The band of run `r` (of `0..=last`) of wire `w` on `layer` from `s` to `e` (M3 `[drawing] realise
@@ -1286,20 +1256,14 @@ impl<'a> Drawer<'a> {
         let bd = self.b;
         for (end, ob) in [(0usize, wi.pa), (1, wi.pb)] {
             let Some(k) = bd.kept_ends.iter().find(|k| k.obs == ob && ob != super::super::state::NO_OBS) else { continue };
-            let Some((q, d)) = k.lead else { continue };
-            // tw4 T3 (`dangling_lead_choice`): up to the start point the plan chose on the lead
-            // (its end without the option).
-            let q = if k.choices.is_empty() { q } else { k.lead_point_t(&bd.proj, bd.proj.pos[if end == 0 { wi.a } else { wi.b }]).map_or(q, |t| k.at + d * t) };
+            let Some((q, _)) = k.lead else { continue };
             // r4: up to the via the plan's layer change put on the lead (none: it is the hand
             // end itself). r5: when another wire starts at the same end, the full lead (the
             // other wire's lead goes on to `q`; two collinear leads from one end, one shorter,
             // are copper KiCad's Cleanup merges, badge I2C_SDA); the via sits on it. T3: the
             // farthest of the sharing wires' start points.
             let shared = self.st.wires.iter().enumerate().any(|(x, o)| x != w && o.alive && (o.pa == ob || o.pb == ob));
-            let q = if shared && !k.choices.is_empty() {
-                let far = self.st.wires.iter().filter(|o| o.alive).flat_map(|o| [(o.pa, o.a), (o.pb, o.b)]).filter(|&(x, _)| x == ob).filter_map(|(_, v)| k.lead_point_t(&bd.proj, bd.proj.pos[v])).fold(0.0, f64::max);
-                k.at + d * far.max((q - k.at).len())
-            } else if shared {
+            let q = if shared {
                 q
             } else {
                 self.lead_via.get(&(w, end)).copied().unwrap_or(q)

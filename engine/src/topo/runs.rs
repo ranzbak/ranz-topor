@@ -17,8 +17,6 @@ pub(super) struct RunOut {
     /// The run ended BECAUSE its routes were stable (the loop's or the run's stop at stable), not
     /// because it reached the cycle cap with stable recorded (a dialog run goes on past stable).
     pub(super) stable_stop: bool,
-    /// TW3 D2: its TopoR loop ended at the re-lay budget (`[optimize] loop_relays`).
-    pub(super) relay_stop: bool,
     /// time-limit-fix: its TopoR loop ended at the loop's own time share
     /// (`[optimize] loop_time_share`) before the time limit passed, and nothing cut it after.
     pub(super) share_stop: bool,
@@ -418,7 +416,6 @@ pub(super) struct Run {
     pub(super) notes: Vec<String>,
     pub(super) time_hit: bool,
     pub(super) stable_stop: bool,
-    pub(super) relay_stop: bool,
     /// time-limit-fix: see [`RunOut::share_stop`], [`RunOut::loop_cycles`], [`RunOut::loop_end_s`].
     pub(super) share_stop: bool,
     pub(super) loop_cycles: usize,
@@ -450,7 +447,6 @@ impl Run {
             notes: Vec::new(),
             time_hit: false,
             stable_stop: false,
-            relay_stop: false,
             share_stop: false,
             loop_cycles: 0,
             loop_end_s: 0.0,
@@ -556,7 +552,7 @@ impl Run {
             }
             if let Some(e) = loop_end.filter(|_| ro.skipped.is_some()) {
                 // A run whose pick another run draws still ended its loop: stable or cut by the limit.
-                // (Its stable_stop / relay_stop are never read: it offered nothing, so `finish` has
+                // (Its stable_stop is never read: it offered nothing, so `finish` has
                 // no pick for it.)
                 self.apply_loop_end(e, cycle, interrupted);
             }
@@ -758,7 +754,6 @@ impl Run {
             self.stable_at.get_or_insert(cycle);
         }
         self.stable_stop = e.stopped_stable && !interrupted;
-        self.relay_stop = e.relay_stop && !interrupted;
         self.time_hit = e.time_hit || interrupted;
         (self.share_stop, self.loop_cycles, self.loop_end_s) = (e.share_stop && !interrupted, e.cycles, e.at_s);
     }
@@ -802,7 +797,7 @@ impl Run {
             self.arch.items[pick].payload.cycle,
             self.busy_s
         );
-        Ok(RunOut { k: self.k, rows_drawn: std::mem::take(&mut self.rows_drawn), result: best, crit, time_hit: self.time_hit, stable_stop: self.stable_stop, relay_stop: self.relay_stop, share_stop: self.share_stop, loop_cycles: self.loop_cycles, loop_end_s: self.loop_end_s, draw_cut: self.draw_cut, stable: self.stable_at.is_some(), line, cycles_line, table_line })
+        Ok(RunOut { k: self.k, rows_drawn: std::mem::take(&mut self.rows_drawn), result: best, crit, time_hit: self.time_hit, stable_stop: self.stable_stop, share_stop: self.share_stop, loop_cycles: self.loop_cycles, loop_end_s: self.loop_end_s, draw_cut: self.draw_cut, stable: self.stable_at.is_some(), line, cycles_line, table_line })
     }
 }
 

@@ -240,16 +240,14 @@ pub struct PlanPlaces {
 /// model `cm`'s count ([`CapModel::error_places`]: over-full edge-layers, vias without a
 /// site, over-full via cuts), the crossings no layer separates (`lr.unlayerable`, at the
 /// crossing), the traversals through foreign copper (at the middle of the first chord inside
-/// the object, [`foreign_hits`]), the pour pieces the plan cuts off (`pour`, at the pieces'
-/// centroid, [`super::pourplan::cut_components`]); `forced` connections without a place
+/// the object, [`foreign_hits`]); `forced` connections without a place
 /// ([`PlanPlaces::unplaced`]). So `at.len() + unplaced` is the measure's count of the same plan
 /// built with the same capacity model. Places may coincide (two layers of one edge). Measurement
 /// only. O(as the measure).
-pub fn plan_places(st: &State, lr: &super::layers::LayerReport, cm: &CapModel, bottom: i32, forced: usize, pour: &[super::pourplan::CutComp]) -> PlanPlaces {
+pub fn plan_places(st: &State, lr: &super::layers::LayerReport, cm: &CapModel, bottom: i32, forced: usize) -> PlanPlaces {
     let mut at: Vec<[i64; 2]> = cm.error_places(&lr.events).into_iter().map(kicad).collect();
     at.extend(lr.unlayerable.iter().map(|&p| kicad(p)));
     at.extend(foreign_hits(st, &lr.events, bottom).into_iter().filter_map(|(_, _, ch)| ch.first().map(|&(a, b)| kicad((a + b) * 0.5))));
-    at.extend(pour.iter().map(|c| kicad(c.at)));
     PlanPlaces { at, unplaced: forced }
 }
 

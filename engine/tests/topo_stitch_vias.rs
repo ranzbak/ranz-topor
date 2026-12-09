@@ -68,9 +68,9 @@ fn reg() -> Registry {
 }
 
 /// Only the region classes, nothing else changed.
-fn opts(dropped: bool, thin_mm: f64, area: bool) -> Options {
+fn opts(dropped: bool, thin_mm: f64) -> Options {
     // The fixtures pin straight-lattice positions; the staggered default has its own test.
-    Options { stitch_dropped: dropped, stitch_thin_nm: (thin_mm * 1e6) as i64, stitch_area: area, stitch_lattice: topor_engine::model::StitchLattice::Straight, ..Options::default() }
+    Options { stitch_dropped: dropped, stitch_thin_nm: (thin_mm * 1e6) as i64, stitch_lattice: topor_engine::model::StitchLattice::Straight, ..Options::default() }
 }
 
 fn vias(items: &[Item]) -> Vec<(i64, i64)> {
@@ -109,7 +109,7 @@ fn a_dropped_island_gets_spread_lattice_vias_and_stays() {
     assert!(r0.cuts.is_empty(), "{:?}", r0.notes);
     let d: Vec<_> = r0.dropped.iter().filter(|d| d.island.1 == 0).collect();
     assert_eq!(d.len(), 1, "{:?}", r0.dropped);
-    let o = opts(true, 0.0, false);
+    let o = opts(true, 0.0);
     let want = want_vias(d[0].area, lattice_pitch(&o), o.stitch_min_vias);
     assert!(want >= 7, "{want} {}", d[0].area);
     let s = stitch_regions(&m, &o, &reg(), &items, &[], None, &|| false);
@@ -133,7 +133,7 @@ fn a_dropped_island_gets_spread_lattice_vias_and_stays() {
     assert!(s.notes[0].starts_with("stitching vias (lattice 5.00 x 5.00 mm straight from the grid origin, at least 2 per piece): dropped islands 1 of 1 stitched"), "{}", s.notes[0]);
     assert!(s.notes[0].ends_with(&format!("; {want} vias in all")), "{}", s.notes[0]);
     assert!(s.notes[1].starts_with("stitch (dropped island): GND on F.Cu "), "{}", s.notes[1]);
-    let off = stitch_regions(&m, &opts(false, 0.0, false), &reg(), &items, &[], None, &|| false);
+    let off = stitch_regions(&m, &opts(false, 0.0), &reg(), &items, &[], None, &|| false);
     assert!(off.items.is_empty(), "{:?}", off.notes);
 }
 
@@ -144,7 +144,7 @@ fn no_via_without_solid_pour_on_another_layer() {
     let m = model(&[]);
     let mut items = square(0, 8, 12, 22, 26);
     items.extend(square(31, 7, 11, 23, 27));
-    let s = stitch_regions(&m, &opts(true, 0.0, false), &reg(), &items, &[], None, &|| false);
+    let s = stitch_regions(&m, &opts(true, 0.0), &reg(), &items, &[], None, &|| false);
     assert!(s.items.is_empty(), "{:?}", s.notes);
     assert_eq!(s.dropped[1], 0);
 }
@@ -154,7 +154,7 @@ fn no_via_without_solid_pour_on_another_layer() {
 fn the_lattice_follows_the_grid_origin() {
     let m = model(&[]);
     // KiCad frame (1, 2) mm (Options::grid_origin_nm, the one origin source with grid-snap).
-    let o = Options { grid_origin_nm: [MM, 2 * MM], ..opts(true, 0.0, false) };
+    let o = Options { grid_origin_nm: [MM, 2 * MM], ..opts(true, 0.0) };
     let items = square(0, 8, 12, 22, 26);
     let s = stitch_regions(&m, &o, &reg(), &items, &[], None, &|| false);
     let v = vias(&s.items);
@@ -170,7 +170,7 @@ fn the_lattice_follows_the_grid_origin() {
 fn a_small_dropped_island_gets_no_via() {
     let m = model(&[]);
     let items = square(0, 10, 14, 12, 16);
-    let s = stitch_regions(&m, &opts(true, 0.0, false), &reg(), &items, &[], None, &|| false);
+    let s = stitch_regions(&m, &opts(true, 0.0), &reg(), &items, &[], None, &|| false);
     assert!(s.items.is_empty(), "{:?}", s.notes);
     assert_eq!(s.dropped[0], 0);
 }
@@ -184,44 +184,26 @@ fn a_part_behind_a_thin_neck_gets_vias() {
     let items = vec![seg(2, 0, (MM, 20 * MM), (16 * MM, 20 * MM)), seg(2, 0, (17_400_000, 20 * MM), (33 * MM, 20 * MM))];
     let r0 = check_pour_reach(&m, &items, &[]);
     assert!(r0.cuts.is_empty() && r0.dropped.iter().all(|d| d.island.1 != 0), "{:?}", r0.notes);
-    let s = stitch_regions(&m, &opts(false, 1.0, false), &reg(), &items, &[], None, &|| false);
+    let s = stitch_regions(&m, &opts(false, 1.0), &reg(), &items, &[], None, &|| false);
     let v = vias(&s.items);
     assert_eq!(s.thin[1], 1, "{:?}", s.notes);
     assert!(v.len() >= 2, "{:?}", s.notes);
     assert!(v.iter().all(|p| p.1 > 20 * MM), "{v:?}");
-    let off = stitch_regions(&m, &opts(false, 0.0, false), &reg(), &items, &[], None, &|| false);
+    let off = stitch_regions(&m, &opts(false, 0.0), &reg(), &items, &[], None, &|| false);
     assert!(off.items.is_empty());
     // The same with the thermal relief hole around U3.1 in the fill (as KiCad fills it): U3.1 still
     // anchors the lower part across its thermal gap; only the upper part gets vias.
     let mr = model_with(&[], true);
     let rr = check_pour_reach(&mr, &items, &[]);
     assert!(rr.cuts.is_empty(), "{:?} {:?}", rr.notes, rr.cuts);
-    let s = stitch_regions(&mr, &opts(false, 1.0, false), &reg(), &items, &[], None, &|| false);
+    let s = stitch_regions(&mr, &opts(false, 1.0), &reg(), &items, &[], None, &|| false);
     let v = vias(&s.items);
     assert_eq!((s.thin[0], s.thin[1]), (1, 1), "{:?}", s.notes);
     assert!(!v.is_empty() && v.iter().all(|p| p.1 > 20 * MM), "{v:?}");
     // A neck wider than the threshold (3 mm gap): no thin part.
     let wide = vec![seg(2, 0, (MM, 20 * MM), (16 * MM, 20 * MM)), seg(2, 0, (19 * MM, 20 * MM), (33 * MM, 20 * MM))];
-    let s = stitch_regions(&m, &opts(false, 1.0, false), &reg(), &wide, &[], None, &|| false);
+    let s = stitch_regions(&m, &opts(false, 1.0), &reg(), &wide, &[], None, &|| false);
     assert!(s.items.is_empty(), "{:?}", s.notes);
-}
-
-/// Class 4 (option): area stitching puts a via on lattice sites at least one pitch from every
-/// via of the net (U3.1 counts), none closer than the pitch to each other.
-#[test]
-fn area_stitching_fills_the_lattice_at_the_pitch() {
-    let m = model(&[]);
-    let s = stitch_regions(&m, &opts(false, 0.0, true), &reg(), &[], &[], None, &|| false);
-    let v = vias(&s.items);
-    assert!(v.len() >= 10, "{:?}", s.notes);
-    assert!(v.iter().all(|&p| on_lattice(p, (0, 0), 5 * MM)));
-    for (i, a) in v.iter().enumerate() {
-        assert!((((a.0 - 20 * MM) as f64).hypot((a.1 - 8 * MM) as f64)) >= 5.0e6, "{a:?} near U3.1");
-        for b in &v[i + 1..] {
-            assert!((((a.0 - b.0) as f64).hypot((a.1 - b.1) as f64)) >= 5.0e6 - 1.0, "{a:?} {b:?}");
-        }
-    }
-    assert!(stitch_regions(&m, &Options::default(), &reg(), &[], &[], None, &|| false).items.is_empty());
 }
 
 /// Power-via rule (user 2026-11-13): no stitching via of classes 2-4 under a BGA. A 4 x 4 ball
@@ -244,7 +226,7 @@ fn no_region_via_under_a_bga() {
     }
     let m = model(&balls);
     let items = square(0, 8, 12, 23, 27);
-    let o = Options { stitch_min_vias: 9, ..opts(true, 0.0, false) };
+    let o = Options { stitch_min_vias: 9, ..opts(true, 0.0) };
     let s = stitch_regions(&m, &o, &reg(), &items, &[], None, &|| false);
     let v = vias(&s.items);
     assert!(v.len() >= 8, "{:?}", s.notes);
@@ -295,13 +277,13 @@ fn no_stitch_of_an_island_under_a_foreign_mask_opening() {
     let mut m = model(&[]);
     mask(&mut m, 0, 19, 15, 24, 20);
     let items = square(0, 8, 12, 22, 26);
-    let s = stitch_regions(&m, &opts(true, 0.0, false), &reg(), &items, &[], None, &|| false);
+    let s = stitch_regions(&m, &opts(true, 0.0), &reg(), &items, &[], None, &|| false);
     assert!(vias(&s.items).is_empty(), "{:?}", s.notes);
     assert!(s.notes.iter().any(|n| n.contains("under a solder-mask opening that exposes another net")), "{:?}", s.notes);
     // The same opening without foreign copper in it (track moved out): the island is stitched.
     let mut m2 = model(&[]);
     mask(&mut m2, 0, 14, 15, 19, 20);
-    let s2 = stitch_regions(&m2, &opts(true, 0.0, false), &reg(), &items, &[], None, &|| false);
+    let s2 = stitch_regions(&m2, &opts(true, 0.0), &reg(), &items, &[], None, &|| false);
     assert!(!vias(&s2.items).is_empty(), "{:?}", s2.notes);
 }
 
@@ -312,11 +294,11 @@ fn no_stitch_of_an_island_under_a_foreign_mask_opening() {
 fn no_stitching_via_in_a_foreign_mask_opening() {
     let mut m = model(&[]);
     let mut items = square(0, 8, 12, 22, 26);
-    let free = stitch_regions(&m, &opts(true, 0.0, false), &reg(), &items, &[], None, &|| false);
+    let free = stitch_regions(&m, &opts(true, 0.0), &reg(), &items, &[], None, &|| false);
     assert!(vias(&free.items).contains(&(15 * MM, 20 * MM)), "{:?}", free.notes);
     mask(&mut m, 31, 13, 17, 17, 23);
     items.push(seg(2, 31, (13_500_000, 22_500_000), (14_000_000, 22_500_000)));
-    let s = stitch_regions(&m, &opts(true, 0.0, false), &reg(), &items, &[], None, &|| false);
+    let s = stitch_regions(&m, &opts(true, 0.0), &reg(), &items, &[], None, &|| false);
     let v = vias(&s.items);
     assert!(!v.is_empty(), "{:?}", s.notes);
     assert!(v.iter().all(|p| !(p.0 > 12_500_000 && p.0 < 17_500_000 && p.1 > 16_500_000 && p.1 < 23_500_000)), "{v:?}");
@@ -328,7 +310,7 @@ fn no_stitching_via_in_a_foreign_mask_opening() {
 fn without_area_scaling_a_piece_gets_min_vias() {
     let m = model(&[]);
     let items = square(0, 8, 12, 22, 26);
-    let o = Options { stitch_per_area: false, ..opts(true, 0.0, false) };
+    let o = Options { stitch_per_area: false, ..opts(true, 0.0) };
     let s = stitch_regions(&m, &o, &reg(), &items, &[], None, &|| false);
     assert_eq!(vias(&s.items).len(), 2, "{:?}", s.notes);
 }
@@ -357,7 +339,7 @@ fn no_stitching_via_that_leaves_a_thin_neck_in_another_plane() {
     z.fills = vec![PourFill { layer: 4, outer, holes: Vec::new() }];
     m.pours.push(z);
     let items = square(0, 8, 12, 22, 26);
-    let s = stitch_regions(&m, &opts(true, 0.0, false), &reg(), &items, &[], None, &|| false);
+    let s = stitch_regions(&m, &opts(true, 0.0), &reg(), &items, &[], None, &|| false);
     let v = vias(&s.items);
     assert!(!v.is_empty(), "{:?}", s.notes);
     assert!(!v.contains(&(15 * MM, 20 * MM)), "{v:?}");
@@ -375,7 +357,7 @@ fn the_lattice_has_x_and_y_spacing_straight_or_staggered() {
     let m = model(&[]);
     // y to 27 mm: the y = 25 row is not squeezed at the fill edge (round 4: one graded price).
     let items = square(0, 8, 12, 22, 27);
-    let o = Options { stitch_min_vias: 7, stitch_per_area: false, stitch_lattice: Options::default().stitch_lattice, ..opts(true, 0.0, false) };
+    let o = Options { stitch_min_vias: 7, stitch_per_area: false, stitch_lattice: Options::default().stitch_lattice, ..opts(true, 0.0) };
     let s = stitch_regions(&m, &o, &reg(), &items, &[], None, &|| false);
     let mut v = vias(&s.items);
     v.sort_unstable();
@@ -384,7 +366,7 @@ fn the_lattice_has_x_and_y_spacing_straight_or_staggered() {
     want.sort_unstable();
     assert_eq!(v, want, "{:?}", s.notes);
     assert!(s.notes[0].starts_with("stitching vias (lattice 5.00 x 5.00 mm staggered"), "{}", s.notes[0]);
-    let o = Options { stitch_min_vias: 6, stitch_per_area: false, stitch_pitch_x_nm: 4 * MM, stitch_pitch_y_nm: 6 * MM, ..opts(true, 0.0, false) };
+    let o = Options { stitch_min_vias: 6, stitch_per_area: false, stitch_pitch_x_nm: 4 * MM, stitch_pitch_y_nm: 6 * MM, ..opts(true, 0.0) };
     let s = stitch_regions(&m, &o, &reg(), &items, &[], None, &|| false);
     let mut v = vias(&s.items);
     v.sort_unstable();
@@ -407,7 +389,7 @@ fn stitching_vias_stand_on_the_via_grid() {
     let m = model(&[]);
     let items = square(0, 8, 12, 22, 26);
     let g = 254_000;
-    let o = Options { grid_via_nm: [g, g], grid_origin_nm: [MM, 2 * MM], stitch_lattice: topor_engine::model::StitchLattice::Staggered, ..opts(true, 0.0, false) };
+    let o = Options { grid_via_nm: [g, g], grid_origin_nm: [MM, 2 * MM], stitch_lattice: topor_engine::model::StitchLattice::Staggered, ..opts(true, 0.0) };
     assert_eq!(lattice_xy(&o), (5_080_000.0, 5_080_000.0));
     assert_eq!(lattice_shift(&o), 2_540_000.0);
     let s = stitch_regions(&m, &o, &reg(), &items, &[], None, &|| false);
@@ -442,7 +424,7 @@ fn fallback_sites_snap_to_the_via_grid() {
     let m = model(&[]);
     let items = square(0, 8, 12, 22, 26);
     let g = 250_000;
-    let base = Options { stitch_min_vias: 3, stitch_per_area: false, stitch_pitch_x_nm: 26 * MM, stitch_pitch_y_nm: 26 * MM, grid_origin_nm: [MM, MM], ..opts(true, 0.0, false) };
+    let base = Options { stitch_min_vias: 3, stitch_per_area: false, stitch_pitch_x_nm: 26 * MM, stitch_pitch_y_nm: 26 * MM, grid_origin_nm: [MM, MM], ..opts(true, 0.0) };
     let o = Options { grid_via_nm: [g, g], ..base.clone() };
     let s = stitch_regions(&m, &o, &reg(), &items, &[], None, &|| false);
     let v = vias(&s.items);
@@ -473,7 +455,7 @@ fn a_squeezed_grid_point_beats_the_raster_point_beside_it() {
         grid_via_nm: [g, g],
         grid_origin_nm: [org.0, org.1],
         stitch_lattice: topor_engine::model::StitchLattice::Straight,
-        ..opts(true, 0.0, false)
+        ..opts(true, 0.0)
     };
     let s = stitch_regions(&m, &o, &reg(), &items, &[], None, &|| false);
     let v = vias(&s.items);
@@ -491,7 +473,7 @@ fn a_small_piece_gets_its_vias_at_opposite_corners() {
     let m = model(&[]);
     let items = square(0, 11, 11, 17, 15);
     let g = 250_000;
-    let o = Options { grid_via_nm: [g, g], ..opts(true, 0.0, false) };
+    let o = Options { grid_via_nm: [g, g], ..opts(true, 0.0) };
     let s = stitch_regions(&m, &o, &reg(), &items, &[], None, &|| false);
     let v = vias(&s.items);
     assert_eq!(v.len(), 2, "{:?}", s.notes);
@@ -519,7 +501,7 @@ fn a_strip_gets_its_vias_at_both_ends() {
     let items = square(0, 4, 14, 31, 17);
     let g = 250_000;
     // lattice 20 x 10 mm from (0, 5) mm: rows y = 5, 15, 25; in the strip only (20, 15)
-    let o = Options { grid_via_nm: [g, g], grid_origin_nm: [0, 5 * MM], stitch_pitch_x_nm: 20 * MM, stitch_pitch_y_nm: 10 * MM, ..opts(true, 0.0, false) };
+    let o = Options { grid_via_nm: [g, g], grid_origin_nm: [0, 5 * MM], stitch_pitch_x_nm: 20 * MM, stitch_pitch_y_nm: 10 * MM, ..opts(true, 0.0) };
     let s = stitch_regions(&m, &o, &reg(), &items, &[], None, &|| false);
     let mut v = vias(&s.items);
     v.sort_unstable();
@@ -540,7 +522,7 @@ fn a_blocked_lattice_point_is_dropped_or_moved_along_the_grid() {
     items.push(seg(2, 31, (15_800_000, 20 * MM), (16_200_000, 20 * MM)));
     let g = 250_000;
     // 4 mm lattice: 9 points inside (x 12, 16, 20 x y 16, 20, 24); the area wants 11.
-    let o = Options { grid_via_nm: [g, g], stitch_pitch_x_nm: 4 * MM, stitch_pitch_y_nm: 4 * MM, ..opts(true, 0.0, false) };
+    let o = Options { grid_via_nm: [g, g], stitch_pitch_x_nm: 4 * MM, stitch_pitch_y_nm: 4 * MM, ..opts(true, 0.0) };
     let s = stitch_regions(&m, &o, &reg(), &items, &[], None, &|| false);
     let v = vias(&s.items);
     assert_eq!(v.len(), 8, "{:?}", s.notes);
@@ -588,7 +570,7 @@ fn a_priced_out_lattice_point_gets_no_via() {
     let m = model(&balls);
     let items = square(0, 8, 12, 22, 26);
     let g = 250_000;
-    let o = Options { grid_via_nm: [g, g], stitch_pitch_x_nm: 4 * MM, stitch_pitch_y_nm: 4 * MM, ..opts(true, 0.0, false) };
+    let o = Options { grid_via_nm: [g, g], stitch_pitch_x_nm: 4 * MM, stitch_pitch_y_nm: 4 * MM, ..opts(true, 0.0) };
     let s = stitch_regions(&m, &o, &reg(), &items, &[], None, &|| false);
     let v = vias(&s.items);
     // 9 lattice points; (16, 20) and (12, 20) lie in the BGA's area (legal between the balls: the
@@ -615,7 +597,7 @@ fn room_only_between_grid_points_gets_no_via_and_a_warning() {
         grid_via_nm: [g, g],
         grid_origin_nm: [0, MM / 2],
         stitch_lattice: topor_engine::model::StitchLattice::Straight,
-        ..opts(true, 0.0, false)
+        ..opts(true, 0.0)
     };
     let s = stitch_regions(&m, &o, &reg(), &items, &[], None, &|| false);
     assert!(vias(&s.items).is_empty(), "{:?}", s.notes);
@@ -630,36 +612,6 @@ fn room_only_between_grid_points_gets_no_via_and_a_warning() {
     assert_eq!(vias(&s.items).len(), 2, "{:?}", s.notes);
 }
 
-/// Round 5b (user 2026-11-22: "the option to put them everywhere on the pcb, not only the missing
-/// ground pours" = stitch_area): area stitching follows the round-5 rules: every via on a board
-/// lattice point (on the via grid), none under a BGA (priced out, though legal between the balls),
-/// lattice points without room dropped, and the note lists every position.
-#[test]
-fn area_stitching_keeps_the_round5_rules() {
-    let mut balls = Vec::new();
-    for j in 0..4 {
-        for i in 0..4 {
-            let (x, y) = (12_750_000 + i * 1_500_000, 17_750_000 + j * 1_500_000);
-            balls.push(format!(
-                r#"{{ "uuid": "B{i}{j}", "ref": "U9", "number": "{}", "net": 2, "attr": "smd", "center": [{x}, {y}], "layers": [0],
-                    "shapes": {{ "0": {{ "kind": "circle", "d": 300000 }} }} }}"#,
-                j * 4 + i + 1
-            ));
-        }
-    }
-    let m = model(&balls);
-    let g = 250_000;
-    let o = Options { grid_via_nm: [g, g], stitch_pitch_x_nm: 4 * MM, stitch_pitch_y_nm: 4 * MM, ..opts(false, 0.0, true) };
-    let s = stitch_regions(&m, &o, &reg(), &[], &[], None, &|| false);
-    let v = vias(&s.items);
-    assert!(v.len() >= 10, "{:?}", s.notes);
-    assert!(v.iter().all(|&p| on_lattice(p, (0, 0), 4 * MM)), "{v:?}");
-    assert!(v.iter().all(|p| !(p.0 > 12_000_000 && p.0 < 18_000_000 && p.1 > 17_000_000 && p.1 < 23_000_000)), "via under the BGA: {v:?}");
-    let listed: usize = s.notes.iter().filter(|n| n.starts_with("stitch (area")).map(|n| n.split("via(s)").nth(1).map_or(0, |t| t.matches(", ").count())).sum();
-    assert_eq!(listed, v.len(), "{:?}", s.notes);
-    assert!(s.notes.iter().any(|n| n.starts_with("stitching vias placement: ") && n.contains(" on the board lattice, 0 at piece extremities, 0 moved")), "{:?}", s.notes);
-}
-
 /// Round 5b: a strip [4, 31] x [14, 17] mm worth 3 vias by its fill (54 mm², 5 mm pitch) that holds no
 /// lattice point (rows y = 12.5 / 17.5 from the grid origin (0, 2.5) mm) gets its minimum (2) at its
 /// ends, and its note says why it got no more.
@@ -668,7 +620,7 @@ fn an_extremity_only_piece_says_why_it_got_its_minimum() {
     let m = model(&[]);
     let items = square(0, 4, 14, 31, 17);
     let g = 250_000;
-    let o = Options { grid_via_nm: [g, g], grid_origin_nm: [0, 2_500_000], stitch_lattice: topor_engine::model::StitchLattice::Straight, ..opts(true, 0.0, false) };
+    let o = Options { grid_via_nm: [g, g], grid_origin_nm: [0, 2_500_000], stitch_lattice: topor_engine::model::StitchLattice::Straight, ..opts(true, 0.0) };
     let s = stitch_regions(&m, &o, &reg(), &items, &[], None, &|| false);
     assert_eq!(vias(&s.items).len(), 2, "{:?}", s.notes);
     assert!(

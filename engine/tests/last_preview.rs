@@ -470,7 +470,7 @@ fn hand_plan_with(m: &BoardModel, edit: impl FnOnce(&mut topor_engine::topo::lay
     let dirs = packer.taut_dirs(&st);
     let bottom = 1;
     let cm = CapModel::new(&st, &packer, &dirs, &lr.events, bottom, 1.0);
-    let pl = topor_engine::topo::compass::plan_places(&st, &lr, &cm, bottom, 0, &[]);
+    let pl = topor_engine::topo::compass::plan_places(&st, &lr, &cm, bottom, 0);
     let fc = foreign_copper(&st, &layers_now(&st, &lr.events, bottom)).0;
     (pl, cm.overfull(), lr.unlayerable.len(), fc)
 }

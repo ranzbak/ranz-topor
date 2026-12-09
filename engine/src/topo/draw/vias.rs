@@ -676,9 +676,7 @@ impl<'a> Drawer<'a> {
                     let price = plan_p + self.via_pair_price(w, out.last().copied(), xs, k, p, sz) + squeeze;
                     // In the plan's class only; the reach's violations priced like the squeeze
                     // (one via diameter of squeeze per violation unit, graded).
-                    let (in_class, reach, reach_short) = self.via_reach_short(w, k, p, plan.layers[i], plan.layers[i + 1], crossed);
-                    // `[vias] reach_price` (default off): the reach's violations priced too.
-                    let price = price + self.reach_cost(reach, self.octi.room * dv);
+                    let (in_class, _, reach_short) = self.via_reach_short(w, k, p, plan.layers[i], plan.layers[i + 1], crossed);
                     // r3 (`via_search_room`): a site taking another wire's planned room is a
                     // forced wire (its run then crosses or shorts the via): the short price,
                     // ramped in the room's deficit ([`search_short_price`]).
@@ -689,7 +687,7 @@ impl<'a> Drawer<'a> {
                     // the sizes (graded: the largest size that keeps the room wins).
                     let price = price + if search_room { via_shrink_price(self.opts.via_shrink_price, self.octi.room, class_d, sz.d as f64) } else { 0.0 };
                     if dbg {
-                        eprintln!("VIACAND wire {w} via {i} k {k} at ({:.3},{:.3}) room {:.0} price {:.0} plan {plan_p:.0} squeeze {squeeze:.0} reach {reach:.2} reach_short {reach_short:.0} in class {in_class}", p.x / 1e6, -p.y / 1e6, room, price);
+                        eprintln!("VIACAND wire {w} via {i} k {k} at ({:.3},{:.3}) room {:.0} price {:.0} plan {plan_p:.0} squeeze {squeeze:.0} reach_short {reach_short:.0} in class {in_class}", p.x / 1e6, -p.y / 1e6, room, price);
                     }
                     if !in_class {
                         if oob.as_ref().is_none_or(|o| price < o.0 - 1.0 || (price <= o.0 + 1.0 && room > o.1 + 1.0)) {
@@ -988,14 +986,13 @@ impl<'a> Drawer<'a> {
                 }
                 let vs = self.via_site_viols(w, p, sz);
                 let side = if self.via_side_ok(w, k, p, plan.layers[i], plan.layers[i + 1]) { 0.0 } else { 1.0 };
-                // In the class only (`class_only`), its reach priced; over every site (r9) a site
+                // In the class only (`class_only`); over every site (r9) a site
                 // out of the class pays its trace's way across the drawn track ([`way_cross_short`]).
-                let (in_class, reach, _) = self.via_reach_short(w, k, p, plan.layers[i], plan.layers[i + 1], crossed);
+                let (in_class, _, _) = self.via_reach_short(w, k, p, plan.layers[i], plan.layers[i + 1], crossed);
                 if class_only && !in_class {
                     continue;
                 }
-                let reach = if class_only { self.reach_cost(reach, 1.0) } else { 0.0 };
-                let extra = side + reach + carry_price(carry_w, sz.drill as f64, sz == sizes[0]);
+                let extra = side + carry_price(carry_w, sz.drill as f64, sz == sizes[0]);
                 let planned = self.opts.via_search_room.then(|| self.chord_room(w, k, p, 2.0 * crate::vias::via_reach(&self.model.rules, net, sz), true));
                 let mut key = force_site_key(&vs, extra, self.opts.margin_nm.max(0) as f64, planned, sz.d as f64);
                 if !in_class {
@@ -1096,18 +1093,6 @@ impl<'a> Drawer<'a> {
         self.via_marks.iter().filter(|m| !drawn(m.0) && self.handles.get(m.5).is_some_and(|h| self.ents.get(h.1).is_some_and(|e| e.live))).count()
     }
 
-    /// `[vias] reach_price` (Options `via_reach_price`, default off): the price a via site pays for
-    /// the violation amount `reach` of its reach ([`Drawer::via_reach`]), at `scale` per unit
-    /// (`octi.room x via diameter` in the legal search, 1 in the forced search); 0 when off (the
-    /// class verdict applies either way).
-    pub fn reach_cost(&self, reach: f64, scale: f64) -> f64 {
-        if self.opts.via_reach_price {
-            scale * reach
-        } else {
-            0.0
-        }
-    }
-
     /// The plan's crossings of wire `w` with other nets, as `(traversal of w, other net, the other
     /// wire's layer there)` (layer -1: open there, a via interval of its own, or no pass layers
     /// known). The class test of a via site ([`Drawer::via_reach`]) reads it per traversal and
@@ -1157,17 +1142,6 @@ impl<'a> Drawer<'a> {
         self.via_reach_(w, k, p, la, lb, crossed, false).0
     }
 
-    /// nd-perf F2: [`Drawer::via_reach`] where its price is read ([`reach_priced`]: `[vias]
-    /// reach_price` on), else its verdict and 0 (the price `reach_cost` would give then).
-    #[cfg(test)]
-    pub fn via_reach_for_price(&self, w: WireId, k: usize, p: Vec2, la: usize, lb: usize, crossed: &ClassCrossings) -> (bool, f64) {
-        if reach_priced(self.opts) {
-            self.via_reach(w, k, p, la, lb, crossed)
-        } else {
-            (self.via_in_class(w, k, p, la, lb, crossed), 0.0)
-        }
-    }
-
     /// draw-loss-shorts r3/r4: the via search's short at a site of net `net` (via diameter `dv`)
     /// with search price `price`, planned room `room` ([`Drawer::via_room`]) and reach short depth
     /// `reach_short` ([`Drawer::via_reach_short`]): `(price with the short, room for the size carry)`.
@@ -1188,14 +1162,14 @@ impl<'a> Drawer<'a> {
         (ok, price)
     }
 
-    /// draw-loss-shorts r4 (`[drawing] via_reach_short`): [`Drawer::via_reach_for_price`] and the
+    /// draw-loss-shorts r4 (`[drawing] via_reach_short`): [`Drawer::via_reach`] and the
     /// reach's short depth (nm): the deepest overlap (`-gap`, gap <= 0) of a reach segment with
     /// another net's drawn copper on its layer, 0 for none. A reach over a net the plan crosses
     /// there stays in class (the class test), but its copper still overlaps that net's track: the
     /// run is forced across it (qm HPD_C x HDMI5V). Read from the class test's own report. O(chord
     /// + objects nearby).
     pub fn via_reach_short(&self, w: WireId, k: usize, p: Vec2, la: usize, lb: usize, crossed: &ClassCrossings) -> (bool, f64, f64) {
-        self.via_reach_short_(w, k, p, la, lb, crossed, reach_priced(self.opts))
+        self.via_reach_short_(w, k, p, la, lb, crossed, reach_priced())
     }
 
     /// The point of the plan's chord of wire `w` in traversal `k` ([`Drawer::taut_chord`]) nearest
@@ -1330,12 +1304,6 @@ impl<'a> Drawer<'a> {
             }
             let Some(k) = self.b.kept_ends.iter().find(|k| k.obs == ob) else { continue };
             if let (Some(_), Some(ve)) = (k.lead, k.via_end) {
-                // tw4 T3: a wire that starts short of the lead's end has its via end only where
-                // it lies on the part of the lead it draws
-                let p = self.b.proj.pos[if end == 0 { wi.a } else { wi.b }];
-                if !k.choices.is_empty() && k.lead_point_t(&self.b.proj, p).is_some_and(|t| (ve.0 - k.at).len() > t + 1.0) {
-                    continue;
-                }
                 return Some((end, ve));
             }
         }

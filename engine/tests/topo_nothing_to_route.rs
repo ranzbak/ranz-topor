@@ -155,16 +155,6 @@ fn a_complete_board_ends_with_nothing_to_route_only_when_no_stitching_is_due() {
     }
 }
 
-#[test]
-fn a_complete_board_with_area_stitching_gets_its_lattice() {
-    // `[planes] stitch_area` (class 4) on the same board without the thin-neck class: the area lattice is
-    // work of its own, handed back as the call's vias, as a full route's 0-connection result has it.
-    let (r, _) = dialog_route_with(&neck_model(), &[("stitch_thin_nm", serde_json::json!(0)), ("stitch_area", serde_json::json!(true))]);
-    assert_eq!(r.stop_reason, "stitch_only", "{:?}", r.warnings);
-    assert!(vias(&r) > 0 && vias(&r) == r.items.len(), "{:?}", r.warnings);
-    assert_eq!(vias(&r), AREA_VIAS, "{:?}", r.warnings);
-}
-
 /// User 2026-12-05 (Accept = "draw the best plan completely"): Accept never cuts the pour stitching,
 /// also not on a complete board (Accept pressed at once still gets the 11 thin-neck vias); Cancel
 /// (discard) does. And on a full route ([`neck_model`] plus one open SIG connection at x = 36 mm,
@@ -198,7 +188,3 @@ fn accept_never_cuts_the_pour_stitching_cancel_does() {
     assert!(r.warnings.iter().any(|w| w.contains("thin-neck cores 1 of 1 (11 vias)")), "{:?}", r.warnings);
 }
 
-/// The class-4 lattice of [`neck_model`] with the thin-neck class off, as a full route (early end off)
-/// stitches it on its 0-connection result (2026-11-23: 24 vias; thin-neck class on, area off: 11;
-/// both classes off, or `stitch_islands` off: 0).
-const AREA_VIAS: usize = 24;

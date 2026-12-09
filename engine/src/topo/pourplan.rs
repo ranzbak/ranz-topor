@@ -27,6 +27,9 @@ use crate::model::{BoardModel, Item};
 use crate::vias::ViaSize;
 use std::collections::BTreeSet;
 
+/// Raster cells per pour layer of the pour check (the grid-snap undo's check).
+pub const CELLS: f64 = 1.0e5;
+
 /// Graded price of each further cut-off pad of one component (the first costs 1).
 pub const EXTRA_PAD: f64 = 0.25;
 

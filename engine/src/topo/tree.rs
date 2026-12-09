@@ -119,9 +119,9 @@ pub fn apart(comp: &BTreeMap<VertId, VertId>, ca: VertId, cb: VertId, terms: imp
 /// of `pour_terms` ([`pour_joined_only`], r6 esp U2.8: the carve-out restores main's direct wire;
 /// a part of the net still apart is then not searched for, r3's open can come back there, see
 /// [`pour_joined_only`]). A dangling end of `dang` (exist-term) keeps its lead as the only start
-/// (its `lead_alt` points, else itself), on the destination side only while its own component is
+/// (itself), on the destination side only while its own component is
 /// the destination (a destination moved off it has no lead to keep). O(net's wires + ends).
-pub fn search_ends(st: &State, cx: &EndsCtx, c: &Conn, pour_terms: &BTreeSet<VertId>, terms: impl IntoIterator<Item = VertId>, dang: &BTreeSet<VertId>, lead_alt: &BTreeMap<VertId, Vec<(VertId, f64)>>) -> Option<(Vec<TreeEnd>, Vec<TreeEnd>)> {
+pub fn search_ends(st: &State, cx: &EndsCtx, c: &Conn, pour_terms: &BTreeSet<VertId>, terms: impl IntoIterator<Item = VertId>, dang: &BTreeSet<VertId>) -> Option<(Vec<TreeEnd>, Vec<TreeEnd>)> {
     let comp = components(st, c.net);
     let (ca, cb) = (comp_of(&comp, c.a), comp_of(&comp, c.b));
     if ca == cb && pour_joined_only(st, c.net, c.a, c.b, pour_terms) {
@@ -137,10 +137,7 @@ pub fn search_ends(st: &State, cx: &EndsCtx, c: &Conn, pour_terms: &BTreeSet<Ver
         if !dang.contains(&v) || (v == c.b && ca == cb) {
             continue;
         }
-        match lead_alt.get(&v) {
-            Some(alt) => ends.retain(|e| alt.iter().any(|x| x.0 == e.v)),
-            None => ends.retain(|e| e.v == v),
-        }
+        ends.retain(|e| e.v == v);
     }
     Some((src, dst))
 }
@@ -159,9 +156,6 @@ pub struct EndsCtx<'a> {
     pub smd_cost: f64,
     /// Per obstacle: a single-layer (SMD) pad.
     pub smd: &'a [bool],
-    /// A branch point on a trace closer than this (nm) to a pad of the component is not used:
-    /// the pad is the junction (`[search] junction_pad_mm`).
-    pub pad_nm: f64,
 }
 
 /// The ends of component `c` of net `net` for a wire of width `w`, clearance `s`: its pad
@@ -176,12 +170,10 @@ pub struct EndsCtx<'a> {
 #[allow(clippy::too_many_arguments)]
 pub fn ends_of(st: &State, cx: &EndsCtx, net: i32, comp: &BTreeMap<VertId, VertId>, c: VertId, w: f64, s: f64, planned: [VertId; 2]) -> Vec<TreeEnd> {
     let mut out: Vec<TreeEnd> = Vec::new();
-    let mut pad_pts = Vec::new();
     if let Some(ps) = cx.pads.get(&net) {
         for &(v, o) in ps {
             if comp_of(comp, v) == c {
                 out.push(pad_end(st, cx, v, o, planned));
-                pad_pts.push(st.proj.pos[v]);
             }
         }
     }
@@ -202,9 +194,6 @@ pub fn ends_of(st: &State, cx: &EndsCtx, net: i32, comp: &BTreeMap<VertId, VertI
         for (k, &t) in wi.tris.iter().enumerate() {
             for &v in &st.proj.tris[t] {
                 if used.contains(&v) || !matches!(st.proj.vkind[v], VertKind::Free | VertKind::Node) || cx.rad[v] < need {
-                    continue;
-                }
-                if pad_pts.iter().any(|&q| (q - st.proj.pos[v]).len() < cx.pad_nm) {
                     continue;
                 }
                 if st.junction_ok(wid, k, v) {

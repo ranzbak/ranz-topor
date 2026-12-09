@@ -460,13 +460,6 @@ pub struct ErbsRunReport {
     pub gap_kept: usize,
     pub gap_kept_max_mm: f64,
     pub gap_kept_list: Vec<ErbsGapKept>,
-    /// draw-absorb A3 (`[drawing] band_passes`): passes run, yielding bands realised again and
-    /// kept, model gaps between two bands before the passes and after them (the ERBS check).
-    pub band_passes: usize,
-    pub band_pass_tried: usize,
-    pub band_pass_moved: usize,
-    pub band_pass_gaps_before: usize,
-    pub band_pass_gaps_after: usize,
     /// The runs drawn without a band (`cut_no_band` and forced ones), one entry each.
     pub no_band_list: Vec<ErbsNoBand>,
     /// Runs of the drawn wires.

@@ -1515,10 +1515,6 @@ pub struct Drawer<'a> {
     /// ([`super::board::KeptEndOut::via_end`]), the lead drawn up to it, no run on the lead's layer
     /// ([`Drawer::lead_via_site`]).
     pub lead_via: BTreeMap<(WireId, usize), Vec2>,
-    /// 5.4 `[search] branch_relocate`: a junction point the plan moved, per wire and traversal:
-    /// the wire's run is split there (drawn through it), like at a via without a layer change
-    /// ([`super::viaopt::relocate_junctions`]). Empty: none.
-    pub split_at: BTreeMap<WireId, Vec<(usize, Vec2)>>,
     /// M3 `[drawing] realise = "erbs"`: the ERBS of every wire's runs (`topo::erbs::realise`),
     /// tried before the attempt ladder.
     pub erbs: BTreeMap<WireId, Vec<super::erbs::RunBand>>,
@@ -1635,7 +1631,6 @@ impl<'a> Drawer<'a> {
             via_site_tight: Default::default(),
             site_slack: 0.0,
             lead_via: BTreeMap::new(),
-            split_at: BTreeMap::new(),
             erbs: BTreeMap::new(),
             test: TestHooks::default(),
             class_ref: None,
@@ -2474,10 +2469,9 @@ fn search_size_pick<T>(carry: SizePick<T>, best: SizePick<T>, last: bool) -> (Si
     }
 }
 
-/// nd-perf F2: `via_reach` prices its reach segments only when the price is read: `[vias]
-/// reach_price` on (`reach_cost` is 0 while it is off), or the `TOPO_VIADBG` line that prints it.
-pub fn reach_priced(opts: &Options) -> bool {
-    opts.via_reach_price || crate::dbg::on("TOPO_VIADBG")
+/// nd-perf F2: `via_reach` prices its reach segments only for the `TOPO_VIADBG` line that prints it.
+pub fn reach_priced() -> bool {
+    crate::dbg::on("TOPO_VIADBG")
 }
 
 /// The key a forced candidate is chosen by: `(short amount, total amount, price)` ([`viol_key`]).

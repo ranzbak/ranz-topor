@@ -71,7 +71,6 @@ fn opts54(steiner: bool) -> Options {
     Options {
         via_size: topor_engine::model::ViaSize::BoardMin,
         via_relocate: true,
-        branch_relocate: true,
         search_length: topor_engine::model::SearchLength::Taut,
         steiner,
         ..Options::default()
@@ -201,10 +200,6 @@ fn tracks(items: &[Item]) -> Vec<((f64, f64), (f64, f64))> {
         .collect()
 }
 
-fn total_len(items: &[Item]) -> f64 {
-    tracks(items).iter().map(|(a, b)| ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt()).sum()
-}
-
 /// Points where three or more track ends of the net meet (the junctions), rounded to 1 um.
 fn junctions(items: &[Item]) -> Vec<(f64, f64)> {
     let mut ends: std::collections::BTreeMap<(i64, i64), usize> = Default::default();
@@ -214,51 +209,6 @@ fn junctions(items: &[Item]) -> Vec<(f64, f64)> {
         }
     }
     ends.into_iter().filter(|e| e.1 >= 3).map(|((x, y), _)| (x as f64 / 1e3, y as f64 / 1e3)).collect()
-}
-
-/// branch_point_relocate: T joins (3, 2), (3, 12), (17, 7). The junction goes to the point of
-/// least length for the drawing style: octilinear (8, 7), 23.142 mm (expected.json octilinear
-/// note); smooth (any-angle) the Fermat point (5.887, 7), 22.660 mm, +-0.15.
-#[test]
-fn branch_point_relocate_octilinear_and_fermat() {
-    let pads: Vec<P> = vec![(1, 3.0, 2.0, 0.8, 0.8, 0), (1, 3.0, 12.0, 0.8, 0.8, 0), (1, 17.0, 7.0, 0.8, 0.8, 0)];
-    let m = board(20.0, 14.0, &pads, &[0.25]);
-    // loops-retire 2026-12-03: the Steiner-grid arm (`steiner` true) ran only with the retired
-    // whole-route cycles; with the TopoR loop it misses the octilinear T (reported, not fixed here).
-    {
-        let lp = "topor";
-        for (style, at, len) in [(topor_engine::model::DrawStyle::Octilinear, (8.0, 7.0), 23.142), (topor_engine::model::DrawStyle::Smooth, (5.887, 7.0), 22.660)] {
-            let r = route_with(&m, &Options { draw_style: style, ..opts54(false) }, &RunControl::new());
-            assert_eq!(r.failed, 0, "{lp} {style}: {:?}", r.warnings);
-            let j = junctions(&r.items);
-            assert!(j.iter().any(|p| (p.0 - at.0).hypot(p.1 - at.1) <= 0.15), "{lp} {style}: {j:?} {:?}", tracks(&r.items));
-            assert!(total_len(&r.items) <= len + 0.01, "{lp} {style}: {}", total_len(&r.items));
-            clean(&m, &r.items);
-        }
-    }
-}
-
-/// CB-6: the junction relocation keeps the arms' clearance by the net rule, also below the Board
-/// Setup minimum (KiCad: a custom rule wins there, fixture `clearance_floor`). The smooth T of
-/// [`branch_point_relocate_octilinear_and_fermat`] with 0.1 mm clearances (minimum 0.2 mm) and a
-/// net-2 pad 0.3 x 0.3 mm beside the arm Fermat point - (3, 2), its copper 0.275 mm off the arm's
-/// line: the arm keeps 0.125 + 0.1 mm, so the junction still goes to the Fermat point (a 0.2 mm
-/// clearance would hold it back).
-#[test]
-fn branch_point_relocate_reads_a_net_clearance_below_the_board_minimum() {
-    let (fx, fy): (f64, f64) = (5.887, 7.0);
-    let (mx, my) = (0.5 * (3.0 + fx), 0.5 * (2.0 + fy));
-    let (ux, uy) = ((fx - 3.0) / (fx - 3.0).hypot(fy - 2.0), (fy - 2.0) / (fx - 3.0).hypot(fy - 2.0));
-    // away from the old junction's side; the square's support along the normal is 0.15 (|nx| + |ny|)
-    let (nx, ny) = (uy, -ux);
-    let off = 0.275 + 0.15 * (nx.abs() + ny.abs());
-    let pads: Vec<P> = vec![(1, 3.0, 2.0, 0.8, 0.8, 0), (1, 3.0, 12.0, 0.8, 0.8, 0), (1, 17.0, 7.0, 0.8, 0.8, 0), (2, mx + nx * off, my + ny * off, 0.3, 0.3, 0)];
-    let m = board_c(20.0, 14.0, &pads, &[0.25, 0.25], 100_000);
-    let r = route_with(&m, &Options { draw_style: topor_engine::model::DrawStyle::Smooth, ..opts54(false) }, &RunControl::new());
-    assert_eq!(r.failed, 0, "{:?}", r.warnings);
-    let j = junctions(&r.items);
-    assert!(j.iter().any(|p| (p.0 - fx).hypot(p.1 - fy) <= 0.05), "{j:?} {:?}", tracks(&r.items));
-    clean(&m, &r.items);
 }
 
 /// branch_point_into_pad: the angle at M (10, 6) is 133.6 degrees, so the junction is M itself:

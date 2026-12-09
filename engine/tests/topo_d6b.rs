@@ -161,7 +161,7 @@ fn tree_route(st: &mut State, b: &Board, c: &Conn) -> usize {
         }
     }
     let smd: Vec<bool> = (0..b.proj.obstacles.len()).map(|o| b.smd_layer(o).is_some()).collect();
-    let cx = EndsCtx { pads: &pads, rad: &rad, junctions: true, reward: 1.0, smd_cost: 0.0, smd: &smd, pad_nm: 1.0 * MM };
+    let cx = EndsCtx { pads: &pads, rad: &rad, junctions: true, reward: 1.0, smd_cost: 0.0, smd: &smd };
     let comp = tree::components(st, c.net);
     let (ca, cb) = (tree::comp_of(&comp, c.a), tree::comp_of(&comp, c.b));
     let src = tree::ends_of(st, &cx, c.net, &comp, ca, c.w, c.s, [c.a, c.b]);

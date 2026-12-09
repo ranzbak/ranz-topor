@@ -1240,13 +1240,6 @@ pub struct Options {
     /// Topological core (S2c, `topor.toml [vias] offset_sites`): besides the sample points of the
     /// via interval's triangles, also try the via's offset corners of nearby pads and copper.
     pub via_offset_sites: bool,
-    /// Topological core (radii-m3-clear, `topor.toml [vias] reach_price`): when the drawing searches a
-    /// via site (the plan's own site not free), each candidate in the plan's class also pays the
-    /// graded clearance violations of the straight reach from the plan's path to it
-    /// ([`crate::topo::draw::Drawer::via_reach`]); the class test itself always applies. Default
-    /// false (user 2026-11-17) until the plan's via-site room check (VS-PLAN) is fixed: measured on
-    /// qmtech, the price re-picks in-class sites board-wide (+26 DRC seq).
-    pub via_reach_price: bool,
     /// M-B2 (`[optimize] crossing_rules`): the planner looks for the crossing patterns that force
     /// vias and over-full passages (a trace wrapped around another net's terminal = ordinary
     /// clinch / half-loop, a crossing that cannot be layered, a pair crossing twice) and re-plans
@@ -1319,9 +1312,6 @@ pub struct Options {
     /// island that a neck narrower than this separates from the rest and that holds no via or
     /// through-hole pad of the net gets stitching vias.
     pub stitch_thin_nm: i64,
-    /// stitch-vias class 4 (`[planes] stitch_area`, default false): classic area stitching, a via
-    /// on every lattice site of a pour farther than the pitch from every via of its net.
-    pub stitch_area: bool,
     /// Topological core (4.4, `topor.toml [planes] terminals`, user rule 2026-11-10): an own-net
     /// pour is a terminal of its net like a pad, which may carry vias. Only fill connected to the
     /// rest of its net before the run (the main component of [`crate::pourcheck`] on the board as
@@ -1428,13 +1418,6 @@ pub struct Options {
     pub restart_relays: usize,
     /// TW3 `[optimize] restart_min_cycles`: a period is never shorter than this many cycles (D7).
     pub restart_min_cycles: usize,
-    /// TW3 `[optimize] loop_relays`: each run's TopoR loop ends after this many re-lays (the work
-    /// clock; 0 = no budget, the default). For comparisons at an equal amount of loop work.
-    pub loop_relays: usize,
-    /// sync-wait `[optimize] table_lag`: a run at loop cycle c reads the variant table as it was
-    /// after cycle c - 1 - table_lag (0 = TW3's lock-step: the cycle before its own), so it waits
-    /// only for a run more than table_lag cycles behind it. Deterministic for any lag.
-    pub table_lag: usize,
     /// TW3 `[optimize] best_penalty` (D5): add the graded violation price to the overall best's
     /// value (`pick = "best"`); off (default) = fewest errors, then length + weight.via x vias.
     pub best_penalty: bool,
@@ -1496,10 +1479,6 @@ pub struct Options {
     /// triangle) is priced as a violation (`overflow`); `"via"` = also price the via a crossing of
     /// two stretches held to the same layer implies, and keep the wire on the other layer after it.
     pub crossing_vias: CrossingVias,
-    /// Topological core (D5, `topor.toml [search] junction_pad_mm`): a branch point on a trace
-    /// closer than this (mm) to a pad of the copper it joins is not used; the pad is the junction.
-    /// 0 (default) = no such distance: the `junction_angle` factor prices a T next to a pad.
-    pub junction_pad_mm: f64,
     /// Topological core (exist-term, `topor.toml [search] dangling_lead_mm`): the length (mm) of
     /// the lead that continues a dangling end along its direction (`dangling_ends = "continue"`),
     /// planned before the topology and shortened to the room ahead; 0 = one pitch (the
@@ -1513,16 +1492,6 @@ pub struct Options {
     /// track-only length. Default on; off = the via goes to the plan's site, the lead keeps its
     /// track-only length.
     pub dangling_lead_via: bool,
-    /// Topological core (tw4 T3, `topor.toml [search] dangling_lead_choice`): the lead of a
-    /// continued dangling end is a plan choice: the search may also start at 0, 1/3 or 2/3 of
-    /// its length (`topo::board::KeptEndOut::choices`), each leaving along the hand track's
-    /// direction; the search prices the length from it and the `dangling_turn` factor of the turn
-    /// there (the lead up to it is free, as the fixed lead is), and the drawing draws the lead up
-    /// to the chosen point. A lead that points past its target gets shorter. Default off (the
-    /// lead's end only). With it on, `dangling_turn` defaults to 4 (unless `[factors] weight` sets
-    /// it; `topo::factors::with_lead_choice_turn`). The unused part of the lead still blocks other
-    /// nets in the plan.
-    pub dangling_lead_choice: bool,
     /// Topological core (D6b, `topor.toml [search] fuse_branches`): after the drawing, a trace
     /// that leaves a junction or a pad beside another trace of its net leaves that trace's copper
     /// where the two part instead (one copper, a T there), when that is cheaper by length and the
@@ -1826,11 +1795,6 @@ pub struct Options {
     /// Beside a coupled diff pair one extra clearance from the pair's envelope (r8).
     /// "maximin" = the largest smallest gap, never to a new violation (main).
     pub via_relocate_cost: ViaRelocateCost,
-    /// draw-absorb A3 (`[drawing] band_passes`, docs/dev/design/draw-absorb.md): with realise =
-    /// "erbs", passes of the iterated band realise per layer before any copper: the band of each
-    /// model gap's yielding wire is realised again with its partner's band as a sided obstacle
-    /// (`erbs::band_passes`), kept when cheaper. 0 (default until a verifier) = main's bands.
-    pub band_passes: usize,
     /// M3 (`[drawing] erbs_length_weight`): with realise = "erbs", the graded price of an ERBS
     /// longer than its band: the drawing prices a legal ERBS of length `L` over a band of length
     /// `B` at `L (1 + k max(0, L/B - 1)^2)` and keeps it unless a legal sequential run is cheaper
@@ -1906,18 +1870,6 @@ pub struct Options {
     /// two edges its own wire crosses / on static cuts within reach). Default true since the tw4
     /// equal-time A/B (2026-11-19: esp 5 seeds + qmtech at wall 300 s, KiCad DRC -23 % / -28 %).
     pub via_cuts: bool,
-    /// tw4-r2 (`[capacity] via_best_point`, docs/dev/design/tw4-eval.md r2 (2)): with via_cuts, a
-    /// planned via's gap and via-to-via cuts are priced at the least-over of its triangle's site
-    /// points with static room (`topo::pack::tri_site_points`), not at the first one: Maley 1987
-    /// pp. 32-33 (routable iff no critical cut is over-full) holds for the via at *some*
-    /// position, and the drawing relocates vias. Ties keep the first point, so a via with no
-    /// over-full cut prices as before. false (default) = the first site point only.
-    pub via_best_point: bool,
-    /// tw4-r2 (`[capacity] via_over_ramp`, mm): with via_cuts, a via cut over-full by `over`
-    /// costs `min(1, over / ramp) x (1 + over / pitch)` instead of `1 + over / pitch` (graded from
-    /// 0 at zero overage, no step there) and counts as a predicted violation only from `over >=
-    /// ramp`. 0 (default) = the step at zero (every over-full cut a full violation).
-    pub via_over_ramp_mm: f64,
     /// bundle-turn (`[capacity] oblique_price`, docs/dev/design/bundle-turn.md item 4): per-edge
     /// model, the price (mm per mm) of the room an edge-layer lacks only because its wires cross
     /// it obliquely along their taut paths. Such an edge-layer is over-full only when its wires do
@@ -1959,21 +1911,6 @@ pub struct Options {
     /// violation (TopoR 6.3 manual p. 71, p. 56; Maley 1987 pp. 32-33, 40). false (default) = no
     /// planned exit (the drawing finds it, as before).
     pub pad_exits: bool,
-    /// tw4-r2 (1) (`[capacity] pad_exit_static`): with pad_exits, also price term (a), the planned
-    /// stub at its width nearer than its clearance to a neighbour pin. Measured 2026-11-19 (rounds=1,
-    /// terms split): (a) alone took KiCad DRC 397 -> 821 on esp + qmtech, (b) 400, (c) 504; the
-    /// side read from the leaving pass also calls a wire that is pulled taut past a pad corner a
-    /// long-side exit, and a real pass through the pin gap is the per-edge model's already. false
-    /// (default) = (b) and (c) only.
-    pub pad_exit_static: bool,
-    /// tw4-r2 (3) (`[capacity] pour_cuts`): the TopoR loop's measure counts a pour terminal (a
-    /// pad that reaches its net only through a pour) that the plan's copper cuts off its pour as
-    /// a predicted violation, graded by the pads cut off (`topo::pourplan`). false (default) =
-    /// not priced in the plan (the stitching after the drawing repairs what it can).
-    pub pour_cuts: bool,
-    /// tw4-r2 (3) (`[capacity] pour_cut_cells`): raster cells per pour layer of the plan's pour
-    /// check (coarser = faster; the check of the drawn copper uses 4 M).
-    pub pour_cut_cells: f64,
     /// C0 (`[run] stop_after`, measurement): `"plan"` ends every run of the topological core
     /// after the plan of its first cycle (later cycles need the drawing's feedback), before the
     /// drawing; the result has no copper and its warnings carry the plan metrics line. `""`
@@ -2028,13 +1965,6 @@ pub struct Options {
     /// Own pads push too (force only, no rule). Needs `search_length == "taut"` (skipped with a
     /// warning otherwise: the "even" corridor is no wire path).
     pub via_relocate: bool,
-    /// 5.4 (`[search] branch_relocate`): the plan moves each free junction (T-point) of a net
-    /// tree to the point of least length of its three arms (the Fermat / Steiner point, all
-    /// angles < 120 degrees), and pulls a junction out of a pad when the two arms at the pad meet
-    /// at less than 120 degrees; a junction whose arms meet at >= 120 degrees at a pad goes into
-    /// that pad (Popov & Popov EDN 2013; Dayan & Dai 1991 pp. 2-5). Any-angle point; with the
-    /// octilinear drawing style the point of least octilinear length (`viaopt::fermat_octi`).
-    pub branch_relocate: bool,
     /// 5.4 (`[vias] between_crossings`): a via sits strictly between the two events of its
     /// interval (crossings, tees, one-layer triangles, narrow passes), never in a crossing's own
     /// triangle (Polubasov 2001 p. 4: a layer change lies on the wire piece between two vertices
@@ -2073,7 +2003,6 @@ impl Default for Options {
             pour_served: BTreeMap::new(),
             neck_to_pad: true,
             via_offset_sites: true,
-            via_reach_price: false,
             crossing_rules: true,
             detour_k: 0.0,
             reroute_rounds: 6,
@@ -2089,7 +2018,6 @@ impl Default for Options {
             stitch_nudge_nm: 0,
             stitch_dropped: true,
             stitch_thin_nm: 1_000_000,
-            stitch_area: false,
             plane_terminals: true,
             plane_share_vias: ShareVias::default(),
             plane_bga_refs: Vec::new(),
@@ -2108,8 +2036,6 @@ impl Default for Options {
             restart: Restart::default(),
             restart_relays: 800,
             restart_min_cycles: 8,
-            loop_relays: 0,
-            table_lag: 0,
             best_penalty: false,
             loop_stable_window: 8,
             loop_via_start: 0.5,
@@ -2122,10 +2048,8 @@ impl Default for Options {
             draw_lanes: 0,
             loop_crossing: 0.25,
             crossing_vias: CrossingVias::default(),
-            junction_pad_mm: 0.0,
             dangling_lead_mm: 0.0,
             dangling_lead_via: true,
-            dangling_lead_choice: false,
             fuse_branches: true,
             fuse_pour_check: true,
             fuse_pour_rounds: 2,
@@ -2180,7 +2104,6 @@ impl Default for Options {
             via_reach_short: true,
             via_shrink_price: 0.25,
             via_relocate_cost: ViaRelocateCost::default(),
-            band_passes: 0,
             erbs_length_weight: 1.0,
             erbs_margin: 0.05,
             bundle_pull: 0.3,
@@ -2203,16 +2126,11 @@ impl Default for Options {
             stage_snapshots: false,
             cut_vias: true,
             via_cuts: true,
-            via_best_point: false,
-            via_over_ramp_mm: 0.0,
             oblique_price: 0.0,
             via_disc_height: false,
             via_site_price: ViaSitePrice::default(),
             via_pair_room: false,
             pad_exits: false,
-            pad_exit_static: false,
-            pour_cuts: false,
-            pour_cut_cells: 1.0e5,
             stop_after: StopAfter::default(),
             diffpair_route: true,
             diffpair_zip_max_nm: 3_000_000,
@@ -2223,7 +2141,6 @@ impl Default for Options {
             via_pair_move: true,
             free_crossing: 1.0,
             via_relocate: true,
-            branch_relocate: false,
             via_between: true,
         }
     }
@@ -2353,6 +2270,9 @@ fn check_options_keys(v: &serde_json::Value) -> Result<Vec<String>, String> {
 /// a nested table is `table.key`.
 pub const REMOVED_KEYS: &[&str] = &[
     "scope.unrouted_only",
+    // O1 (CH-cleanup2, 2026-12-09): off-by-default experiments deleted
+    "stitch_area", "branch_relocate", "junction_pad_mm", "band_passes", "via_reach_price", "dangling_lead_choice",
+    "pad_exit_static", "pour_cuts", "pour_cut_cells", "via_best_point", "via_over_ramp_mm", "table_lag", "loop_relays",
     "blame_vias", "capacity_model", "continue_rounds", "crossing_split", "detour_reference",
     "detour_reference_budget_pct", "direction_cost", "draw_test_drawonly", "draw_test_reverse", "drawing_feedback",
     "drc_loop_cap", "drc_spots", "edges_test", "escape", "escape_budget", "escape_kappa", "escape_offer", "escape_share",

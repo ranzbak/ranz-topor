@@ -1434,7 +1434,7 @@ impl<'a> Frame<'a> {
         if self.packer.lead_ends.is_empty() {
             return None;
         }
-        let (st, wi) = (self.st, &self.st.wires[w]);
+        let wi = &self.st.wires[w];
         let (ka, kb) = ev.windows(2).filter(|x| x[0].2 != x[1].2).nth(i).map(|x| (x[0].0, x[1].0))?;
         let n = wi.passes.len();
         for (end, ob) in [(0usize, wi.pa), (1, wi.pb)] {
@@ -1443,10 +1443,6 @@ impl<'a> Frame<'a> {
             }
             let Some(k) = self.packer.lead_ends.iter().find(|k| k.obs == ob) else { continue };
             let Some(ve) = k.via_end else { continue };
-            let p = st.proj.pos[if end == 0 { wi.a } else { wi.b }];
-            if !k.choices.is_empty() && k.lead_point_t(st.proj, p).is_some_and(|t| (ve.0 - k.at).len() > t + 1.0) {
-                continue;
-            }
             return Some(ve.0);
         }
         None

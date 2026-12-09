@@ -1179,40 +1179,6 @@ mod tests {
         Wp { wire: 0, net: g.int(1, 3) as i32, w: 100_000.0 + 400_000.0 * g.f(), s: 100_000.0 + 200_000.0 * g.f(), layer: g.int(0, 1) as usize, own: [wi.pa, wi.pb], neck, relax, relax_on: None }
     }
 
-    /// nd-perf F2: the verdict without the price (`via_in_class`) is `via_reach`'s; the call sites'
-    /// `via_reach_for_price` is `via_reach` itself with `[vias] reach_price` on and (the verdict, 0)
-    /// with it off (0 = what `reach_cost` gives then). Random via sites on the routed wire's
-    /// traversals of the pad field with drawn copper.
-    #[test]
-    fn via_reach_verdict_is_the_same_and_priced_only_when_read() {
-        if crate::dbg::on("TOPO_VIADBG") {
-            return;
-        }
-        let crossed = crate::topo::draw::ClassCrossings::new();
-        let (mut priced, mut out_of_class) = (0usize, 0usize);
-        for on in [false, true] {
-            let opts = Options { via_reach_price: on, ..Options::default() };
-            with_fields_opts(&opts, &mut |dr, g| {
-                let n = dr.st.wires[0].passes.len();
-                for _ in 0..80 {
-                    let (k, p, la, lb) = (g.int(0, n as i64) as usize, pt(g), g.int(0, 1) as usize, g.int(0, 1) as usize);
-                    let full = dr.via_reach(0, k, p, la, lb, &crossed);
-                    assert_eq!(dr.via_in_class(0, k, p, la, lb, &crossed), full.0);
-                    let used = dr.via_reach_for_price(0, k, p, la, lb, &crossed);
-                    if on {
-                        assert_eq!((used.0, used.1.to_bits()), (full.0, full.1.to_bits()));
-                        priced += usize::from(full.1 > 0.0);
-                    } else {
-                        assert_eq!(used, (full.0, 0.0));
-                    }
-                    out_of_class += usize::from(!full.0);
-                }
-            });
-        }
-        assert!(priced > 20, "only {priced} priced reaches");
-        assert!(out_of_class > 0, "no out-of-class site exercised");
-    }
-
     /// draw-loss-shorts r3/r4 (lead 2026-11-27): the via search's short at real sites of the pad
     /// field with drawn copper, per option: a site whose reach lands on drawn copper pays the short
     /// with `via_reach_short` (and carries as taken room with `via_search_room` too), a site taking
@@ -3068,7 +3034,7 @@ mod tests {
             st.route_conn(cn, &InitWeights::default(), (cn.w + cn.s) / 400_000.0).expect("routes");
             if arm == "kept_lead" {
                 let obs = st.wires[0].pa;
-                bd.kept_ends.push(crate::topo::board::KeptEndOut { obs, net: 1, at: a, w: 150_000.0, lead: Some((a, j)), via_end: None, note: None, choices: Vec::new() });
+                bd.kept_ends.push(crate::topo::board::KeptEndOut { obs, net: 1, at: a, w: 150_000.0, lead: Some((a, j)), via_end: None, note: None });
             }
             let mut dr = Drawer::new(&m, &opts, &bd, &st, &checker);
             dr.octi = crate::topo::octi::OctiCfg { on: true, ..dr.octi };

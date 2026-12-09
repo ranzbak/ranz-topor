@@ -454,27 +454,6 @@ fn class_crossings_are_per_traversal_and_layer() {
     assert_eq!(dr.class_crossings(w1).into_iter().collect::<Vec<_>>(), vec![(ok, 1, 0)]);
 }
 
-/// radii-m3-clear round 2: `[vias] reach_price` (default off, user 2026-11-17) gates the reach price
-/// of a via site; the class verdict does not depend on it.
-#[test]
-fn the_reach_price_is_opt_in() {
-    use topor_engine::check::Checker;
-    use topor_engine::model::Options;
-    use topor_engine::topo::board::{self, BuildOpts};
-    use topor_engine::topo::draw::Drawer;
-    use topor_engine::topo::state::State;
-    assert!(!Options::default().via_reach_price, "default off");
-    let m = board((0.0, 0.0, 20.0, 20.0), &[(1, 2.0, 10.0, true, 0.6), (1, 18.0, 10.0, true, 0.6)]);
-    let b = board::build(&m, &BuildOpts { steiner_mm: 0.0, ..BuildOpts::default() }).unwrap();
-    let st = State::new(&b.proj);
-    for on in [false, true] {
-        let opts = Options { via_reach_price: on, ..Options::default() };
-        let checker = Checker::new(&m, &opts);
-        let dr = Drawer::new(&m, &opts, &b, &st, &checker);
-        assert_eq!(dr.reach_cost(2.5, 4.0), if on { 10.0 } else { 0.0 }, "reach_price {on}");
-    }
-}
-
 /// radii-m3-clear round 2 (verifier F5): a via forced over every site (no site in the plan's class
 /// at all, no legal site anywhere) is counted out of the class (`via_out_of_class`, the run report's
 /// "out of the plan's class" count). The wire runs between two drawn net-2 rails 0.3 mm off its chord

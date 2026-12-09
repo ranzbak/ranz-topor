@@ -417,16 +417,6 @@ fn fail_as(o: &mut [Outcome], i: usize, kind: FailKind, reason: impl Into<String
 pub fn route_topo(model: &BoardModel, opts: &Options, ctl: &RunControl, post: &mut dyn FnMut(&mut RouteResult)) -> RouteResult {
     super::prof::begin();
     let t0 = Instant::now();
-    // tw4 T3 (user 2026-11-18): with `[search] dangling_lead_choice` the `dangling_turn` factor
-    // defaults to `DANGLING_TURN_WITH_CHOICE` (a weight the user sets wins).
-    let with_turn;
-    let opts = match super::factors::with_lead_choice_turn(opts) {
-        Some(o) => {
-            with_turn = o;
-            &with_turn
-        }
-        None => opts,
-    };
     let n = opts.runs.max(1);
     let obj = Objective::of(opts, Registry::of(&opts.factors).via_mm());
     ctl.update("setup", 0, 0, 0, 0, 0.0);
@@ -454,7 +444,7 @@ pub fn route_topo(model: &BoardModel, opts: &Options, ctl: &RunControl, post: &m
     // dialog's loop has no cycle cap and no stop at "Routes stable", so an empty plan spun through
     // empty cycles until the time limit (40 075 cycles per run in 20 s on a complete small board).
     // The plane stubs come from the decomposition's connections (none here); the pours' stitching
-    // (classes 2-4: dropped islands, thin necks, `[planes] stitch_area`) works on the pours as
+    // (classes 2-4: dropped islands, thin necks,) works on the pours as
     // given, so it runs here as it runs on the picked result of a full route (same call, no
     // routed copper): with its vias the call hands them back (stop reason `stitch_only`), the
     // NOTHING_TO_ROUTE end is only for a call that adds nothing at all.
@@ -498,7 +488,7 @@ pub fn route_topo(model: &BoardModel, opts: &Options, ctl: &RunControl, post: &m
     let mut coord = Coord::new(ctl, n, obj, opts.draw_candidates);
     // stable_gain_pct = 0: no gain is below 0 %, so the table is never stable
     let window = if opts.stable_gain_pct <= 0.0 { usize::MAX } else { opts.loop_stable_window.max(1) };
-    coord = coord.with_table(super::table::SharedTable::new(n, opts.variants, obj, window).with_lag(opts.table_lag));
+    coord = coord.with_table(super::table::SharedTable::new(n, opts.variants, obj, window));
     let (mut outs, skipped) = run_all(model, opts, ctl, &coord, &stubs, &fx, n);
     if ctl.is_discarded() {
         return discarded(model, opts, t0);
@@ -544,7 +534,6 @@ pub fn route_topo(model: &BoardModel, opts: &Options, ctl: &RunControl, post: &m
         // went on past stable to the cycle cap ends at the cap (stop_reason "round cap").
         stable_all: outs.iter().all(|o| o.stable_stop),
         // TW3 D2 (R1 verify r2): read before the pick is taken out of `outs` below
-        relay_any: outs.iter().any(|o| o.relay_stop),
         plan_only: opts.stop_after == StopAfter::Plan,
     };
     // the picked run's TopoR loop cycles
@@ -874,8 +863,6 @@ struct LoopEnd {
     /// The loop stopped at stable (not at the cycle cap with stable recorded).
     stopped_stable: bool,
     time_hit: bool,
-    /// TW3 D2: the loop stopped at its re-lay budget (`[optimize] loop_relays`).
-    relay_stop: bool,
     /// time-limit-fix: the loop's own time share (`[optimize] loop_time_share`) ended it, the
     /// time limit had not passed then (`time_hit` is set too: a time bound ended the search).
     share_stop: bool,
@@ -1151,7 +1138,7 @@ pub fn probe(model: &BoardModel, opts: &Options) -> Probe {
 /// comparable): `[search] steiner` adds the Steiner grid (4.2).
 fn build_opts(opts: &Options) -> BuildOpts {
     let d = BuildOpts::default();
-    BuildOpts { steiner_mm: if opts.steiner { d.steiner_mm } else { 0.0 }, existing_vias: true, keepouts: true, plane_layers: opts.plane_signals != Permit::Forbidden, copper_shapes: true, kept_tracks: true, lead_margin_nm: opts.margin_nm.max(0) as f64 + super::pack::DRAW_TOL_NM, lead_choice: opts.dangling_lead_choice, ..d }
+    BuildOpts { steiner_mm: if opts.steiner { d.steiner_mm } else { 0.0 }, existing_vias: true, keepouts: true, plane_layers: opts.plane_signals != Permit::Forbidden, copper_shapes: true, kept_tracks: true, lead_margin_nm: opts.margin_nm.max(0) as f64 + super::pack::DRAW_TOL_NM, ..d }
 }
 
 /// The failure reason of a connection whose ends the topological core does not route: an end on
@@ -1507,7 +1494,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             restart: opts.restart,
             restart_relays: opts.restart_relays,
             restart_min_cycles: opts.restart_min_cycles,
-            relay_budget: opts.loop_relays,
             run: gate.0,
             runs: opts.runs.max(1),
         };
@@ -1596,11 +1582,10 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             gate.1.slots.leave_loop();
             let (idle_s, span_s, n_slots) = gate.1.slots.idle();
             ctl.cycle_line(format!(
-                "loop slots: run {run_no} ended its loop after {} cycles; so far {:.1} % of the {n_slots} compute slots' time was idle while a loop ran ({idle_s:.1} slot-s of {:.1} s; [optimize] table_lag = {})",
+                "loop slots: run {run_no} ended its loop after {} cycles; so far {:.1} % of the {n_slots} compute slots' time was idle while a loop ran ({idle_s:.1} slot-s of {:.1} s; lock-step table)",
                 rep.cycles,
                 100.0 * idle_s / (n_slots as f64 * span_s).max(1e-9),
-                span_s,
-                opts.table_lag
+                span_s
             ));
             rep
         };
@@ -1682,7 +1667,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         st.site_k.clear();
         let loop_s = t_loop.elapsed().as_secs_f64();
         let time_hit = matches!(rep.stop, LoopStop::TimeLimit | LoopStop::LoopTimeShare);
-        loop_end = Some(LoopEnd { stable: rep.stable_at.is_some(), stopped_stable: rep.stop == LoopStop::Stable, time_hit, relay_stop: rep.stop == LoopStop::RelayBudget, share_stop: rep.stop == LoopStop::LoopTimeShare, cycles: rep.cycles, at_s: ctl.limit.elapsed_s() });
+        loop_end = Some(LoopEnd { stable: rep.stable_at.is_some(), stopped_stable: rep.stop == LoopStop::Stable, time_hit, share_stop: rep.stop == LoopStop::LoopTimeShare, cycles: rep.cycles, at_s: ctl.limit.elapsed_s() });
         let pc = arch.items[pick].crit;
         let table = table_text(&arch.table(Some(pick), &obj), &obj);
         // TW3: the restarts whose descent then gave the shared table a new row (before the next

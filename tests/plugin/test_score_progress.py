@@ -36,7 +36,7 @@ C1 = ("loop cycle: run 1, cycle 1, at 4.20 s, cycle 3.100 s, table wait 0.000 s,
 C2 = ("loop cycle: run 2, cycle 1, at 4.90 s, cycle 3.500 s, table wait 0.000 s, slot wait 0.400 s, errors 7 "
       "(shorts 1), pick errors 7, pick 1100.0")
 C3 = ("loop slots: run 1 ended its loop after 1 cycles; so far 2.5 % of the 4 compute slots' time was idle while "
-      "a loop ran (0.4 slot-s of 4.0 s; [optimize] table_lag = 0)")
+      "a loop ran (0.4 slot-s of 4.0 s; lock-step table)")
 
 
 def test_cycle_log_lines_writes_each_cycle_once_and_says_a_gap():

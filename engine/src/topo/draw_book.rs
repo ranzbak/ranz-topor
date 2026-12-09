@@ -36,18 +36,14 @@ pub(super) struct DrawBook<'a, 'p> {
     out: Vec<Outcome>,
     /// Necked stretches and (M-45) the octilinear style's breaks, per connection.
     necking: Events,
-    /// 5.4 `[search] branch_relocate`: the junction points the plan moved (by vertex).
-    jpos: BTreeMap<usize, Vec2>,
-    /// The wires whose junction the plan moved (the fuse leaves them alone).
-    jmoved: BTreeSet<WireId>,
     /// copper-trace: the passes' history of every drawn wire (marked at [`DrawBook::check`]).
     hist: super::super::trace::History,
 }
 
 impl<'a, 'p> DrawBook<'a, 'p> {
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn new(st: &'a State<'p>, b: &'a board::Board, octi: bool, w_def: f64, out: Vec<Outcome>, plans: BTreeMap<WireId, Plan>, jpos: BTreeMap<usize, Vec2>, jmoved: BTreeSet<WireId>) -> Self {
-        DrawBook { st, b, octi, w_def, plans, placed: BTreeMap::new(), via_ids: BTreeMap::new(), via_h: BTreeMap::new(), join_h: BTreeMap::new(), drawn: BTreeMap::new(), out, necking: Vec::new(), jpos, jmoved, hist: Default::default() }
+    pub(super) fn new(st: &'a State<'p>, b: &'a board::Board, octi: bool, w_def: f64, out: Vec<Outcome>, plans: BTreeMap<WireId, Plan>) -> Self {
+        DrawBook { st, b, octi, w_def, plans, placed: BTreeMap::new(), via_ids: BTreeMap::new(), via_h: BTreeMap::new(), join_h: BTreeMap::new(), drawn: BTreeMap::new(), out, necking: Vec::new(), hist: Default::default() }
     }
 
     pub(super) fn plans(&self) -> &BTreeMap<WireId, Plan> {
@@ -65,12 +61,6 @@ impl<'a, 'p> DrawBook<'a, 'p> {
     }
     pub(super) fn out(&self) -> &[Outcome] {
         &self.out
-    }
-    pub(super) fn jpos(&self) -> &BTreeMap<usize, Vec2> {
-        &self.jpos
-    }
-    pub(super) fn jmoved(&self) -> &BTreeSet<WireId> {
-        &self.jmoved
     }
     /// One connection's outcome, for a note that keeps the others in step (its cause, its
     /// ghost length, a cut's reason).
@@ -253,7 +243,7 @@ mod tests {
         let checker = Checker::new(&m, &opts);
         let mut dr = Drawer::new(&m, &opts, &b, &st, &checker);
         let plans: BTreeMap<WireId, Plan> = [(0, plan(&[], b.n_signal))].into_iter().collect();
-        let mut book = DrawBook::new(&st, &b, false, 250_000.0, vec![Outcome::default()], plans, BTreeMap::new(), BTreeSet::new());
+        let mut book = DrawBook::new(&st, &b, false, 250_000.0, vec![Outcome::default()], plans);
         let sz = via_sizes(&m.rules, 1, &opts)[0];
         let via = |dr: &mut Drawer, x: f64| {
             let p = Vec2 { x, y: -6e6 };

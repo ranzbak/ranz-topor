@@ -18,7 +18,6 @@ pub(super) struct Sorted {
     pub(super) exist_groups: BTreeMap<usize, (i32, Vec<VertId>)>,
     pub(super) exist_dang: BTreeSet<VertId>,
     pub(super) cont_dirs: BTreeMap<VertId, Vec2>,
-    pub(super) lead_alt: BTreeMap<VertId, Vec<(VertId, f64)>>,
 }
 
 /// Sort the connections of the decomposition ([`Sorted`]). O(connections x pads of a cluster).
@@ -42,9 +41,6 @@ pub(super) fn sort_conns(model: &BoardModel, opts: &Options, dec: &crate::decomp
     let mut exist_groups: BTreeMap<usize, (i32, Vec<VertId>)> = BTreeMap::new();
     let mut exist_dang: BTreeSet<VertId> = BTreeSet::new();
     let mut cont_dirs: BTreeMap<VertId, Vec2> = BTreeMap::new();
-    // tw4 T3 (`[search] dangling_lead_choice`): per continued dangling end's main vertex (its
-    // lead's end), the start points its lead offers `(vertex, distance from the hand end, nm)`.
-    let mut lead_alt: BTreeMap<VertId, Vec<(VertId, f64)>> = BTreeMap::new();
     for c in &dec.connections {
         let i = c.id;
         let (ta, tb) = (&c.from.kind, &c.to.kind);
@@ -128,25 +124,16 @@ pub(super) fn sort_conns(model: &BoardModel, opts: &Options, dec: &crate::decomp
                 };
                 match (res(&c.from), res(&c.to)) {
                     (Ok((oa, va, ea)), Ok((ob, vb, eb))) => {
-                        for (v, o, e) in [(va, oa, &ea), (vb, ob, &eb)] {
+                        for (v, e) in [(va, &ea), (vb, &eb)] {
                             if let Some(ExistEnd::Kept { kept, dangling, dir, .. }) = e {
-                                // tw4 T3: a lead's start points (empty unless dangling_lead_choice)
-                                let ch: &[(VertId, f64)] = if *dangling { b.kept_ends.iter().find(|k| k.obs == o).map_or(&[], |k| &k.choices[..]) } else { &[] };
                                 if let Some(&cl) = dec.kept_cluster.get(kept) {
                                     let g = &mut exist_groups.entry(cl).or_insert_with(|| (c.net, Vec::new())).1;
                                     g.push(v);
-                                    g.extend(ch.iter().map(|x| x.0));
                                 }
                                 if *dangling {
                                     exist_dang.insert(v);
                                     if let Some(d) = dir {
                                         cont_dirs.insert(v, *d);
-                                        for &(u, _) in ch {
-                                            cont_dirs.insert(u, *d);
-                                        }
-                                    }
-                                    if !ch.is_empty() {
-                                        lead_alt.insert(v, ch.to_vec());
                                     }
                                 }
                             }
@@ -189,7 +176,7 @@ pub(super) fn sort_conns(model: &BoardModel, opts: &Options, dec: &crate::decomp
         g.1.sort_unstable();
         g.1.dedup();
     }
-    Sorted { out, conns, conn_of, prio_w, plane_reqs, exist_groups, exist_dang, cont_dirs, lead_alt }
+    Sorted { out, conns, conn_of, prio_w, plane_reqs, exist_groups, exist_dang, cont_dirs }
 }
 
 /// The placing of one connection into the state (code-health CH-9, RA-15): P2's search with its
@@ -210,9 +197,7 @@ pub(super) struct Placer<'a> {
     pub(super) smd_obs: Vec<bool>,
     pub(super) br_reward: f64,
     pub(super) smd_cost: f64,
-    pub(super) pad_nm: f64,
     pub(super) exist_dang: BTreeSet<VertId>,
-    pub(super) lead_alt: BTreeMap<VertId, Vec<(VertId, f64)>>,
     /// The connections placed without a legal path (4.3 never fail; reported, priced).
     pub(super) forced: std::cell::RefCell<BTreeSet<usize>>,
 }
@@ -220,7 +205,7 @@ pub(super) struct Placer<'a> {
 impl Placer<'_> {
     /// The ends' context of the net-tree search ([`tree::ends_of`]).
     fn ecx(&self) -> tree::EndsCtx<'_> {
-        tree::EndsCtx { pads: &self.pad_verts, rad: &self.rad, junctions: self.tree_free, reward: self.br_reward, smd_cost: self.smd_cost, smd: &self.smd_obs, pad_nm: self.pad_nm }
+        tree::EndsCtx { pads: &self.pad_verts, rad: &self.rad, junctions: self.tree_free, reward: self.br_reward, smd_cost: self.smd_cost, smd: &self.smd_obs }
     }
     pub(super) fn tier_of(&self, i: usize) -> u8 {
         self.dec.connections[i].tier
@@ -259,7 +244,7 @@ impl Placer<'_> {
     // One connection into the state: with a free net tree it joins the two components of its net
     // that its pads lie in (any pad or junction of them, multi-source search); else pad to pad.
     fn insert_conn(&self, st: &mut State, c: &Conn, w: &InitWeights) -> Option<WireId> {
-        let Placer { tree_free, pairs, ref exist_dang, ref lead_alt, proj, ws0, ref conns, ref conn_of, dec, .. } = *self;
+        let Placer { tree_free, pairs, ref exist_dang, proj, ws0, ref conns, ref conn_of, dec, .. } = *self;
         let ecx = self.ecx();
         // D7: a pair's wire runs pad pair to pad pair (no branch onto the pair's own copper).
         if tree_free && !pairs.width.contains_key(&c.net) {
@@ -269,11 +254,7 @@ impl Placer<'_> {
             // picked it as the cluster's nearest port) continues that end: the search starts
             // at its lead alone, not at another vertex of the cluster that may be cheaper
             // (test a_dangling_end_the_decomposition_picked_stays_the_root_behind_a_wall).
-            // tw4 T3 (`dangling_lead_choice`): at any start point its lead offers. The lead up to
-            // it is not priced (as the fixed lead: it continues the hand track); the search
-            // prices the length from it and the `dangling_turn` there, so a lead pointing
-            // past its target is cut where going on costs more than turning.
-            if let Some((src, dst)) = tree::search_ends(st, &ecx, c, &pour_terms, conns.iter().filter(|x| x.net == c.net).flat_map(|x| [x.a, x.b]), exist_dang, lead_alt) {
+            if let Some((src, dst)) = tree::search_ends(st, &ecx, c, &pour_terms, conns.iter().filter(|x| x.net == c.net).flat_map(|x| [x.a, x.b]), exist_dang) {
                 // The branch reward, the SMD assembly cost and the junction angle are priced in the
                 // search (social factors): a sharp or costly branch loses to a separate path.
                 if crate::dbg::on("TOPO_TREEDBG") {
@@ -285,16 +266,6 @@ impl Placer<'_> {
                 }
                 let ((path, tris), i, j) = st.search_tree(c, &src, &dst, w, (c.w + c.s) / ws0, None)?;
                 let (sa, sb) = (src[i], dst[j]);
-                if crate::dbg::on("TOPO_T3DBG") {
-                    // Debug (tw4 T3): the start a continued dangling end's search took on its lead.
-                    for (v, e) in [(c.a, sa), (c.b, sb)] {
-                        if let Some(alt) = lead_alt.get(&v) {
-                            let t = alt.iter().find(|x| x.0 == e.v).map_or(-1.0, |x| x.1);
-                            let l = alt.last().map_or(0.0, |x| x.1);
-                            eprintln!("T3DBG net {} end ({:.3}, {:.3}) lead {:.3} mm start t {:.3} mm{}", c.net, proj.pos[v].x / 1e6, -proj.pos[v].y / 1e6, l / 1e6, t / 1e6, if t < l - 1.0 { " SHORTENED" } else { "" });
-                        }
-                    }
-                }
                 for e in [sa, sb] {
                     if let Some((tw, k)) = e.on {
                         st.add_turn(tw, k, e.v);
@@ -474,7 +445,6 @@ impl Layerer<'_> {
 /// The TopoR loop's measure of a plan (5.2: the predicted violations) and the local judge of a move
 /// (loop-local Step B), with the context their closures captured (code-health CH-9, RA-15).
 pub(super) struct Judge<'a, 'b> {
-    pub(super) model: &'a BoardModel,
     pub(super) opts: &'a Options,
     pub(super) lay: &'b Layerer<'a>,
     pub(super) forced: &'b std::cell::RefCell<BTreeSet<usize>>,
@@ -488,9 +458,6 @@ pub(super) struct Judge<'a, 'b> {
     /// CB-3: 1 / the violation weight: the labelling's via squeeze (mm) as a graded part
     /// ([`super::super::optimise::MeasureParts::sq`]).
     pub(super) sq_k: f64,
-    /// tw4-r2 (3) (`[capacity] pour_cuts`): the pour terminals the plan's copper cuts off
-    /// ([`super::pourplan`]), against the board's own cut-off pads before routing.
-    pub(super) pour_base: Option<&'b super::super::pourplan::PourBase>,
     pub(super) local_depth: usize,
     pub(super) local_check: bool,
 }
@@ -512,26 +479,6 @@ impl Judge<'_, '_> {
         let nosite_k = self.nosite_k;
         if nosite_k > 0.0 { nosite_k * cm.nosite_depth(evl) } else { 0.0 }
     }
-    fn pour_of(&self, st: &State, evl: &[Vec<(usize, f64, i32)>]) -> (usize, f64) {
-        let Judge { model, lay, pour_base, .. } = *self;
-        let (packer, b, bottom) = (&*lay.packer, lay.b, lay.bottom);
-        match pour_base {
-            Some(pb) if pb.any => super::super::pourplan::pour_cuts(model, &super::super::pourplan::plan_items(st, packer, b, evl, bottom), pb),
-            _ => (0, 0.0),
-        }
-    }
-
-    /// tw4-r2 (3): the cut-off pour pieces of the plan with the wires bounding them (the plan's
-    /// places of its predicted violations).
-    fn pour_comps_fn(&self, st: &State, evl: &[Vec<(usize, f64, i32)>]) -> Vec<super::super::pourplan::CutComp> {
-        let Judge { model, lay, pour_base, .. } = *self;
-        let (packer, b, bottom) = (&*lay.packer, lay.b, lay.bottom);
-        match pour_base {
-            Some(pb) if pb.any => super::super::pourplan::cut_components(model, &super::super::pourplan::plan_items(st, packer, b, evl, bottom), pb),
-            _ => Vec::new(),
-        }
-    }
-
     /// 5.2 (price = criterion): the predicted violations of a state with its layering, the one
     /// measure the archive counts (errors) and every loop move pays at the `violation` weight
     /// ([`Predicted`]): the capacity model's over-full edge-layers
@@ -539,19 +486,13 @@ impl Judge<'_, '_> {
     /// connections placed without a legal path; the traversals through foreign copper (Q14b,
     /// [`foreign_copper`]: a short when drawn).
     pub(super) fn measure(&self, st: &State, lr: &layers::LayerReport) -> Predicted {
-        let Judge { opts, lay, forced, overflow_mm, nosite_k, neck_k, sq_k, pour_base, .. } = *self;
+        let Judge { opts, lay, forced, overflow_mm, nosite_k, neck_k, sq_k, .. } = *self;
         let (packer, bottom, lctr) = (&*lay.packer, lay.bottom, &lay.lctr);
         let _pg = super::super::prof::g(super::super::prof::K::Measure);
-        let pour = if pour_base.is_some() {
-            super::super::pourplan::meter::GLOBAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            self.pour_of(st, &lr.events)
-        } else {
-            (0, 0.0)
-        };
         let neck = if neck_k > 0.0 { neck_k * st.neck_depth(None) } else { 0.0 };
         // tw4 fix round 2 (verifier F2, test hook): the neck-depth part of the last whole-board measure.
         super::super::optimise::neckcheck::LAST.store(neck.to_bits(), std::sync::atomic::Ordering::Relaxed);
-        let pred = |viol: (usize, f64), depth: f64, sq: f64| Predicted::of(viol, lr.unlayerable.len(), forced.borrow().len()).with_foreign(foreign_copper(st, &layers_now(st, &lr.events, bottom))).with_neck(neck).with_pour(pour).with_nosite(depth).with_sq(sq).ranked_by(opts);
+        let pred = |viol: (usize, f64), depth: f64, sq: f64| Predicted::of(viol, lr.unlayerable.len(), forced.borrow().len()).with_foreign(foreign_copper(st, &layers_now(st, &lr.events, bottom))).with_neck(neck).with_nosite(depth).with_sq(sq).ranked_by(opts);
         if let Some((v, d, sq)) = self.reused(st, lr) {
             return pred(v, nosite_k * d, sq);
         }
@@ -571,7 +512,7 @@ impl Judge<'_, '_> {
         super::super::refine::meter::suspended(|| {
             let dirs = lay.dirs_of(st);
             let cm = CapModel::new(st, packer, &dirs, &lr.events, bottom, overflow_mm);
-            super::super::compass::plan_places(st, lr, &cm, bottom, forced.borrow().len(), &self.pour_comps_fn(st, &lr.events))
+            super::super::compass::plan_places(st, lr, &cm, bottom, forced.borrow().len())
         })
     }
 
@@ -591,7 +532,7 @@ impl Judge<'_, '_> {
     /// cycle (stage 2), the escape from the local optima of this local layering.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn local_judge(&self, st: &mut State, saved: &super::super::state::Topology, gone: &[WireId], new: &[WireId], prev: &layers::LayerReport, pred: &Predicted, ties: u64) -> (layers::LayerReport, Predicted) {
-        let Judge { opts, lay, forced, overflow_mm, nosite_k, neck_k, sq_k, pour_base, local_depth, local_check, .. } = *self;
+        let Judge { opts, lay, forced, overflow_mm, nosite_k, neck_k, sq_k, local_depth, local_check, .. } = *self;
         let (packer, bottom, lctr) = (&*lay.packer, lay.bottom, &lay.lctr);
         let nw = st.wires.len();
         // The wires the move changed besides the ones it took out and laid: laying a branch
@@ -774,14 +715,6 @@ impl Judge<'_, '_> {
             neck: if neck_k > 0.0 { (pp.neck + neck_k * (nd_a - nd_b)).max(0.0) } else { 0.0 },
             nosite: if nosite_k > 0.0 { (pp.nosite + ns_a - ns_b).max(0.0) } else { 0.0 },
             sq: (pp.sq + sq_a - sq_b).max(0.0),
-            // tw4-r2 (3): the pour term of the state after the move, whole (a ring is no local
-            // thing: the cut-off component is decided by the whole board's copper).
-            pour: if pour_base.is_some() {
-                super::super::pourplan::meter::LOCAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                self.pour_of(st, &lr.events)
-            } else {
-                (0, 0.0)
-            },
         };
         let p = Predicted::from_parts(parts, opts);
         if local_check {
@@ -844,10 +777,6 @@ pub(super) struct PlanCtx<'a, 'r> {
     pub(super) via_area_mm: f64,
     /// The `violation` weight (mm per predicted violation).
     pub(super) viol_mm: f64,
-    pub(super) model: &'a BoardModel,
-    /// tw4-r2 (3) (`[capacity] pour_cuts`): the board's own cut-off pads before routing, built once
-    /// for the measure ([`Judge::pour_base`]).
-    pub(super) pour_base: Option<super::super::pourplan::PourBase>,
     pub(super) ws0: f64,
     pub(super) cap: usize,
     pub(super) opts: &'a Options,
@@ -861,7 +790,6 @@ impl<'a> PlanCtx<'a, '_> {
     pub(super) fn judge(&self) -> Judge<'a, '_> {
         let (opts, viol_mm) = (self.opts, self.viol_mm);
         Judge {
-            model: self.model,
             opts,
             lay: &self.layerer,
             forced: &self.placer.forced,
@@ -869,7 +797,6 @@ impl<'a> PlanCtx<'a, '_> {
             nosite_k: opts.nosite_depth.max(0.0),
             neck_k: if viol_mm > 0.0 { self.reg.weight("neck_depth").unwrap_or(0.0).max(0.0) / viol_mm } else { 0.0 },
             sq_k: if viol_mm > 0.0 { 1.0 / viol_mm } else { 0.0 },
-            pour_base: self.pour_base.as_ref(),
             local_depth: opts.local_depth.max(1),
             local_check: crate::dbg::on("TOPO_LOCALCHECK"),
         }
@@ -1224,7 +1151,7 @@ pub(super) struct PlanOut<'a, 'r> {
 /// plan (limit-p3p4) ends when it returns.
 pub(super) fn plan_phase<'a, 'r>(ri: &RoundIn<'a, 'r>, warnings: &mut Vec<String>) -> PlanOut<'a, 'r> {
     let RoundIn { model, opts, ctl, round, rnd, rnds, stubs, fx, b, dec, pairs, reg, rstop, draw_row, tlog, t0, nconn, .. } = *ri;
-    let Sorted { mut out, conns, conn_of, prio_w, plane_reqs, exist_groups, exist_dang, cont_dirs, lead_alt } = sort_conns(model, opts, dec, pairs, stubs, b, fx);
+    let Sorted { mut out, conns, conn_of, prio_w, plane_reqs, exist_groups, exist_dang, cont_dirs } = sort_conns(model, opts, dec, pairs, stubs, b, fx);
     ctl.update("route", 0, 0, nconn, 0, t0.elapsed().as_secs_f64());
     ctl.stage(rnd, rnds, "topological search");
     // ---- P2 ----
@@ -1241,12 +1168,6 @@ pub(super) fn plan_phase<'a, 'r>(ri: &RoundIn<'a, 'r>, warnings: &mut Vec<String
         st.pre_join.extend(g.1.windows(2).map(|x| (x[0], x[1])));
     }
     st.cont_dir = cont_dirs.clone();
-    if crate::dbg::on("TOPO_T3DBG") {
-        // Debug (tw4 T3): the kept ends with a lead / with start points, and the dangling ends rooted here.
-        let leads = b.kept_ends.iter().filter(|k| k.lead.is_some()).count();
-        let ch = b.kept_ends.iter().filter(|k| !k.choices.is_empty()).count();
-        eprintln!("T3DBG round {round}: kept ends {}, with a lead {leads}, with start points {ch}; dangling roots {}, with start points {}", b.kept_ends.len(), exist_dang.len(), lead_alt.len());
-    }
     // 4.3: the length the search prices (`[search] length`).
     st.taut_len = opts.search_length == SearchLength::Taut;
     // M-C: the plan necks a wire where its nominal width does not fit (width in P2).
@@ -1336,9 +1257,7 @@ pub(super) fn plan_phase<'a, 'r>(ri: &RoundIn<'a, 'r>, warnings: &mut Vec<String
         smd_obs,
         br_reward,
         smd_cost: reg.price(&Event::Branch { wire: 0, at: Vec2::default(), on_pad: true, smd: true }, &WireCtx::default()) - br_reward,
-        pad_nm: opts.junction_pad_mm * MM,
         exist_dang,
-        lead_alt,
         forced: std::cell::RefCell::new(BTreeSet::new()),
     };
     let (conns, conn_of) = (&placer.conns, &placer.conn_of);
@@ -1450,8 +1369,6 @@ pub(super) fn plan_phase<'a, 'r>(ri: &RoundIn<'a, 'r>, warnings: &mut Vec<String
         overflow_mm: reg.price(&Event::Overflow { wire: 0, edge: 0 }, &WireCtx::default()).max(1e-6),
         via_area_mm: std::f64::consts::PI * via_need * via_need * b.signal_layers.len().max(1) as f64 / ws0 / MM,
         viol_mm,
-        model,
-        pour_base: opts.pour_cuts.then(|| super::super::pourplan::PourBase::new(model, opts.pour_cut_cells)),
         ws0,
         cap,
         opts,

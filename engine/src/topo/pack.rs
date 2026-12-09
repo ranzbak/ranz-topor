@@ -726,14 +726,11 @@ impl<'a> Packer<'a> {
         p.site_window_taut = opts.via_site_window == crate::model::ViaSiteWindow::Taut;
         p.via_between = opts.via_between;
         p.via_cuts = opts.via_cuts.then(|| super::sheet::Norm::for_style(opts.draw_style));
-        p.via_best = opts.via_best_point;
-        p.via_ramp = opts.via_over_ramp_mm.max(0.0) * 1e6;
         p.oblique_price = opts.oblique_price.max(0.0);
         p.via_disc_h = opts.via_disc_height;
         p.site_price = opts.via_site_price == crate::model::ViaSitePrice::Graded;
         p.dp_pair = model.rules.diff_pairs.iter().filter(|r| r.p != r.n).flat_map(|r| [(r.p, r.n), (r.n, r.p)]).collect();
         p.pad_exits = opts.pad_exits && opts.via_cuts;
-        p.pad_exit_static = opts.pad_exit_static;
         let floor = |net: i32| neck_floor(&model.rules, net, f64::INFINITY);
         p.exit_floor0 = floor(0);
         p.exit_floor = model.nets.iter().map(|n| (n.code, floor(n.code))).collect();

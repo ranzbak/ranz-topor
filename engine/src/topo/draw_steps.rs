@@ -52,7 +52,7 @@ pub(super) fn relocate_plan_vias(model: &BoardModel, opts: &Options, st: &State,
     // cuts off no more than without them, else the moves of the vias on the wires that bound a
     // new cut-off piece go back, and if it still cuts off more, every grid move goes back.
     if !rr.grid_moves.is_empty() {
-        let pb = super::super::pourplan::PourBase::new(model, opts.pour_cut_cells);
+        let pb = super::super::pourplan::PourBase::new(model, super::super::pourplan::CELLS);
         if pb.any {
             let tracks: Vec<Item> = super::super::pourplan::plan_items(st, packer, b, &lr.events, bottom).into_iter().filter(|it| matches!(it, Item::Track(_))).collect();
             let via = |w: WireId, p: Vec2| first(st.wires[w].net).map(|sz| super::super::draw::via_item(st.wires[w].net, p, sz, Some(w)));

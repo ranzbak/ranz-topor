@@ -288,19 +288,6 @@ fn pick_by_bound_is_the_exhaustive_choice() {
     assert!(pruned > 1000 && ties > 1000, "the sets exercise pruning ({pruned}) and ties ({ties})");
 }
 
-/// nd-perf F2: `via_reach` prices its reach exactly when `[vias] reach_price` reads the price.
-#[test]
-fn via_reach_is_priced_only_when_the_price_is_read() {
-    if crate::dbg::on("TOPO_VIADBG") {
-        return;
-    }
-    let mut o = Options::default();
-    assert!(!o.via_reach_price);
-    assert!(!reach_priced(&o));
-    o.via_reach_price = true;
-    assert!(reach_priced(&o));
-}
-
 /// M3 length factor: the price is the length up to the band and grows smoothly (quadratic
 /// in the excess) past it; a sequential run is drawn only past `B (1 + g)` and replaces the
 /// ERBS only when its length priced at `1 + g` is below the ERBS's price.
