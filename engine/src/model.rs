@@ -1051,9 +1051,6 @@ choice!(
         Prefer,
     });
 choice!(
-    /// `[capacity] mixed_clearance` ([`Options::mixed_clearance`]).
-    MixedClearance { #[default] Conservative, Pairwise });
-choice!(
     /// `[vias] site_price` ([`Options::via_site_price`]).
     ViaSitePrice { #[default] Off, Graded });
 choice!(
@@ -1739,12 +1736,6 @@ pub struct Options {
     pub grid_via_nm: [i64; 2],
     /// grid-snap: the board's grid origin (nm, KiCad frame: `.kicad_pcb (setup (grid_origin x y))`).
     pub grid_origin_nm: [i64; 2],
-    /// Inflated sketch U0 (`topor.toml [capacity] mixed_clearance`): how the per-layer cut test
-    /// (`topo::sheet`, `topo::cutflow`) spaces neighbours of different nets on a cut:
-    /// `"conservative"` (default; every gap at the largest clearance of the cut's items, the
-    /// additive territory model of Maley 1987 p. 29) or `"pairwise"` (KiCad's max of the two).
-    /// Read by the measurements: U1 (`topo::cutflow`) and the compass's cut check (`topo::cutmodel`).
-    pub mixed_clearance: MixedClearance,
     /// Inflated sketch U0 (`[capacity] cut_radius_mm`): the per-layer cut set keeps only cuts at
     /// most this long (mm); 0 = off, the exact critical-cut set (with it on, the report says
     /// "routability not proven", Maley p. 53). Read by the measurements: U1 (`topo::cutflow`) and
@@ -2019,7 +2010,6 @@ impl Default for Options {
             via_site_lanes: false,
             via_site_slack: 1.0,
             via_priority_weight: vec![0.0, 0.0],
-            mixed_clearance: MixedClearance::default(),
             cut_radius_mm: 0.0,
             cut_report: String::new(),
             compass_cut_check: false,
@@ -2173,7 +2163,7 @@ pub const REMOVED_KEYS: &[&str] = &[
     "scope.unrouted_only",
     // O1 (CH-cleanup2, 2026-12-09): off-by-default experiments deleted
     "fuse_pour_check", "fuse_pour_rounds", "objective", "search_length", "octi_order", "via_relocate_cost", "via_site_window", "crossing_vias", "loop_judge", "stitch_area", "branch_relocate", "junction_pad_mm", "band_passes", "via_reach_price", "dangling_lead_choice",
-    "pad_exit_static", "pour_cuts", "pour_cut_cells", "via_best_point", "via_over_ramp_mm", "table_lag", "loop_relays",
+    "mixed_clearance", "pad_exit_static", "pour_cuts", "pour_cut_cells", "via_best_point", "via_over_ramp_mm", "table_lag", "loop_relays",
     "blame_vias", "capacity_model", "continue_rounds", "crossing_split", "detour_reference",
     "detour_reference_budget_pct", "direction_cost", "draw_test_drawonly", "draw_test_reverse", "drawing_feedback",
     "drc_loop_cap", "drc_spots", "edges_test", "escape", "escape_budget", "escape_kappa", "escape_offer", "escape_share",

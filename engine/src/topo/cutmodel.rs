@@ -78,7 +78,7 @@ pub const OVER_TOL: f64 = 1.0;
 #[derive(Clone, Copy, Debug)]
 pub struct CutOpts {
     pub sheet: SheetOpts,
-    /// `mixed_clearance = "pairwise"`.
+    /// Pairwise (KiCad max) need instead of the conservative one; always false since the option was deleted.
     pub pairwise: bool,
     /// Softness `tau` of the over-full price, in track pitches (> 0).
     pub tau: f64,
@@ -91,7 +91,7 @@ impl CutOpts {
     pub fn from_options(o: &crate::model::Options) -> CutOpts {
         CutOpts {
             sheet: SheetOpts { norm: Norm::for_style(o.draw_style), radius_nm: o.cut_radius_mm.max(0.0) * 1e6, via_steps: 16, prune_walk: true },
-            pairwise: o.mixed_clearance == crate::model::MixedClearance::Pairwise,
+            pairwise: false,
             tau: 0.1, // the price's softness; the compass reads only the cut rows (slack), not the price
             shrink_mm: super::factors::Registry::of(&o.factors).weight("shrinkage").unwrap_or(30.0),
         }

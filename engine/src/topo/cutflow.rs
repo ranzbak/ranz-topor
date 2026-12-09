@@ -24,9 +24,9 @@
 //! 4. **Need and slack**: [`super::demand::need_in`] over the items with the widths of the passes
 //!    nearest to each crossing (necks), no oblique factor (Maley's congestion is a plain width
 //!    sum, p. 32); `slack = cap - need` with `cap` the cut's length in the planning norm.
-//!    `mixed_clearance = "conservative"` charges every different-net gap at the largest clearance
-//!    of the cut's items (the additive territory model); `"pairwise"` is KiCad's max of the two
-//!    neighbours. Both are reported; the selected one is `need`.
+//!    The need charges every different-net gap at the largest clearance of the cut's items (the
+//!    additive territory model); KiCad's pairwise max of the two neighbours is reported as `other`
+//!    (the `mixed_clearance` option was deleted 2026-12-09: pairwise was worse on bh26 det s0).
 //!
 //! Complexity: per layer the sheet (see [`super::sheet`]) plus O(sum of stretch walk lengths) for
 //! the bands plus a cut-grid query per band segment and O(cuts at a vertex) per wrap.
@@ -68,7 +68,8 @@ pub struct Plan<'a> {
 #[derive(Clone, Copy, Debug)]
 pub struct MeasureOpts {
     pub sheet: SheetOpts,
-    /// `mixed_clearance = "pairwise"`.
+    /// The cut need under KiCad's pairwise max (false: the conservative territory model, always so since
+    /// the `mixed_clearance` option was deleted, 2026-12-09: pairwise was 5 worse on bh26 det s0).
     pub pairwise: bool,
     /// The ERBS placement margin on every clearance (nm): the checker's `margin_nm` plus the
     /// drawing's numeric tolerance [`super::pack::DRAW_TOL_NM`], the same extra distance the
@@ -81,7 +82,7 @@ impl MeasureOpts {
     pub fn from_options(o: &crate::model::Options) -> MeasureOpts {
         MeasureOpts {
             sheet: SheetOpts { norm: Norm::for_style(o.draw_style), radius_nm: o.cut_radius_mm.max(0.0) * MM, via_steps: 16, prune_walk: true },
-            pairwise: o.mixed_clearance == crate::model::MixedClearance::Pairwise,
+            pairwise: false,
             margin: o.margin_nm.max(0) as f64 + super::pack::DRAW_TOL_NM,
         }
     }
@@ -865,7 +866,6 @@ pub struct Recorder {
     cycle: usize,
     opts: MeasureOpts,
     radius_mm: f64,
-    mixed: crate::model::MixedClearance,
     outline: Vec<(Vec2, Vec2)>,
     names: Vec<String>,
     n_signal: usize,
@@ -892,7 +892,6 @@ impl Recorder {
             cycle,
             opts: MeasureOpts::from_options(o),
             radius_mm: o.cut_radius_mm,
-            mixed: o.mixed_clearance,
             outline: super::board::outline_segments(model),
             names,
             n_signal,
@@ -999,7 +998,6 @@ impl Recorder {
         let v = json!({
             "cycle": self.cycle,
             "norm": format!("{:?}", self.opts.sheet.norm),
-            "mixed_clearance": self.mixed,
             "cut_radius_mm": self.radius_mm,
             "routability_proven": self.radius_mm <= 0.0,
             "u0": self.u0,

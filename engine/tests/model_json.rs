@@ -90,7 +90,6 @@ const CHOICES: &[(&str, &[&str])] = &[
     ("realise", &["erbs", "sequential"]),
     ("erbs_conflict_keep", &["tier", "count"]),
     ("grid_snap", &["off", "fallback", "prefer"]),
-    ("mixed_clearance", &["conservative", "pairwise"]),
     ("via_site_price", &["off", "graded"]),
     ("stop_after", &["", "plan"]),
     ("via_size", &["net_class", "board_min"]),
