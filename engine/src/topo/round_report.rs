@@ -31,13 +31,12 @@ pub(super) struct DrawFacts<'a, 'd> {
     pub(super) plan_vias: usize,
     /// The final wire vias by placement rung ([`final_via_placements`]).
     pub(super) via_counts: &'a crate::route::ViaPlacements,
-    pub(super) junction_join_vias: usize,
 }
 
 /// The drawing's report lines in their order: layers, pad ends, ERBS, octilinear pieces as drawn,
 /// via relocation, vias plan vs drawn.
 pub(super) fn draw_report_lines(f: &DrawFacts) -> Vec<String> {
-    let DrawFacts { dr, diag, lr, opts, plans, drawn, live, plane_res, erbs_line, erbs_runs, erbs_err, erbs_failed, plan_over, plan_nosite, n_dropped, over_n, plan_vs_draw, drawn_ok, plan_vias, junction_join_vias, via_counts } = *f;
+    let DrawFacts { dr, diag, lr, opts, plans, drawn, live, plane_res, erbs_line, erbs_runs, erbs_err, erbs_failed, plan_over, plan_nosite, n_dropped, over_n, plan_vs_draw, drawn_ok, plan_vias, via_counts } = *f;
     let mut lines = Vec::new();
     {
         let cnt = |c: &str| diag.iter().filter(|d| d.class == c).count();
@@ -149,14 +148,13 @@ pub(super) fn draw_report_lines(f: &DrawFacts) -> Vec<String> {
         let plane_vias = plane_res.iter().filter(|(_, r)| r.as_ref().is_ok_and(|o| o.via.is_some())).count();
         let lost: usize = plans.iter().filter(|(w, _)| !drawn.contains_key(w)).map(|(_, p)| p.vias.len()).sum();
         lines.push(format!(
-            "vias, plan vs drawn: plan {plan_vias} wire vias, drawn {drawn_vias} wire vias (+ {plane_vias} plane stub vias decided before the topology); placements of the final vias: {} at the planned site, {} by the drawing's site search ({} of the searched or forced where the planned site was not free), {} by force (never drop); {} out of the plan's class (no site in it); {} placed without a record (a junction join's via); {} added joining a branch to its trunk by force; {} planned vias on wires not drawn; {} corners removed by the taut pull of the drawn runs (P6 c, [drawing] pull_taut)",
+            "vias, plan vs drawn: plan {plan_vias} wire vias, drawn {drawn_vias} wire vias (+ {plane_vias} plane stub vias decided before the topology); placements of the final vias: {} at the planned site, {} by the drawing's site search ({} of the searched or forced where the planned site was not free), {} by force (never drop); {} out of the plan's class (no site in it); {} placed without a record; {} planned vias on wires not drawn; {} corners removed by the taut pull of the drawn runs (P6 c, [drawing] pull_taut)",
             via_counts.planned,
             via_counts.searched,
             via_counts.planned_not_free,
             via_counts.forced,
             via_counts.out_of_class,
             via_counts.unrecorded,
-            junction_join_vias,
             lost,
             dr.stats.pulled
         ));
@@ -404,7 +402,7 @@ mod tally_tests {
         ]
         .into_iter()
         .collect();
-        // wire 3 has one via with no record (a junction join's)
+        // wire 3 has one via with no record
         let c = tally_via_why(&why, [(0, 2), (1, 2), (2, 3), (3, 1), (9, 1)].into_iter());
         let want = crate::route::ViaPlacements { total: 9, planned: 2, searched: 3, forced: 2, out_of_class: 2, planned_not_free: 2, unrecorded: 2 };
         // wire 9 via 0 has no record either

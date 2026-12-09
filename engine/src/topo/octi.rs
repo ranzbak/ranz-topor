@@ -2804,13 +2804,11 @@ impl Drawer<'_> {
     /// Post-pass of the octilinear style over a drawn wire (`wo`, plain legal copper only, as
     /// [`Drawer::refit_run`]): every segment not at 0/45/90 degrees that a later step drew (a
     /// branch end fused onto its trunk) is replaced by the elbow or Z shape with the least turning
-    /// that the checker accepts against everything drawn and `joined` lets through (fuse-octi r4,
-    /// H1 part 2: the split guard, `joined(wire before, wire as redrawn)` is false when the step
-    /// would split the net; the segment then goes back as it was); else it stays. `keep`: the points other copper
+    /// that the checker accepts against everything drawn; else it stays. `keep`: the points other copper
     /// ends on (planned branch points, fused feet, r6: other wires' ends and vias within KiCad's reach,
     /// projected), fixed vertices. Returns the number of segments
     /// replaced. O(segments x shapes x checker query).
-    pub fn octi_polish(&mut self, wo: &mut super::draw::WireOut, keep: &[Vec2], joined: &mut dyn FnMut(&super::draw::WireOut, &super::draw::WireOut) -> bool) -> usize {
+    pub fn octi_polish(&mut self, wo: &mut super::draw::WireOut, keep: &[Vec2]) -> usize {
         let mut n = 0;
         for r in 0..wo.runs.len() {
             let n_run = n;
@@ -2861,13 +2859,7 @@ impl Drawer<'_> {
                     let mut trial = cur[..=i].to_vec();
                     trial.extend(s.iter().copied());
                     trial.extend_from_slice(&cur[i + 2..]);
-                    let snap = wo.clone();
                     if self.refit_run(wo, r, trial.clone()) {
-                        if !joined(&snap, wo) {
-                            let back = self.restore_wire(wo, &snap);
-                            *wo = back;
-                            continue;
-                        }
                         i += s.len();
                         cur = trial;
                         n += 1;
@@ -2884,11 +2876,7 @@ impl Drawer<'_> {
             // run goes out with them merged (the same copper, the foot still on it).
             let simple = drop_collinear(&wo.runs[r].1);
             if n > n_run && simple.len() < wo.runs[r].1.len() {
-                let snap = wo.clone();
-                if self.refit_run(wo, r, simple) && !joined(&snap, wo) {
-                    let back = self.restore_wire(wo, &snap);
-                    *wo = back;
-                }
+                self.refit_run(wo, r, simple);
             }
         }
         n

@@ -1497,17 +1497,6 @@ pub struct Options {
     /// where the two part instead (one copper, a T there), when that is cheaper by length and the
     /// `junction_angle` factor and the new track keeps every clearance. Default on.
     pub fuse_branches: bool,
-    /// Topological core (TW2, `topor.toml [search] fuse_pour_check`): the fuse and the
-    /// octilinear polish after drawing are judged by the pour stitching too. The copper with and
-    /// without their moves is stitched; when the moved copper leaves more pour pieces cut off
-    /// (each an error: KiCad's DRC lists it as unconnected), the moves nearest the new pieces
-    /// are undone, then all of them. Costs two or more stitching passes on a board with pours.
-    /// Default on.
-    pub fuse_pour_check: bool,
-    /// Topological core (TW2, `topor.toml [search] fuse_pour_rounds`): rounds of the fuse pour
-    /// check that undo the moves nearest the new cut-off pieces and stitch again, before every
-    /// move is undone. Default 2.
-    pub fuse_pour_rounds: usize,
     /// Topological core (S3, `topor.toml [optimize] rounds`): most TopoR loop cycles per run (the
     /// first included). Since M-B0 a safety cap: a run ends at "Routes stable" (`stable_*`) or at
     /// the user's OK; the cap ends a run that never settles. A work cap, not a time cap: the same
@@ -2051,8 +2040,6 @@ impl Default for Options {
             dangling_lead_mm: 0.0,
             dangling_lead_via: true,
             fuse_branches: true,
-            fuse_pour_check: true,
-            fuse_pour_rounds: 2,
             topo_rounds: 30,
             max_ripped: 5000,
             max_expansions: 2_000_000,
@@ -2271,7 +2258,7 @@ fn check_options_keys(v: &serde_json::Value) -> Result<Vec<String>, String> {
 pub const REMOVED_KEYS: &[&str] = &[
     "scope.unrouted_only",
     // O1 (CH-cleanup2, 2026-12-09): off-by-default experiments deleted
-    "stitch_area", "branch_relocate", "junction_pad_mm", "band_passes", "via_reach_price", "dangling_lead_choice",
+    "fuse_pour_check", "fuse_pour_rounds", "stitch_area", "branch_relocate", "junction_pad_mm", "band_passes", "via_reach_price", "dangling_lead_choice",
     "pad_exit_static", "pour_cuts", "pour_cut_cells", "via_best_point", "via_over_ramp_mm", "table_lag", "loop_relays",
     "blame_vias", "capacity_model", "continue_rounds", "crossing_split", "detour_reference",
     "detour_reference_budget_pct", "direction_cost", "draw_test_drawonly", "draw_test_reverse", "drawing_feedback",

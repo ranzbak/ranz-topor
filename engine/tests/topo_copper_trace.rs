@@ -25,7 +25,7 @@ fn run(m: &BoardModel, snaps: bool) -> RouteResult {
     route(m, &o)
 }
 
-const PASSES: [&str; 8] = ["place_vias", "draw_main", "never_drop", "join_junctions", "straighten", "fuse", "polish", "fuse_pour_check"];
+const PASSES: [&str; 6] = ["place_vias", "draw_main", "never_drop", "straighten", "fuse", "polish"];
 
 fn check_trace(name: &str, r: &RouteResult) {
     let t: serde_json::Value = serde_json::from_str(r.trace.as_deref().unwrap_or_else(|| panic!("{name}: no trace"))).expect("trace json");
@@ -81,7 +81,7 @@ fn snaps_case(name: &str) {
     let st: Vec<serde_json::Value> = serde_json::from_str(on.stages.as_deref().expect("stages")).expect("stages json");
     let names: Vec<&str> = st.iter().map(|s| s["stage"].as_str().unwrap_or("")).collect();
     // the engine's order: plan stages, the plan handed to the drawing, the drawing passes, the end
-    let order = ["p2_search", "p3_layers", "p4_reroute_loop_start", "loop_end_picked_plan", "place_vias", "draw_main", "never_drop", "join_junctions", "straighten", "fuse", "polish", "finish"];
+    let order = ["p2_search", "p3_layers", "p4_reroute_loop_start", "loop_end_picked_plan", "place_vias", "draw_main", "never_drop", "straighten", "fuse", "polish", "finish"];
     let pos: Vec<usize> = order.iter().map(|o| names.iter().position(|n| n == o).unwrap_or_else(|| panic!("{name}: stage {o} missing in {names:?}"))).collect();
     assert!(pos.windows(2).all(|x| x[0] < x[1]), "{name}: stages out of order: {names:?}");
     let last = st.last().expect("a stage");

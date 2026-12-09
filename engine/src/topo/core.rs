@@ -49,7 +49,6 @@ use crate::geom::dist::seg_foot;
 use crate::geom::Vec2;
 use crate::model::{BoardModel, CrossingVias, Item, LoopJudge, NetTree, Options, Permit, Pick, Realise, Restart, SearchLength, ShareVias, StopAfter, TimeoutMode, TimeoutScope, ViaRelocateCost, ViaSitePrice};
 use crate::route::{kicad, term_out, unrouted, ConnReport, NetRouteReport, RouteResult};
-use crate::vias::via_sizes;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 #[path = "slots.rs"]
@@ -373,14 +372,6 @@ struct Outcome {
     dp_events: Vec<Event>,
     /// Why its drawing found no legal geometry (the failed attempt's reason), for the report.
     cause: String,
-}
-
-/// RB-1: a settled connection fails after all (a lost tree branch): its necking and angle events
-/// go with its copper.
-fn unsettle(out: &mut [Outcome], necking: &mut Vec<(usize, Event)>, ci: usize, why: &str) {
-    necking.retain(|(c, _)| *c != ci);
-    out[ci].routed = false;
-    fail_as(out, ci, FailKind::Drawing, why);
 }
 
 fn fail(o: &mut [Outcome], i: usize, reason: impl Into<String>) {
@@ -915,21 +906,6 @@ pub fn fuse_line(fused: &[(f64, f64)]) -> String {
         if angle_gain >= 0.0 { "lower" } else { "higher" },
         angle_gain.abs()
     )
-}
-
-/// The split guard's report line (fuse-octi r4, H1 part 2), `None` when it had nothing to do:
-/// `fuse` fuse and `polish` polish steps not taken because they would have split copper of a net
-/// that was joined, and `split` the nets whose copper joined before the fuse pass ends apart
-/// (an engine bug: some path the guard does not see, e.g. the fuse pour check's undo). O(nets).
-pub fn split_line(fuse: usize, polish: usize, split: &[String]) -> Option<String> {
-    if fuse == 0 && polish == 0 && split.is_empty() {
-        return None;
-    }
-    let mut l = format!("split guard after drawing: {fuse} fuse and {polish} polish steps not taken (each would have split copper of a net that was joined or left a new dangling end: a dangling branch)");
-    if !split.is_empty() {
-        l.push_str(&format!("; engine bug: {} with copper apart or a new dangling end after the steps after the drawing: {}", if split.len() == 1 { "1 net" } else { "nets" }, split.join(", ")));
-    }
-    Some(l)
 }
 
 /// first-draw-45 P4: the straightening pass's report line: `n` stretches of two or more bends
@@ -1984,10 +1960,7 @@ mod tests {
         assert_eq!(of(&necking, 0), 1, "premise: one necked stretch, one event");
         super::settle(false, &mut out, &mut necking, 0, 0, &wo, &b, &st, 250_000.0);
         assert_eq!(of(&necking, 0), 1, "settled again: still one copy");
-        super::unsettle(&mut out, &mut necking, 0, "drawing: lost branch");
-        assert_eq!(of(&necking, 0), 0, "a lost connection keeps no events");
-        assert!(!out[0].routed && out[0].reason == "drawing: lost branch", "{:?}", out[0].reason);
-        assert_eq!(necking.len(), 1, "the other connection's event stays");
+        assert_eq!(necking.len(), 2, "the other connection's event stays");
     }
 
     /// draw-loss-shorts D (r6): a via in planned room pays a graded short: 0 with room to spare

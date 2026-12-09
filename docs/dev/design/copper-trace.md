@@ -51,8 +51,8 @@ pre-flight dialog tick ("Debug: save a picture of every engine stage"). Off = no
 copper and runtime.
 - **Stages** (one picture each, not per loop cycle): plane stubs, P2 topological search (every wire on one layer), P3
   layer assignment, P4 rip-up and reroute (= the TopoR loop's start), the loop's picked plan handed to the drawing (its
-  predicted violations as dots), each drawing pass (place_vias, draw_main, never_drop, join_junctions, straighten,
-  fuse, polish, fuse_pour_check), diff pairs, pour stitching, the finished copper.
+  predicted violations as dots), each drawing pass (place_vias, draw_main, never_drop, straighten,
+  fuse, polish), diff pairs, pour stitching, the finished copper.
 - **Engine**: at each boundary `RunControl::stage_snap` stores the sketch (the progress dialog's sketch,
   [last-preview.md](last-preview.md): plan paths while planning, drawn copper once drawn) with per-stage counts.
 - **Plugin**: renders each to `stages/r<run>-NN-<stage>.svg` + `.json` with the dialog's renderer (`preview.live_svg`),

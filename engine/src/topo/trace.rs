@@ -328,12 +328,6 @@ pub fn origin(src: &Src, by_conn: &BTreeMap<usize, Vec<WireId>>, it: &Item, conn
                     return Some(json!({"source": "wire via", "conn": conn, "wire": w, "via": i, "how": s.vias[i].2, "pass": last_pass(ev, i, true)}));
                 }
             }
-            for &w in ws {
-                let s = &src.wires[&w];
-                if s.runs.iter().any(|r| r.1.first().is_some_and(|q| (*q - p).len() < 1_000.0) || r.1.last().is_some_and(|q| (*q - p).len() < 1_000.0)) {
-                    return Some(json!({"source": "junction join via", "conn": conn, "wire": w, "pass": "join_junctions"}));
-                }
-            }
         }
         Item::Track(t) => {
             let (a, b) = match t.prim {

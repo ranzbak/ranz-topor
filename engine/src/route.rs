@@ -393,7 +393,7 @@ pub struct ViaPlacements {
     pub out_of_class: usize,
     /// Searched or forced vias whose planned site was refused.
     pub planned_not_free: usize,
-    /// Vias with no placement record (a junction join's via).
+    /// Vias with no placement record.
     pub unrecorded: usize,
 }
 
