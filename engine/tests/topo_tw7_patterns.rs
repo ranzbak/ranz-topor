@@ -1,6 +1,5 @@
-//! The crossing-pattern detectors (TW7 part A, docs/dev/design/tw7-moves.md: [`xrules`], used by
-//! the crossing pass and the `TOPO_PATDBG` attribution) and the detour coefficient of the TopoR
-//! loop (part D, `[factors] detour`).
+//! The detour coefficient of the TopoR loop (TW7 part D, `[factors] detour`). (The part A pattern
+//! detectors of the debug attribution were deleted in K-03, 2026-12-09.)
 //!
 //! The board is the user-approved `u_clinch` pattern (2026-11-19; tools/tw7_sketch.py,
 //! Luzin 2015 p. 8 b, fig. 19; Luzin, Popov & Popov 2012 p. 117 sign 2, p. 118 removal) with M's
@@ -13,15 +12,8 @@ use topor_engine::control::RunControl;
 use topor_engine::geom::quant::TrackPrim;
 use topor_engine::model::{BoardModel, Item, Options};
 use topor_engine::route::route_with;
-use topor_engine::topo::board::{self, BuildOpts};
-use topor_engine::topo::factors::{Registry, WireCtx};
-use topor_engine::topo::init::{Conn, InitWeights};
-use topor_engine::topo::state::{State, WireId};
-use topor_engine::topo::xrules::{self, Kind, Pair};
 mod common;
 use common::MM;
-
-const WS0: f64 = 450_000.0;
 
 /// One SMD pad on F.Cu: net code, centre (mm, KiCad frame), square size (mm).
 type P = (i32, f64, f64, f64);
@@ -81,18 +73,7 @@ fn u_clinch_board() -> BoardModel {
 }
 
 fn opts(seed: u64) -> Options {
-    Options { search_length: topor_engine::model::SearchLength::Taut, steiner: false, crossing_rules: false, seed, ..Options::default() }
-}
-
-/// The graded detour amount of wire `w`: `(r - 1)^2`, `r` = its projected length over the
-/// straight distance of its ends.
-fn detour_amount(st: &State, w: WireId) -> f64 {
-    let wi = &st.wires[w];
-    let d = (st.proj.pos[wi.b] - st.proj.pos[wi.a]).len();
-    if d <= 0.0 {
-        return 0.0;
-    }
-    (st.wire_len(w) / d - 1.0).max(0.0).powi(2)
+    Options { steiner: false, crossing_rules: false, seed, ..Options::default() }
 }
 
 /// Drawn length (mm) of net `net`'s straight segments.
@@ -113,107 +94,10 @@ fn vias(items: &[Item]) -> usize {
     items.iter().filter(|i| matches!(i, Item::Via(_))).count()
 }
 
-fn conn_of(conns: &[Conn], net: i32) -> Conn {
-    *conns.iter().find(|c| c.net == net).expect("a connection of the net")
-}
-
-/// The state of the u_clinch board with the connections of `order` routed one after the other
-/// by the plain search; `cross` = the crossing price (mm; 1e9 = the second wire must go round).
-fn routed_x<'p>(b: &'p board::Board, m: &BoardModel, order: &[i32], cross: Option<f64>) -> (State<'p>, Vec<WireId>) {
-    let reg = Registry::standard();
-    let conns = b.connections(m);
-    let mut st = State::new(&b.proj);
-    st.taut_len = true;
-    let ws = order
-        .iter()
-        .map(|&net| {
-            let c = conn_of(&conns, net);
-            let mut wt = InitWeights { max_expansions: 2_000_000, ..InitWeights::from_registry(&reg, &WireCtx { net, tier: 3 }) };
-            if let Some(x) = cross {
-                wt.cross_mm = x;
-            }
-            st.route_conn(&c, &wt, (c.w + c.s) / WS0).expect("routes").0
-        })
-        .collect();
-    (st, ws)
-}
-
 /// Part A, U-clinch (sign 2) on the careless state: M laid first (straight), N round M's end; N
 /// does not cross M but M crosses N's straight pad-to-pad line once: the pattern (N, M), N first.
 /// The expected state (N first, straight; M round N's pad) has the U-clinch the other way
 /// round, with much less excess length. Detour amounts are graded.
-#[test]
-fn u_clinch_is_found_on_the_careless_state_with_the_clinched_wire_first() {
-    let m = u_clinch_board();
-    let b = board::build(&m, &BuildOpts::for_options(&Options::default())).unwrap();
-    let (st, w) = routed_x(&b, &m, &[2, 1], Some(1e9));
-    let (wm, wn) = (w[0], w[1]);
-    assert!(st.crossings(wn).iter().all(|x| x.other != wm), "N goes round M, no crossing");
-    let uc = xrules::u_clinches(&st, &|_| false);
-    let pl = |x: WireId| st.polyline(x).iter().map(|p| format!("({:.2},{:.2})", p.x / MM, p.y / MM)).collect::<Vec<_>>().join(" ");
-    assert_eq!(uc, vec![Pair { first: wn, second: wm, kind: Kind::UClinch }], "N {} / M {} / ends N {:?} {:?}", pl(wn), pl(wm), st.proj.pos[st.wires[wn].a], st.proj.pos[st.wires[wn].b]);
-    assert!(xrules::u_clinches(&st, &|x| x == wn).is_empty(), "a skipped wire is neither side");
-    assert!(detour_amount(&st, wn) > 0.5, "N round M's end, about twice its straight distance: {}", detour_amount(&st, wn));
-    assert!(detour_amount(&st, wm) < 0.01, "M nearly straight (its projection bends at the pass points): {}", detour_amount(&st, wm));
-    assert!(xrules::mutual_evasions(&st, &uc).is_empty());
-    let (st2, w2) = routed_x(&b, &m, &[1, 2], Some(1e9));
-    let (wn2, wm2) = (w2[0], w2[1]);
-    assert_eq!(xrules::u_clinches(&st2, &|_| false), vec![Pair { first: wm2, second: wn2, kind: Kind::UClinch }]);
-    assert!(detour_amount(&st2, wm2) < detour_amount(&st, wn) / 4.0, "M round N's pad: {}", detour_amount(&st2, wm2));
-}
-
-/// Part A, mutual evasion (sign 4) = a U-clinch both ways; the shorter wire first. Same-net loops
-/// (fig. 15) = same-net projections crossing. Kind names.
-#[test]
-fn evasion_loops_and_kind_names() {
-    let m = u_clinch_board();
-    let b = board::build(&m, &BuildOpts::for_options(&Options::default())).unwrap();
-    let (mut st, w) = routed_x(&b, &m, &[2, 1], Some(1e9));
-    let (wm, wn) = (w[0], w[1]);
-    let both = [Pair { first: wn, second: wm, kind: Kind::UClinch }, Pair { first: wm, second: wn, kind: Kind::UClinch }];
-    let len = |x: WireId| st.wire_len(x);
-    let (f, g) = if len(wn) <= len(wm) { (wn, wm) } else { (wm, wn) };
-    assert_eq!(xrules::mutual_evasions(&st, &both), vec![Pair { first: f, second: g, kind: Kind::MutualEvasion }], "the shorter wire first");
-    let both_r = [both[1], both[0]];
-    assert_eq!(xrules::mutual_evasions(&st, &both_r), xrules::mutual_evasions(&st, &both), "order of the input does not matter");
-    assert!(xrules::mutual_evasions(&st, &both[..1]).is_empty());
-    assert!(xrules::same_net_loops(&st).is_empty());
-    // N's projection crosses M's? No (it goes round): no loop even as one net.
-    st.wires[wn].net = 2;
-    assert!(xrules::same_net_loops(&st).is_empty());
-    st.wires[wn].net = 1;
-    // N laid straight across M (the crossing priced away): one net = a loop, two nets = none.
-    let (mut st3, w3) = {
-        let reg = Registry::standard();
-        let conns = b.connections(&m);
-        let mut st = State::new(&b.proj);
-        let mut ws = Vec::new();
-        for net in [2, 1] {
-            let c = conn_of(&conns, net);
-            let mut wt = InitWeights { max_expansions: 2_000_000, ..InitWeights::from_registry(&reg, &WireCtx { net, tier: 3 }) };
-            wt.cross_mm = 0.0;
-            ws.push(st.route_conn(&c, &wt, (c.w + c.s) / WS0).expect("routes").0);
-        }
-        (st, ws)
-    };
-    assert!(st3.crossings(w3[1]).iter().any(|x| x.other == w3[0]), "N crosses M");
-    assert!(xrules::u_clinches(&st3, &|_| false).is_empty(), "a wire that crosses is not a U-clinch");
-    assert!(xrules::same_net_loops(&st3).is_empty());
-    st3.wires[w3[1]].net = 2;
-    assert_eq!(xrules::same_net_loops(&st3), vec![(w3[0].min(w3[1]), w3[0].max(w3[1]))]);
-    // A pass point exactly on the line counts once (half-open); a touch from one side counts an
-    // even number (the parity, which the U-clinch reads, is that of no crossing).
-    let v = |x: f64, y: f64| topor_engine::geom::Vec2 { x, y };
-    let (a, b) = (v(0.0, 0.0), v(4.0, 0.0));
-    assert_eq!(xrules::line_crossings(&[v(2.0, 3.0), v(2.0, 0.0), v(2.0, -3.0)], a, b), 1);
-    assert_eq!(xrules::line_crossings(&[v(1.0, 3.0), v(2.0, 0.0), v(3.0, 3.0)], a, b) % 2, 0);
-    assert_eq!(xrules::line_crossings(&[v(1.0, -3.0), v(2.0, 0.0), v(3.0, -3.0)], a, b), 0);
-    assert_eq!(xrules::line_crossings(&[v(5.0, 3.0), v(5.0, -3.0)], a, b), 0, "beyond the segment");
-    assert_eq!(xrules::line_crossings(&[v(1.0, 3.0), v(1.0, -3.0), v(3.0, -3.0), v(3.0, 3.0)], a, b), 2);
-    let names: Vec<&str> = [Kind::TerminalClinch, Kind::DoubleCrossing, Kind::Unlayerable, Kind::UClinch, Kind::MutualEvasion].iter().map(|k| k.name()).collect();
-    assert_eq!(names, ["clinch", "double", "unlayerable", "u_clinch", "evasion"]);
-}
-
 /// The loop's `plan metrics` block "loop" -> "variants_table" rows `(vias, length_mm)`.
 fn variants(m: &BoardModel, o: &Options) -> Vec<(u64, f64)> {
     let r = route_with(m, o, &RunControl::new());

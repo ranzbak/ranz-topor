@@ -1001,9 +1001,6 @@ choice!(
     /// `[search] net_tree` ([`Options::net_tree`]).
     NetTree { #[default] Free, Fixed });
 choice!(
-    /// `[search] length` ([`Options::search_length`]).
-    SearchLength { #[default] Taut, Even });
-choice!(
     /// TW3 `[optimize] restart` ([`Options::restart`]; D7; Polubasov 2010 «Многовариантная
     /// оптимизация»: "TopoR periodically stops working on the current variant and picks a variant
     /// from the table at random").
@@ -1021,23 +1018,11 @@ choice!(
         Off,
     });
 choice!(
-    /// `[optimize] loop_judge` ([`Options::loop_judge`]).
-    LoopJudge { #[default] Local, Global });
-choice!(
-    /// `[search] crossing_vias` ([`Options::crossing_vias`]).
-    CrossingVias { #[default] Crossing, Via });
-choice!(
-    /// `[optimize] objective` ([`Options::objective`]).
-    ObjectiveKind { #[default] LengthVias, Area });
-choice!(
     /// `[optimize] pick` ([`Options::pick`]).
-    Pick { #[default] Best, Errors, Shortest, Vias, ErrorsWeighted, ErrorsViasLength });
+    Pick { #[default] Best, ErrorsWeighted, ErrorsViasLength });
 choice!(
     /// rank-order: one key of `[optimize] rank` ([`Options::rank`], [`crate::topo::archive::Objective::key`]).
     RankKey { #[default] Errors, Shorts, Open, Vias, Length, Necking, Score, Area, Penalty, Shrinkages });
-choice!(
-    /// `[vias] site_window` ([`Options::via_site_window`]).
-    ViaSiteWindow { #[default] Farthest, Taut });
 choice!(
     /// `[drawing] style` ([`Options::draw_style`]).
     DrawStyle { #[default] Octilinear, Smooth });
@@ -1054,22 +1039,6 @@ choice!(
     /// short to long". D12: in the ERBS drawing the sort only says who yields.
     KeepMode { #[default] Tier, Count });
 choice!(
-    /// first-draw-45 P3 (`[drawing] octi_order`, [`Options::octi_order`]): how the drawing orders the
-    /// wires of the ERBS.
-    OctiOrder {
-        /// The bend relation (`topo::erbs::precedes`) plus the sweep relation
-        /// (`topo::erbs::sweep_scores`); a cycle is broken at the wire with the fewest unmet
-        /// predecessors. Fixes K5-type bundles; with P4 it draws long-chord pin-row bundles (U6) as
-        /// one parallel bundle. The default (first-draw-45 r9, lead decision on the r8 ladder).
-        #[default]
-        Sweep,
-        /// The bend relation only, a cycle broken at the earliest wire of the given order.
-        Bends,
-    });
-choice!(
-    /// `[vias] relocate_cost` ([`Options::via_relocate_cost`]).
-    ViaRelocateCost { #[default] Graded, Maximin });
-choice!(
     /// `[drawing] grid_snap` ([`Options::grid_snap`], [`crate::topo::gridsnap`]).
     GridSnap {
         /// No grid price and no grid nodes: the copper is exactly the copper without the feature.
@@ -1081,9 +1050,6 @@ choice!(
         /// Grid nodes and the grid price in every octilinear pass.
         Prefer,
     });
-choice!(
-    /// `[capacity] mixed_clearance` ([`Options::mixed_clearance`]).
-    MixedClearance { #[default] Conservative, Pairwise });
 choice!(
     /// `[vias] site_price` ([`Options::via_site_price`]).
     ViaSitePrice { #[default] Off, Graded });
@@ -1240,13 +1206,6 @@ pub struct Options {
     /// Topological core (S2c, `topor.toml [vias] offset_sites`): besides the sample points of the
     /// via interval's triangles, also try the via's offset corners of nearby pads and copper.
     pub via_offset_sites: bool,
-    /// Topological core (radii-m3-clear, `topor.toml [vias] reach_price`): when the drawing searches a
-    /// via site (the plan's own site not free), each candidate in the plan's class also pays the
-    /// graded clearance violations of the straight reach from the plan's path to it
-    /// ([`crate::topo::draw::Drawer::via_reach`]); the class test itself always applies. Default
-    /// false (user 2026-11-17) until the plan's via-site room check (VS-PLAN) is fixed: measured on
-    /// qmtech, the price re-picks in-class sites board-wide (+26 DRC seq).
-    pub via_reach_price: bool,
     /// M-B2 (`[optimize] crossing_rules`): the planner looks for the crossing patterns that force
     /// vias and over-full passages (a trace wrapped around another net's terminal = ordinary
     /// clinch / half-loop, a crossing that cannot be layered, a pair crossing twice) and re-plans
@@ -1319,9 +1278,6 @@ pub struct Options {
     /// island that a neck narrower than this separates from the rest and that holds no via or
     /// through-hole pad of the net gets stitching vias.
     pub stitch_thin_nm: i64,
-    /// stitch-vias class 4 (`[planes] stitch_area`, default false): classic area stitching, a via
-    /// on every lattice site of a pour farther than the pitch from every via of its net.
-    pub stitch_area: bool,
     /// Topological core (4.4, `topor.toml [planes] terminals`, user rule 2026-11-10): an own-net
     /// pour is a terminal of its net like a pad, which may carry vias. Only fill connected to the
     /// rest of its net before the run (the main component of [`crate::pourcheck`] on the board as
@@ -1399,14 +1355,6 @@ pub struct Options {
     /// already on a trace of its net (TopoR 5.0 black-box E3b: pad-to-pad trees, no free Steiner
     /// points).
     pub steiner: bool,
-    /// Topological core (shopping list 4.3, `topor.toml [search] length`): how the search prices a
-    /// wire's length. `"taut"` = the shortest path through the wire's sleeve that keeps the
-    /// clearances (to the pads at the ends of each crossed edge and to the passes already there),
-    /// as TopoR's initial routing takes "the shortest path on the triangulation with the clearances
-    /// needed" (Polubasov 2010, «Начальная трассировка»; default since M0); `"even"` (the default
-    /// before M0) = between evenly spaced points on each crossed edge, a poor estimate on long
-    /// edges (the projection without the Steiner grid).
-    pub search_length: SearchLength,
     /// `[optimize] loop_restart` (5.5): cycles without a gain of the picked
     /// variant after which the loop goes on from a variant of the archive drawn at random (seeded;
     /// Polubasov 2010 «Многовариантная оптимизация»); 0 = never.
@@ -1428,13 +1376,6 @@ pub struct Options {
     pub restart_relays: usize,
     /// TW3 `[optimize] restart_min_cycles`: a period is never shorter than this many cycles (D7).
     pub restart_min_cycles: usize,
-    /// TW3 `[optimize] loop_relays`: each run's TopoR loop ends after this many re-lays (the work
-    /// clock; 0 = no budget, the default). For comparisons at an equal amount of loop work.
-    pub loop_relays: usize,
-    /// sync-wait `[optimize] table_lag`: a run at loop cycle c reads the variant table as it was
-    /// after cycle c - 1 - table_lag (0 = TW3's lock-step: the cycle before its own), so it waits
-    /// only for a run more than table_lag cycles behind it. Deterministic for any lag.
-    pub table_lag: usize,
     /// TW3 `[optimize] best_penalty` (D5): add the graded violation price to the overall best's
     /// value (`pick = "best"`); off (default) = fewest errors, then length + weight.via x vias.
     pub best_penalty: bool,
@@ -1465,13 +1406,6 @@ pub struct Options {
     /// order (the plans and copper do not depend on it); only the time does.
     #[serde(with = "lanes_opt")]
     pub refine_lanes: usize,
-    /// `[optimize] loop_judge` (loop-local, docs/dev/design/loop-local.md): how the TopoR loop
-    /// prices a re-lay's layering. `"local"` (default) = the moved wires and the wires they cross
-    /// are laid on the layers again, every other wire keeps its layers, and the predicted
-    /// violations change by what changes on the edges they pass (Dayan 1997 pp. 55-57); the whole
-    /// board is layered once per cycle (stage 2). `"global"` = every re-lay layers the whole board
-    /// (the behaviour before loop-local). The cut capacity model always judges globally.
-    pub loop_judge: LoopJudge,
     /// `[optimize] local_depth` (loop-local): the rings of crossing partners round the moved wires
     /// laid again with them (1 = the wires they cross; 2 = also the wires those cross).
     pub local_depth: usize,
@@ -1490,16 +1424,6 @@ pub struct Options {
     /// stretch with a via is penalised, fig. 4), so a crossing the wire can take on another layer
     /// costs this share only, one that forces a via pair costs two vias on top.
     pub loop_crossing: f64,
-    /// Topological core (D6b, `topor.toml [search] crossing_vias`): `"crossing"` (default) = a
-    /// crossing of two nets costs the `crossing` factor, which stands for the layer change P3
-    /// makes; only a crossing no layer assignment separates (both wires held to one layer in its
-    /// triangle) is priced as a violation (`overflow`); `"via"` = also price the via a crossing of
-    /// two stretches held to the same layer implies, and keep the wire on the other layer after it.
-    pub crossing_vias: CrossingVias,
-    /// Topological core (D5, `topor.toml [search] junction_pad_mm`): a branch point on a trace
-    /// closer than this (mm) to a pad of the copper it joins is not used; the pad is the junction.
-    /// 0 (default) = no such distance: the `junction_angle` factor prices a T next to a pad.
-    pub junction_pad_mm: f64,
     /// Topological core (exist-term, `topor.toml [search] dangling_lead_mm`): the length (mm) of
     /// the lead that continues a dangling end along its direction (`dangling_ends = "continue"`),
     /// planned before the topology and shortened to the room ahead; 0 = one pitch (the
@@ -1513,32 +1437,11 @@ pub struct Options {
     /// track-only length. Default on; off = the via goes to the plan's site, the lead keeps its
     /// track-only length.
     pub dangling_lead_via: bool,
-    /// Topological core (tw4 T3, `topor.toml [search] dangling_lead_choice`): the lead of a
-    /// continued dangling end is a plan choice: the search may also start at 0, 1/3 or 2/3 of
-    /// its length (`topo::board::KeptEndOut::choices`), each leaving along the hand track's
-    /// direction; the search prices the length from it and the `dangling_turn` factor of the turn
-    /// there (the lead up to it is free, as the fixed lead is), and the drawing draws the lead up
-    /// to the chosen point. A lead that points past its target gets shorter. Default off (the
-    /// lead's end only). With it on, `dangling_turn` defaults to 4 (unless `[factors] weight` sets
-    /// it; `topo::factors::with_lead_choice_turn`). The unused part of the lead still blocks other
-    /// nets in the plan.
-    pub dangling_lead_choice: bool,
     /// Topological core (D6b, `topor.toml [search] fuse_branches`): after the drawing, a trace
     /// that leaves a junction or a pad beside another trace of its net leaves that trace's copper
     /// where the two part instead (one copper, a T there), when that is cheaper by length and the
     /// `junction_angle` factor and the new track keeps every clearance. Default on.
     pub fuse_branches: bool,
-    /// Topological core (TW2, `topor.toml [search] fuse_pour_check`): the fuse and the
-    /// octilinear polish after drawing are judged by the pour stitching too. The copper with and
-    /// without their moves is stitched; when the moved copper leaves more pour pieces cut off
-    /// (each an error: KiCad's DRC lists it as unconnected), the moves nearest the new pieces
-    /// are undone, then all of them. Costs two or more stitching passes on a board with pours.
-    /// Default on.
-    pub fuse_pour_check: bool,
-    /// Topological core (TW2, `topor.toml [search] fuse_pour_rounds`): rounds of the fuse pour
-    /// check that undo the moves nearest the new cut-off pieces and stitch again, before every
-    /// move is undone. Default 2.
-    pub fuse_pour_rounds: usize,
     /// Topological core (S3, `topor.toml [optimize] rounds`): most TopoR loop cycles per run (the
     /// first included). Since M-B0 a safety cap: a run ends at "Routes stable" (`stable_*`) or at
     /// the user's OK; the cap ends a run that never settles. A work cap, not a time cap: the same
@@ -1551,19 +1454,15 @@ pub struct Options {
     /// Topological core (S3, `topor.toml [optimize] max_expansions`): search cap (expanded search
     /// nodes) per connection; the one retry of a failed connection uses four times this. A work cap.
     pub max_expansions: usize,
-    /// Topological core (S3, `topor.toml [optimize] objective`): `"length_vias"` (Pareto archive
-    /// over errors, vias, length and shrinkages; the final pick is set by `pick`) or `"area"` (fewest errors, then the least
-    /// occupied area).
-    pub objective: ObjectiveKind,
     /// Topological core (`topor.toml [optimize] pick`, TW3 / D5): the order of the final choice
-    /// and which of the four bests goes to KiCad, for `objective = "length_vias"`. `"best"`
+    /// and which of the four bests goes to KiCad. `"best"`
     /// (default) = the overall best at 100 % drawn: fewest errors (shorts first among equals),
     /// then the least `length + weight.via x vias` (`best_penalty` adds the violation price), then
     /// shrinkages (TopoR 6.3 manual pp. 72-73). `"errors"` / `"shortest"` / `"vias"` = that drawn
     /// best instead (fewest errors with the least violation price; shortest / least vias among the
     /// fewest errors). `"errors_weighted"` = `"best"` with the violation price (the order before
     /// 2026-11-10); `"errors_vias_length"` = errors, shorts, open, vias, length, shrinkages (the
-    /// default 2026-11-10 to 2026-11-18). `objective = "area"` ignores it.
+    /// default 2026-11-10 to 2026-11-18).
     pub pick: Pick,
     /// Topological core (`topor.toml [optimize] pick_shorts`, user 2026-11-12 "shorts should be
     /// in the routing criteria"): connections with a short (copper over another net's copper:
@@ -1686,13 +1585,6 @@ pub struct Options {
     /// crosses near the via) by which it may move aside for the via; 1 (default) = the whole
     /// passage, 0 = the planned tight paths are walls.
     pub via_site_slack: f64,
-    /// thick-layer M3 slack, round 4 (`topor.toml [vias] site_window`): where a via's window ends
-    /// against the crossers that bound it, in the plan's end site and the drawing's via
-    /// relocation alike. `"farthest"` (default, the design addendum r3) = at the crossing farthest
-    /// out of the crossers' shifted lanes (a crosser may move past the via's taut position);
-    /// `"taut"` = at their taut crossings (a crosser moves away from the via only; the room is
-    /// still measured with the slack). An unknown value is an error at load (OP-8).
-    pub via_site_window: ViaSiteWindow,
     /// thick-layer M1 (`topor.toml [vias] priority_weight`): `[a_w, a_t]` of the priority weight
     /// of a wide wire's own vias, ω = 1 + a_w · max(0, width / Default width − 1) + a_t when wider
     /// than the Default netclass width ([`crate::topo::layers::Omega`]); multiplies only the
@@ -1758,15 +1650,6 @@ pub struct Options {
     /// kept bands of the highest priority tier first, then of the next) or `"count"` (the most
     /// kept bands). Ties by route order.
     pub erbs_conflict_keep: KeepMode,
-    /// first-draw-45 P3 (`[drawing] octi_order`): with realise = "erbs", the order in which the
-    /// wires whose band is not kept as is get their octilinear form ([`crate::topo::erbs::OctiOrder`]):
-    /// `"sweep"` (default; Staepelaere 1992 OrderSegments, PDF pp. 22, 29: the bend relation plus
-    /// one sweep axis per group of cut neighbours, a cycle broken at the fewest unmet predecessors)
-    /// or `"bends"` (the bend relation only, a cycle broken at the earliest wire). Sweep fixes
-    /// K5-type bundles and draws U6 as one parallel bundle (the user-approved shape); on the r8
-    /// ladder (det s0, 4 boards) it has 12 fewer new DRC items than bends with the same
-    /// unconnected, vias and routed (first-draw-45 r9, lead decision 2026-11-21).
-    pub octi_order: OctiOrder,
     /// first-draw-45 P4 step 2 (`[drawing] octi_straighten`): with style = "octilinear", after the
     /// drawing every wire in the draw (sweep) order, to a fixpoint of at most 4 passes, gets its stretches of two or more bends
     /// redrawn as one straight, elbow or Z form where that is cheaper on the octilinear DP's scale
@@ -1819,18 +1702,6 @@ pub struct Options {
     /// (qm HPD_C x HDMI5V: a reach over HPD_C's track was free, HPD_C crossed the via's run).
     /// false = reaches only decide the class (as before).
     pub via_reach_short: bool,
-    /// draw-loss-shorts E (`[vias] relocate_cost`, docs/dev/design/via-band-side.md §3 E): how the
-    /// plan's via relocation judges a move. "graded" = by the graded price of the site's
-    /// clearance deficits (and of the push a neighbour cannot take on its far side), a move kept
-    /// only when that price drops; equal prices (every site with room) by the maximin as before.
-    /// Beside a coupled diff pair one extra clearance from the pair's envelope (r8).
-    /// "maximin" = the largest smallest gap, never to a new violation (main).
-    pub via_relocate_cost: ViaRelocateCost,
-    /// draw-absorb A3 (`[drawing] band_passes`, docs/dev/design/draw-absorb.md): with realise =
-    /// "erbs", passes of the iterated band realise per layer before any copper: the band of each
-    /// model gap's yielding wire is realised again with its partner's band as a sided obstacle
-    /// (`erbs::band_passes`), kept when cheaper. 0 (default until a verifier) = main's bands.
-    pub band_passes: usize,
     /// M3 (`[drawing] erbs_length_weight`): with realise = "erbs", the graded price of an ERBS
     /// longer than its band: the drawing prices a legal ERBS of length `L` over a band of length
     /// `B` at `L (1 + k max(0, L/B - 1)^2)` and keeps it unless a legal sequential run is cheaper
@@ -1865,12 +1736,6 @@ pub struct Options {
     pub grid_via_nm: [i64; 2],
     /// grid-snap: the board's grid origin (nm, KiCad frame: `.kicad_pcb (setup (grid_origin x y))`).
     pub grid_origin_nm: [i64; 2],
-    /// Inflated sketch U0 (`topor.toml [capacity] mixed_clearance`): how the per-layer cut test
-    /// (`topo::sheet`, `topo::cutflow`) spaces neighbours of different nets on a cut:
-    /// `"conservative"` (default; every gap at the largest clearance of the cut's items, the
-    /// additive territory model of Maley 1987 p. 29) or `"pairwise"` (KiCad's max of the two).
-    /// Read by the measurements: U1 (`topo::cutflow`) and the compass's cut check (`topo::cutmodel`).
-    pub mixed_clearance: MixedClearance,
     /// Inflated sketch U0 (`[capacity] cut_radius_mm`): the per-layer cut set keeps only cuts at
     /// most this long (mm); 0 = off, the exact critical-cut set (with it on, the report says
     /// "routability not proven", Maley p. 53). Read by the measurements: U1 (`topo::cutflow`) and
@@ -1906,18 +1771,6 @@ pub struct Options {
     /// two edges its own wire crosses / on static cuts within reach). Default true since the tw4
     /// equal-time A/B (2026-11-19: esp 5 seeds + qmtech at wall 300 s, KiCad DRC -23 % / -28 %).
     pub via_cuts: bool,
-    /// tw4-r2 (`[capacity] via_best_point`, docs/dev/design/tw4-eval.md r2 (2)): with via_cuts, a
-    /// planned via's gap and via-to-via cuts are priced at the least-over of its triangle's site
-    /// points with static room (`topo::pack::tri_site_points`), not at the first one: Maley 1987
-    /// pp. 32-33 (routable iff no critical cut is over-full) holds for the via at *some*
-    /// position, and the drawing relocates vias. Ties keep the first point, so a via with no
-    /// over-full cut prices as before. false (default) = the first site point only.
-    pub via_best_point: bool,
-    /// tw4-r2 (`[capacity] via_over_ramp`, mm): with via_cuts, a via cut over-full by `over`
-    /// costs `min(1, over / ramp) x (1 + over / pitch)` instead of `1 + over / pitch` (graded from
-    /// 0 at zero overage, no step there) and counts as a predicted violation only from `over >=
-    /// ramp`. 0 (default) = the step at zero (every over-full cut a full violation).
-    pub via_over_ramp_mm: f64,
     /// bundle-turn (`[capacity] oblique_price`, docs/dev/design/bundle-turn.md item 4): per-edge
     /// model, the price (mm per mm) of the room an edge-layer lacks only because its wires cross
     /// it obliquely along their taut paths. Such an edge-layer is over-full only when its wires do
@@ -1959,21 +1812,6 @@ pub struct Options {
     /// violation (TopoR 6.3 manual p. 71, p. 56; Maley 1987 pp. 32-33, 40). false (default) = no
     /// planned exit (the drawing finds it, as before).
     pub pad_exits: bool,
-    /// tw4-r2 (1) (`[capacity] pad_exit_static`): with pad_exits, also price term (a), the planned
-    /// stub at its width nearer than its clearance to a neighbour pin. Measured 2026-11-19 (rounds=1,
-    /// terms split): (a) alone took KiCad DRC 397 -> 821 on esp + qmtech, (b) 400, (c) 504; the
-    /// side read from the leaving pass also calls a wire that is pulled taut past a pad corner a
-    /// long-side exit, and a real pass through the pin gap is the per-edge model's already. false
-    /// (default) = (b) and (c) only.
-    pub pad_exit_static: bool,
-    /// tw4-r2 (3) (`[capacity] pour_cuts`): the TopoR loop's measure counts a pour terminal (a
-    /// pad that reaches its net only through a pour) that the plan's copper cuts off its pour as
-    /// a predicted violation, graded by the pads cut off (`topo::pourplan`). false (default) =
-    /// not priced in the plan (the stitching after the drawing repairs what it can).
-    pub pour_cuts: bool,
-    /// tw4-r2 (3) (`[capacity] pour_cut_cells`): raster cells per pour layer of the plan's pour
-    /// check (coarser = faster; the check of the drawn copper uses 4 M).
-    pub pour_cut_cells: f64,
     /// C0 (`[run] stop_after`, measurement): `"plan"` ends every run of the topological core
     /// after the plan of its first cycle (later cycles need the drawing's feedback), before the
     /// drawing; the result has no copper and its warnings carry the plan metrics line. `""`
@@ -2025,16 +1863,8 @@ pub struct Options {
     /// the forces of the copper around it balance (Dayan & Dai 1991; TopoR FreeStyle "Shift
     /// vias", 6.3 manual p. 179; Luzin-Popov 2013 p. 3), equal clearance between two neighbours,
     /// and the drawing takes that site first. A move never raises the predicted violations.
-    /// Own pads push too (force only, no rule). Needs `search_length == "taut"` (skipped with a
-    /// warning otherwise: the "even" corridor is no wire path).
+    /// Own pads push too (force only, no rule). Taut is the only length model.
     pub via_relocate: bool,
-    /// 5.4 (`[search] branch_relocate`): the plan moves each free junction (T-point) of a net
-    /// tree to the point of least length of its three arms (the Fermat / Steiner point, all
-    /// angles < 120 degrees), and pulls a junction out of a pad when the two arms at the pad meet
-    /// at less than 120 degrees; a junction whose arms meet at >= 120 degrees at a pad goes into
-    /// that pad (Popov & Popov EDN 2013; Dayan & Dai 1991 pp. 2-5). Any-angle point; with the
-    /// octilinear drawing style the point of least octilinear length (`viaopt::fermat_octi`).
-    pub branch_relocate: bool,
     /// 5.4 (`[vias] between_crossings`): a via sits strictly between the two events of its
     /// interval (crossings, tees, one-layer triangles, narrow passes), never in a crossing's own
     /// triangle (Polubasov 2001 p. 4: a layer change lies on the wire piece between two vertices
@@ -2073,7 +1903,6 @@ impl Default for Options {
             pour_served: BTreeMap::new(),
             neck_to_pad: true,
             via_offset_sites: true,
-            via_reach_price: false,
             crossing_rules: true,
             detour_k: 0.0,
             reroute_rounds: 6,
@@ -2089,7 +1918,6 @@ impl Default for Options {
             stitch_nudge_nm: 0,
             stitch_dropped: true,
             stitch_thin_nm: 1_000_000,
-            stitch_area: false,
             plane_terminals: true,
             plane_share_vias: ShareVias::default(),
             plane_bga_refs: Vec::new(),
@@ -2103,13 +1931,10 @@ impl Default for Options {
             cleanup_safe: true,
             net_tree: NetTree::default(),
             steiner: false,
-            search_length: SearchLength::default(),
             loop_restart: 2,
             restart: Restart::default(),
             restart_relays: 800,
             restart_min_cycles: 8,
-            loop_relays: 0,
-            table_lag: 0,
             best_penalty: false,
             loop_stable_window: 8,
             loop_via_start: 0.5,
@@ -2117,22 +1942,15 @@ impl Default for Options {
             loop_time_share: 1.0,
             threads: 0,
             refine_lanes: 0,
-            loop_judge: LoopJudge::default(),
             local_depth: 1,
             draw_lanes: 0,
             loop_crossing: 0.25,
-            crossing_vias: CrossingVias::default(),
-            junction_pad_mm: 0.0,
             dangling_lead_mm: 0.0,
             dangling_lead_via: true,
-            dangling_lead_choice: false,
             fuse_branches: true,
-            fuse_pour_check: true,
-            fuse_pour_rounds: 2,
             topo_rounds: 30,
             max_ripped: 5000,
             max_expansions: 2_000_000,
-            objective: ObjectiveKind::default(),
             pick: Pick::default(),
             pick_shorts: true,
             short_weight: 1.0,
@@ -2170,7 +1988,6 @@ impl Default for Options {
             pad_tip_anchor: true,
             realise: Realise::default(),
             erbs_conflict_keep: KeepMode::default(),
-            octi_order: OctiOrder::default(),
             octi_straighten: true,
             straighten_passes: 4,
             erbs_gap_keep_max_mm: 0.15,
@@ -2179,8 +1996,6 @@ impl Default for Options {
             via_search_room: true,
             via_reach_short: true,
             via_shrink_price: 0.25,
-            via_relocate_cost: ViaRelocateCost::default(),
-            band_passes: 0,
             erbs_length_weight: 1.0,
             erbs_margin: 0.05,
             bundle_pull: 0.3,
@@ -2193,9 +2008,7 @@ impl Default for Options {
             via_site_planned: false,
             via_site_lanes: false,
             via_site_slack: 1.0,
-            via_site_window: ViaSiteWindow::default(),
             via_priority_weight: vec![0.0, 0.0],
-            mixed_clearance: MixedClearance::default(),
             cut_radius_mm: 0.0,
             cut_report: String::new(),
             compass_cut_check: false,
@@ -2203,16 +2016,11 @@ impl Default for Options {
             stage_snapshots: false,
             cut_vias: true,
             via_cuts: true,
-            via_best_point: false,
-            via_over_ramp_mm: 0.0,
             oblique_price: 0.0,
             via_disc_height: false,
             via_site_price: ViaSitePrice::default(),
             via_pair_room: false,
             pad_exits: false,
-            pad_exit_static: false,
-            pour_cuts: false,
-            pour_cut_cells: 1.0e5,
             stop_after: StopAfter::default(),
             diffpair_route: true,
             diffpair_zip_max_nm: 3_000_000,
@@ -2223,7 +2031,6 @@ impl Default for Options {
             via_pair_move: true,
             free_crossing: 1.0,
             via_relocate: true,
-            branch_relocate: false,
             via_between: true,
         }
     }
@@ -2353,6 +2160,9 @@ fn check_options_keys(v: &serde_json::Value) -> Result<Vec<String>, String> {
 /// a nested table is `table.key`.
 pub const REMOVED_KEYS: &[&str] = &[
     "scope.unrouted_only",
+    // O1 (CH-cleanup2, 2026-12-09): off-by-default experiments deleted
+    "fuse_pour_check", "fuse_pour_rounds", "objective", "search_length", "octi_order", "via_relocate_cost", "via_site_window", "crossing_vias", "loop_judge", "stitch_area", "branch_relocate", "junction_pad_mm", "band_passes", "via_reach_price", "dangling_lead_choice",
+    "mixed_clearance", "pad_exit_static", "pour_cuts", "pour_cut_cells", "via_best_point", "via_over_ramp_mm", "table_lag", "loop_relays",
     "blame_vias", "capacity_model", "continue_rounds", "crossing_split", "detour_reference",
     "detour_reference_budget_pct", "direction_cost", "draw_test_drawonly", "draw_test_reverse", "drawing_feedback",
     "drc_loop_cap", "drc_spots", "edges_test", "escape", "escape_budget", "escape_kappa", "escape_offer", "escape_share",
@@ -2467,7 +2277,6 @@ mod tests {
     #[test]
     fn m0_defaults_are_the_topor_method() {
         let o = Options::default();
-        assert_eq!(o.search_length, super::SearchLength::Taut);
         assert!(o.via_relocate && o.via_between);
     }
 

@@ -36,9 +36,9 @@ _ENGINE_SCALE = {"margin_nm": 1000, "allowed_drills_nm": 1_000_000, "neck_max_nm
 
 
 def _taut(values: dict) -> bool:
-    """[vias] relocate / between_crossings = "auto": on with [search] length = "taut" in any loop (user 2026-11-11:
-    "cycles" too; the relocation needs the plan's taut path, Polubasov 2001 p. 4 puts a via between two crossings)."""
-    return values[("search", "length")] == "taut"
+    """[vias] relocate / between_crossings = "auto": always on (E1, 2026-12-09: the search always prices the taut length;
+    the relocation needs the plan's taut path, Polubasov 2001 p. 4 puts a via between two crossings)."""
+    return True
 
 
 def _site_graded(values: dict) -> bool:

@@ -147,8 +147,6 @@ pub struct JointState {
     pub gap_kept: Vec<GapKept>,
     /// Both runs of every `gap_kept` pair: the one drawn second records the violation.
     pub gap_runs: BTreeSet<(WireId, usize)>,
-    /// draw-absorb A3 (`[drawing] band_passes`): the iterated band realise's counts.
-    pub band_pass: super::erbs::PassStats,
     /// ho-widths: bands formed again at their plan neck for a conflicting band.
     pub necked: usize,
     /// ho-widths: conflict pairs where both bands necked though one band's full-width form already fits the other's final form.
@@ -209,9 +207,6 @@ impl<'a> Drawer<'a> {
         let mut jobs: Vec<Job> = Vec::new();
         for &w in order {
             let (Some(pl), Some(vs)) = (plans.get(&w), placed.get(&w)) else { continue };
-            if self.split_at.get(&w).is_some_and(|v| !v.is_empty()) {
-                continue;
-            }
             let n = pl.layers.len();
             if n == 0 || vs.len() + 1 < n {
                 continue;
@@ -640,11 +635,6 @@ pub fn tally<'w>(drawn: impl Iterator<Item = &'w WireOut>, j: &JointState, keep:
         necked_both: j.necked_both,
         reformed_octi: j.reformed_octi,
         gap_kept: j.gap_kept.len(),
-        band_passes: j.band_pass.passes,
-        band_pass_tried: j.band_pass.tried,
-        band_pass_moved: j.band_pass.moved,
-        band_pass_gaps_before: j.band_pass.gaps_before,
-        band_pass_gaps_after: j.band_pass.gaps_after,
         gap_kept_max_mm: j.gap_kept.iter().map(|g| g.overlap_nm).max().unwrap_or(0) as f64 / 1e6,
         gap_kept_list: j
             .gap_kept

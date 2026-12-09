@@ -288,19 +288,6 @@ fn pick_by_bound_is_the_exhaustive_choice() {
     assert!(pruned > 1000 && ties > 1000, "the sets exercise pruning ({pruned}) and ties ({ties})");
 }
 
-/// nd-perf F2: `via_reach` prices its reach exactly when `[vias] reach_price` reads the price.
-#[test]
-fn via_reach_is_priced_only_when_the_price_is_read() {
-    if crate::dbg::on("TOPO_VIADBG") {
-        return;
-    }
-    let mut o = Options::default();
-    assert!(!o.via_reach_price);
-    assert!(!reach_priced(&o));
-    o.via_reach_price = true;
-    assert!(reach_priced(&o));
-}
-
 /// M3 length factor: the price is the length up to the band and grows smoothly (quadratic
 /// in the excess) past it; a sequential run is drawn only past `B (1 + g)` and replaces the
 /// ERBS only when its length priced at `1 + g` is below the ERBS's price.
@@ -1311,10 +1298,9 @@ fn octilinear(pts: &[Vec2]) -> bool {
 
 /// fuse-octi r4, H1 (qmtech JS2_9, main's JS1_2): a trunk A-B drawn as one free-angle segment
 /// with a branch from C whose foot F lies on it (no elbow or Z of A-B passes F). Part 1: the
-/// polish keeps F as a vertex, so both pieces end on it and the net stays one piece. Part 2: the
-/// split guard: without F as a vertex every shape drops the foot, and the guard refuses them all.
+/// polish keeps F as a vertex, so both pieces end on it and the net stays one piece.
 #[test]
-fn the_polish_keeps_a_branch_foot_on_the_trunk_or_refuses_the_step() {
+fn the_polish_keeps_a_branch_foot_on_the_trunk() {
     let m = fx_model(&[(1, 5.0, 5.0), (1, 25.0, 15.0), (1, 11.0, 25.0)]);
     let b = super::super::board::build(&m, &super::super::board::BuildOpts::default()).unwrap();
     let o = Options::default();
@@ -1330,35 +1316,14 @@ fn the_polish_keeps_a_branch_foot_on_the_trunk_or_refuses_the_step() {
     let trunk0 = fx_drawn(&mut dr, wt, vec![a, z]);
     let c0 = pieces_of(&m, &b, &[&trunk0, &branch]);
     assert!(c0.n() == 1 && c0.dangling.is_empty(), "{c0:?}");
-    // Part 1: the foot kept as a vertex.
     let mut t = trunk0.clone();
-    let k = dr.octi_polish(&mut t, &[f], &mut |_, _| true);
+    let k = dr.octi_polish(&mut t, &[f]);
     assert!(k >= 2 && octilinear(&t.runs[0].1), "{k} {:?}", t.runs[0].1);
     // The foot stays on the centre line (a vertex while the two halves are redrawn; r6: merged
     // into one straight segment where both halves leave it in one direction, as KiCad Cleanup would).
     assert!(t.runs[0].1.windows(2).any(|s| crate::geom::point_seg(f, &crate::geom::Seg { a: s[0], b: s[1] }) < 1.0), "the foot is on the trunk: {:?}", t.runs[0].1);
     assert_eq!(t.runs[0].1, crate::topo::octi::drop_collinear(&t.runs[0].1), "no collinear vertex left");
     assert!(!super::super::netconn::worse(&c0, &pieces_of(&m, &b, &[&t, &branch])));
-    // Part 2: the guard (netconn: partition and dangling ends) refuses every shape that drops the
-    // foot (each elbow / Z either leaves the branch apart or crossing it with its foot dangling).
-    let back = dr.restore_wire(&t, &trunk0);
-    let mut t = back.clone();
-    let mut refused = 0;
-    let mut guard = |_: &WireOut, now: &WireOut| {
-        let ok = !super::super::netconn::worse(&c0, &pieces_of(&m, &b, &[now, &branch]));
-        refused += usize::from(!ok);
-        ok
-    };
-    let k = dr.octi_polish(&mut t, &[], &mut guard);
-    assert_eq!(k, 0, "{:?}", t.runs[0].1);
-    assert!(refused >= 4, "both elbows and both Zs tried: {refused}");
-    assert_eq!(t.runs[0].1, vec![a, z]);
-    assert!(dr.handles_hold(&t), "the refused shapes leave the drawing's index as it was");
-    // Without the guard the same polish leaves the foot dangling (the r3 bug).
-    let mut t2 = t.clone();
-    assert!(dr.octi_polish(&mut t2, &[], &mut |_, _| true) >= 1);
-    let c2 = pieces_of(&m, &b, &[&t2, &branch]);
-    assert!(super::super::netconn::worse(&c0, &c2) && !c2.dangling.is_empty(), "{c2:?}");
 }
 
 /// fuse-octi r4 (M1, F1/L1): the fuse's best LEGAL candidate onto one trunk: a branch from the

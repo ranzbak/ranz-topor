@@ -181,15 +181,3 @@ fn the_exit_terms_measure_the_row() {
     assert_eq!(cm.via_check().0, 0);
     assert!(!cm.exits_of(0).is_empty());
 }
-
-/// `[capacity] pour_cuts` (tw4-r2 (3)) is opt-in: off by default (default copper = main), the
-/// option parses, and its cell budget has its documented default.
-#[test]
-fn pour_cuts_are_opt_in() {
-    let d = Options::default();
-    assert!(!d.pour_cuts);
-    assert_eq!(d.pour_cut_cells, 1.0e5);
-    let o = Options::from_json(r#"{"pour_cuts": true, "pour_cut_cells": 250000.0}"#).expect("options parse");
-    assert!(o.pour_cuts && o.pour_cut_cells == 250000.0);
-    assert!(!Options::from_json("{}").expect("options parse").pour_cuts);
-}

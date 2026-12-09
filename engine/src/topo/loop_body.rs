@@ -43,9 +43,9 @@ pub(super) struct Rr<'a, 'p> {
     pub(super) measure: MeasureFn<'a, 'p>,
     /// The layering and predicted violations of the state after the try.
     pub(super) pending: Option<(layers::LayerReport, Predicted)>,
-    /// loop-local: the local judge (None = every try layers the whole board) and the
+    /// loop-local: the local judge and the
     /// layering and predicted violations before the try.
-    pub(super) local: Option<LocalFn<'a, 'p>>,
+    pub(super) local: LocalFn<'a, 'p>,
     pub(super) lr_old: &'a layers::LayerReport,
     pub(super) pred_old: Predicted,
 }
@@ -93,10 +93,7 @@ impl<'p> Rerouter<'p> for Rr<'_, 'p> {
         v
     }
     fn violations_after(&mut self, st: &mut State<'p>, saved: &super::super::state::Topology, gone: &[WireId], new: &[WireId]) -> f64 {
-        let Some(local) = self.local else {
-            return self.violations(st, true);
-        };
-        let (lr, p) = local(st, saved, gone, new, self.lr_old, &self.pred_old, self.ties);
+        let (lr, p) = (self.local)(st, saved, gone, new, self.lr_old, &self.pred_old, self.ties);
         let v = p.price(self.viol_mm) + self.via_mm * lr.vias_w;
         self.pending = Some((lr, p));
         v
@@ -166,10 +163,10 @@ pub(super) struct Sp<'a, 'p> {
     pub(super) via_mm: f64,
     /// loop-local Step A: the per-wire stretch cache of the layerings (exact).
     pub(super) scache: Option<&'a layers::StretchCache>,
-    /// loop-local Step B: the local judge of the moves (None = `loop_judge = "global"`),
+    /// loop-local Step B: the local judge of the moves,
     /// whether `pred` came from it (then the next whole-board comparison measures the board
     /// first), and the work counters.
-    pub(super) local: Option<LocalFn<'a, 'p>>,
+    pub(super) local: LocalFn<'a, 'p>,
     pub(super) pred_local: bool,
     pub(super) lctr: &'a LoopCtr,
     /// Debug (`TOPO_LOOPDBG`): one line per reroute and per cycle stage.
@@ -366,7 +363,7 @@ impl<'p> Sp<'_, 'p> {
             let (lr, p) = pending.expect("a kept reroute was measured");
             let _pg2 = super::super::prof::g(super::super::prof::K::RrSetLr);
             self.set_lr(lr, Some(p));
-            self.pred_local = self.local.is_some();
+            self.pred_local = true;
             for c in cis {
                 self.reroutes[c] += 1;
             }
@@ -575,7 +572,7 @@ impl<'p> Sp<'_, 'p> {
         }
         if let (true, Some((lr, p))) = (out.kept, pending) {
             self.set_lr(lr, Some(p));
-            self.pred_local = self.local.is_some();
+            self.pred_local = true;
             for &ci in &cis {
                 self.reroutes[ci] += 1;
             }

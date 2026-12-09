@@ -208,28 +208,6 @@ impl<'a> Drawer<'a> {
         pts.windows(2).filter(|p| (p[1] - p[0]).len2() > 1.0).map(|p| track_item(net, lid, w, p[0], p[1], wire)).collect()
     }
 
-    /// Neck zones of a run (item 3): where the wire may be narrowed to the net's floor, at the pad
-    /// ends of the run (`ps` start pad, `pe` end pad). `None` without `neck_to_pad` or room to narrow.
-    pub(in crate::topo) fn neck_zones(&self, w: WireId, ps: bool, pe: bool) -> Option<super::super::exact::Neck> {
-        let wi = &self.st.wires[w];
-        // Only a pad end necks (a node terminal, `NO_OBS`, has no pad).
-        let (ps, pe) = (ps && wi.pa != super::super::state::NO_OBS, pe && wi.pb != super::super::state::NO_OBS);
-        let rules = &self.model.rules;
-        let min_w = super::super::pack::neck_floor(rules, wi.net, wi.w);
-        if !self.opts.neck_to_pad || min_w >= wi.w || !(ps || pe) {
-            return None;
-        }
-        let pr = &self.b.proj;
-        let ext = |ob: usize| pr.obstacles[ob].poly.iter().map(|&p| (p - pr.obstacles[ob].center).len()).fold(0.0, f64::max);
-        let cap = |ob: usize| if self.opts.neck_max_nm > 0 { self.opts.neck_max_nm as f64 } else { 4.0 * ext(ob) };
-        // Euclidean radius half the neck length: the neck is cut by path length, which is longer.
-        let zone = |ob: usize| (pr.pos[if ob == wi.pa { wi.a } else { wi.b }], 0.5 * cap(ob));
-        let mut ends = [None; super::super::exact::NECK_ZONES];
-        ends[0] = ps.then(|| zone(wi.pa));
-        ends[1] = pe.then(|| zone(wi.pb));
-        Some(super::super::exact::Neck { min_w, ends })
-    }
-
     /// The necked stretches of wire `w` as the plan decided them (M-C, [`State::refit_wire`]):
     /// a zone around a pad end reaching the far side of the last necked pass's edge (the drawn
     /// crossing lies somewhere on it), the whole board when the wire is necked end to end, and a
@@ -239,10 +217,6 @@ impl<'a> Drawer<'a> {
         let st = self.st;
         let wi = &st.wires[w];
         let (na, nb, mid) = st.neck_runs(w);
-        if crate::dbg::on("TOPO_NECKDBG") {
-            let nm = self.model.net_name(wi.net).unwrap_or("?");
-            eprintln!("PLANNECK wire {w} net {nm} a ({:.3},{:.3}) b ({:.3},{:.3}) n {} na {na} nb {nb} mid {mid:?} widths {:?}", self.b.proj.pos[wi.a].x / 1e6, -self.b.proj.pos[wi.a].y / 1e6, self.b.proj.pos[wi.b].x / 1e6, -self.b.proj.pos[wi.b].y / 1e6, wi.passes.len(), wi.passes.iter().map(|&p| st.pass_w[p]).collect::<Vec<_>>());
-        }
         if na == 0 && nb == 0 && mid.is_empty() {
             return None;
         }
@@ -460,9 +434,6 @@ impl<'a> Drawer<'a> {
             self.stats.mono_stubs += stubs;
             self.stats.mono_wires += 1;
             self.neck_why.entry(w).or_default().push(serde_json::json!({"kind": "monotone profile", "widths_um": ws.iter().map(|x| (x / 1e3).round()).collect::<Vec<_>>(), "how": "the wire's track widths made monotone by narrowing only (the cheaper running minimum from either end, by narrowed width x length): every item from the pad up to the last narrowed one takes its width"}));
-            if crate::dbg::on("TOPO_NECKDBG") {
-                eprintln!("NECKMONO wire {w} narrowed to a monotone profile: {:?}", ws.iter().map(|x| (x / 1e3).round()).collect::<Vec<_>>());
-            }
         }
         let st = neck_stretches(&ws, &ls, wi.w);
         if new.is_some() || st.len() != out.necks.len() {
@@ -520,9 +491,6 @@ impl<'a> Drawer<'a> {
         // fitted zones are checked; where they break a rule the plan's zones (which passed at
         // `wn` above) are drawn instead. Never a violation without a report.
         if nk.ends != neck.ends && !self.checker.check_against(&self.idx, &items, &[]).violations.is_empty() {
-            if crate::dbg::on("TOPO_NECKDBG") {
-                eprintln!("NECKFITBAD wire {w} wn {wn:.0}: the fitted zones break a rule, the plan's zones are drawn");
-            }
             let (items, lens) = self.neck_items(w, lid, pts, neck, wn);
             return Some((wn, items, lens));
         }
@@ -583,9 +551,6 @@ impl<'a> Drawer<'a> {
                 hi = mid;
             }
         }
-        if crate::dbg::on("TOPO_NECKDBG") {
-            eprintln!("NECKWIDEST wire {w} floor {:.0} -> {:.0} (violated objects {})", neck.min_w, lo.floor(), floor.len());
-        }
         lo.floor().max(neck.min_w)
     }
 
@@ -628,7 +593,6 @@ impl<'a> Drawer<'a> {
             base = best.map_or(base, |b| b.2);
         }
         let mut nk = self.trim_neck(w, lid, pts, &base, wn);
-        let trimmed_dbg = nk;
         let room = self.octi.room;
         let nv = |n: &super::super::exact::Neck| self.checker.check_against(&self.idx, &self.neck_items(w, lid, pts, n, wn).0, &[]).violations.len();
         let nv0 = nv(&nk);
@@ -680,11 +644,7 @@ impl<'a> Drawer<'a> {
                 nk = n;
             }
         }
-        let nk = self.neck_out_of_pads(w, lid, pts, nk);
-        if crate::dbg::on("TOPO_NECKDBG") {
-            eprintln!("NECKFIT wire {w} wn {wn:.0} plan {:?} trim {:?} fit {:?}", neck.ends.iter().flatten().map(|z| z.1.round()).collect::<Vec<_>>(), trimmed_dbg.ends.iter().flatten().map(|z| z.1.round()).collect::<Vec<_>>(), nk.ends.iter().flatten().map(|z| z.1.round()).collect::<Vec<_>>());
-        }
-        nk
+        self.neck_out_of_pads(w, lid, pts, nk)
     }
 
     /// `neck` with each zone shrunk to the smallest radius at which the run `pts` necked to `wn`
@@ -866,7 +826,6 @@ impl<'a> Drawer<'a> {
                 pre0 = pre;
             }
         }
-        let neck = self.neck_zones(w, k0 == 0, k1 == wi.passes.len());
         let pl = self.b.proj.n_layers;
         let over_passes = (k0..k1).filter(|&k| self.over[self.st.passes[wi.passes[k]].edge * pl + layer]).count();
         // Segment of the last attempt that violates; is it next to a vertex the repair inserted?
@@ -882,67 +841,6 @@ impl<'a> Drawer<'a> {
             "chord"
         };
         let bumps = last_pts.len().saturating_sub(pre0.len());
-        let deep = crate::dbg::on("TOPO_DIAG_DEEP");
-        self.only_static.store(deep, std::sync::atomic::Ordering::Relaxed);
-        let static_infeasible = deep && self.exact_fix(w, k0, k1, layer, pre0.clone(), neck).is_none();
-        self.only_static.store(false, std::sync::atomic::Ordering::Relaxed);
-        if crate::dbg::on("TOPO_DEBUG") {
-            // Diagnosis (D1): per pass of the run, the room its packed lane promised (`lmin ..
-            // rmax`) and what the neighbours drawn so far left of it (`tight_span`).
-            let pr = &self.b.proj;
-            for k in k0..k1 {
-                let pid = wi.passes[k];
-                let e = self.st.passes[pid].edge;
-                let Some((_, sl, i, lmin, rmax)) = self.slot[pid] else {
-                    eprintln!("LANE wire {w} k {k} e{e}: no fitting lane (pass layer {})", self.pass_layer[pid]);
-                    continue;
-                };
-                let (lo, hi) = self.tight_span(pid).unwrap_or((f64::NAN, f64::NAN));
-                // The lane of the pass's own layer.
-                let Some(lane) = self.lanes.get(&(e, sl)) else { continue };
-                let nb: Vec<String> = lane
-                    .pids
-                    .iter()
-                    .enumerate()
-                    .filter(|&(j, _)| j != i)
-                    .map(|(j, &q)| {
-                        let (ql, qr) = self.slot[q].map_or((f64::NAN, f64::NAN), |s| (s.3, s.4));
-                        let elen = (pr.pos[pr.edges[e][1]] - pr.pos[pr.edges[e][0]]).len();
-                        format!(
-                            "{}{}@{}[slot {:.3}..{:.3} iv {:.3}..{:.3}]",
-                            if j < i { "<" } else { ">" },
-                            self.st.passes[q].wire,
-                            self.live_x(q).map_or("-".into(), |x| format!("{:.3}", x / 1e6)),
-                            ql / 1e6,
-                            qr / 1e6,
-                            self.iv.lo[q] * elen / 1e6,
-                            self.iv.hi[q] * elen / 1e6
-                        )
-                    })
-                    .collect();
-                let [p, q] = pr.edges[e];
-                let mid = (pr.pos[p] + pr.pos[q]) * 0.5;
-                eprintln!(
-                    "LANE wire {w} k {k} e{e} p ({:.3},{:.3}) {:?} q ({:.3},{:.3}) {:?} at ({:.3},{:.3}) len {:.3}: slot {i} lmin {:.3} rmax {:.3} spare {:.3}; left by drawn neighbours {:.3}..{:.3}{} | {}",
-                    pr.pos[p].x / 1e6,
-                    -pr.pos[p].y / 1e6,
-                    pr.vkind[p],
-                    pr.pos[q].x / 1e6,
-                    -pr.pos[q].y / 1e6,
-                    pr.vkind[q],
-                    mid.x / 1e6,
-                    -mid.y / 1e6,
-                    (pr.pos[q] - pr.pos[p]).len() / 1e6,
-                    lmin / 1e6,
-                    rmax / 1e6,
-                    (rmax - lmin) / 1e6,
-                    lo / 1e6,
-                    hi / 1e6,
-                    if lo > hi + 1.0 || (hi - lo).abs() < 1.0 { " SQUEEZED" } else { "" },
-                    nb.join(" ")
-                );
-            }
-        }
         self.diag.push(Diag {
             wire: w,
             net: wi.net,
@@ -961,7 +859,6 @@ impl<'a> Drawer<'a> {
             to: e,
             pre_bad,
             bumps,
-            static_infeasible,
             against_via: last.against.strip_prefix("item:").and_then(|x| x.parse::<usize>().ok()).is_some_and(|id| self.idx.is_via(id)),
         });
     }

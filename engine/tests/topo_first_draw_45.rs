@@ -1,5 +1,5 @@
 //! first-draw-45 (docs/dev/design/first-draw-45.md): the first draw's octilinear form where a 45
-//! degree form fits. P3 `[drawing] octi_order = "sweep"` (the default since r9; "bends" is the other order): the wires get their octilinear form in
+//! degree form fits. P3 the sweep order (the only order since E1, 2026-12-09; r9 made it the default): the wires get their octilinear form in
 //! Staepelaere's sweep order (1992, OrderSegments, PDF pp. 22, 29), so a bundle is drawn from one
 //! side to the other and each wire's DP has its neighbours' room on one side only.
 //!
@@ -56,18 +56,12 @@ fn clean(r: &RouteResult) {
 /// K5: six wires beside a kept 3V3 track. Base 5571d1bd drew D1 (6.5 mm) and D2 (5.6 mm) free-angle:
 /// the draw order started in the middle of the bundle (the bend relation relates no straight
 /// chord), and every 45 degree form of D1 crossed the reserved bands of its undrawn neighbours.
-/// In the sweep order the bundle is drawn from one side: 0 free-angle, clean. The bend order
-/// (`octi_order = "bends"`) kept free-angle legs before P4; with P4's chord nodes it is clean too.
+/// In the sweep order the bundle is drawn from one side: 0 free-angle, clean.
 #[test]
 fn k5_sweep_order_draws_the_bundle_octilinear() {
-    let r = route("jst_fanout_45_close", &[("octi_order", serde_json::json!("sweep"))]);
+    let r = route("jst_fanout_45_close", &[]);
     clean(&r);
     assert!(free_angle(&r).is_empty(), "free-angle {:?}; warnings {:?}; items {:?}", free_angle(&r), r.warnings, tracks(&r));
-    // The bends order: before P4 it kept free-angle legs here; with the chord nodes of P4 the
-    // DP finds the 45 degree form in that order too.
-    let b = route("jst_fanout_45_close", &[("octi_order", serde_json::json!("bends"))]);
-    clean(&b);
-    assert!(free_angle(&b).is_empty(), "bends order: free-angle {:?}", free_angle(&b));
 }
 
 /// The wires as chained polylines per net (mm, KiCad frame), each from its first to its last point.
@@ -117,12 +111,6 @@ fn bends(pts: &[[f64; 2]]) -> usize {
 /// leg is octilinear (PAD-EXIT-AXIS closed: 45 degrees from the pad is fine, free-angle is not).
 #[test]
 fn u6_pinrow_long_bundle_is_one_octilinear_bundle() {
-    // The bends order also draws U6 without free-angle copper, but S5 leaves the bundle there
-    // (its level 2 mm below S7's): the one-bundle shape needs the sweep order, the default since
-    // first-draw-45 r9 (so the run below sets nothing: a default back at "bends" fails it).
-    let b = route("pinrow_long_bundle", &[("octi_order", serde_json::json!("bends"))]);
-    clean(&b);
-    assert!(free_angle(&b).is_empty(), "bends order: free-angle {:?}", free_angle(&b));
     let r = route("pinrow_long_bundle", &[]);
     // Debug: the tracks as JSON (net, layer, start, end in mm, KiCad frame) for the PNG.
     if let Ok(path) = std::env::var("FD45_DUMP") {
@@ -196,19 +184,6 @@ fn u6_pinrow_long_bundle_is_one_octilinear_bundle() {
     }
 }
 
-/// An unknown value is an error at load (CH-15b: no fallback; every enum's typos in model_json);
-/// on U6 the two orders leave different bundles, so a default that drifts to "bends" changes copper (r9).
-#[test]
-fn unknown_octi_order_is_a_load_error() {
-    let mut val = serde_json::to_value(Options::default()).unwrap();
-    val["octi_order"] = serde_json::json!("zigzag");
-    let e = Options::from_json(&val.to_string()).unwrap_err();
-    assert!(e.contains("unknown variant `zigzag`"), "{e}");
-    let d = route("pinrow_long_bundle", &[]);
-    let b = route("pinrow_long_bundle", &[("octi_order", serde_json::json!("bends"))]);
-    assert_ne!(tracks(&b), tracks(&d), "the fixture no longer tells the two orders apart");
-}
-
 /// first-draw-45 r7 (kills the r6 survivor STRAIGHTEN_PASSES = 1): the straightening's passes
 /// over the draw order run until one changes nothing. On the qmtech USB corner the 2nd pass still
 /// straightens (a wire straightened before its neighbours moved gets another turn) and the 3rd
@@ -222,14 +197,13 @@ fn straightening_reaches_its_fixpoint() {
     let mut val = serde_json::to_value(Options::default()).unwrap();
     val["runs"] = serde_json::json!(1);
     val["topo_rounds"] = serde_json::json!(1);
-    // The bends order (the default before r9): there the corner needs 3 passes; in the sweep
-    // order its 2nd pass already changes nothing, which a bound of 2 would pass.
-    val["octi_order"] = serde_json::json!("bends");
     let o = Options::from_value(val).unwrap();
     let r = topor_engine::route::route_with(&m, &o, &RunControl::new());
     let line = r.warnings.iter().find(|w| w.starts_with("octilinear straightening after drawing")).unwrap_or_else(|| panic!("no straightening line: {:?}", r.warnings));
     let passes: usize = line.split("draw order, ").nth(1).and_then(|x| x.split(' ').next()).and_then(|x| x.parse().ok()).expect("passes");
-    assert!(passes >= 3 && line.contains(", the last without a change)"), "{line}");
+    // sweep order (the only one since E1) still changes in pass 4 here: the passes run past 2 (kills
+    // STRAIGHTEN_PASSES = 1/2); the fixpoint form is covered by `straighten_line` below
+    assert!(passes >= 3, "{line}");
     assert!(straighten_line(3, 0.54, 0, 3, 4, true, 0.1).starts_with("octilinear straightening after drawing (draw order, 3 passes, the last without a change): 3 stretches"));
     let cut = straighten_line(9, -1.0, 2, 4, 4, false, 0.1);
     assert!(cut.contains("(draw order, 4 passes, stopped at the bound of 4 passes with changes in the last ([drawing] straighten_passes)): 9 stretches") && cut.contains("1.0 mm saved in length; 2 refused by the split guard"), "{cut}");
@@ -246,7 +220,6 @@ fn the_straightening_stops_at_the_drawing_bound() {
         let mut val = serde_json::to_value(Options::default()).unwrap();
         val["runs"] = serde_json::json!(1);
         val["topo_rounds"] = serde_json::json!(1);
-        val["octi_order"] = serde_json::json!("bends");
         val["wall_clock_s"] = serde_json::json!(8.0);
         val["timeout_overrun_s"] = serde_json::json!("none");
         val["drawing_grace_s"] = serde_json::json!(grace);
@@ -283,7 +256,7 @@ fn bundle_pull_range_limits_the_hug() {
     let order = [1, 6, 2, 3, 4, 7, 5];
     let level = |p: &[[f64; 2]]| p.windows(2).filter(|x| (x[1][1] - x[0][1]).abs() < 1e-4).map(|x| [x[0], x[1]]).max_by(|a, b| (a[1][0] - a[0][0]).abs().total_cmp(&(b[1][0] - b[0][0]).abs()));
     let gaps = |rg: f64| -> Vec<f64> {
-        let r = route("pinrow_long_bundle", &[("octi_order", serde_json::json!("sweep")), ("bundle_pull_range_mm", serde_json::json!(rg))]);
+        let r = route("pinrow_long_bundle", &[("bundle_pull_range_mm", serde_json::json!(rg))]);
         clean(&r);
         assert!(free_angle(&r).is_empty(), "range {rg}: free-angle {:?}", free_angle(&r));
         let lines: std::collections::BTreeMap<i32, Vec<[f64; 2]>> = polylines(&r).into_iter().collect();

@@ -54,9 +54,8 @@
 //! obtained (inflated-sketch §2.5), so it is measured: a violation where an over-full cut carries
 //! both parties (or the plan crosses them) is **predicted**; any other is an **`erbs_gap`**.
 //!
-//! Debug: `TOPO_RADII` puts the ERBS counts per layer in the cut report's summary;
-//! `TOPO_ERBS_DUMP=<dir>` writes every layer's ERBS (cut report: `erbs-<layer>.json`, drawing:
-//! `realise-L<n>.json`; read by `harness/erbs_accept.py`); `TOPO_ERBS_TIME` one line per stretch; `TOPO_ERBS_SLEEVE` the band, points, rough path,
+//! Debug: `TOPO_ERBS_DUMP=<dir>` writes every layer's ERBS (cut report: `erbs-<layer>.json`, drawing:
+//! `realise-L<n>.json`; read by `harness/erbs_accept.py`); `TOPO_ERBS_SLEEVE` the band, points, rough path,
 //! portals and path of every stretch (mm; `TOPO_ERBS_SLEEVE=bad`: only failed stretches and those over 1.3 x their band).
 //!
 //! Complexity per stretch: O(n log n) for n obstacle points (the triangulation; the walk and the
@@ -118,11 +117,6 @@ pub struct ErbsOpts {
     /// grown features keep `half width + clearance + margin`, so the ERBS copper keeps the rule
     /// after rounding to whole nm. 0 = exact (the model tests).
     pub margin: f64,
-    /// first-draw-45 P3 (`[drawing] octi_order`): the order of the wires for the drawing.
-    pub octi_order: OctiOrder,
-    /// draw-absorb A3 (`[drawing] band_passes`): passes of the iterated band realise per layer
-    /// ([`band_passes`]); 0 = none (main).
-    pub band_passes: usize,
     /// draw-loss-shorts B (`[drawing] via_band_side`, docs/dev/design/via-band-side.md §3 B): a
     /// planned via disc the band runs through (or wraps on its inside) is no "through" feature
     /// without a side but an obstacle on the plan's side of the band (the side of its wrapped
@@ -132,7 +126,7 @@ pub struct ErbsOpts {
 
 impl Default for ErbsOpts {
     fn default() -> Self {
-        ErbsOpts { arc_step_deg: 22.5, deadline: None, limit: None, draw_start: None, floor: None, fail_first: false, margin: 0.0, octi_order: OctiOrder::Sweep, band_passes: 0, via_band_side: false }
+        ErbsOpts { arc_step_deg: 22.5, deadline: None, limit: None, draw_start: None, floor: None, fail_first: false, margin: 0.0, via_band_side: false }
     }
 }
 
@@ -185,21 +179,6 @@ pub enum GateSrc {
     Arc(usize),
     /// A vertex of feature `f`'s outline grown by the half width and its clearance.
     Feature(usize),
-    /// draw-absorb A3 (`[drawing] band_passes`): a point of another stretch's ERBS (index into the
-    /// layer's stretches) grown by the pitch of the two: the band yields to its gap partner.
-    Band(usize),
-}
-
-/// draw-absorb A3 (`[drawing] band_passes`): a segment `a b` of the ERBS of stretch `stretch`
-/// that the yielding band must keep `r` (half both widths, the larger clearance and the margin)
-/// from, on side `left` of the yielding band's present ERBS ([`band_passes`]).
-#[derive(Clone, Copy, Debug)]
-pub struct Wall {
-    pub a: Vec2,
-    pub b: Vec2,
-    pub r: f64,
-    pub stretch: usize,
-    pub left: bool,
 }
 
 /// The obstacle behind a point: for a cut item its portal `a b` on the cut `p q` (the spokes `p a`
@@ -1184,9 +1163,7 @@ fn seg_cross(a: Vec2, b: Vec2, c: Vec2, d: Vec2) -> bool {
 /// The ERBS of stretch `si` (module documentation, steps 1-4). From `ctx`: its cut items
 /// `(cut, item)`, the stack radius per (vertex, stretch, corner), the features at the ends of
 /// over-full cuts it is on (skipped), the feature grid. O(n log n) in the obstacle points.
-/// `walls` (draw-absorb A3): segments of other stretches' ERBS the band keeps their pitch from,
-/// on the side where they lie (none in the first realise).
-fn erbs_stretch(sh: &LayerSheet, ctx: &LayerCtx, s: &Stretch, si: usize, o: &LayerOrder, opts: &ErbsOpts, walls: &[Wall]) -> Result<Erbs, String> {
+fn erbs_stretch(sh: &LayerSheet, ctx: &LayerCtx, s: &Stretch, si: usize, o: &LayerOrder, opts: &ErbsOpts) -> Result<Erbs, String> {
     // GE-7: the stretch's share of the layer's inputs ([`LayerCtx`]).
     let (fg, fclear, radius) = (&ctx.fg, ctx.fclear, &ctx.radius);
     let items: &[(usize, usize)] = ctx.per.get(&si).map_or(&[], |v| v);
@@ -1492,22 +1469,6 @@ fn erbs_stretch(sh: &LayerSheet, ctx: &LayerCtx, s: &Stretch, si: usize, o: &Lay
         }
     }
 
-    // 1d. draw-absorb A3: the gap partners' ERBS segments, grown by the pitch of the two, on the
-    // partner's side (Dayan 1997 PDF p. 32: spoke creation pushes the bands apart; Su & Dai 1997
-    // PDF p. 2: the neighbour flexes, the topology stays). The side is the partner's against the
-    // band's present ERBS (zero-width plan bands of a bundle lie on top of each other, so the
-    // partner's ERBS often crosses this band's plan band; [`band_passes`] sides it).
-    for wl in walls {
-        let left = wl.left;
-        for x in grown(&[wl.a, wl.b], wl.r, &dirs, grow) {
-            let root = if (x - wl.a).len2() <= (x - wl.b).len2() { wl.a } else { wl.b };
-            let gi = gates.len();
-            gates.push(Gate { a: x, b: x, w: s.w, src: GateSrc::Band(wl.stretch), p: root, q: root, p_left: left });
-            let dips = spoke_crossed(band, x, root);
-            cand.push((x, left, gi, s.w, if dips { Detour::Auto } else { Detour::Never }, root));
-        }
-    }
-
     // The points: tips and arcs first (a coincident feature point is the same obstacle), the
     // corridor only, then the frame.
     let mut pp = Points::new(c0, c1, s.w);
@@ -1517,7 +1478,6 @@ fn erbs_stretch(sh: &LayerSheet, ctx: &LayerCtx, s: &Stretch, si: usize, o: &Lay
         GateSrc::Cut(c) => (0, c),
         GateSrc::Arc(v) => (1, v),
         GateSrc::Feature(f) => (2, f),
-        GateSrc::Band(b) => (3, b),
     });
     settled.dedup();
     for &(p, left, gi, w, det, _) in &cand {
@@ -1541,7 +1501,6 @@ fn erbs_stretch(sh: &LayerSheet, ctx: &LayerCtx, s: &Stretch, si: usize, o: &Lay
                 GateSrc::Cut(c) => format!("C{c}"),
                 GateSrc::Arc(v) => format!("A{v}"),
                 GateSrc::Feature(f) => format!("F{f}"),
-                GateSrc::Band(b) => format!("B{b}"),
             });
             let d = match pp.det[i] {
                 Detour::Never => "N",
@@ -1628,31 +1587,29 @@ pub fn erbs_layer_with(sh: &LayerSheet, sts: &[Stretch], mine: &[usize], o: &Lay
     let mut own: Vec<usize> = mine.to_vec();
     own.sort_unstable();
     own.dedup();
-    let time = crate::dbg::on("TOPO_ERBS_TIME");
     let ids: Vec<usize> = own.into_iter().filter(|&si| sts[si].band.len() >= 2).collect();
     // par-draw phase A: every stretch is a pure unit (its obstacles come from the plan, never from
     // another ERBS) and may run on its own lane ([`super::par::map`]); the fold below takes the
     // results in stretch order. A stretch that starts after the limit is cut (`None`); from the
     // first cut one in stretch order on, every later stretch counts as cut too, as when they ran
     // one after the other (the limit only moves forward).
-    type Unit = Result<(Result<Erbs, String>, f64), ErbsStop>;
+    type Unit = Result<Result<Erbs, String>, ErbsStop>;
     let res: Vec<Unit> = super::par::map(&ids, |k, &si| {
         if let Some(why) = opts.expired() {
             return Err(why);
         }
-        let t = std::time::Instant::now();
         let r = if opts.fail_first && k == 0 {
             Err("injected sleeve failure (test hook)".to_string())
         } else {
-            erbs_stretch(sh, &ctx, &sts[si], si, o, opts, &[])
+            erbs_stretch(sh, &ctx, &sts[si], si, o, opts)
         };
-        Ok((r, t.elapsed().as_secs_f64()))
+        Ok(r)
     });
     let mut out = LayerErbs::default();
     let (kept, cut, stopped) = cut_prefix(res);
     out.timed_out += cut;
     out.stopped = stopped;
-    for (k, (r, secs)) in kept {
+    for (k, r) in kept {
         let si = ids[k];
         let s = &sts[si];
         // Debug: `TOPO_ERBS_SLEEVE=bad` prints the sleeve of a failed stretch or one longer
@@ -1660,14 +1617,8 @@ pub fn erbs_layer_with(sh: &LayerSheet, sts: &[Stretch], mine: &[usize], o: &Lay
         if crate::dbg::val("TOPO_ERBS_SLEEVE").is_some_and(|v| v == "bad") && r.as_ref().map_or(true, |e| e.len > 1.3 * e.band_len) {
             eprintln!("ERBS bad st {si} wire {} net {} layer {}: {}", s.wire, s.net, sh.l, r.as_ref().map_or_else(|m| m.clone(), |e| format!("len {:.3} mm band {:.3} mm", e.len / 1e6, e.band_len / 1e6)));
             SLEEVE_AGAIN.with(|c| c.set(true));
-            let _ = erbs_stretch(sh, &ctx, s, si, o, opts, &[]);
+            let _ = erbs_stretch(sh, &ctx, s, si, o, opts);
             SLEEVE_AGAIN.with(|c| c.set(false));
-        }
-        if time {
-            match &r {
-                Ok(e) => eprintln!("ERBS time st {si} wire {} points {} portals {} conflicts {} len/band {:.4} {:.2} ms", s.wire, e.points, e.portals, e.conflicts, e.len / e.band_len.max(1.0), secs * 1e3),
-                Err(m) => eprintln!("ERBS time st {si} wire {} FAILED {m} {:.2} ms", s.wire, secs * 1e3),
-            }
         }
         match r {
             Ok(e) => out.es.push(e),
@@ -1677,169 +1628,6 @@ pub fn erbs_layer_with(sh: &LayerSheet, sts: &[Stretch], mine: &[usize], o: &Lay
     out
 }
 
-/// draw-absorb A3 (`[drawing] band_passes`): counts of the iterated band realise of a layer.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct PassStats {
-    /// Model gaps between two stretches (`erbs_gap` violations, [`check_layer`]) before the first
-    /// pass and after the last.
-    pub gaps_before: usize,
-    pub gaps_after: usize,
-    /// Passes run; yielding stretches realised again; of those, the ones kept (cheaper).
-    pub passes: usize,
-    pub tried: usize,
-    pub moved: usize,
-}
-
-impl PassStats {
-    pub fn add(&mut self, o: &PassStats) {
-        self.gaps_before += o.gaps_before;
-        self.gaps_after += o.gaps_after;
-        self.passes = self.passes.max(o.passes);
-        self.tried += o.tried;
-        self.moved += o.moved;
-    }
-}
-
-/// Weight of a violation's depth against length in the price of a stretch in [`band_passes`]:
-/// 1 nm of clearance overlap costs as much as 10 nm of length (a push round a 50 um gap may make
-/// the band up to 0.5 mm longer before it costs more than the gap). Graded, no cutoff.
-pub const PASS_VIOL_W: f64 = 10.0;
-
-/// draw-absorb A3 (`[drawing] band_passes`, docs/dev/design/draw-absorb.md): the iterated band
-/// realise of one layer, before any copper. Per pass, every model gap between two stretches (a
-/// non-predicted [`check_layer`] violation: no over-full cut carries both) names its yielding
-/// stretch (the later by `rank`, the route order; ties by stretch id); that stretch is realised
-/// again ([`erbs_stretch`], same sleeve inputs) with its partners' ERBS segments near it as sided
-/// obstacles grown by the pitch of the two ([`Wall`]): spoke creation pushes the bands apart
-/// (Dayan 1997 PDF p. 32; Su & Dai 1997 PDF p. 2: the neighbour flexes, the topology stays;
-/// passes until nothing changes, Su & Dai PDF p. 4). A new ERBS is kept when its price (length +
-/// [`PASS_VIOL_W`] x the depth of every violation it takes part in) drops; the others are put
-/// back, to a fixpoint; a pair whose yielding band was put back lets its partner yield in the
-/// next pass. Up to `opts.band_passes` passes, fewer when no gap is left or no pair has a try left. Order-free within a pass (every yielding stretch sees the partners of the pass before;
-/// the realises run on lanes). O(passes x (yielding stretches x [`erbs_stretch`] + reverts x
-/// [`check_layer`])).
-pub fn band_passes(sh: &LayerSheet, sts: &[Stretch], o: &LayerOrder, opts: &ErbsOpts, le: &mut LayerErbs, vs: &mut Vec<Violation>, rank: &dyn Fn(usize) -> usize) -> PassStats {
-    let gap_pairs = |vs: &[Violation]| -> Vec<(usize, usize)> {
-        vs.iter()
-            .filter(|v| !v.predicted)
-            .filter_map(|v| match v.other {
-                Party::Stretch(b) => Some((v.stretch, b)),
-                _ => None,
-            })
-            .collect()
-    };
-    let mut st = PassStats { gaps_before: gap_pairs(vs).len(), ..PassStats::default() };
-    if opts.band_passes > 0 && st.gaps_before > 0 {
-        let ctx = layer_ctx(sh, o);
-        let price = |es: &[Erbs], at: &BTreeMap<usize, usize>, vs: &[Violation], si: usize| -> f64 {
-            let len = at.get(&si).map_or(0.0, |&i| es[i].len);
-            let v: f64 = vs.iter().filter(|v| v.stretch == si || v.other == Party::Stretch(si)).map(|v| v.amount).sum();
-            len + PASS_VIOL_W * v
-        };
-        let dist = |a: &[Vec2], b0: Vec2, b1: Vec2| a.windows(2).map(|w| seg_seg_dist(w[0], w[1], b0, b1)).fold(f64::INFINITY, f64::min);
-        // (yielding, partner) tries that were not kept: the next pass lets the partner yield
-        // (design note §4 A3: the band that yields by key first, then the other).
-        let mut failed: BTreeSet<(usize, usize)> = BTreeSet::new();
-        for _ in 0..opts.band_passes {
-            if opts.expired().is_some() {
-                break;
-            }
-            let pairs = gap_pairs(vs);
-            if pairs.is_empty() {
-                break;
-            }
-            st.passes += 1;
-            let at: BTreeMap<usize, usize> = le.es.iter().enumerate().map(|(i, e)| (e.stretch, i)).collect();
-            let mut yields: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
-            for (a, b) in pairs {
-                let (y, p) = if (rank(a), a) > (rank(b), b) { (a, b) } else { (b, a) };
-                let (y, p) = if failed.contains(&(y, p)) { (p, y) } else { (y, p) };
-                if !failed.contains(&(y, p)) {
-                    yields.entry(y).or_default().insert(p);
-                }
-            }
-            let jobs: Vec<(usize, Vec<Wall>)> = yields
-                .iter()
-                .filter_map(|(&y, ps)| {
-                    let ey = &le.es[*at.get(&y)?];
-                    let sy = &sts[y];
-                    let mut walls: Vec<Wall> = Vec::new();
-                    for &p in ps {
-                        let Some(&ip) = at.get(&p) else { continue };
-                        let sp = &sts[p];
-                        let r = 0.5 * (sy.w + sp.w) + sy.s.max(sp.s) + opts.margin.max(0.0);
-                        for w in le.es[ip].path.windows(2) {
-                            // Near the band, not across it (a crossing has no side), sided by
-                            // its point nearest the band.
-                            if dist(&ey.path, w[0], w[1]) >= 2.0 * r || ey.path.windows(2).any(|q| seg_cross(q[0], q[1], w[0], w[1])) {
-                                continue;
-                            }
-                            let m = (w[0] + w[1]) * 0.5;
-                            let near = [w[0], m, w[1]].into_iter().min_by(|x, y| band_dist(&ey.path, *x).total_cmp(&band_dist(&ey.path, *y))).unwrap_or(m);
-                            let (left, dn) = band_side(&ey.path, near);
-                            if dn > 1.0 {
-                                walls.push(Wall { a: w[0], b: w[1], r, stretch: p, left });
-                            }
-                        }
-                    }
-                    (!walls.is_empty()).then_some((y, walls))
-                })
-                .collect();
-            if jobs.is_empty() {
-                break;
-            }
-            let res: Vec<Option<Erbs>> = super::par::map(&jobs, |_, (y, walls)| erbs_stretch(sh, &ctx, &sts[*y], *y, o, opts, walls).ok());
-            // The topology stays (design note §4 rules): the walls only add obstacles, so the
-            // shortest path of the band's class can only get longer; a shorter one, or one that
-            // runs through a feature the first did not, left the class and is not taken.
-            let mut cand: Vec<(usize, Erbs)> = jobs
-                .iter()
-                .zip(res)
-                .filter_map(|((y, _), r)| r.map(|e| (*y, e)))
-                .filter(|(y, e)| {
-                    let old = &le.es[at[y]];
-                    e.len >= old.len - 1.0 && e.through.iter().all(|f| old.through.contains(f))
-                })
-                .collect();
-            st.tried += cand.len();
-            let (old_es, old_vs) = (le.es.clone(), vs.clone());
-            loop {
-                let mut es = old_es.clone();
-                for (y, e) in &cand {
-                    es[at[y]] = e.clone();
-                }
-                let nvs = check_layer(sh, sts, o, &es);
-                if crate::dbg::on("TOPO_A3DBG") {
-                    for (y, e) in &cand {
-                        let vio = |vs: &[Violation]| vs.iter().filter(|v| v.stretch == *y || v.other == Party::Stretch(*y)).map(|v| format!("{:?}{}{:.3}", v.other, if v.predicted { "p" } else { "g" }, v.amount / 1e6)).collect::<Vec<_>>();
-                        eprintln!("A3 L{} st {y} wire {} price {:.4} -> {:.4} mm len {:.4} -> {:.4} viol {:?} -> {:?} path {:?}", sh.l, sts[*y].wire, price(&old_es, &at, &old_vs, *y) / 1e6, price(&es, &at, &nvs, *y) / 1e6, old_es[at[y]].len / 1e6, e.len / 1e6, vio(&old_vs), vio(&nvs), e.path.iter().map(|p| ((p.x / 1e3).round() / 1e3, (p.y / 1e3).round() / 1e3)).collect::<Vec<_>>());
-                    }
-                }
-                let worse: BTreeSet<usize> = cand.iter().map(|(y, _)| *y).filter(|&y| price(&es, &at, &nvs, y) >= price(&old_es, &at, &old_vs, y) - 1.0).collect();
-                if worse.is_empty() {
-                    le.es = es;
-                    *vs = nvs;
-                    break;
-                }
-                cand.retain(|(y, _)| !worse.contains(y));
-            }
-            st.moved += cand.len();
-            if crate::dbg::on("TOPO_A3DBG") {
-                for (y, e) in &cand {
-                    eprintln!("A3 KEPT L{} st {y} wire {} len {:.4} -> {:.4} path {:?}", sh.l, sts[*y].wire, old_es[at[y]].len / 1e6, e.len / 1e6, e.path.iter().map(|p| ((p.x / 1e3).round() / 1e3, (p.y / 1e3).round() / 1e3)).collect::<Vec<_>>());
-                }
-            }
-            let kept: BTreeSet<usize> = cand.iter().map(|(y, _)| *y).collect();
-            for (y, ps) in &yields {
-                if !kept.contains(y) {
-                    failed.extend(ps.iter().map(|&p| (*y, p)));
-                }
-            }
-        }
-    }
-    st.gaps_after = gap_pairs(vs).len();
-    st
-}
 
 /// The prefix rule of the ERBS fold (par-draw phase A): the units' results in unit order; from
 /// the first cut unit (`Err`) on, every later unit counts as cut too, also one that a lane
@@ -2105,8 +1893,6 @@ pub fn check_layer_spots(sh: &LayerSheet, sts: &[Stretch], o: &LayerOrder, es: &
                 GateSrc::Feature(f) => {
                     pred_feat.insert((e.stretch, f));
                 }
-                // A settled gap wall predicts nothing: the gap stays a model gap.
-                GateSrc::Band(_) => {}
             }
         }
     }
@@ -2297,7 +2083,6 @@ pub fn dump(sh: &LayerSheet, sts: &[Stretch], le: &LayerErbs, vs: &[Violation]) 
                         GateSrc::Cut(c) => ("cut", c),
                         GateSrc::Arc(v) => ("arc", v),
                         GateSrc::Feature(f) => ("feat", f),
-                        GateSrc::Band(b) => ("band", b),
                     };
                     json!({"a": mm(g.a), "b": mm(g.b), "src": k, "id": i, "w": g.w / 1e6, "p": mm(g.p), "q": mm(g.q), "p_left": g.p_left})
                 })
@@ -2385,8 +2170,6 @@ pub struct Realised {
     /// drawn the sequential way.
     pub failed: Vec<(usize, String)>,
     pub seconds: f64,
-    /// draw-absorb A3 (`[drawing] band_passes`): the iterated band realise, all layers.
-    pub passes: PassStats,
 }
 
 /// The precedes order (Staepelaere 1992, OrderSegments, PDF p. 29: a wire is made octilinear
@@ -2432,13 +2215,6 @@ pub fn precedes(es: &[Erbs], sts: &[Stretch], o: &LayerOrder, before: &mut BTree
                     }
                 }
                 GateSrc::Feature(_) => {}
-                // draw-absorb A3: a band bent round its gap partner comes after it.
-                GateSrc::Band(b) => {
-                    let w2 = sts[b].wire;
-                    if w2 != wire {
-                        before.insert((w2, wire));
-                    }
-                }
             }
         }
     }
@@ -2578,7 +2354,6 @@ fn greedy_keep(comp: &[usize], keys: &[(u8, usize)], adj: &[BTreeSet<usize>], mo
     sel
 }
 
-pub use crate::model::OctiOrder;
 
 /// first-draw-45 P3: the sweep relation of Staepelaere 1992 (UCSC-CRL-92-39), OrderSegments: a
 /// segment `a` precedes `b` when a vertical line meets `a` below `b` (PDF p. 22); the segments
@@ -2696,12 +2471,11 @@ pub fn add_sweep(score: &BTreeMap<(usize, usize), [f64; 4]>, before: &mut BTreeS
 }
 
 /// Topological order of `given` under `before` (pairs of wires), the given order as tie-break.
-/// When every wire left has an unmet predecessor (a cycle): `Bends` takes the earliest of the given
-/// order; `Sweep` (first-draw-45 P3) the one with the least unmet weight (the pair weights of
+/// When every wire left has an unmet predecessor (a cycle): the one with the least unmet weight (the pair weights of
 /// [`add_sweep`], 1 where `weight` has none: with only bend pairs, the fewest unmet
 /// predecessors), ties in the given order, so a cycle of two bundle neighbours does not put the
 /// wire most others precede first.
-pub fn precedes_order(given: &[usize], before: &BTreeSet<(usize, usize)>, weight: &BTreeMap<(usize, usize), f64>, mode: OctiOrder) -> Vec<usize> {
+pub fn precedes_order(given: &[usize], before: &BTreeSet<(usize, usize)>, weight: &BTreeMap<(usize, usize), f64>) -> Vec<usize> {
     let pos: BTreeMap<usize, usize> = given.iter().enumerate().map(|(i, &w)| (w, i)).collect();
     let n = given.len();
     let mut succ: Vec<Vec<(usize, f64)>> = vec![Vec::new(); n];
@@ -2721,10 +2495,7 @@ pub fn precedes_order(given: &[usize], before: &BTreeSet<(usize, usize)>, weight
     let mut done = vec![false; n];
     let mut out = Vec::with_capacity(n);
     while out.len() < n {
-        let i = free.pop_first().unwrap_or_else(|| match mode {
-            OctiOrder::Bends => (0..n).find(|&i| !done[i]).expect("left"),
-            OctiOrder::Sweep => (0..n).filter(|&i| !done[i]).min_by(|&i, &j| unmet[i].total_cmp(&unmet[j]).then(i.cmp(&j))).expect("left"),
-        });
+        let i = free.pop_first().unwrap_or_else(|| (0..n).filter(|&i| !done[i]).min_by(|&i, &j| unmet[i].total_cmp(&unmet[j]).then(i.cmp(&j))).expect("left"));
         if done[i] {
             continue;
         }
@@ -2775,15 +2546,7 @@ pub fn realise(st: &super::state::State, events: &[Vec<super::refine::LEv>], pac
         if out.stopped.is_none() {
             out.stopped = le.stopped;
         }
-        let mut le = le;
-        let mut vs = check_layer(&lf.sheet, &m.stretches, o, &le.es);
-        // draw-absorb A3 (`[drawing] band_passes`): the iterated band realise (off: no pass).
-        if eo.band_passes > 0 {
-            let pos: BTreeMap<usize, usize> = given.iter().enumerate().map(|(i, &w)| (w, i)).collect();
-            let rank = |si: usize| pos.get(&m.stretches[si].wire).copied().unwrap_or(usize::MAX);
-            let ps = band_passes(&lf.sheet, &m.stretches, o, &eo, &mut le, &mut vs, &rank);
-            out.passes.add(&ps);
-        }
+        let vs = check_layer(&lf.sheet, &m.stretches, o, &le.es);
         // Debug: the drawing's ERBS per layer (harness/erbs_accept.py reads `realise-L<n>.json`).
         if let Some(d) = crate::dbg::val("TOPO_ERBS_DUMP") {
             let path = std::path::Path::new(&d).join(format!("realise-L{}.json", lf.sheet.l));
@@ -2797,15 +2560,13 @@ pub fn realise(st: &super::state::State, events: &[Vec<super::refine::LEv>], pac
             let _ = std::fs::write(path, j.to_string());
         }
         let r = report(&le, &vs);
-        // `vs` is check_layer(le.es) here (band passes keep it so); the spots of the same check.
+        // `vs` is check_layer(le.es) here the spots of the same check.
         let mut gap: BTreeMap<usize, Vec<Vec2>> = BTreeMap::new();
         for (s, at) in check_layer_spots(&lf.sheet, &m.stretches, o, &le.es).1 {
             gap.entry(s).or_default().push(at);
         }
         precedes(&le.es, &m.stretches, o, &mut before);
-        if stops.octi_order == OctiOrder::Sweep {
-            sweep_scores(&lf.sheet, &m.stretches, o, &mut sweep);
-        }
+        sweep_scores(&lf.sheet, &m.stretches, o, &mut sweep);
         for e in &le.es {
             let s = &m.stretches[e.stretch];
             out.runs.entry(s.wire).or_default().push(RunBand { layer: s.layer, s: e.pts[0], e: e.pts[e.pts.len() - 1], path: e.path.clone(), band_len: e.band_len, gaps: gap.get(&e.stretch).cloned().unwrap_or_default() });
@@ -2823,13 +2584,8 @@ pub fn realise(st: &super::state::State, events: &[Vec<super::refine::LEv>], pac
         t.erbs_gap += r.erbs_gap;
         t.worst_gap = t.worst_gap.max(r.worst_gap);
     }
-    if stops.octi_order == OctiOrder::Sweep {
-        add_sweep(&sweep, &mut before, &mut weight);
-    }
-    out.order = precedes_order(given, &before, &weight, stops.octi_order);
-    if crate::dbg::on("TOPO_ERBS_DEBUG") {
-        eprintln!("ERBS precedes {:?} given {:?} order {:?} weights {:?} sweep [vy, vx, |vy|, |vx|] {:?}", before, given, out.order, weight, sweep);
-    }
+    add_sweep(&sweep, &mut before, &mut weight);
+    out.order = precedes_order(given, &before, &weight);
     out.seconds = t0.elapsed().as_secs_f64();
     Ok(out)
 }
@@ -2881,7 +2637,7 @@ mod tests {
         let mut before = BTreeSet::new();
         add_sweep(&sc, &mut before, &mut BTreeMap::new());
         assert_eq!(before, BTreeSet::from([(0, 1), (1, 2), (2, 3), (4, 0), (5, 4)]), "{sc:?}");
-        assert_eq!(precedes_order(&[0, 1, 2, 5, 3, 4], &before, &BTreeMap::new(), OctiOrder::Sweep), vec![5, 4, 0, 1, 2, 3]);
+        assert_eq!(precedes_order(&[0, 1, 2, 5, 3, 4], &before, &BTreeMap::new()), vec![5, 4, 0, 1, 2, 3]);
         // Two groups that never meet get their own axes: a vertical pair (y) beside the chain.
         let mut sc2 = sc.clone();
         sc2.insert((8, 9), s4(-3.0e6, 0.1e6));
@@ -2907,14 +2663,10 @@ mod tests {
     fn cycle_break_takes_the_fewest_unmet_predecessors() {
         let given = [0, 1, 2, 3];
         let before = BTreeSet::from([(1, 0), (2, 0), (3, 0), (1, 2), (2, 1), (3, 1), (3, 2)]);
-        assert_eq!(precedes_order(&given, &before, &BTreeMap::new(), OctiOrder::Sweep), vec![3, 1, 2, 0]);
-        // 3 is free from the start: both modes take it; then 0 (Bends: earliest), with three
-        // unmet predecessors, against 1 (Sweep: one unmet predecessor, 2).
-        assert_eq!(precedes_order(&given, &before, &BTreeMap::new(), OctiOrder::Bends), vec![3, 0, 1, 2]);
-        // Without a cycle the modes agree (Kahn's sort, ties in the given order).
+        assert_eq!(precedes_order(&given, &before, &BTreeMap::new()), vec![3, 1, 2, 0]);
+        // Without a cycle: Kahn's sort, ties in the given order.
         let dag = BTreeSet::from([(2, 0), (3, 1)]);
-        assert_eq!(precedes_order(&given, &dag, &BTreeMap::new(), OctiOrder::Sweep), precedes_order(&given, &dag, &BTreeMap::new(), OctiOrder::Bends));
-        assert_eq!(precedes_order(&given, &dag, &BTreeMap::new(), OctiOrder::Sweep), vec![2, 0, 3, 1]);
+        assert_eq!(precedes_order(&given, &dag, &BTreeMap::new()), vec![2, 0, 3, 1]);
     }
 
     /// first-draw-45 r10 (3b, lead-approved): a sweep pair weighs its side consistency
@@ -2939,15 +2691,15 @@ mod tests {
             let (mut before, mut weight) = (BTreeSet::from([(2, 0)]), BTreeMap::new());
             add_sweep(&sc, &mut before, &mut weight);
             assert_eq!(before, BTreeSet::from([(0, 1), (1, 2), (2, 0)]));
-            assert_eq!(precedes_order(&[0, 1, 2], &before, &weight, OctiOrder::Sweep), want, "c {c}: {weight:?}");
-            assert_eq!(precedes_order(&[0, 1, 2], &before, &BTreeMap::new(), OctiOrder::Sweep), vec![0, 1, 2]);
+            assert_eq!(precedes_order(&[0, 1, 2], &before, &weight), want, "c {c}: {weight:?}");
+            assert_eq!(precedes_order(&[0, 1, 2], &before, &BTreeMap::new()), vec![0, 1, 2]);
         }
         // A bend 2-cycle 1 <-> 2 stays the bends' (no weight): the cycle break takes the given order.
         let sc = BTreeMap::from([((1, 2), s4(0.0, -5e6))]);
         let (mut before, mut weight) = (BTreeSet::from([(1, 2), (2, 1)]), BTreeMap::new());
         add_sweep(&sc, &mut before, &mut weight);
         assert!(weight.is_empty(), "{weight:?}");
-        assert_eq!(precedes_order(&[1, 2], &before, &weight, OctiOrder::Sweep), vec![1, 2]);
+        assert_eq!(precedes_order(&[1, 2], &before, &weight), vec![1, 2]);
         // One bend pair the other way (no 2-cycle) still wins outright.
         let (mut before, mut weight) = (BTreeSet::from([(1, 2)]), BTreeMap::new());
         add_sweep(&sc, &mut before, &mut weight);

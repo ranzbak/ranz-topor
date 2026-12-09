@@ -17,8 +17,6 @@ pub(super) struct RunOut {
     /// The run ended BECAUSE its routes were stable (the loop's or the run's stop at stable), not
     /// because it reached the cycle cap with stable recorded (a dialog run goes on past stable).
     pub(super) stable_stop: bool,
-    /// TW3 D2: its TopoR loop ended at the re-lay budget (`[optimize] loop_relays`).
-    pub(super) relay_stop: bool,
     /// time-limit-fix: its TopoR loop ended at the loop's own time share
     /// (`[optimize] loop_time_share`) before the time limit passed, and nothing cut it after.
     pub(super) share_stop: bool,
@@ -34,8 +32,6 @@ pub(super) struct RunOut {
     /// Its summary for the report, and its cycle by cycle line.
     pub(super) line: String,
     pub(super) cycles_line: String,
-    /// CO-2: its variant table's report line (in `result.warnings`), for a role pick's row.
-    pub(super) table_line: String,
 }
 
 /// The coordinator of the runs of one call: the progress fields of M-B0 over all runs.
@@ -418,7 +414,6 @@ pub(super) struct Run {
     pub(super) notes: Vec<String>,
     pub(super) time_hit: bool,
     pub(super) stable_stop: bool,
-    pub(super) relay_stop: bool,
     /// time-limit-fix: see [`RunOut::share_stop`], [`RunOut::loop_cycles`], [`RunOut::loop_end_s`].
     pub(super) share_stop: bool,
     pub(super) loop_cycles: usize,
@@ -450,7 +445,6 @@ impl Run {
             notes: Vec::new(),
             time_hit: false,
             stable_stop: false,
-            relay_stop: false,
             share_stop: false,
             loop_cycles: 0,
             loop_end_s: 0.0,
@@ -556,7 +550,7 @@ impl Run {
             }
             if let Some(e) = loop_end.filter(|_| ro.skipped.is_some()) {
                 // A run whose pick another run draws still ended its loop: stable or cut by the limit.
-                // (Its stable_stop / relay_stop are never read: it offered nothing, so `finish` has
+                // (Its stable_stop is never read: it offered nothing, so `finish` has
                 // no pick for it.)
                 self.apply_loop_end(e, cycle, interrupted);
             }
@@ -668,9 +662,6 @@ impl Run {
                 }
             };
             let tag = drew.as_ref().map(|d| format!(" (table row {}: {})", d.label, d.roles.iter().map(|r| r.name()).collect::<Vec<_>>().join(", "))).unwrap_or_default();
-            if crate::dbg::on("TOPO_FUSEDBG") {
-                eprintln!("STITCH variant: round {cycle}");
-            }
             let (r, c) = stitched(with_counts(result), crit);
             (cyc_err, cyc_viol) = (c.errors, c.violations);
             if !past() || self.arch.items.is_empty() {
@@ -751,14 +742,13 @@ impl Run {
 
     /// CO-1: the one mapping of the TopoR loop's end `e` (in round `cycle`) to the run's flags.
     /// `interrupted`: the limit or a Cancel cut the round's drawing, so the loop's own stop
-    /// (stable, re-lay budget, time share) is no longer what ended the run. A round that drew
+    /// (stable, time share) is no longer what ended the run. A round that drew
     /// nothing (its pick another run draws) is never interrupted.
     fn apply_loop_end(&mut self, e: LoopEnd, cycle: usize, interrupted: bool) {
         if e.stable {
             self.stable_at.get_or_insert(cycle);
         }
         self.stable_stop = e.stopped_stable && !interrupted;
-        self.relay_stop = e.relay_stop && !interrupted;
         self.time_hit = e.time_hit || interrupted;
         (self.share_stop, self.loop_cycles, self.loop_end_s) = (e.share_stop && !interrupted, e.cycles, e.at_s);
     }
@@ -774,8 +764,7 @@ impl Run {
         let crit = self.arch.items[pick].crit;
         let mut best = self.arch.items[pick].payload.result.clone();
         best.variants = self.arch.table(Some(pick), &obj);
-        let table_line = format!("{} ({} offered)", table_text(&best.variants, &obj), self.arch.offered);
-        best.warnings.push(table_line.clone());
+        best.warnings.push(format!("{} ({} offered)", table_text(&best.variants, &obj), self.arch.offered));
         let run = if opts.runs.max(1) == 1 { String::new() } else { format!("run {} ", self.k + 1) };
         let stable_txt = match self.stable_at {
             Some(s) => format!("stable after cycle {s}"),
@@ -802,7 +791,7 @@ impl Run {
             self.arch.items[pick].payload.cycle,
             self.busy_s
         );
-        Ok(RunOut { k: self.k, rows_drawn: std::mem::take(&mut self.rows_drawn), result: best, crit, time_hit: self.time_hit, stable_stop: self.stable_stop, relay_stop: self.relay_stop, share_stop: self.share_stop, loop_cycles: self.loop_cycles, loop_end_s: self.loop_end_s, draw_cut: self.draw_cut, stable: self.stable_at.is_some(), line, cycles_line, table_line })
+        Ok(RunOut { k: self.k, rows_drawn: std::mem::take(&mut self.rows_drawn), result: best, crit, time_hit: self.time_hit, stable_stop: self.stable_stop, share_stop: self.share_stop, loop_cycles: self.loop_cycles, loop_end_s: self.loop_end_s, draw_cut: self.draw_cut, stable: self.stable_at.is_some(), line, cycles_line })
     }
 }
 

@@ -33,8 +33,8 @@
 //!    to the first item, the half width of an own-net junction), then per item its width and the
 //!    gap to its neighbour; the tip is the item's centre line (`tip_p(i) = end + sum of the
 //!    widths and gaps before i + w_i / 2`). The same terms as [`super::demand::need_by`] (an
-//!    own-net run at an end sits on the end vertex; `[capacity] mixed_clearance` pairwise or
-//!    conservative; a courtyard regime replaces the clearances), so the tips agree with the
+//!    own-net run at an end sits on the end vertex; pairwise or
+//!    conservative clearance; a courtyard regime replaces the clearances), so the tips agree with the
 //!    plan's need. Distances are in the sheet's planning norm (the cut's `cap`): the octagonal
 //!    length for octilinear (Staepelaere eq. 1.2, PDF p. 12), Euclidean for smooth.
 //!    **Distant features** (Popov 2012 pp. 120-121): the sheet keeps every critical cut from a
@@ -54,7 +54,6 @@
 //!    smooth.
 //!
 //! Nothing reads this yet (step c draws from the tips and radii).
-//! Debug: `TOPO_RADII=1` with a cut report prints the summary of the plan handed to the drawing.
 //!
 //! Complexity per layer: O(items x curve segments of their stretch) for the keys (a bounding-box
 //! reject per segment), O(n log n) per cut for the order and the disagreement count, O(e log e)

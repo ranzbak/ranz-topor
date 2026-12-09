@@ -38,7 +38,7 @@ The forced (never-drop) DP is in [forced-draw.md](forced-draw.md), fork zones an
 - **Joint-loser corridors** (r10, `loser_corridors`): a leg inside a joint loser's ERBS corridor is priced like a lane
   zone, `room x length x (x + x^2)`. Graded, no wall. Drawing the losers first (mechanism C) fixed tw2 swap_vias but
   cost esp +15 DRC; it was an opt-in debug arm and is gone.
-- **P3 sweep order** (`[drawing] octi_order = "sweep"`, default since r9; `"bends"` = the bend relation only).
+- **P3 sweep order** (the only order since E1, 2026-12-09; before, `[drawing] octi_order = "sweep"` was the default and `"bends"` the bend relation only).
   Staepelaere 1992 OrderSegments: a precedes b if a vertical line meets a below b (PDF p. 22); acyclic per segment,
   a topological sort gives the transformation order (PDF p. 29); each segment is pushed onto the transformed ones below
   it (PDF pp. 16, 33). Besides the bend relation (`erbs::precedes`), two consecutive items of a cut get "the lower one

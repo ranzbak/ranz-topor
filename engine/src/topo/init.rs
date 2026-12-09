@@ -312,7 +312,7 @@ pub enum CrossLayer {
 /// the crossing: a stretch held to one layer narrows this wire's pin to the others; when none is
 /// left, a via (this wire takes another layer its triangle allows, else the other wire leaves its
 /// layer); when neither triangle allows another layer, unlayerable. With `vias` false
-/// (`[search] crossing_vias = "crossing"`, the default) only the unlayerable case is reported and
+/// (the crossing price stands for the via pair) only the unlayerable case is reported and
 /// the pin is left as it was: the `crossing` price (TopoR: a 13-20 mm detour rather than a via
 /// pair) already stands for the layer change. O(1).
 pub fn cross_pin(pin: u64, mine: u64, held: u64, oall: u64, vias: bool) -> (CrossLayer, u64) {
@@ -320,7 +320,7 @@ pub fn cross_pin(pin: u64, mine: u64, held: u64, oall: u64, vias: bool) -> (Cros
     if vias || r.0 == CrossLayer::Unlayerable {
         r
     } else {
-        // `[search] crossing_vias = "crossing"`: the crossing price stands for the via pair.
+        // the crossing price stands for the via pair.
         (CrossLayer::Free, pin)
     }
 }
@@ -515,7 +515,7 @@ impl Search<'_, '_> {
             cross += wt.site_mm * own_site.min(osite);
             // thick-layer r3: a layer-free connection whose path keeps a free layer here pays
             // `free_mul` of the crossing price (graded by its pin state, no cutoff).
-            // With `crossing_vias = "crossing"` `k` is always Free: the crossing's own layers decide.
+            // `k` is always Free: the crossing's own layers decide.
             let fm = if free_mul < 1.0 && cross_pin_full(pin, mine, held, oall).0 == CrossLayer::Free { free_mul } else { 1.0 };
             cross += wt.cross_mm * fm
                 + match k {
@@ -1100,9 +1100,6 @@ impl<'p> State<'p> {
             let (t, e, g, seed, pin) = (n.into, n.e, n.g, n.seed, n.pin);
             let fr = From { px: n.pt, root: n.root, iv: n.iv, base: n.cost, base_root: n.croot };
             s.expand(t, End::Gap(e, g), Some(e), fr, i, seed, None, pin);
-        }
-        if crate::dbg::on("P2_PROF") {
-            eprintln!("conn {}: expansions {expansions}, nodes {}, cost {:.1}, w {:.2}", c.net, s.nodes.len(), s.goal.map_or(-1.0, |g| g.0), c.w / MM);
         }
         if crate::dbg::on("TOPO_TREEDBG") {
             eprintln!("TREEGOAL net {} srcs {} dsts {} cost {:?} expansions {expansions}", c.net, src.len(), dst.len(), s.goal.map(|g| (g.0, g.3, g.4)));

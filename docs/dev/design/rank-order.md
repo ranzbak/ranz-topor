@@ -17,14 +17,14 @@ A lexicographic order: the first key that differs (by more than 1e-9) decides, l
 | `vias` | vias | count |
 | `length` | total length | mm |
 | `necking` | `neck_mm_per_mm2 x mm2 + neck_via_mm x vias` | mm-eq |
-| `score` | the pick's combined value (below) | mm (mm² for objective = area) |
+| `score` | the pick's combined value (below) | mm |
 | `area` | occupied area | mm² |
 | `penalty` | graded violation price | mm |
 | `shrinkages` | necked stretches | count |
 
 `score` stays the one weighted sum the pick already defines (`Objective::ranked_value`):
 `best` = length + weight.via x (vias + ω extra) + necking (+ penalty with `best_penalty`);
-`errors_weighted` = length + weight.via x vias + penalty; `objective = area` = area + penalty.
+`errors_weighted` = length + weight.via x vias + penalty.
 Every weight in it is already an option (`[factors] weight.via`, `[vias] priority_weight`,
 `neck_mm_per_mm2`, `neck_via_mm`, `best_penalty`); `errors` uses `error_weights`, `short_weight`,
 `nosite_depth`. No new weight.

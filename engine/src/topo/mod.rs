@@ -50,7 +50,6 @@ pub mod joint;
 pub mod state;
 pub mod stitch;
 pub mod table;
-pub mod fusepour;
 pub mod netconn;
 pub mod tidy;
 pub mod trace;

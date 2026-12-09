@@ -960,23 +960,6 @@ impl PourReach {
         self.lost_pads.is_empty() && self.lost_vias.is_empty()
     }
 
-    /// Debug dump (TOPO_POURDUMP): one text header line per raster `pour layer x0 y0 res nx ny`
-    /// (math frame, nm), then `nx*ny` little-endian u32 island labels, then one byte per island
-    /// (1 = in the main component), per raster in key order.
-    pub fn dump(&self, path: &str) {
-        let mut buf: Vec<u8> = Vec::new();
-        for ((zi, l), r) in &self.rasters {
-            buf.extend(format!("{zi} {l} {} {} {} {} {} {}\n", r.x0, r.y0, r.res, r.nx, r.ny, r.n_islands()).as_bytes());
-            for v in &r.label {
-                buf.extend(v.to_le_bytes());
-            }
-            for &m in &r.in_main[1..] {
-                buf.push(u8::from(m));
-            }
-        }
-        let _ = std::fs::write(path, buf);
-    }
-
     /// The raster of pour `pour` on `layer`, when there is one.
     pub fn raster(&self, pour: usize, layer: u32) -> Option<&Raster> {
         self.rasters.get(&(pour, layer))

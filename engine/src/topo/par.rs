@@ -73,10 +73,10 @@ impl Drop for ModeGuard {
     }
 }
 
-/// Debug runs whose output must stay in unit order (`TOPO_ERBS_TIME`, `TOPO_ERBS_SLEEVE`): one lane.
+/// Debug runs whose output must stay in unit order (`TOPO_ERBS_SLEEVE`): one lane.
 fn serial_debug() -> bool {
     static S: OnceLock<bool> = OnceLock::new();
-    *S.get_or_init(|| crate::dbg::on("TOPO_ERBS_TIME") || crate::dbg::on("TOPO_ERBS_SLEEVE"))
+    *S.get_or_init(|| crate::dbg::on("TOPO_ERBS_SLEEVE"))
 }
 
 /// Test hook (`TestOpts::draw_test_reverse`): in every 16th call on

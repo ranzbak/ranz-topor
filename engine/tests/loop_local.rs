@@ -276,6 +276,7 @@ fn laid_on(n_layers: usize, both: bool) -> (BoardModel, &'static Board, State<'s
     let b: &'static Board = Box::leak(Box::new(b));
     let wt = InitWeights::default();
     let mut st = State::new(&b.proj);
+    st.taut_len = false; // set-up geometry measured with even lengths (E1 made taut the State default)
     for (net, ra, rb) in [(1, "A1", "A2"), (2, "B1", "B2"), (3, "C1", "C2"), (6, "F1", "F2"), (5, "E1", "E2"), (7, "G1", "G2")] {
         st.route_conn(&conn(&m, b, net, ra, rb), &wt, 1.0).expect("routed");
     }
@@ -399,7 +400,7 @@ fn local_layering_of_a_null_move_changes_nothing() {
 /// The options of a short TopoR loop on the fan (`extra`: JSON fields).
 fn loop_opts(extra: &str) -> Options {
     let mut o: serde_json::Map<String, serde_json::Value> =
-        serde_json::from_str(r#"{"wall_clock_s": 86400.0, "search_length": "taut", "topo_rounds": 3, "runs": 1, "seed": 3}"#).unwrap();
+        serde_json::from_str(r#"{"wall_clock_s": 86400.0, "topo_rounds": 3, "runs": 1, "seed": 3}"#).unwrap();
     let more: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&format!("{{{extra}}}")).unwrap();
     o.extend(more);
     Options::from_json(&serde_json::Value::Object(o).to_string()).unwrap()
@@ -421,20 +422,17 @@ fn judge_line(m: &BoardModel, o: &Options) -> (f64, f64, String) {
 
 /// Step B (acceptance counter): on the fan with its moves (2 and 4 layers, a three-pad net for a
 /// junction), the local judge layers the whole board at most 4 times per cycle and every re-lay
-/// locally; the global judge layers the whole board per re-lay.
+/// locally.
 #[test]
 fn local_judge_layers_the_board_a_few_times_per_cycle() {
     for n_layers in [2, 4] {
         let mut pads = fan_pads();
         pads.push(("F3", 6, 26.0, 4.0, 1.0, 1.0, 0));
         let m = board_layers(30.0, 20.0, 8, &pads, n_layers);
-        let (g, gl, lg) = judge_line(&m, &loop_opts(r#""loop_judge": "global""#));
-        let (l, ll, ln) = judge_line(&m, &loop_opts(r#""loop_judge": "local""#));
+        let (l, ll, ln) = judge_line(&m, &loop_opts(""));
         assert!(l <= 4.0, "{n_layers} layers, local: {ln}");
         assert!(ll > 0.0, "{n_layers} layers, local re-lays: {ln}");
-        assert!(gl == 0.0 && g > l, "{n_layers} layers, global: {lg} vs local {ln}");
-        assert!(lg.contains("loop_judge = \"global\"") && ln.contains("loop_judge = \"local\""));
-        eprintln!("{n_layers} layers:\n  {lg}\n  {ln}");
+        eprintln!("{n_layers} layers:\n  {ln}");
     }
 }
 
@@ -533,7 +531,7 @@ fn local_judge_keeps_every_partner_link_with_trees() {
         pads.push(("A3", 1, 15.0, 3.5, 1.0, 1.0, 0));
         let m = board_layers(30.0, 20.0, 8, &pads, n_layers);
         for seed in [1, 2, 3] {
-            let (_, _, l) = judge_line(&m, &loop_opts(&format!(r#""loop_judge": "local", "topo_rounds": 4, "seed": {seed}"#)));
+            let (_, _, l) = judge_line(&m, &loop_opts(&format!(r#""topo_rounds": 4, "seed": {seed}"#)));
             assert!(l.contains("TOPO_LOCALCHECK: 0 partner faults"), "{n_layers} layers seed {seed}: {l}");
             eprintln!("{n_layers} layers seed {seed}: {l}");
         }
@@ -564,11 +562,11 @@ fn local_depth_two_frees_more_and_stays_exact() {
         pads.push(("B3", 2, 4.0, 17.0, 1.0, 1.0, 2));
         let m = board_layers(30.0, 20.0, 8, &pads, n_layers);
         for d in [1, 2] {
-            let (_, l, line) = judge_line(&m, &loop_opts(&format!(r#""loop_judge": "local", "local_depth": {d}, "oblique_price": 1.0"#)));
+            let (_, l, line) = judge_line(&m, &loop_opts(&format!(r#""local_depth": {d}, "oblique_price": 1.0"#)));
             assert!(l > 0.0 && line.contains("TOPO_LOCALCHECK: 0 partner faults, 0 unpriced held-held crossings, 0 stale held events"), "oblique price on, depth {d}: {line}");
         }
-        let (_, l1, d1) = judge_line(&m, &loop_opts(r#""loop_judge": "local", "local_depth": 1, "oblique_price": 0.0"#));
-        let (_, l2, d2) = judge_line(&m, &loop_opts(r#""loop_judge": "local", "local_depth": 2, "oblique_price": 0.0"#));
+        let (_, l1, d1) = judge_line(&m, &loop_opts(r#""local_depth": 1, "oblique_price": 0.0"#));
+        let (_, l2, d2) = judge_line(&m, &loop_opts(r#""local_depth": 2, "oblique_price": 0.0"#));
         eprintln!("{n_layers} layers:\n  depth 1: {d1}\n  depth 2: {d2}");
         assert!(l1 > 0.0 && l2 > 0.0, "{n_layers} layers: local re-lays {d1} / {d2}");
         assert!(mean_free(&d2) >= mean_free(&d1), "{n_layers} layers: depth 2 frees fewer: {d1} / {d2}");
@@ -615,7 +613,7 @@ fn drill_relocated_site(holes: Vec<(topor_engine::geom::Vec2, f64)>) -> (BoardMo
     let (rv, c) = (0.5 * rule.via_d as f64, m.rules.clearance_of(1) as f64);
     let (via_r, clear, via_via, alt_r, via_via_k) = (|_: i32| rv, |_: i32| c, |_: i32, _: i32| 2.0 * rv + c, |_: i32| Vec::new(), |_: i32, _: usize, _: i32| 2.0 * rv + c);
     let vh = 0.5 * rule.via_drill as f64 + m.rules.hole_to_hole as f64;
-    let cx = ViaCtx { st: &st, margin: 0.0, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: false, grid: None, site_slack: 0.0, window_taut: false, graded: true, alt_r: &alt_r, via_via_k: &via_via_k, pair_net: &|_| false, via_hole: &|_, _| vh, price: topor_engine::topo::viaopt::SitePrice::of(&topor_engine::topo::factors::Registry::standard(), (m.rules.default.width + m.rules.default.clearance) as f64) };
+    let cx = ViaCtx { st: &st, margin: 0.0, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: false, grid: None, site_slack: 0.0, alt_r: &alt_r, via_via_k: &via_via_k, pair_net: &|_| false, via_hole: &|_, _| vh, price: topor_engine::topo::viaopt::SitePrice::of(&topor_engine::topo::factors::Registry::standard(), (m.rules.default.width + m.rules.default.clearance) as f64) };
     let mut plans = std::collections::BTreeMap::from([(w, pl)]);
     let (sites, rep) = relocate_vias(&cx, &mut plans, &evl, None);
     (m, sites[&(w, 0)].1, rep.tight.contains(&(w, 0)))
@@ -677,7 +675,7 @@ fn bent_relocated_site(price: topor_engine::topo::viaopt::SitePrice) -> ((f64, f
     let rule = m.rules.net_rule(1);
     let (rv, c) = (0.5 * rule.via_d as f64, m.rules.clearance_of(1) as f64);
     let (via_r, clear, via_via, alt_r, via_via_k) = (|_: i32| rv, |_: i32| c, |_: i32, _: i32| 2.0 * rv + c, |_: i32| Vec::new(), |_: i32, _: usize, _: i32| 2.0 * rv + c);
-    let cx = ViaCtx { st: &st, margin: 0.0, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: false, grid: None, site_slack: 0.0, window_taut: false, graded: true, alt_r: &alt_r, via_via_k: &via_via_k, pair_net: &|_| false, via_hole: &|_, _| f64::NEG_INFINITY, price };
+    let cx = ViaCtx { st: &st, margin: 0.0, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: false, grid: None, site_slack: 0.0, alt_r: &alt_r, via_via_k: &via_via_k, pair_net: &|_| false, via_hole: &|_, _| f64::NEG_INFINITY, price };
     let mut plans = std::collections::BTreeMap::from([(w, pl)]);
     let mut pk = Pk(&mut cm, &evl);
     let (sites, _) = relocate_vias(&cx, &mut plans, &evl, Some(&mut pk));
@@ -807,7 +805,7 @@ fn loop_first_measure_reuses_the_final_cap_model() {
     pads.push(("F3", 6, 26.0, 4.0, 1.0, 1.0, 0));
     let m = board_layers(30.0, 20.0, 8, &pads, 2);
     let before = topor_engine::topo::refine::meter::REUSE_PTR_MISS.load(Relaxed);
-    judge_line(&m, &loop_opts(r#""loop_judge": "local""#));
+    judge_line(&m, &loop_opts(""));
     assert_eq!(topor_engine::topo::refine::meter::REUSE_PTR_MISS.load(Relaxed), before, "a measure saw the final model of another packer");
 }
 
@@ -829,6 +827,7 @@ fn the_relocation_room_keeps_grading_inside_the_own_pad() {
     let b = board::build(&m, &BuildOpts::for_options(&Options::default())).unwrap();
     let wt = InitWeights::default();
     let mut st = State::new(&b.proj);
+    st.taut_len = false; // set-up geometry measured with even lengths (E1 made taut the State default)
     for (net, ra, rb) in [(2, "X1", "X2"), (3, "Y1", "Y2"), (1, "W1", "W2")] {
         st.route_conn(&conn(&m, &b, net, ra, rb), &wt, 1.0).expect("routed");
     }
@@ -843,7 +842,7 @@ fn the_relocation_room_keeps_grading_inside_the_own_pad() {
     let (via_r, clear, via_via, alt_r, via_via_k) = (|_: i32| rv, |_: i32| c, |_: i32, _: i32| 2.0 * rv + c, |_: i32| Vec::new(), |_: i32, _: usize, _: i32| 2.0 * rv + c);
     let std = SitePrice::of(&Registry::standard(), 450_000.0);
     let site = |price: SitePrice| {
-        let cx = ViaCtx { st: &st, margin: 0.0, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: false, grid: None, site_slack: 0.0, window_taut: false, graded: true, alt_r: &alt_r, via_via_k: &via_via_k, pair_net: &|_| false, via_hole: &|_, _| f64::NEG_INFINITY, price };
+        let cx = ViaCtx { st: &st, margin: 0.0, via_r: &via_r, clear: &clear, via_via: &via_via, pair_room: false, grid: None, site_slack: 0.0, alt_r: &alt_r, via_via_k: &via_via_k, pair_net: &|_| false, via_hole: &|_, _| f64::NEG_INFINITY, price };
         let (sites, _) = relocate_vias(&cx, &mut std::collections::BTreeMap::from([(w, pl.clone())]), &evl, None);
         let p = sites[&(w, 0)].1;
         (p.x / MM, -p.y / MM)

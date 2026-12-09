@@ -254,8 +254,6 @@ impl Bounds {
 /// 107 / 58, 2 um (the S2a value) 115 / 60. 10 nm is far below any fab or DRC resolution.
 pub const DRAW_TOL_NM: f64 = 10.0;
 
-/// [`Packer::via_cands`] cache key: triangle, net, radius bits, clearance bits.
-type ViaCandKey = (usize, i32, u64, u64);
 /// [`Packer::point_free_cached`]: (point x bits, point y bits, net, clearance bits).
 type PointFreeKey = (u64, u64, i32, u64);
 
@@ -433,8 +431,6 @@ pub struct Packer<'a> {
     /// shared by every capacity model built on this packer (the CM1 cost was its rebuild per
     /// model). Filled only for the packer's own projection ([`Packer::same_proj`]).
     pub(crate) via_static: super::viacut::GeoCache,
-    /// tw4-r2: [`Packer::via_cands`] per (triangle, net, radius bits, clearance bits).
-    via_cands: Mutex<FxHashMap<ViaCandKey, Arc<Vec<Vec2>>>>,
     /// site-price-cost: [`super::cutflow::point_free`] per (point bits, net, clearance bits), a
     /// function of the static board alone ([`Packer::point_free_cached`]).
     point_free: Mutex<FxHashMap<PointFreeKey, f64>>,
@@ -473,21 +469,12 @@ pub struct Packer<'a> {
     /// passage room its lane may shift in when a via site is measured against it
     /// ([`super::refine`] `Frame::shifted_lanes`); 0 = the taut tracks are walls.
     pub site_slack: f64,
-    /// thick-layer r4 (`[vias] site_window = "taut"`): the via window ends at the bounding
-    /// crossers' taut crossings, not at their shifted lanes' crossings.
-    pub site_window_taut: bool,
     /// 5.4 `[vias] between_crossings`: via intervals exclude the triangles of their events
     /// ([`super::refine::via_ranges`]).
     pub via_between: bool,
     /// CM1 (`[capacity] via_cuts`): the planned vias are features of the capacity test (their
     /// gap cuts, [`super::viacut`]), measured in this planning norm; `None` = off.
     pub via_cuts: Option<super::sheet::Norm>,
-    /// tw4-r2 (`[capacity] via_best_point`): price a via's cuts at the least-over site point of
-    /// its triangle ([`Packer::via_cands`]).
-    pub via_best: bool,
-    /// tw4-r2 (`[capacity] via_over_ramp`, nm): the over-full via price ramps from 0 over this
-    /// overage ([`super::viacut::price`]); 0 = the step at zero.
-    pub via_ramp: f64,
     /// bundle-turn (`[capacity] oblique_price`, mm per mm): the per-edge model counts an
     /// edge-layer over-full only when it does not fit at the factors its passes reach inside
     /// their sleeves ([`Taut::sq`]); the oblique overage beyond that is priced at this weight
@@ -512,8 +499,6 @@ pub struct Packer<'a> {
     /// tw4-r2 (1) (`[capacity] pad_exits`): the planned pad exits are terms of the capacity model
     /// ([`super::padexit`]); with via_cuts only.
     pub pad_exits: bool,
-    /// tw4-r2 (1): with `pad_exits`, also the static term (a) (`[capacity] pad_exit_static`).
-    pub pad_exit_static: bool,
     /// tw4-r2 (1): the neck floor of every net (nm, [`neck_floor`] before the `min(w)`); nets
     /// not listed: `exit_floor0`.
     pub(crate) exit_floor: FxHashMap<i32, f64>,
@@ -584,22 +569,17 @@ impl<'a> Packer<'a> {
             site_planned: false,
             site_lanes: false,
             site_slack: 1.0,
-            site_window_taut: false,
             via_between: false,
             via_cuts: None,
-            via_best: false,
-            via_ramp: 0.0,
             oblique_price: 0.0,
             via_disc_h: false,
             site_price: false,
             dp_pair: std::collections::BTreeSet::new(),
             lead_ends: Vec::new(),
             pad_exits: false,
-            pad_exit_static: false,
             exit_floor: fxmap(),
             exit_floor0: 0.0,
             exit_cache: Mutex::new(fxmap()),
-            via_cands: Mutex::new(fxmap()),
             point_free: Mutex::new(fxmap()),
             octi: false,
             cuts: None,
@@ -723,17 +703,13 @@ impl<'a> Packer<'a> {
         p.site_planned = opts.via_site_planned;
         p.site_lanes = opts.via_site_lanes && opts.via_site_planned; // documented "with site_planned" (r5 L3)
         p.site_slack = opts.via_site_slack.clamp(0.0, 1.0);
-        p.site_window_taut = opts.via_site_window == crate::model::ViaSiteWindow::Taut;
         p.via_between = opts.via_between;
         p.via_cuts = opts.via_cuts.then(|| super::sheet::Norm::for_style(opts.draw_style));
-        p.via_best = opts.via_best_point;
-        p.via_ramp = opts.via_over_ramp_mm.max(0.0) * 1e6;
         p.oblique_price = opts.oblique_price.max(0.0);
         p.via_disc_h = opts.via_disc_height;
         p.site_price = opts.via_site_price == crate::model::ViaSitePrice::Graded;
         p.dp_pair = model.rules.diff_pairs.iter().filter(|r| r.p != r.n).flat_map(|r| [(r.p, r.n), (r.n, r.p)]).collect();
         p.pad_exits = opts.pad_exits && opts.via_cuts;
-        p.pad_exit_static = opts.pad_exit_static;
         let floor = |net: i32| neck_floor(&model.rules, net, f64::INFINITY);
         p.exit_floor0 = floor(0);
         p.exit_floor = model.nets.iter().map(|n| (n.code, floor(n.code))).collect();
@@ -797,21 +773,6 @@ impl<'a> Packer<'a> {
     /// site-price-cost (tests, diagnosis): the keys [`Packer::point_free_cached`] holds. O(1).
     pub fn point_free_memo_len(&self) -> usize {
         lock(&self.point_free).len()
-    }
-
-    /// tw4-r2 (`[capacity] via_best_point`): the site points of triangle `t`
-    /// ([`tri_site_points`], in their order) where a via of `net` (diameter `d`, clearance `s`)
-    /// has static room ([`super::cutflow::point_free`] at least the radius); the first is
-    /// [`Packer::via_point_cached`]'s point when any has room. Cached per (triangle, net, radius,
-    /// clearance). O(9 x obstacles) on the first call, O(1) after.
-    pub fn via_cands(&self, t: usize, net: i32, d: f64, s: f64) -> Arc<Vec<Vec2>> {
-        let key = (t, net, (0.5 * d).to_bits(), s.to_bits());
-        if let Some(c) = lock(&self.via_cands).get(&key) {
-            return c.clone();
-        }
-        let [a, b, c] = self.pr.tris[t].map(|v| self.pr.pos[v]);
-        let pts: Vec<Vec2> = tri_site_points(a, b, c).into_iter().filter(|&q| super::cutflow::point_free(self.pr, self, q, net, s) >= 0.5 * d).collect();
-        lock(&self.via_cands).entry(key).or_insert(Arc::new(pts)).clone()
     }
 
     /// tw4 T2: the static gap cuts of a via of `net` at `at` in triangle `t` of the projection

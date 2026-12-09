@@ -102,7 +102,7 @@ fn crossing_of_two_wires_held_to_one_layer_moves_off_the_foreign_pad() {
         st.route_conn(&conn(&m, &b, 2, "B1", "B2"), &wt, 1.0).expect("N2 routed");
         st.route_conn(&conn(&m, &b, 1, "A1", "A2"), &wt, 1.0).expect("N1 routed");
         let lr = layers::assign(&st, &|o| b.smd_layer(o), &LayerParams::default());
-        assert!(lr.unlayerable.is_empty(), "crossing_vias {vias}: crossings that cannot be layered at {:?}", lr.unlayerable);
+        assert!(lr.unlayerable.is_empty(), "cross_vias {vias}: crossings that cannot be layered at {:?}", lr.unlayerable);
         assert!(lr.vias >= 1);
     }
 }
@@ -121,7 +121,7 @@ fn cross_pin_cases() {
     assert_eq!(cross_pin(f, f, f, both, true), (CrossLayer::Via, f));
     // Neither triangle allows another layer: unlayerable.
     assert_eq!(cross_pin(f, f, f, f, true), (CrossLayer::Unlayerable, f));
-    // crossing_vias = "crossing": the via case is the crossing price's, the pin stays.
+    // cross_vias off: the via case is the crossing price's, the pin stays.
     assert_eq!(cross_pin(f, both, f, both, false), (CrossLayer::Free, f));
     assert_eq!(cross_pin(both, both, f, both, false), (CrossLayer::Free, both));
     assert_eq!(cross_pin(f, f, f, f, false), (CrossLayer::Unlayerable, f));
@@ -161,7 +161,7 @@ fn tree_route(st: &mut State, b: &Board, c: &Conn) -> usize {
         }
     }
     let smd: Vec<bool> = (0..b.proj.obstacles.len()).map(|o| b.smd_layer(o).is_some()).collect();
-    let cx = EndsCtx { pads: &pads, rad: &rad, junctions: true, reward: 1.0, smd_cost: 0.0, smd: &smd, pad_nm: 1.0 * MM };
+    let cx = EndsCtx { pads: &pads, rad: &rad, junctions: true, reward: 1.0, smd_cost: 0.0, smd: &smd };
     let comp = tree::components(st, c.net);
     let (ca, cb) = (tree::comp_of(&comp, c.a), tree::comp_of(&comp, c.b));
     let src = tree::ends_of(st, &cx, c.net, &comp, ca, c.w, c.s, [c.a, c.b]);

@@ -28,26 +28,20 @@ pub(super) struct DrawBook<'a, 'p> {
     via_ids: BTreeMap<WireId, Vec<usize>>,
     /// Handles of a drawn wire's placed vias, one per via of `placed` (RB-2: kept parallel).
     via_h: BTreeMap<WireId, Vec<usize>>,
-    /// Handles of the vias the junction join added to a drawn branch (none of them in `placed`).
-    join_h: BTreeMap<WireId, Vec<usize>>,
     /// The drawn wires.
     drawn: BTreeMap<WireId, WireOut>,
     /// Per connection: routed or why not, and the drawn copper's facts.
     out: Vec<Outcome>,
     /// Necked stretches and (M-45) the octilinear style's breaks, per connection.
     necking: Events,
-    /// 5.4 `[search] branch_relocate`: the junction points the plan moved (by vertex).
-    jpos: BTreeMap<usize, Vec2>,
-    /// The wires whose junction the plan moved (the fuse leaves them alone).
-    jmoved: BTreeSet<WireId>,
     /// copper-trace: the passes' history of every drawn wire (marked at [`DrawBook::check`]).
     hist: super::super::trace::History,
 }
 
 impl<'a, 'p> DrawBook<'a, 'p> {
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn new(st: &'a State<'p>, b: &'a board::Board, octi: bool, w_def: f64, out: Vec<Outcome>, plans: BTreeMap<WireId, Plan>, jpos: BTreeMap<usize, Vec2>, jmoved: BTreeSet<WireId>) -> Self {
-        DrawBook { st, b, octi, w_def, plans, placed: BTreeMap::new(), via_ids: BTreeMap::new(), via_h: BTreeMap::new(), join_h: BTreeMap::new(), drawn: BTreeMap::new(), out, necking: Vec::new(), jpos, jmoved, hist: Default::default() }
+    pub(super) fn new(st: &'a State<'p>, b: &'a board::Board, octi: bool, w_def: f64, out: Vec<Outcome>, plans: BTreeMap<WireId, Plan>) -> Self {
+        DrawBook { st, b, octi, w_def, plans, placed: BTreeMap::new(), via_ids: BTreeMap::new(), via_h: BTreeMap::new(), drawn: BTreeMap::new(), out, necking: Vec::new(), hist: Default::default() }
     }
 
     pub(super) fn plans(&self) -> &BTreeMap<WireId, Plan> {
@@ -65,12 +59,6 @@ impl<'a, 'p> DrawBook<'a, 'p> {
     }
     pub(super) fn out(&self) -> &[Outcome] {
         &self.out
-    }
-    pub(super) fn jpos(&self) -> &BTreeMap<usize, Vec2> {
-        &self.jpos
-    }
-    pub(super) fn jmoved(&self) -> &BTreeSet<WireId> {
-        &self.jmoved
     }
     /// One connection's outcome, for a note that keeps the others in step (its cause, its
     /// ghost length, a cut's reason).
@@ -135,43 +123,6 @@ impl<'a, 'p> DrawBook<'a, 'p> {
     pub(super) fn put(&mut self, w: WireId, wo: WireOut) {
         self.drawn.insert(w, wo);
     }
-    /// A via the junction join added to drawn wire `w`.
-    pub(super) fn join_via(&mut self, w: WireId, h: usize) {
-        self.join_h.entry(w).or_default().push(h);
-    }
-    /// Drawn wire `w` (connection `ci`) is lost after all (a tree branch off its trunk): its copper
-    /// and vias go, the connection fails with `why`.
-    pub(super) fn lose(&mut self, dr: &mut Drawer, ci: usize, w: WireId, why: &str) {
-        for &h in &self.drawn[&w].handles {
-            dr.uncommit(h);
-        }
-        for h in self.via_h.remove(&w).into_iter().chain(self.join_h.remove(&w)).flatten() {
-            dr.uncommit(h);
-        }
-        self.drawn.remove(&w);
-        self.placed.remove(&w);
-        unsettle(&mut self.out, &mut self.necking, ci, why);
-    }
-    /// Drawn wire `w` back to `pre` (a refit the split guard refused): its tracks as they were.
-    pub(super) fn unrefit(&mut self, dr: &mut Drawer, w: WireId, pre: &WireOut) {
-        let now = self.take(w);
-        let back = dr.restore_wire(&now, pre);
-        self.put(w, back);
-    }
-    /// The state a fuse or polish move of `w` replaces (for the fuse pour check's undo).
-    pub(super) fn save(&self, ci: usize, w: WireId) -> Saved {
-        (self.drawn[&w].clone(), self.out[ci].clone(), self.necking.iter().filter(|(c, _)| *c == ci).cloned().collect())
-    }
-    /// Undo to a [`DrawBook::save`]: `w`'s tracks, outcome and events as saved.
-    pub(super) fn restore(&mut self, dr: &mut Drawer, ci: usize, w: WireId, sv: &Saved) {
-        let (wo, o, nk) = sv;
-        let now = self.drawn.remove(&w).expect("moved wire is drawn");
-        let back = dr.restore_wire(&now, wo);
-        self.out[ci] = o.clone();
-        self.necking.retain(|(c, _)| *c != ci);
-        self.necking.extend(nk.iter().cloned());
-        self.drawn.insert(w, back);
-    }
 
     /// RB-2 invariant (debug builds, after every drawing phase; [`DrawBook::broken`]); `phase`
     /// names the phase for the message. copper-trace: the phase's history events (every build).
@@ -200,10 +151,7 @@ impl<'a, 'p> DrawBook<'a, 'p> {
         if !self.via_h.keys().eq(self.drawn.keys()) {
             return Some("drawn wires and their via handles differ".into());
         }
-        if let Some(w) = self.join_h.keys().find(|w| !self.drawn.contains_key(w)) {
-            return Some(format!("join vias of undrawn wire {w}"));
-        }
-        let held = self.via_ids.values().chain(self.via_h.values()).chain(self.join_h.values()).flatten().chain(self.drawn.values().flat_map(|wo| &wo.handles));
+        let held = self.via_ids.values().chain(self.via_h.values()).flatten().chain(self.drawn.values().flat_map(|wo| &wo.handles));
         if let Some(h) = held.copied().find(|&h| !dr.is_live(h)) {
             return Some(format!("handle {h} the book holds is not in the copper"));
         }
@@ -227,12 +175,10 @@ impl<'a, 'p> DrawBook<'a, 'p> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::vias::via_sizes;
 
     /// CH-10 RB-2: every change of the book keeps it whole ([`DrawBook::broken`] finds nothing):
-    /// placed vias taken by a drawn wire, a via the junction join adds to it (kept apart from
-    /// the placed ones: before, it went with them and the placed vias and their handles no
-    /// longer matched), the wire lost after all (its placed and its join vias leave the copper),
-    /// a failed drawing (`unplace`) and a cut (`drop_vias`) whose placed vias go with their copper.
+    /// placed vias taken by a drawn wire, a failed drawing (`unplace`) and a cut (`drop_vias`) whose placed vias go with their copper.
     #[test]
     fn every_book_change_keeps_vias_handles_and_copper_in_step() {
         let pad = |i: usize, x: i64| format!(r#"{{"uuid":"p{i}","ref":"R{i}","number":"1","net":1,"attr":"smd","center":[{x},6000000],"rotation_deg":0.0,"layers":[0],"shapes":{{"0":{{"kind":"rect","w":1000000,"h":1000000}}}}}}"#);
@@ -253,7 +199,7 @@ mod tests {
         let checker = Checker::new(&m, &opts);
         let mut dr = Drawer::new(&m, &opts, &b, &st, &checker);
         let plans: BTreeMap<WireId, Plan> = [(0, plan(&[], b.n_signal))].into_iter().collect();
-        let mut book = DrawBook::new(&st, &b, false, 250_000.0, vec![Outcome::default()], plans, BTreeMap::new(), BTreeSet::new());
+        let mut book = DrawBook::new(&st, &b, false, 250_000.0, vec![Outcome::default()], plans);
         let sz = via_sizes(&m.rules, 1, &opts)[0];
         let via = |dr: &mut Drawer, x: f64| {
             let p = Vec2 { x, y: -6e6 };
@@ -266,35 +212,26 @@ mod tests {
         let ids = book.take_vias(0);
         book.accept(0, 0, WireOut { wire: 0, ok: true, ..WireOut::default() }, None, ids);
         assert_eq!(book.broken(&dr), None, "drawn");
-        // the junction join adds a via: not one of the placed ones
-        let (_, h2) = via(&mut dr, 12e6);
-        book.join_via(0, h2);
-        assert_eq!(book.broken(&dr), None, "joined");
-        // lost after all: placed and join vias leave the copper
-        book.lose(&mut dr, 0, 0, "drawing: lost branch");
-        assert!(!dr.is_live(h1) && !dr.is_live(h2), "a lost wire's vias go");
-        assert!(!book.out()[0].routed && book.placed().is_empty() && book.drawn().is_empty());
-        assert_eq!(book.broken(&dr), None, "lost");
         // a failed drawing: its placed vias go with the copper
         let (v3, h3) = via(&mut dr, 9e6);
-        book.place(0, vec![v3], vec![h3]);
-        let ids = book.take_vias(0);
-        book.unplace(&mut dr, 0, ids);
+        book.place(1, vec![v3], vec![h3]);
+        let ids = book.take_vias(1);
+        book.unplace(&mut dr, 1, ids);
         assert!(!dr.is_live(h3));
         assert_eq!(book.broken(&dr), None, "failed drawing");
         // a cut: the same
         let (v4, h4) = via(&mut dr, 10e6);
-        book.place(0, vec![v4], vec![h4]);
-        book.drop_vias(&mut dr, 0);
+        book.place(1, vec![v4], vec![h4]);
+        book.drop_vias(&mut dr, 1);
         assert!(!dr.is_live(h4));
         assert_eq!(book.broken(&dr), None, "cut");
         // and the check sees a break: a handle the book holds whose copper went behind its back,
         let (v5, h5) = via(&mut dr, 11e6);
-        book.place(0, vec![v5], vec![h5]);
+        book.place(1, vec![v5], vec![h5]);
         dr.uncommit(h5);
         assert!(book.broken(&dr).is_some_and(|e| e.contains("not in the copper")), "{:?}", book.broken(&dr));
         // a placed via no handle holds
-        book.place(0, vec![v4], Vec::new());
+        book.place(1, vec![v4], Vec::new());
         assert!(book.broken(&dr).is_some_and(|e| e.contains("0 via handles")), "{:?}", book.broken(&dr));
     }
 }

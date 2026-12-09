@@ -69,8 +69,8 @@ fn reg() -> Registry {
 }
 
 /// Only the region classes, nothing else changed.
-fn opts(dropped: bool, thin_mm: f64, area: bool) -> Options {
-    Options { stitch_dropped: dropped, stitch_thin_nm: (thin_mm * 1e6) as i64, stitch_area: area, stitch_lattice: topor_engine::model::StitchLattice::Straight, ..Options::default() }
+fn opts(dropped: bool, thin_mm: f64) -> Options {
+    Options { stitch_dropped: dropped, stitch_thin_nm: (thin_mm * 1e6) as i64, stitch_lattice: topor_engine::model::StitchLattice::Straight, ..Options::default() }
 }
 
 fn vias(items: &[Item]) -> Vec<(i64, i64)> {
@@ -153,7 +153,7 @@ fn v2_dropped_island_with_its_lattice_site_under_a_bga_still_stays() {
     let m0 = model(&bga(15.0, 20.0));
     let m = m0;
     let items = square(0, 8, 12, 22, 26);
-    let o = Options { grid_origin_nm: [15 * MM, 20 * MM], stitch_pitch_x_nm: 14 * MM, stitch_pitch_y_nm: 14 * MM, ..opts(true, 0.0, false) };
+    let o = Options { grid_origin_nm: [15 * MM, 20 * MM], stitch_pitch_x_nm: 14 * MM, stitch_pitch_y_nm: 14 * MM, ..opts(true, 0.0) };
     let s = stitch_regions(&m, &o, &reg(), &items, &[], None, &|| false);
     let v = vias(&s.items);
     eprintln!("V2 vias {v:?} notes {:?}", s.notes);
@@ -169,7 +169,7 @@ fn v2_dropped_island_with_its_lattice_site_under_a_bga_still_stays() {
 fn v2c_control_fallback_sites_outside_the_bga_are_legal() {
     let m = model(&bga(15.0, 20.0));
     let items = square(0, 8, 12, 22, 26);
-    let o = Options { grid_origin_nm: [7_500_000, 0], stitch_pitch_x_nm: 14 * MM, stitch_pitch_y_nm: 14 * MM, ..opts(true, 0.0, false) };
+    let o = Options { grid_origin_nm: [7_500_000, 0], stitch_pitch_x_nm: 14 * MM, stitch_pitch_y_nm: 14 * MM, ..opts(true, 0.0) };
     let s = stitch_regions(&m, &o, &reg(), &items, &[], None, &|| false);
     let v = vias(&s.items);
     eprintln!("V2c vias {v:?} notes {:?}", s.notes);
@@ -187,7 +187,7 @@ fn v2c_control_fallback_sites_outside_the_bga_are_legal() {
 fn vfy_dropped_island_wholly_under_a_bga_gets_no_via() {
     let m = model(&bga(15.0, 20.0));
     let items = square(0, 12, 17, 18, 23);
-    let o = Options { stitch_min_vias: 2, ..opts(true, 0.0, false) };
+    let o = Options { stitch_min_vias: 2, ..opts(true, 0.0) };
     let s = stitch_regions(&m, &o, &reg(), &items, &[], None, &|| false);
     let v = vias(&s.items);
     eprintln!("bga-island vias {v:?} notes {:?}", s.notes);

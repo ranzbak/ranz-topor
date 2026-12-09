@@ -39,7 +39,7 @@ fn crop(name: &str) -> BoardModel {
 /// times slower than release, so a 600 s limit fired on its own there (verify-m2d). The product
 /// default (`[run] timeout_s` 600) is untouched.
 fn topor(extra: &str) -> Options {
-    let mut o: serde_json::Map<String, serde_json::Value> = serde_json::from_str(r#"{"timeout_scope": "all", "wall_clock_s": 86400.0, "search_length": "taut"}"#).expect("base");
+    let mut o: serde_json::Map<String, serde_json::Value> = serde_json::from_str(r#"{"timeout_scope": "all", "wall_clock_s": 86400.0}"#).expect("base");
     let more: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&format!("{{{}}}", extra.trim_start_matches(','))).expect("extra options");
     o.extend(more);
     Options::from_json(&serde_json::Value::Object(o).to_string()).expect("options parse")
@@ -108,7 +108,7 @@ fn only_the_picked_variant_is_drawn() {
 #[test]
 fn every_pick_role_keeps_the_variant_table() {
     let m = eprom();
-    for pick in ["best", "errors", "shortest", "vias"] {
+    for pick in ["best", "errors_weighted", "errors_vias_length"] {
         let r = run(&m, &topor(&format!(r#", "runs": 2, "pick": "{pick}""#)));
         assert!(!r.variants.is_empty(), "pick {pick}: no variant table");
         assert_eq!(r.warnings.iter().filter(|w| w.starts_with("variants (")).count(), 1, "pick {pick}: {:?}", r.warnings);

@@ -133,7 +133,7 @@ def test_every_schema_choice_parses_in_the_engine(engine):
             n += 1
         with pytest.raises(ValueError, match="unknown variant"):
             engine.via_sizes(rules, 1, json.dumps({s.engine_field: s.choices[0] + "x"}))
-    assert n >= 50
+    assert n >= 40  # a sanity floor; deleted choices (E1, mixed_clearance) lowered the count
 
 
 def test_engine_internal_has_reasons():

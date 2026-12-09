@@ -26,7 +26,7 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
     let proj = &b.proj;
     let (bottom, tree_free) = (layerer.bottom, layerer.tree_free);
     let tier_of = |i: usize| placer.tier_of(i);
-    let (conns, conn_of, forced, pad_verts) = (&placer.conns, &placer.conn_of, &placer.forced, &placer.pad_verts);
+    let (conns, conn_of, forced) = (&placer.conns, &placer.conn_of, &placer.forced);
     let packer = &*layerer.packer;
     let dirs_of = |st: &State| -> Vec<Vec<Vec2>> { layerer.dirs_of(st) };
     let t_draw = Instant::now();
@@ -99,22 +99,6 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
         "foreign copper (Q14b): the plan handed to the drawing runs {} times through copper of another net or a no-tracks rule area (graded {:.2}; each a violation in the plan's measure, a short if the drawing cannot avoid it)",
         fc_plan.0, fc_plan.1
     ));
-    if let Some(path) = crate::dbg::val("TOPO_PLANDUMP") {
-        // Debug: the plan handed to the drawing, per wire ([`super::super::plandump::wire_json`]): net,
-        // connection, taut points, the layering's stretches, the passes (edge ends, room per
-        // layer, need) and crossings, before the unlayerable drops.
-        let lnow = super::super::optimise::layers_now(&st, &lr.events, bottom);
-        let wires: Vec<serde_json::Value> = (0..st.wires.len())
-            .filter(|&w| st.wires[w].alive)
-            .map(|w| super::super::plandump::wire_json(&st, &lr, &lnow, w, wire_conn.get(w).copied().filter(|&c| c != usize::MAX).map(|c| conn_of[c])))
-            .collect();
-        let _ = std::fs::write(format!("{path}.s{}.r{round}", opts.seed), serde_json::json!({"wires": wires, "foreign": fc_plan.0}).to_string());
-    }
-    if crate::dbg::on("TOPO_VIADBG") {
-        let dirs = dirs_of(&st);
-        let cm = CapModel::new(&st, packer, &dirs, &lr.events, bottom, 1.0);
-        eprintln!("PLANDRAW round {round}: before the unlayerable drops ({} wires): over-full edge-layers {}, vias without a site {}", dropped.len(), cm.overfull_list().len(), cm.nosite());
-    }
     // A dropped trunk takes the branches on its junctions with it (D5 net trees).
     for w in tree::dependents(&st, &dropped) {
         fail(&mut out, conn_of[wire_conn[w]], "its branch point lies on a connection dropped as unlayerable (error, not emitted)");
@@ -195,7 +179,7 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
         ctl.stage_snap(opts.stage_snapshots, "loop_end_picked_plan", || {
             let n = (0..st.wires.len()).filter(|&w| st.wires[w].alive).map(|w| st.crossings(w).iter().filter(|x| st.wires[x.other].net != st.wires[w].net).count()).sum::<usize>() / 2;
             let (items, _, mut c) = super::plan_phase::plan_snap(&st, &layerer.packer, b, &lr.events, bottom, Some(&lr), n, out.iter().filter(|o| !o.routed && !o.reason.is_empty()).count());
-            let at = super::super::compass::plan_places(&st, &lr, &cm_plan, bottom, 0, &[]).at;
+            let at = super::super::compass::plan_places(&st, &lr, &cm_plan, bottom, 0).at;
             c.insert("predicted_violations".to_string(), at.len() as f64);
             (items, at, c)
         });
@@ -206,18 +190,6 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
             r.compass = compass_plan.take();
             r.plan = plan_dump.take();
             return RoundOut::unrouted(r);
-        }
-    }
-    if crate::dbg::on("TOPO_VIADBG") {
-        eprintln!("VIAPLAN round {round}: over-full {} (no site {}), via squeeze {:.1} mm", cm_plan.overfull(), cm_plan.nosite(), cm_plan.squeeze());
-        for w in 0..st.wires.len() {
-            if st.wires[w].alive && !cm_plan.via_k[w].is_empty() {
-                eprintln!("VIAPLAN wire {w} net {} intervals {:?} at {:?}", st.wires[w].net, cm_plan.via_iv[w], cm_plan.via_k[w]);
-                for &(ka, kb) in &cm_plan.via_iv[w] {
-                    let r: Vec<String> = (ka..=kb.min(st.wires[w].passes.len())).map(|k| format!("{k}:{:?}", cm_plan.rank_of(w, k))).collect();
-                    eprintln!("VIAPLAN   ranks {}", r.join(" "));
-                }
-            }
         }
     }
     let mut plans: BTreeMap<WireId, Plan> = BTreeMap::new();
@@ -251,79 +223,14 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
     }
     // 5.4 `[vias] relocate`: every via of the plan at the force balance of its free interval
     // (equal clearance between its neighbours; [`super::super::viaopt::relocate_vias`]); the drawing
-    // takes that site first. The interval is sampled on the plan's taut path, which is the
-    // wire's path only when the search priced the length taut (`[search] length = "taut"`):
-    // with "even" the corridor can run round obstacles the drawing then crosses on the other
-    // layer (measured 5.4: via_pair_slide, the corridor round the wall ends; relocated vias
-    // pulled the drawn wire 0.55 mm longer), so relocation is skipped there, with a warning.
-    if opts.via_relocate && opts.search_length != SearchLength::Taut {
-        warnings.push(format!(
-            "via relocation ([vias] relocate) skipped: it needs [search] length = \"taut\" (the plan's path); [search] length = \"{}\" plans corridors that are no wire path",
-            opts.search_length
-        ));
-    }
-    if opts.via_relocate && opts.search_length == SearchLength::Taut {
+    // takes that site first.
+    if opts.via_relocate {
         let t_vr = Instant::now();
         warnings.extend(relocate_plan_vias(model, opts, &st, b, packer, bottom, &lr, &mut plans, &mut dr, &mut cm_plan, reg));
         tlog("via relocation", t_vr);
     }
-    // 5.4 `[search] branch_relocate`: the junctions of the net trees to the Fermat point of their
-    // arms, out of a pad (< 120 degrees there) or into it (>= 120 degrees;
-    // [`super::super::viaopt::relocate_junctions`]). The drawing splits the wire through the point and
-    // ends the other wire there.
-    let mut jpos: BTreeMap<usize, Vec2> = BTreeMap::new();
-    // The wires whose junction the plan moved: the fuse after the drawing leaves them alone (the
-    // plan decided where they meet).
-    let mut jmoved: BTreeSet<WireId> = BTreeSet::new();
-    // The point is computed on the plan's taut paths: with `[search] length = "even"` those are
-    // corridors, no wire path (the same caveat as the via relocation): skipped, with a warning.
-    if opts.branch_relocate && opts.search_length != SearchLength::Taut {
-        warnings.push(format!(
-            "branch point relocation ([search] branch_relocate) skipped: it needs [search] length = \"taut\" (the plan's path); [search] length = \"{}\" plans corridors that are no wire path",
-            opts.search_length
-        ));
-    }
-    if opts.branch_relocate && opts.search_length == SearchLength::Taut {
-        let t_j = Instant::now();
-        let clear = |net: i32| model.rules.clearance_of(net) as f64;
-        let jc = super::super::viaopt::JCtx { st: &st, clear: &clear, plans: &plans, octi: dr.octi.on };
-        let mv = super::super::viaopt::relocate_junctions(&jc);
-        let mut by: BTreeMap<&str, (usize, f64)> = BTreeMap::new();
-        for m in &mv {
-            let e = by.entry(m.kind).or_default();
-            e.0 += 1;
-            e.1 += m.gain;
-            match m.kind {
-                "free" => {
-                    jpos.insert(m.vertex, m.at);
-                }
-                "pad_out" => {
-                    dr.end_at.insert(m.branch, m.at);
-                }
-                _ => {
-                    jpos.insert(m.vertex, m.at);
-                }
-            }
-            if let Some((tw, k)) = m.trunk {
-                dr.split_at.entry(tw).or_default().push((k, m.at));
-                jmoved.insert(tw);
-            }
-            jmoved.insert(m.branch.0);
-            if crate::dbg::on("TOPO_JREL") {
-                eprintln!("JREL {} trunk {:?} branch {:?} ({:.4},{:.4}) -> ({:.4},{:.4}) t {:.3} gain {:.4} mm", m.kind, m.trunk, m.branch, m.from.x / MM, -m.from.y / MM, m.at.x / MM, -m.at.y / MM, m.t, m.gain / MM);
-            }
-        }
-        warnings.push(format!(
-            "branch points ([search] branch_relocate; Popov & Popov 2013, Dayan & Dai 1991): {} moved ({}), {:.3} mm shorter in the plan; {} of them stopped part way by the clearance of the arms",
-            mv.len(),
-            by.iter().map(|(k, (n, g))| format!("{k} {n}: {:.3} mm", g / MM)).collect::<Vec<_>>().join(", "),
-            mv.iter().map(|m| m.gain).sum::<f64>() / MM,
-            mv.iter().filter(|m| m.t < 1.0 - 1e-9).count()
-        ));
-        tlog("branch relocation", t_j);
-    }
     // RB-2: from here on the plans, the vias, the drawn wires and the outcomes are the book's.
-    let mut book = DrawBook::new(&st, b, dr.octi.on, w_def, out, plans, jpos, jmoved);
+    let mut book = DrawBook::new(&st, b, dr.octi.on, w_def, out, plans);
     // Draw order: widest first (a pair by its whole band, `prio_w`), then shortest.
     let wire_pw = |w: WireId| wire_conn.get(w).and_then(|&ci| prio_w.get(ci)).copied().unwrap_or(st.wires[w].w);
     let mut draw_order: Vec<WireId> = book.plans().keys().copied().collect();
@@ -344,7 +251,7 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
         }
         draw_order.sort_by_key(|w| depth.get(w).copied().unwrap_or(0));
     }
-    let cx = DrawCx { ri, st: &st, lr: &lr, conn_of, wire_conn: &wire_conn, pad_verts, tree_js, t_draw, t_draw_c };
+    let cx = DrawCx { ri, st: &st, conn_of, wire_conn: &wire_conn, tree_js, t_draw, t_draw_c };
     dr.prov_layer = vec![-1; st.passes.len()];
     dr.plan_layers = vec![Vec::new(); st.wires.len()];
     for (&w, pl) in book.plans() {
@@ -407,8 +314,6 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
             draw_start: erbs_soft.then_some(t_draw_c),
             floor: Some(rstop.floor),
             fail_first: ctl.test_point("fail erbs sleeve"),
-            octi_order: opts.octi_order,
-            band_passes: opts.band_passes,
             via_band_side: opts.via_band_side,
             ..super::super::erbs::ErbsOpts::default()
         };
@@ -444,14 +349,6 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
                     r.report.worst_gap / 1e6,
                     r.unbanded
                 ));
-                // draw-absorb A3 (`[drawing] band_passes`): the iterated band realise.
-                if opts.band_passes > 0 {
-                    let p = &r.passes;
-                    if let Some(l) = erbs_line.as_mut() {
-                        l.push_str(&format!("; band passes ([drawing] band_passes = {}): {} pass(es), {} yielding bands realised again, {} kept, model gaps between bands {} -> {}", opts.band_passes, p.passes, p.tried, p.moved, p.gaps_before, p.gaps_after));
-                    }
-                }
-                dr.joint.band_pass = r.passes;
                 live = r.order.clone();
                 // Test probe (fd45 r10): the ERBS draw order by net name, for a test whose
                 // precondition is an order (topo_m3_class_keep); nothing is formatted without a hook.
@@ -515,50 +412,6 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
         }
         (fits_over, over_fits)
     };
-    if crate::dbg::on("TOPO_VIADBG") {
-        // Planning counter per round (D4): planned over-full edge-layers and vias without a static
-        // site against the drawing's packing and its via placement.
-        let (mut ns, mut ns_same, mut ns_other) = (0usize, 0usize, 0usize);
-        for (&w, pl) in book.plans() {
-            for (i, &k) in pl.at.iter().enumerate() {
-                if cm_plan.rank_of(w, k).0 {
-                    ns += 1;
-                    match book.placed().get(&w).and_then(|v| v.get(i)) {
-                        Some(&(kk, _, _)) if kk == k => ns_same += 1,
-                        Some(_) => ns_other += 1,
-                        None => {}
-                    }
-                }
-            }
-        }
-        eprintln!(
-            "PLANDRAW round {round}: planned over-full edge-layers {}, vias without a static site {ns} (drawing placed {ns_same} in the planned traversal, {ns_other} in another); drawing over-full {over_n}; planned fits -> drawn over {}, planned over -> drawn fits {}",
-            cm_plan.overfull_list().len(),
-            plan_vs_draw.0,
-            plan_vs_draw.1
-        );
-        // via-reloc-pack: every "planned fits -> drawn over" edge-layer with its passes whose layer
-        // or via disc the drawing has other than the plan, and those wires' via traversals: plan
-        // (capacity model), relocated, placed by the drawing.
-        let planned: BTreeSet<(usize, usize)> = cm_plan.overfull_list().into_iter().collect();
-        let nl = proj.n_layers;
-        for (i, _) in dr.over.iter().enumerate().filter(|&(i, &o)| o && !planned.contains(&(i / nl, i % nl))) {
-            let (e, l) = (i / nl, i % nl);
-            let mut parts = Vec::new();
-            for &p in &st.edge_order[e] {
-                let w = st.passes[p].wire;
-                let (lp, ld) = (cm_plan.pass_layer[p], dr.pass_layer[p]);
-                let (dp, dd) = (cm_plan.pass_disc[p], dr.pass_disc[p]);
-                let disc = dp.iter().zip(dd.iter()).any(|(a, b)| (a - b).abs() > 1.0);
-                if lp == ld && !disc && lp != l as i32 && dp[0].max(dp[1]) <= 0.0 {
-                    continue;
-                }
-                let placed: Vec<usize> = book.placed().get(&w).map_or(Vec::new(), |v| v.iter().map(|x| x.0).collect());
-                parts.push(format!("w{w} net {} layer {lp}->{ld}{} ks plan {:?} reloc {:?} placed {placed:?}", st.wires[w].net, if disc { format!(" disc {:.0?}->{:.0?}", dp, dd) } else { String::new() }, cm_plan.via_k[w], book.plans().get(&w).map(|x| x.at.clone())));
-            }
-            eprintln!("PLANDRAW fits->over edge {e} layer {l}: {}", parts.join(" | "));
-        }
-    }
     let octi_on = dr.octi.on;
     let drawn_ok = draw_main(&cx, &mut book, &mut dr, &live, &mut timed_out);
     book.check(&dr, "draw_main");
@@ -573,17 +426,6 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
     let (n_forced, forced_list) = never_drop(&cx, &mut book, &mut dr, &live);
     book.check(&dr, "never_drop");
     stage_snap(ri, &book, "never_drop");
-    // r8 RCA (`TOPO_VIAFINAL`, copper-neutral): every placed via's violations against the final
-    // copper, as the drawing's checker sees them (det qm: a via KiCad finds on C22.1).
-    if crate::dbg::on("TOPO_VIAFINAL") {
-        for (&w, vs) in book.placed() {
-            for &(k, p, sz) in vs {
-                let v = dr.via_site_viols(w, p, sz);
-                let deep = v.iter().map(|x| x.depth_nm).fold(0.0, f64::max);
-                eprintln!("VIAFINAL wire {w} net {} k {k} at ({:.4},{:.4}) d {} viols {} deepest {:.0} [{}]", st.wires[w].net, p.x / 1e6, -p.y / 1e6, sz.d, v.len(), deep, v.iter().map(|x| format!("{} {} {:.0}", x.kind, x.against, x.depth_nm)).collect::<Vec<_>>().join("; "));
-            }
-        }
-    }
     // draw-loss-shorts r5 (invariant 0): no via is left in the drawing's copper without its wire
     // drawn (a kept via not released would be an obstacle no wire owns).
     let orphans = dr.orphan_vias(&|w| book.drawn().contains_key(&w));
@@ -607,12 +449,10 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
         }
     }
     debug_assert!(erbs_runs.as_ref().is_none_or(|r| r.lost_to_other == 0), "TW2 I1: a reserved band was taken out by another wire");
-    // ---- Junctions (D5 net trees): a branch whose trunk was not drawn, or that reaches its
-    // junction on another layer than the trunk passes it, is not connected: its copper goes and
-    // its connection fails (locally; the rest of the tree stays).
-    let junction_join_vias = if tree_free { join_junctions(&cx, &mut book, &mut dr, &mut term_over, &mut warnings) } else { 0 };
-    book.check(&dr, "join_junctions");
-    stage_snap(ri, &book, "join_junctions");
+    // ---- Real ends (D5 net trees): the connections that end elsewhere than planned get their real ends.
+    if tree_free {
+        real_ends(&cx, &mut book, &mut term_over, &mut warnings);
+    }
     // ---- The vias by cause (report line) ----
     let end_pads = |w: WireId| [st.wires[w].pa, st.wires[w].pb];
     let causes = |plans: &BTreeMap<WireId, Plan>, drawn: &BTreeMap<WireId, WireOut>| -> String {
@@ -657,18 +497,15 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
     // The nets' drawn wires and terminals, and their copper pieces (the split guard of the
     // straightening, the fuse and the polish, [`super::super::netconn`]).
     let nets = NetCx::new(&st, b, book.drawn());
-    let pieces_of = |net: i32, drawn: &BTreeMap<WireId, WireOut>, extra: Option<(WireId, &WireOut)>| nets.pieces_of(net, drawn, extra);
     // first-draw-45 P4 step 2: the straightening pass (Staepelaere 1992, StraightenLayer, ch. 5
     // p. 15), part of the drawing (so the variant as drawn has it): the wires in the draw (sweep)
     // order, each one's jogs redrawn where the neighbours drawn and straightened before it leave
     // room, its middle legs beside them (each segment pushed onto the transformed ones, PDF pp.
     // 16, 33). Keep points: the other wires' ends and vias of the net on it ([`super::super::netconn::feet_on`]);
     // the split guard as for the fuse and the polish.
-    free_snap("draw", book.drawn(), &st);
     if octi_on && opts.octi_straighten {
         straighten(&cx, &nets, &mut book, &mut dr, &live, &mut warnings);
     }
-    free_snap("straighten", book.drawn(), &st);
     book.check(&dr, "straighten");
     stage_snap(ri, &book, "straighten");
     ctl.stage(rnd, rnds, "fuse and polish");
@@ -681,20 +518,11 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
     // trunk's copper where the two part (TopoR FreeStyle auto move of T-points, black-box E8c-e;
     // overlap removal, REPORT section 4.C). Geometric, after everything is drawn: the checker sees
     // all copper. A wire at a pad end fuses only onto a wire not fused there itself (no cycle).
-    // The state the passes after the drawing share (the fuse, the polish, the fuse pour check, the
-    // split guard's self-check); the test hooks read in this order.
     let mut post = Post {
         fused: Vec::new(),
         anchors: BTreeMap::new(),
-        pour_check: opts.fuse_pour_check && opts.stitch_islands && model.pours.iter().any(|z| !z.fills.is_empty()),
         moves: Vec::new(),
         polish: None,
-        polish_of: BTreeMap::new(),
-        pieces: BTreeMap::new(),
-        pieces0: BTreeMap::new(),
-        split_refused: (0, 0),
-        fdbg: crate::dbg::on("TOPO_FUSEDBG"),
-        guard_off: ctl.test_point("split guard off"),
         no_anchor_skip: ctl.test_point("fuse skips no anchors"),
         drop_anchor_skip: ctl.test_point("fuse drops anchors"),
     };
@@ -702,10 +530,9 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
         fuse(&cx, &nets, &mut book, &mut dr, &mut post);
     }
     let n_fuse = post.moves.len();
-    for (m, _) in &post.moves {
-        book.note(m.w, serde_json::json!({"fused_onto_wire": m.onto}));
+    for &(w, onto) in &post.moves {
+        book.note(w, serde_json::json!({"fused_onto_wire": onto}));
     }
-    free_snap("fuse", book.drawn(), &st);
     book.check(&dr, "fuse");
     stage_snap(ri, &book, "fuse");
     // M-45: what the steps after the drawing left not at 0/45/90 degrees (a fused branch end)
@@ -713,33 +540,17 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
     if octi_on {
         polish(&cx, &nets, &mut book, &mut dr, &mut post, &mut warnings);
     }
-    for (m, _) in &post.moves[n_fuse..] {
-        book.note(m.w, serde_json::json!({"polished": "redrawn at 0/45/90 degrees"}));
+    for &(w, _) in &post.moves[n_fuse..] {
+        book.note(w, serde_json::json!({"polished": "redrawn at 0/45/90 degrees"}));
     }
-    free_snap("polish", book.drawn(), &st);
     book.check(&dr, "polish");
     stage_snap(ri, &book, "polish");
-    if !post.moves.is_empty() {
-        let pc = PourCtx { model, opts, dec, term_over: &term_over, signal, reg, ctl, rstop, conn_of, wire_conn: &wire_conn, st: &st, moves: &post.moves, polish_of: &post.polish_of };
-        warnings.extend(fuse_pour_check(&pc, &mut book, &mut dr, &mut post.fused, &mut post.polish));
-        book.check(&dr, "fuse_pour_check");
-        stage_snap(ri, &book, "fuse_pour_check");
-    }
     if let Some((n, len)) = post.polish {
         warnings.push(polish_line(n, len / MM));
     }
     if tree_free && opts.fuse_branches {
         warnings.push(fuse_line(&post.fused));
     }
-    // The split guard's self-check (rule 12: every path, the fuse pour check's undo too): a net
-    // the steps after the drawing touched whose copper joined before them ends apart.
-    let split_nets: Vec<String> = post
-        .pieces0
-        .iter()
-        .filter(|&(&net, p0)| super::super::netconn::worse(p0, &pieces_of(net, book.drawn(), None)))
-        .map(|(&net, _)| model.net_name(net).map_or_else(|| net.to_string(), String::from))
-        .collect();
-    warnings.extend(split_line(post.split_refused.0, post.split_refused.1, &split_nets));
     // Vias in a narrow pass (the `via_squeeze` factor's report): a drawn wire via whose
     // passages keep less slack than half its diameter in the drawing's packing.
     {
@@ -769,10 +580,6 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
         warnings.push(draw_bound_line(ctl.limit.seconds().unwrap_or(0.0), ctl.limit.draw_grace_s().unwrap_or(0.0), ctl.limit.wall_s(), t_draw.elapsed().as_secs_f64()));
     }
     tlog("post passes", t_red);
-    if let Some(path) = crate::dbg::val("TOPO_DUMP") {
-        // One file per whole-route round, like `TOPO_DIAG`.
-        let _ = std::fs::write(format!("{path}.s{}.r{round}", opts.seed), dr.dump());
-    }
     let diag = std::mem::take(&mut dr.diag);
     let forced_stats = dr.stats;
     // Debug (`TOPO_ERBS_DUMP` with `realise = "sequential"`): the plan's ERBS model and over-full
@@ -811,23 +618,7 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
         drawn_ok,
         plan_vias,
         via_counts: &via_counts,
-        junction_join_vias,
     }));
-    if let Some(path) = crate::dbg::val("TOPO_DIAG") {
-        let rows: Vec<String> = diag
-            .iter()
-            .map(|d| {
-                let nm = |x: f64| (x / 1e3).round() / 1e3;
-                format!(
-                    "{{\"wire\":{},\"net\":{},\"layer\":{},\"w\":{},\"passes\":{},\"over_passes\":{},\"class\":\"{}\",\"against\":{:?},\"gap\":{},\"req\":{},\"at\":[{},{}],\"from\":[{},{}],\"to\":[{},{}],\"pre_bad\":{:?},\"bumps\":{},\"static_infeasible\":{},\"against_via\":{}}}",
-                    d.wire, d.net, d.layer, nm(d.width_nm), d.passes, d.over_passes, d.class, d.against, d.gap_nm, d.req_nm,
-                    nm(d.at.x), nm(-d.at.y), nm(d.from.x), nm(-d.from.y), nm(d.to.x), nm(-d.to.y), d.pre_bad, d.bumps, d.static_infeasible, d.against_via
-                )
-            })
-            .collect();
-        // One file per whole-route round (`<path>.r<round>`): the feedback rounds repeat the route.
-        let _ = std::fs::write(format!("{path}.r{round}"), format!("[{}]", rows.join(",\n")));
-    }
     let (mut out, mut necking, drawn, hist) = book.finish();
     let t_tr = Instant::now();
     let mut tsrc = trace_src(ri, &st, &wire_conn, conn_of, &drawn, &dr, hist);
@@ -866,11 +657,6 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
     };
     let n_copper = b.signal_layers.len().max(1);
     let crit_main = criteria(model, model_real, dec, &asm, &out, warn_n(&necking), n_copper, reg, opts);
-    if crate::dbg::on("TOPO_FUSEDBG") {
-        // Debug: the connections each variant counts as an error (open or violating), to compare.
-        let errs = |o: &[Outcome]| -> Vec<usize> { o.iter().enumerate().filter(|(_, x)| !x.routed || !x.viol.is_empty()).map(|(i, _)| i).collect() };
-        eprintln!("VARIANT fused errors {:?}", errs(&out));
-    }
     let Assembled { items, item_conn, reports, nets, length_by_layer, tot_len, tot_vias, violations: viol_list, diff_pairs: dp_list } = asm;
     if edge_ignored {
         let rule = model.rules.edge_clearance as f64;
@@ -1069,10 +855,8 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
 struct DrawCx<'c, 'a, 'r> {
     ri: &'c RoundIn<'a, 'r>,
     st: &'c State<'c>,
-    lr: &'c layers::LayerReport,
     conn_of: &'c [usize],
     wire_conn: &'c [usize],
-    pad_verts: &'c BTreeMap<i32, Vec<(VertId, ObsId)>>,
     /// [`tree::junctions`] with `[search] net_tree = free`, else none.
     tree_js: Vec<(WireId, usize, WireId, usize, VertId)>,
     t_draw: Instant,
@@ -1098,7 +882,7 @@ impl DrawCx<'_, '_, '_> {
         let &(_, end, tw, _, v) = self.tree_js.iter().find(|j| j.0 == bw)?;
         let pl = book.plans().get(&bw)?;
         let layer = if end == 0 { *pl.layers.first()? } else { *pl.layers.last()? };
-        let pv = book.jpos().get(&v).copied().unwrap_or(proj.pos[v]);
+        let pv = proj.pos[v];
         let mut best: Option<(f64, Vec2)> = None;
         for (l, pts) in &book.drawn().get(&tw)?.runs {
             if *l != layer {
@@ -1176,8 +960,10 @@ impl<'c> NetCx<'c> {
     }
 }
 
-/// The state the passes after the drawing share (the fuse, the polish, the fuse pour check, the
-/// split guard's self-check).
+/// The state the passes after the drawing share (the fuse, the polish); the test hooks read in this order.
+/// The `onto` of a polish move: it joins no other wire.
+const NO_WIRE: WireId = usize::MAX;
+
 struct Post {
     /// (price gain, length gain mm) of every fuse applied, for the report line.
     fused: Vec<(f64, f64)>,
@@ -1185,33 +971,12 @@ struct Post {
     /// vertices for the polish (fuse-octi r4: a polish that redrew the segment under a foot orphaned
     /// the branch, qmtech JS2_9).
     anchors: BTreeMap<WireId, Vec<Vec2>>,
-    /// Fuse pour check ([`super::super::fusepour`], after the octilinear polish: the variant table judges
-    /// the copper the steps after the fuse leave) runs.
-    pour_check: bool,
-    /// Each applied move with the state it replaced (drawn wire, outcome, necked stretches of its
-    /// connection), in the order made.
-    moves: Vec<(super::super::fusepour::Move, Saved)>,
+    /// Each fuse (wire, the wire it fused onto) and then each polish (wire, [`NO_WIRE`]) applied, in the order made.
+    moves: Vec<(WireId, WireId)>,
     /// The polish's report numbers (segments, length added nm).
     polish: Option<(usize, f64)>,
-    /// Per polish move (index in `moves`) its own: the line is written after the check, without the
-    /// undone moves (V5).
-    polish_of: BTreeMap<usize, (usize, f64)>,
-    /// fuse-octi r4 (H1 part 2): the split guard of the fuse and the polish ([`super::super::netconn`]):
-    /// a step that splits a net's drawn copper and pads that were joined is not taken (partitions,
-    /// r6) (qmtech JS2_9 r3 and main's JS1_2: a branch fused onto a free-angle trunk segment that
-    /// the polish then redrew as an elbow without its foot, a dangling branch for KiCad Cleanup).
-    /// The partition per net as the copper is now (made at the net's first step).
-    pieces: BTreeMap<i32, super::super::netconn::Conn>,
-    /// The partition per net before the fuse pass.
-    pieces0: BTreeMap<i32, super::super::netconn::Conn>,
-    /// Steps not taken by the guard: (fuse, polish).
-    split_refused: (usize, usize),
-    fdbg: bool,
-    /// Test hook "split guard off": the guard lets every step through (its self-check then names
-    /// the net a dropped foot split).
-    guard_off: bool,
     /// Test hook "fuse skips no anchors": the fuse's cut-part skip (bookkeeping anchors and copper
-    /// KiCad joins to it) is off, so only the split guard keeps the net together at the fuse.
+    /// KiCad joins to it) is off, 
     no_anchor_skip: bool,
     /// Test hook "fuse drops anchors": only the bookkeeping anchors go; the copper found on the
     /// geometry still keeps the fuse off its cut part.
@@ -1355,11 +1120,7 @@ fn draw_main(cx: &DrawCx, book: &mut DrawBook, dr: &mut Drawer, live: &[WireId],
         }
         let vh = ids[..book.placed()[&w].len().min(ids.len())].to_vec();
         cx.pin_joint(dr, w, book);
-        let mut wo = dr.draw_wire(w, &book.plans()[&w], &book.placed()[&w], &mut ids);
-        if !wo.ok && dr.split_at.remove(&w).is_some() {
-            // 5.4: the moved junction did not draw; the wire as before.
-            wo = dr.draw_wire(w, &book.plans()[&w], &book.placed()[&w], &mut ids);
-        }
+        let wo = dr.draw_wire(w, &book.plans()[&w], &book.placed()[&w], &mut ids);
         if wo.ok {
             drawn_ok += 1;
             book.accept(ci, w, wo, None, vh);
@@ -1449,187 +1210,6 @@ fn never_drop(cx: &DrawCx, book: &mut DrawBook, dr: &mut Drawer, live: &[WireId]
     (n_forced, forced_list)
 }
 
-/// The junctions (D5 net trees): a branch whose trunk was not drawn, or that reaches its junction
-/// on another layer than the trunk passes it, is joined to it by force (never drop) or lost;
-/// the connections that end elsewhere than planned get their real ends (`term_over`). Returns
-/// the vias the join added.
-fn join_junctions(cx: &DrawCx, book: &mut DrawBook, dr: &mut Drawer, term_over: &mut BTreeMap<usize, (TermRef, TermRef)>, warnings: &mut Vec<String>) -> usize {
-    let RoundIn { model, opts, b, dec, round, .. } = *cx.ri;
-    let DrawCx { st, lr, conn_of, wire_conn, .. } = *cx;
-    let proj = &b.proj;
-    let mut junction_join_vias = 0usize;
-    let js = tree::junctions(st);
-    let (mut lost_trunk, mut lost_layer) = (0usize, 0usize);
-    let mut junction_joins = 0usize;
-    let mut gone: BTreeSet<WireId> = BTreeSet::new();
-    loop {
-        let mut more = false;
-        for &(bw, end, tw, _, v) in &js {
-            if gone.contains(&bw) || !book.drawn().contains_key(&bw) {
-                continue;
-            }
-            let why = if !book.drawn().contains_key(&tw) || gone.contains(&tw) {
-                lost_trunk += 1;
-                "drawing: its branch point lies on a connection that was not drawn"
-            } else {
-                let pv = dr.end_at.get(&(bw, end)).copied().unwrap_or(proj.pos[v]);
-                let on = |pts: &[Vec2]| pts.windows(2).any(|x| (seg_foot(pv, x[0], x[1]) - pv).len() < 2.0);
-                let tl = book.drawn()[&tw].runs.iter().find(|(_, pts)| on(pts)).map(|x| x.0);
-                let bl = if end == 0 { book.drawn()[&bw].runs.first() } else { book.drawn()[&bw].runs.last() }.map(|x| x.0);
-                // Any trunk run there on the branch's layer (a via at the junction ends one
-                // run and starts the next on the other layer, D6b).
-                if bl.is_some() && book.drawn()[&tw].runs.iter().any(|(l, pts)| Some(*l) == bl && on(pts)) {
-                    continue;
-                }
-                if crate::dbg::on("TOPO_TREEDBG") {
-                    eprintln!(
-                        "TREE layer mismatch round {round}: branch {bw} end {end} trunk {tw} at ({:.3}, {:.3}): trunk run layer {tl:?} (runs {:?}, plan {:?}, events {:?}, turns {:?}), branch end layer {bl:?} (runs {:?}, events {:?})",
-                        pv.x / MM,
-                        -pv.y / MM,
-                        book.drawn()[&tw].runs.iter().map(|r| (r.0, r.1.len())).collect::<Vec<_>>(),
-                        book.plans().get(&tw).map(|p| (p.layers.clone(), p.vias.clone())),
-                        lr.events.get(tw),
-                        st.wires[tw].turns,
-                        book.drawn()[&bw].runs.iter().map(|r| (r.0, r.1.len())).collect::<Vec<_>>(),
-                        lr.events.get(bw)
-                    );
-                }
-                // Never drop (M-B1): the branch is joined to its trunk where they part, by a
-                // via at the branch end (the trunk passes there on another layer) or a track to
-                // the trunk's nearest copper (and a via there when that is on another layer).
-                if opts.allow_violations {
-                    if let Some(bl) = bl {
-                        let net = st.wires[bw].net;
-                        let sz = via_sizes(&model.rules, net, opts)[0];
-                        let mut add: Vec<Item> = Vec::new();
-                        if tl.is_some() {
-                            add.push(draw::via_item(net, pv, sz, Some(bw)));
-                        } else {
-                            let near = |only: Option<usize>| -> Option<(f64, usize, Vec2)> {
-                                book.drawn()[&tw]
-                                    .runs
-                                    .iter()
-                                    .filter(|(l, _)| only.is_none_or(|o| o == *l))
-                                    .flat_map(|(l, pts)| pts.windows(2).map(move |x| (*l, x[0], x[1])))
-                                    .map(|(l, a, c)| {
-                                        let q = seg_foot(pv, a, c);
-                                        ((q - pv).len(), l, q)
-                                    })
-                                    .min_by(|x, y| x.0.total_cmp(&y.0))
-                            };
-                            if let Some((_, l, q)) = near(Some(bl)).or_else(|| near(None)) {
-                                add.push(draw::track_item(net, b.signal_layers[bl], st.wires[bw].w, pv, q, Some(bw)));
-                                if l != bl {
-                                    add.push(draw::via_item(net, q, sz, Some(bw)));
-                                }
-                            }
-                        }
-                        if !add.is_empty() {
-                            let rep = dr.checker.check_against(&dr.idx, &add, &[]);
-                            let mut vs = dr.viols_of(&add, &rep);
-                            let base = dr.run_src(bw, "junction_join", "join", "", "", 0, false, false, &add);
-                            dr.tag_viols(&mut vs, &base);
-                            let mut wo = book.take(bw);
-                            for it in &add {
-                                let h = dr.commit(it);
-                                match it {
-                                    Item::Via(v) => {
-                                        junction_join_vias += 1;
-                                        book.join_via(bw, h);
-                                        wo.vias.push((Vec2 { x: v.at.x as f64, y: -(v.at.y as f64) }, sz));
-                                    }
-                                    Item::Track(_) => wo.handles.push(h),
-                                }
-                            }
-                            // Tracks before vias (the fuse step expects a wire's tracks first).
-                            let n_tr = wo.items.iter().filter(|i| matches!(i, Item::Track(_))).count();
-                            for it in add {
-                                if matches!(it, Item::Track(_)) {
-                                    wo.items.insert(n_tr, it);
-                                } else {
-                                    wo.items.push(it);
-                                }
-                            }
-                            wo.length_nm = wo.items.iter().map(|i| match i {
-                                Item::Track(t) => match t.prim {
-                                    crate::geom::quant::TrackPrim::Seg { a, b } => ((b.x - a.x) as f64).hypot((b.y - a.y) as f64),
-                                    _ => 0.0,
-                                },
-                                _ => 0.0,
-                            }).sum();
-                            wo.viol.extend(vs);
-                            let ci = conn_of[wire_conn[bw]];
-                            book.note_cause(ci, "the branch reaches its junction on another layer than its trunk (joined by force)");
-                            book.put(bw, wo);
-                            book.settle(ci, bw);
-                            junction_joins += 1;
-                            continue;
-                        }
-                    }
-                }
-                lost_layer += 1;
-                "drawing: it does not meet the trace it branches from (another layer, or the trace was redrawn elsewhere)"
-            };
-            book.lose(dr, conn_of[wire_conn[bw]], bw, why);
-            gone.insert(bw);
-            more = true;
-        }
-        if !more {
-            break;
-        }
-    }
-    let mut junction_note = format!(
-        "net trees ([search] net_tree = free): {} branch points on traces; {} branches lost with an undrawn trunk, {} on another layer than their trunk, {} joined to their trunk by force (never drop)",
-        js.len(),
-        lost_trunk,
-        lost_layer,
-        junction_joins
-    );
-    // The report names the ends the wires really have (a junction, or another pad of the
-    // tree than the decomposition planned).
-    let pad_term = |o: ObsId| -> Option<TermRef> {
-        let p = *b.pad_of.get(o)?;
-        dec.connections.iter().flat_map(|c| [&c.from, &c.to]).find(|t| matches!(t.kind, TermKind::Pad(q) if q == p)).cloned()
-    };
-    let (mut at_junction, mut other_pad) = (0usize, 0usize);
-    // Per net: connections ending at a branch point, at another pad of the tree, as planned.
-    let mut per_net: BTreeMap<i32, [usize; 3]> = BTreeMap::new();
-    for (w, wi) in st.wires.iter().enumerate().filter(|(_, x)| x.alive) {
-        let Some(&cw) = wire_conn.get(w) else { continue };
-        let ci = conn_of[cw];
-        let term = |o: ObsId, v: VertId| -> Option<TermRef> {
-            if o == NO_OBS {
-                let p = proj.pos[v];
-                Some(TermRef { kind: TermKind::Junction, label: format!("branch point ({:.3}, {:.3})", p.x / MM, -p.y / MM), at: p, layers: b.signal_layers.clone() })
-            } else {
-                pad_term(o)
-            }
-        };
-        let (Some(f), Some(t)) = (term(wi.pa, wi.a), term(wi.pb, wi.b)) else { continue };
-        let c = &dec.connections[ci];
-        let same = (f.label == c.from.label && t.label == c.to.label) || (f.label == c.to.label && t.label == c.from.label);
-        let slot = if wi.pa == NO_OBS || wi.pb == NO_OBS { 0 } else if !same { 1 } else { 2 };
-        per_net.entry(wi.net).or_default()[slot] += 1;
-        if !same {
-            if wi.pa == NO_OBS || wi.pb == NO_OBS {
-                at_junction += 1;
-            } else {
-                other_pad += 1;
-            }
-            book.out_mut(ci).ghost_nm = (proj.pos[wi.b] - proj.pos[wi.a]).len();
-            term_over.insert(ci, (f, t));
-        }
-    }
-    junction_note.push_str(&format!("; {at_junction} connections end at a branch point, {other_pad} at another pad of their net's tree than planned"));
-    warnings.push(junction_note);
-    let name_of = |net: i32| model.net_name(net).map_or(String::new(), String::from);
-    let rows: Vec<String> = per_net.iter().filter(|(_, c)| c[0] + c[1] > 0).map(|(&n, c)| format!("{} {}/{}/{}", name_of(n), c[0], c[1], c[2])).collect();
-    if !rows.is_empty() {
-        warnings.push(format!("net trees per net (branch point / another pad of the tree / separate trace to the planned pad): {}", rows.join(", ")));
-    }
-    junction_join_vias
-}
-
 /// first-draw-45 P4 step 2: the straightening pass over the drawn wires of `live`, in passes until
 /// one changes nothing (at most `[drawing] straighten_passes`); its report line.
 fn straighten(cx: &DrawCx, nets: &NetCx, book: &mut DrawBook, dr: &mut Drawer, live: &[WireId], warnings: &mut Vec<String>) {
@@ -1693,16 +1273,15 @@ fn straighten(cx: &DrawCx, nets: &NetCx, book: &mut DrawBook, dr: &mut Drawer, l
 /// copper where the two part, best legal gain first; the moves go to `post` (with the state they
 /// replaced when the fuse pour check runs).
 fn fuse(cx: &DrawCx, nets: &NetCx, book: &mut DrawBook, dr: &mut Drawer, post: &mut Post) {
-    let RoundIn { model, opts, b, reg, pairs, round, .. } = *cx.ri;
-    let DrawCx { st, conn_of, wire_conn, pad_verts, .. } = *cx;
+    let RoundIn { model, b, reg, pairs, .. } = *cx.ri;
+    let DrawCx { st, conn_of, wire_conn, .. } = *cx;
     let proj = &b.proj;
     let NetCx { net_wires, net_terms, .. } = nets;
     let terms_of = |net: i32| nets.terms_of(net);
-    let pieces_of = |net: i32, drawn: &BTreeMap<WireId, WireOut>, extra: Option<(WireId, &WireOut)>| nets.pieces_of(net, drawn, extra);
     let off_clock_stop = || cx.off_clock_stop();
     let octi_on = dr.octi.on;
-    let (pour_check, fdbg, guard_off, no_anchor_skip, drop_anchor_skip) = (post.pour_check, post.fdbg, post.guard_off, post.no_anchor_skip, post.drop_anchor_skip);
-    let Post { fused, anchors, moves, pieces, pieces0, split_refused, .. } = post;
+    let (no_anchor_skip, drop_anchor_skip) = (post.no_anchor_skip, post.drop_anchor_skip);
+    let Post { fused, anchors, moves, .. } = post;
     let jw = reg.price(&Event::JunctionAngle { at: Vec2::default(), deg: 60.0, ws_mm: 1.0 / super::super::factors::junction_psi(60.0) }, &WireCtx::default());
     let js = tree::junctions(st);
     let mut fused_at: BTreeSet<(WireId, usize)> = BTreeSet::new();
@@ -1715,8 +1294,6 @@ fn fuse(cx: &DrawCx, nets: &NetCx, book: &mut DrawBook, dr: &mut Drawer, post: &
     let near_poly = |p: Vec2, pts: &[Vec2]| pts.windows(2).any(|x| (seg_foot(p, x[0], x[1]) - p).len() < 1_000.0);
     let ids: Vec<WireId> = book.drawn().keys().copied().collect();
     // the book changes under the fuse: its moved junctions as they are (set before the drawing)
-    let jmoved = book.jmoved().clone();
-    let pad_nm = opts.junction_pad_mm * MM;
     // octi-bundle r2: the links and prices of the octilinear first draw (A1c).
     let ocfg = dr.octi;
     // fuse-octi r4 (M1): the ends go best LEGAL gain first, lazily ([`draw::lazy_next`]): two wires
@@ -1737,7 +1314,7 @@ fn fuse(cx: &DrawCx, nets: &NetCx, book: &mut DrawBook, dr: &mut Drawer, post: &
         } else {
             ids.iter()
                 .copied()
-                .filter(|&u| u != w && !jmoved.contains(&u) && st.wires[u].net == wi.net && ((st.wires[u].a == vert && !fused_at.contains(&(u, 0))) || (st.wires[u].b == vert && !fused_at.contains(&(u, 1)))))
+                .filter(|&u| u != w && st.wires[u].net == wi.net && ((st.wires[u].a == vert && !fused_at.contains(&(u, 0))) || (st.wires[u].b == vert && !fused_at.contains(&(u, 1)))))
                 .collect()
         }
     };
@@ -1774,7 +1351,7 @@ fn fuse(cx: &DrawCx, nets: &NetCx, book: &mut DrawBook, dr: &mut Drawer, post: &
                 .collect();
             let tterms = terms_of(wi.net);
             let trunk_piece = uo.piece(st.wires[u].w / 2.0);
-            let mut skip = |gain: f64, i: usize, pts: &[Vec2]| -> bool {
+            let mut skip = |_gain: f64, i: usize, pts: &[Vec2]| -> bool {
                 let q = pts[0];
                 if !no_anchor_skip {
                     let cut_runs = [(layer, run[..=i].to_vec())];
@@ -1783,23 +1360,10 @@ fn fuse(cx: &DrawCx, nets: &NetCx, book: &mut DrawBook, dr: &mut Drawer, post: &
                     let new = super::super::netconn::Piece { runs: &new_runs, vias: Vec::new(), half_w: wi.w / 2.0 };
                     let keep = [super::super::netconn::Piece { runs: trunk_piece.runs, vias: trunk_piece.vias.clone(), half_w: trunk_piece.half_w }, new];
                     if super::super::netconn::cut_holds(&cut, &nbrs, &keep, &tterms) {
-                        if fdbg {
-                            eprintln!("FUSE skip wire {w} end {end} onto {u} i {i} gain {gain:.2}: copper joined to the cut part (KiCad overlap)");
-                        }
                         return true;
                     }
                 }
                 if !no_anchor_skip && !drop_anchor_skip && anchors.get(&w).is_some_and(|a| a.iter().any(|&p| (p - run[i]).len() > 1_000.0 && near_poly(p, &run[..=i]))) {
-                    if fdbg {
-                        eprintln!("FUSE skip wire {w} end {end} onto {u} i {i} gain {gain:.2}: an anchor on the cut part");
-                    }
-                    return true;
-                }
-                // `junction_pad_mm`: no T that close to a pad of the net.
-                if pad_nm > 0.0 && pad_verts.get(&wi.net).is_some_and(|ps| ps.iter().any(|&(v, _)| (proj.pos[v] - q).len() < pad_nm)) {
-                    if fdbg {
-                        eprintln!("FUSE skip wire {w} end {end} onto {u} i {i} gain {gain:.2}: junction_pad_mm at ({:.3}, {:.3})", q.x / MM, -q.y / MM);
-                    }
                     return true;
                 }
                 refused.contains(&(w, end, q.x.round() as i64, q.y.round() as i64, i))
@@ -1831,9 +1395,6 @@ fn fuse(cx: &DrawCx, nets: &NetCx, book: &mut DrawBook, dr: &mut Drawer, post: &
             };
             let end_mm: draw::EndPrice = (ocfg.pad_off_nm > 0.0).then_some(&pad_off);
             if let Some((gain, len_gain, i, pts)) = dr.fuse_best_legal(wo, r, &run, end == 1, &tr, ws_mm, jw, draw::fuse_style(octi_on, &ocfg, wi.w + wi.s), end_mm, &mut skip) {
-                if fdbg {
-                    eprintln!("FUSE trunk wire {w} end {end} onto {u}: best legal gain {gain:.2} i {i}");
-                }
                 if best.as_ref().is_none_or(|b| gain > b.0) {
                     let q = if end == 1 { pts[pts.len() - 1] } else { pts[0] };
                     best = Some((gain, len_gain, u, r, i, pts, q, run[..=i].to_vec()));
@@ -1845,16 +1406,11 @@ fn fuse(cx: &DrawCx, nets: &NetCx, book: &mut DrawBook, dr: &mut Drawer, post: &
     let mut pool: Vec<draw::FuseKey> = Vec::new();
     let mut cands: Vec<Option<FuseCand>> = Vec::new();
     for &w in &ids {
-        if pairs.width.contains_key(&st.wires[w].net) || jmoved.contains(&w) {
+        if pairs.width.contains_key(&st.wires[w].net) {
             continue;
         }
         for end in 0..2 {
             let c = best_of(w, end, book.drawn(), dr, anchors, &fused_at, &refused);
-            if fdbg {
-                if let Some(c) = &c {
-                    eprintln!("FUSE key wire {w} net {} end {end}: best legal gain {:.2} mm onto {} at ({:.3}, {:.3})", st.wires[w].net, c.0, c.2, c.6.x / MM, -c.6.y / MM);
-                }
-            }
             pool.push(draw::FuseKey { key: c.as_ref().map_or(f64::NEG_INFINITY, |c| c.0), stamp: 0, w, end, net: st.wires[w].net });
             cands.push(c);
         }
@@ -1877,58 +1433,23 @@ fn fuse(cx: &DrawCx, nets: &NetCx, book: &mut DrawBook, dr: &mut Drawer, post: &
             draw::LazyStep::Take(k) => k,
         };
         let (w, end, net) = (pool[k].w, pool[k].end, pool[k].net);
-        let Some((gain, len_gain, u, r, i, pts, q, cut)) = cands[k].take() else {
+        let Some((gain, len_gain, u, r, i, pts, q, _)) = cands[k].take() else {
             pool[k].stamp = usize::MAX;
             continue;
         };
-        let saved: Option<Saved> = pour_check.then(|| book.save(conn_of[wire_conn[w]], w));
-        let before = pieces.entry(net).or_insert_with(|| {
-            let n = pieces_of(net, book.drawn(), None);
-            pieces0.insert(net, n.clone());
-            n
-        }).clone();
-        let pre = book.drawn()[&w].clone();
         let mut wo = book.take(w);
-        let mut ok = dr.refit_run(&mut wo, r, pts);
+        let ok = dr.refit_run(&mut wo, r, pts);
         book.put(w, wo);
-        if ok {
-            // The split guard: the step is not taken when it splits a piece of the net that was
-            // joined (partitions, not counts: r5 verifier M2) or leaves a new dangling end.
-            let after = pieces_of(net, book.drawn(), None);
-            if super::super::netconn::worse(&before, &after) && !guard_off {
-                book.unrefit(dr, w, &pre);
-                split_refused.0 += 1;
-                ok = false;
-                if fdbg {
-                    eprintln!("FUSE refused wire {w} end {end} onto {u} i {i} gain {gain:.2}: it splits the net or leaves a new dangling end ({} pieces, {} before; split guard)", after.n(), before.n());
-                }
-            } else {
-                pieces.insert(net, after);
-            }
-        }
         if !ok {
-            if fdbg {
-                eprintln!("FUSE skip wire {w} end {end} onto {u} i {i} gain {gain:.2}: refit not taken at ({:.3}, {:.3})", q.x / MM, -q.y / MM);
-            }
             refused.insert((w, end, q.x.round() as i64, q.y.round() as i64, i));
             pool[k].stamp = usize::MAX;
             continue;
         }
         book.settle(conn_of[wire_conn[w]], w);
-        if let Some(sv) = saved {
-            // Where the copper changed: the stretch taken away and the new link.
-            let mut path = cut.clone();
-            path.push(q);
-            moves.push((super::super::fusepour::Move { w, onto: u, path: vec![path] }, sv));
-        }
+        moves.push((w, u));
         fused.push((gain, len_gain));
         fused_at.insert((w, end));
         anchors.entry(u).or_default().push(q);
-        if fdbg {
-            let wi = &st.wires[w];
-            let pl = |p: &[Vec2]| p.windows(2).map(|x| (x[1] - x[0]).len()).sum::<f64>() / MM;
-            eprintln!("FUSED round {round} wire {w} net {} end {end} onto {u} at ({:.3}, {:.3}) gain {gain:.2} mm, length gain {len_gain:.3} mm, i {i}, cut {:.3} mm, wire now {:.3} mm", wi.net, q.x / MM, -q.y / MM, pl(&cut), book.drawn()[&w].length_nm / MM);
-        }
         pool.swap_remove(k);
         cands.swap_remove(k);
         version = draw::lazy_taken(&mut pool, version, net);
@@ -1941,14 +1462,11 @@ fn polish(cx: &DrawCx, nets: &NetCx, book: &mut DrawBook, dr: &mut Drawer, post:
     let RoundIn { ctl, .. } = *cx.ri;
     let DrawCx { st, conn_of, wire_conn, .. } = *cx;
     let NetCx { net_wires, .. } = nets;
-    let pieces_of = |net: i32, drawn: &BTreeMap<WireId, WireOut>, extra: Option<(WireId, &WireOut)>| nets.pieces_of(net, drawn, extra);
     let off_clock_stop = || cx.off_clock_stop();
-    let (pour_check, fdbg, guard_off) = (post.pour_check, post.fdbg, post.guard_off);
-    let Post { anchors, moves, polish, polish_of, pieces, pieces0, split_refused, .. } = post;
+    let Post { anchors, moves, polish, .. } = post;
     let ids: Vec<WireId> = book.drawn().keys().copied().collect();
     let (mut n_pol, mut pol_nm) = (0usize, 0.0);
-    // Test hook "polish drops feet": the polish gets no fixed vertices (the r3 bug), so only the
-    // split guard keeps the feet on their trunks.
+    // Test hook "polish drops feet": the polish gets no fixed vertices (the r3 bug).
     let drop_feet = ctl.test_point("polish drops feet");
     // Test hook "polish drops anchors": only the own bookkeeping feet go (planned T points, fused
     // feet); the other copper's feet found on the geometry (r6, `netconn::feet_on`) stay.
@@ -1958,31 +1476,9 @@ fn polish(cx: &DrawCx, nets: &NetCx, book: &mut DrawBook, dr: &mut Drawer, post:
             break; // draw-bound: an optional pass, past the drawing bound the wires polished so far stay
         }
         let ci = conn_of[wire_conn[w]];
-        let saved: Option<Saved> = pour_check.then(|| book.save(ci, w));
         let mut wo = book.take(w);
         let len0 = wo.length_nm;
         let net = st.wires[w].net;
-        // The split guard (H1 part 2): each redrawn segment keeps the net's pieces.
-        let mut joined = |pre: &WireOut, now: &WireOut| -> bool {
-            let before = pieces.entry(net).or_insert_with(|| {
-                let n = pieces_of(net, book.drawn(), Some((w, pre)));
-                pieces0.entry(net).or_insert_with(|| n.clone());
-                n
-            }).clone();
-            let after = pieces_of(net, book.drawn(), Some((w, now)));
-            if super::super::netconn::worse(&before, &after) && !guard_off {
-                split_refused.1 += 1;
-                if fdbg {
-                    let segs = super::super::fusepour::changed(&pre.runs, &now.runs);
-                    let at: Vec<String> = segs.iter().map(|s| format!("({:.3}, {:.3})->({:.3}, {:.3})", s[0].x / MM, -s[0].y / MM, s[1].x / MM, -s[1].y / MM)).collect();
-                    let was: Vec<String> = pre.runs.iter().map(|(l, p)| format!("L{l}: {}", p.iter().map(|q| format!("({:.3}, {:.3})", q.x / MM, -q.y / MM)).collect::<Vec<_>>().join(" "))).collect();
-                    eprintln!("POLISH refused wire {w} net {net}: it splits the net or leaves a new dangling end ({} pieces, {} before; split guard); new segments {}; wire before {}; keep {:?}", after.n(), before.n(), at.join(" "), was.join(" | "), anchors.get(&w).map(|a| a.iter().map(|q| format!("({:.3}, {:.3})", q.x / MM, -q.y / MM)).collect::<Vec<_>>()));
-                }
-                return false;
-            }
-            pieces.insert(net, after);
-            true
-        };
         // Keep points: the wire's own junction feet (planned T points, fused feet) and, r6 (r5
         // verifier L2), every end or via of the net's other wires lying within KiCad's reach of
         // one of its segments, projected onto it.
@@ -1994,13 +1490,9 @@ fn polish(cx: &DrawCx, nets: &NetCx, book: &mut DrawBook, dr: &mut Drawer, post:
             k.extend(super::super::netconn::feet_on(&wo.piece(st.wires[w].w / 2.0), &others));
             k
         };
-        let k = dr.octi_polish(&mut wo, &keep, &mut joined);
+        let k = dr.octi_polish(&mut wo, &keep);
         if k > 0 {
-            if let Some(sv) = saved {
-                let path = super::super::fusepour::changed(&sv.0.runs, &wo.runs);
-                polish_of.insert(moves.len(), (k, wo.length_nm - len0));
-                moves.push((super::super::fusepour::Move { w, onto: super::super::fusepour::NO_WIRE, path }, sv));
-            }
+            moves.push((w, NO_WIRE));
             n_pol += k;
             pol_nm += wo.length_nm - len0;
         }
@@ -2112,4 +1604,53 @@ fn plane_rungs(model: &crate::model::BoardModel, stubs: &PlaneStubs) -> crate::r
         r.stub_off_centre += usize::from(super::planes::stub_off_centre(model, &o.items));
     }
     r
+}
+
+/// The report names the ends the wires really have (a junction, or another pad of the tree than
+/// the decomposition planned): `term_over` and the connection's `ghost_nm`.
+fn real_ends(cx: &DrawCx, book: &mut DrawBook, term_over: &mut BTreeMap<usize, (TermRef, TermRef)>, warnings: &mut Vec<String>) {
+    let RoundIn { model, b, dec, .. } = *cx.ri;
+    let DrawCx { st, conn_of, wire_conn, .. } = *cx;
+    let proj = &b.proj;
+    let mut junction_note = format!("net trees ([search] net_tree = free): {} branch points on traces", tree::junctions(st).len());
+    let pad_term = |o: ObsId| -> Option<TermRef> {
+        let p = *b.pad_of.get(o)?;
+        dec.connections.iter().flat_map(|c| [&c.from, &c.to]).find(|t| matches!(t.kind, TermKind::Pad(q) if q == p)).cloned()
+    };
+    let (mut at_junction, mut other_pad) = (0usize, 0usize);
+    // Per net: connections ending at a branch point, at another pad of the tree, as planned.
+    let mut per_net: BTreeMap<i32, [usize; 3]> = BTreeMap::new();
+    for (w, wi) in st.wires.iter().enumerate().filter(|(_, x)| x.alive) {
+        let Some(&cw) = wire_conn.get(w) else { continue };
+        let ci = conn_of[cw];
+        let term = |o: ObsId, v: VertId| -> Option<TermRef> {
+            if o == NO_OBS {
+                let p = proj.pos[v];
+                Some(TermRef { kind: TermKind::Junction, label: format!("branch point ({:.3}, {:.3})", p.x / MM, -p.y / MM), at: p, layers: b.signal_layers.clone() })
+            } else {
+                pad_term(o)
+            }
+        };
+        let (Some(f), Some(t)) = (term(wi.pa, wi.a), term(wi.pb, wi.b)) else { continue };
+        let c = &dec.connections[ci];
+        let same = (f.label == c.from.label && t.label == c.to.label) || (f.label == c.to.label && t.label == c.from.label);
+        let slot = if wi.pa == NO_OBS || wi.pb == NO_OBS { 0 } else if !same { 1 } else { 2 };
+        per_net.entry(wi.net).or_default()[slot] += 1;
+        if !same {
+            if wi.pa == NO_OBS || wi.pb == NO_OBS {
+                at_junction += 1;
+            } else {
+                other_pad += 1;
+            }
+            book.out_mut(ci).ghost_nm = (proj.pos[wi.b] - proj.pos[wi.a]).len();
+            term_over.insert(ci, (f, t));
+        }
+    }
+    junction_note.push_str(&format!("; {at_junction} connections end at a branch point, {other_pad} at another pad of their net's tree than planned"));
+    warnings.push(junction_note);
+    let name_of = |net: i32| model.net_name(net).map_or(String::new(), String::from);
+    let rows: Vec<String> = per_net.iter().filter(|(_, c)| c[0] + c[1] > 0).map(|(&n, c)| format!("{} {}/{}/{}", name_of(n), c[0], c[1], c[2])).collect();
+    if !rows.is_empty() {
+        warnings.push(format!("net trees per net (branch point / another pad of the tree / separate trace to the planned pad): {}", rows.join(", ")));
+    }
 }

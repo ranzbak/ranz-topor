@@ -194,26 +194,20 @@ def test_topological_core_settings_reach_the_engine():
     o = cfg.engine_options()
     assert o["topo_rounds"] == 2 and o["fuse_branches"] is False and o["stitch_islands"] is False
     assert o["factors"]["weight"] == {"via": 30.0}
-    for key in ("rounds", "max_ripped", "objective", "pick", "variants", "moves", "fluctuation"):
+    for key in ("rounds", "max_ripped", "pick", "variants", "moves", "fluctuation"):
         s = next(x for x in SETTINGS if x.section == "optimize" and x.key == key)
         assert available(s), key
 
 
 
-def test_via_auto_settings_follow_the_taut_length(tmp_path):
-    """5.4 defaults: [vias] relocate / between_crossings = "auto" are on with [search] length = "taut", off with the
-    "even" length; "on" / "off" / true / false force them (toml and
-    --set). M0: "taut" is the default length, so the defaults have them on."""
+def test_via_auto_settings_are_on(tmp_path):
+    """5.4 defaults: [vias] relocate / between_crossings = "auto" are on (the search always prices the taut length, E1);
+    "on" / "off" / true / false force them (toml and --set)."""
     keys = ("via_relocate", "via_between")
     pick = lambda c: tuple(c.engine_options()[k] for k in keys)
     d = Config.defaults()
     assert pick(d) == (True, True)
-    even = d.with_values({("search", "length"): "even"})
-    assert pick(even) == (False, False)
-    tl = d.with_values({("search", "length"): "taut"})
-    assert pick(tl) == (True, True)
-    assert pick(tl.with_values({("vias", "relocate"): "off", ("vias", "between_crossings"): False})) == (False, False)
-    assert pick(even.with_values({("vias", "relocate"): "on", ("vias", "between_crossings"): True})) == (True, True)
+    assert pick(d.with_values({("vias", "relocate"): "off", ("vias", "between_crossings"): False})) == (False, False)
     (tmp_path / "topor.toml").write_text("version = 1\n[vias]\nrelocate = true\nbetween_crossings = \"off\"\n")
     cfg, findings = load_config(tmp_path)
     assert pick(cfg) == (True, False)
@@ -251,13 +245,9 @@ def test_m0_defaults_are_the_topor_method(tmp_path):
     loop is the only loop; [optimize] loop and [search] drawing_feedback are removed keys the engine no longer gets.
     FF-1d (2026-12-04): the cut capacity model is gone, [capacity] model is a removed key too."""
     d = Config.defaults()
-    assert d.get("search", "length") == "taut"
     e = d.engine_options()
-    assert e["search_length"] == "taut"
+    assert "search_length" not in e
     assert "opt_loop" not in e and "drawing_feedback" not in e and "capacity_model" not in e and "overflow_softness" not in e
-    old = d.with_values({("search", "length"): "even"})
-    o = old.engine_options()
-    assert (o["search_length"], o["via_relocate"], o["via_between"]) == ("even", False, False)
     (tmp_path / "topor.toml").write_text("version = 1\n[optimize]\nloop = \"cycles\"\n[search]\ndrawing_feedback = true\n"
                                          "[capacity]\nmodel = \"cuts\"\noverflow_softness = 0.2\n")
     cfg, findings = load_config(tmp_path)

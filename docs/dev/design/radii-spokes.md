@@ -103,8 +103,8 @@ The planner's cut items (cutmodel.rs `item_order`) still order by band `t`, ties
 ## 5. Widths and clearances (board rules are the authority)
 
 The item width is the plan's width at that crossing (`Stretch::width_at_idx`, the necked `pass_w`); there is no width
-rule of the drawing's own. Clearance between neighbours: `[capacity] mixed_clearance` (`pairwise` = KiCad's max of the
-two nets' clearances; `conservative` = the largest clearance on the cut). End bounds: a pad max(pad, net clearance);
+rule of the drawing's own. Clearance between neighbours: the largest clearance on the cut (`conservative`; KiCad's pairwise max
+was an option until 2026-12-09, deleted: worse on bh26). End bounds: a pad max(pad, net clearance);
 the outline the copper-to-edge rule (0 when that check is ignored: then the graded `ignored_rule` price); an own-net end
 or junction its half width. A stretch never refuses a portal: an empty portal gets the deficit spread (§4.2 item 4).
 Nominal clearance / even wire distribution (TopoR p. 237, Su & Dai EWD) is not built (D4).

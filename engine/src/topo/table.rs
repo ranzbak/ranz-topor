@@ -11,13 +11,10 @@
 //! Determinism (copper the same on any thread count and load): every run offers its state after
 //! each cycle (cycle 0 = its initial plan); the offers are held and committed in (cycle, run)
 //! order once every run still in its loop has finished that cycle. A run reads the table only at
-//! its sync points ([`SharedTable::sync`]): at cycle c it reads T(c-1-L), the commit of all offers
-//! of the cycles through c-1-L (L = `[optimize] table_lag`, sync-wait; L = 0 = the cycle before its
-//! own, TW3), and waits only while another run in its loop has not finished cycle c-1-L, so what
-//! it reads is a function of the seeds alone. With L > 0 a run reads a table up to L cycles older
-//! than the newest and seldom waits (bounded staleness, the stale synchronous parallel model:
-//! Ho et al. 2013, NIPS, section 2; here the view is exactly T(c-1-L), not "at least", which keeps
-//! it deterministic). Commits stop at `min(live done) - L`, the oldest table a run in its loop can
+//! its sync points ([`SharedTable::sync`]): at cycle c it reads T(c-1), the commit of all offers
+//! of the cycles through c-1 (TW3 lock-step), and waits only while another run in its loop has not
+//! finished cycle c-1, so what it reads is a function of the seeds alone. Commits stop at
+//! `min(live done)`, the oldest table a run in its loop can
 //! still read; a run ahead of the slowest one replays the held offers of the cycles in between on a
 //! copy of the committed state (docs/dev/design/tw3-table.md §1). Complexity: an offer is
 //! O(log pending); a commit O(rows) per offer; a replayed view O(rows + accepted) + O(rows) per
@@ -153,8 +150,6 @@ pub struct SharedTable<V> {
     cv: Condvar,
     obj: Objective,
     window: usize,
-    /// `[optimize] table_lag` (sync-wait): a run at cycle c reads T(c-1-lag).
-    lag: usize,
 }
 
 /// The identity of a row (run, cycle) for the gain test.
@@ -178,15 +173,7 @@ impl<V> SharedTable<V> {
             cv: Condvar::new(),
             obj,
             window: window.max(1),
-            lag: 0,
         }
-    }
-
-    /// The same table read with lag `lag` cycles (`[optimize] table_lag`; 0 = TW3's lock-step):
-    /// a run at cycle c reads T(c-1-lag). O(1).
-    pub fn with_lag(mut self, lag: usize) -> SharedTable<V> {
-        self.lag = lag;
-        self
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner<V>> {
@@ -229,12 +216,11 @@ impl<V> SharedTable<V> {
     }
 
     /// Commit the held offers of every cycle all runs have passed and no run in its loop can still
-    /// read an older table of (cycles below `horizon - lag`), in (cycle, run) order.
+    /// read an older table of (cycles below `horizon`), in (cycle, run) order.
     fn commit(&self, g: &mut Inner<V>) {
         let h = Self::horizon(g);
-        let lim = if h == usize::MAX { usize::MAX } else { h.saturating_sub(self.lag) };
-        while let Some((c, _)) = g.pending.keys().next().copied() {
-            if c >= lim {
+                while let Some((c, _)) = g.pending.keys().next().copied() {
+            if c >= h {
                 break;
             }
             g.st.apply(&g.pending, c, &self.obj);
@@ -250,13 +236,13 @@ impl<V> SharedTable<V> {
         stable_upto(&g.st.gain, &g.st.restarts, g.st.gain.len(), self.window)
     }
 
-    /// Run `run` at the start of cycle `cycle` reads T(`cycle` - 1 - lag): waits (calling
+    /// Run `run` at the start of cycle `cycle` reads T(`cycle` - 1): waits (calling
     /// `before_wait` once and `after_wait` after) until every other run still in its loop has
-    /// finished cycle `cycle` - 1 - lag (saturating at the initial plans, cycle 0); `stop()` true
+    /// finished cycle `cycle` - 1 (saturating at the initial plans, cycle 0); `stop()` true
     /// ends the wait without a view (Cancel, the limit). Everything the view carries is taken at
     /// that cycle. O(rows + accepted) + the replayed offers + the wait.
     pub fn sync(&self, run: usize, cycle: usize, stop: &mut dyn FnMut() -> bool, before_wait: &dyn Fn(), after_wait: &dyn Fn()) -> Option<View<V>> {
-        let need = cycle.saturating_sub(1).saturating_sub(self.lag);
+        let need = cycle.saturating_sub(1);
         let mut g = self.lock();
         let ready = |g: &Inner<V>| (0..g.done.len()).all(|r| r == run || g.ended[r] || g.done[r].is_some_and(|c| c >= need));
         if !ready(&g) {
@@ -277,7 +263,7 @@ impl<V> SharedTable<V> {
             after_wait();
             g = self.lock();
         }
-        // Commit what is ready (never past `need`: this run holds the commits at its done - lag).
+        // Commit what is ready (never past `need`: this run holds the commits at its done).
         self.commit(&mut g);
         // T(need): the committed state, plus the held offers of the cycles after it through `need`
         // (all final: every run in its loop passed `need`) replayed on a copy.
@@ -375,7 +361,7 @@ impl<V> SharedTable<V> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{ObjectiveKind, Pick};
+    use crate::model::Pick;
     /// A toy offer: (run, cycle, criteria, check).
     type ToyOffer = (usize, usize, Criteria, u8);
 
@@ -392,7 +378,7 @@ mod tests {
     fn the_table_does_not_depend_on_the_arrival_order() {
         use rand::seq::SliceRandom;
         use rand::SeedableRng;
-        let obj = Objective::from_options(ObjectiveKind::LengthVias, 25.0, Pick::Best);
+        let obj = Objective::from_options(25.0, Pick::Best);
         let offers: Vec<(usize, usize, Criteria)> = (0..3).flat_map(|r| (0..6).map(move |cy| (r, cy, c((7 * r + 3 * cy) % 5, (11 * r + 5 * cy) % 9, 100.0 + ((13 * r + 7 * cy) % 17) as f64)))).collect();
         let run_table = |order: &[(usize, usize, Criteria)]| {
             let t: SharedTable<usize> = SharedTable::new(3, 3, obj, 4);
@@ -424,7 +410,7 @@ mod tests {
     /// Offers are held until every run in its loop passed that cycle.
     #[test]
     fn offers_wait_for_the_slowest_run() {
-        let obj = Objective::from_options(ObjectiveKind::LengthVias, 25.0, Pick::Best);
+        let obj = Objective::from_options(25.0, Pick::Best);
         let t: SharedTable<usize> = SharedTable::new(2, 8, obj, 4);
         t.offer(0, 0, "a0".into(), c(3, 1, 10.0), row(0, 0), CHECK_NONE);
         t.offer(0, 1, "a1".into(), c(1, 1, 10.0), row(0, 1), CHECK_NONE);
@@ -442,7 +428,7 @@ mod tests {
     /// A sync waits for the other runs and sees only the cycles before its own.
     #[test]
     fn sync_sees_the_commit_of_the_cycles_before() {
-        let obj = Objective::from_options(ObjectiveKind::LengthVias, 25.0, Pick::Best);
+        let obj = Objective::from_options(25.0, Pick::Best);
         let t: Arc<SharedTable<usize>> = Arc::new(SharedTable::new(2, 8, obj, 4));
         t.offer(0, 0, "a0".into(), c(3, 1, 10.0), row(0, 0), CHECK_NONE);
         t.offer(0, 1, "a1".into(), c(3, 0, 50.0), row(0, 1), CHECK_NONE);
@@ -490,7 +476,7 @@ mod tests {
     /// Stable (headless) needs a window without a gain of the four bests and two free checks since.
     #[test]
     fn stable_needs_no_gain_and_two_restarts() {
-        let obj = Objective::from_options(ObjectiveKind::LengthVias, 25.0, Pick::Best);
+        let obj = Objective::from_options(25.0, Pick::Best);
         for restarts in [0usize, 1, 2] {
             let t: SharedTable<usize> = SharedTable::new(1, 8, obj, 3);
             t.offer(0, 0, "a0".into(), c(1, 1, 10.0), row(0, 0), CHECK_NONE);
@@ -536,7 +522,7 @@ mod tests {
     /// T(need) as the lock-step table (lag 0) gives it: every run offered every cycle through `need`,
     /// read by `run` at cycle need + 1.
     fn reference(offers: &[ToyOffer], runs: usize, run: usize, need: usize) -> ViewKey {
-        let obj = Objective::from_options(ObjectiveKind::LengthVias, 25.0, Pick::Best);
+        let obj = Objective::from_options(25.0, Pick::Best);
         let t: SharedTable<usize> = SharedTable::new(runs, 3, obj, 2);
         for o in offers.iter().filter(|o| o.1 <= need) {
             put(&t, o);
@@ -553,14 +539,14 @@ mod tests {
         use rand::seq::SliceRandom;
         use rand::{Rng, SeedableRng};
         let (runs, last) = (3usize, 9usize);
-        let obj = Objective::from_options(ObjectiveKind::LengthVias, 25.0, Pick::Best);
+        let obj = Objective::from_options(25.0, Pick::Best);
         let offers = toy_offers(runs, last);
         let mut finals = Vec::new();
         let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(11);
         let mut read = 0;
-        for lag in 0..=3usize {
+        for lag in [0usize] {
             for _ in 0..12 {
-                let t: SharedTable<usize> = SharedTable::new(runs, 3, obj, 2).with_lag(lag);
+                let t: SharedTable<usize> = SharedTable::new(runs, 3, obj, 2);
                 // each run's own offers stay in order; the runs interleave at random, and a run that
                 // just finished a cycle reads the table now and then, as at a sync point
                 let mut per: Vec<Vec<ToyOffer>> = (0..runs).map(|r| offers.iter().copied().filter(|o| o.0 == r).collect()).collect();
@@ -593,41 +579,17 @@ mod tests {
                 finals.push((rows.iter().map(|x| x.label.clone()).collect::<Vec<_>>(), n, st, t.restart_stats()));
             }
         }
-        assert!(read > 100, "the test read the table often: {read}");
-        assert!(finals.windows(2).all(|w| w[0] == w[1]), "the final table is the same for every lag and each of the seeded interleavings");
+        assert!(read > 30, "the test read the table often: {read}");
+        assert!(finals.windows(2).all(|w| w[0] == w[1]), "the final table is the same for each of the seeded interleavings");
     }
 
-    /// sync-wait: lag 2 lets a run 2 cycles ahead of another read without a wait; lag 0 waits.
-    #[test]
-    fn a_run_ahead_by_the_lag_does_not_wait() {
-        let obj = Objective::from_options(ObjectiveKind::LengthVias, 25.0, Pick::Best);
-        for (lag, waits) in [(0usize, true), (1, true), (2, false), (3, false)] {
-            let t: SharedTable<usize> = SharedTable::new(2, 8, obj, 4).with_lag(lag);
-            for cy in 0..=4 {
-                t.offer(0, cy, format!("a{cy}"), c(1, 1, 10.0 + cy as f64), row(0, cy), CHECK_NONE);
-            }
-            for cy in 0..=2 {
-                t.offer(1, cy, format!("b{cy}"), c(1, 1, 20.0 + cy as f64), row(1, cy), CHECK_NONE);
-            }
-            // run 0 at cycle 5 reads T(4 - lag); run 1 finished cycle 2
-            let v = t.sync(0, 5, &mut || true, &|| {}, &|| {});
-            assert_eq!(v.is_none(), waits, "lag {lag}");
-            if let Some(v) = v {
-                assert!(v.rows.iter().all(|r| r.2.cycle <= 4 - lag), "lag {lag}: nothing newer than T({}): {:?}", 4 - lag, v.rows.iter().map(|r| &r.0).collect::<Vec<_>>());
-                assert_eq!(v.fps_before, vec![(1, (1000 + 4 - lag) as u64)], "lag {lag}: run 1's state at cycle {}", 4 - lag);
-            }
-            // the commits stop at min done - lag = 2 - lag
-            assert_eq!(t.lock().st.committed, 2usize.checked_sub(lag), "lag {lag}");
-        }
-    }
-
-    /// A run whose loop ended (time limit, its own stable, re-lay budget) holds no view back: the
+    /// A run whose loop ended (time limit, its own stable) holds no view back: the
     /// others read without waiting for cycles it will never offer, at any lag.
     #[test]
     fn a_run_that_ended_is_never_waited_for() {
-        let obj = Objective::from_options(ObjectiveKind::LengthVias, 25.0, Pick::Best);
-        for lag in [0usize, 2] {
-            let t: SharedTable<usize> = SharedTable::new(2, 8, obj, 4).with_lag(lag);
+        let obj = Objective::from_options(25.0, Pick::Best);
+        for lag in [0usize] {
+            let t: SharedTable<usize> = SharedTable::new(2, 8, obj, 4);
             t.offer(1, 0, "b0".into(), c(1, 1, 20.0), row(1, 0), CHECK_NONE);
             t.offer(1, 1, "b1".into(), c(1, 1, 19.0), row(1, 1), CHECK_NONE);
             t.end(1);

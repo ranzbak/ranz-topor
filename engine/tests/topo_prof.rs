@@ -17,7 +17,7 @@ const FIXTURES: [&str; 3] = ["eprom-to-kernal-ripped.json", "qmtech-usb-crop.jso
 
 #[test]
 fn counters_do_not_touch_the_copper_and_add_up() {
-    let o = Options::from_json(r#"{"wall_clock_s": 86400.0, "search_length": "taut", "topo_rounds": 2, "runs": 1, "refine_lanes": 1}"#).expect("options");
+    let o = Options::from_json(r#"{"wall_clock_s": 86400.0, "topo_rounds": 2, "runs": 1, "refine_lanes": 1}"#).expect("options");
     let key = |r: &RouteResult| format!("{}\n{}", serde_json::to_string(&r.items).unwrap(), serde_json::to_string(&r.connections).unwrap());
     for f in FIXTURES {
         let path = format!("{}/tests/fixtures/{f}", env!("CARGO_MANIFEST_DIR"));

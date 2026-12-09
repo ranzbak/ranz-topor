@@ -22,8 +22,6 @@ pub(crate) enum StopReason {
     Timeout,
     /// The TopoR loop's own time share (`[optimize] loop_time_share`), not the limit.
     LoopTimeShare,
-    /// TW3 D2: the re-lay work cap.
-    RelayBudget,
     /// The rounds safety cap.
     RoundCap,
     /// `[run] stop_after = "plan"`.
@@ -40,7 +38,6 @@ impl StopReason {
             StopReason::Stable => "stable",
             StopReason::Timeout => "timeout",
             StopReason::LoopTimeShare => "loop_time_share",
-            StopReason::RelayBudget => "re-lay budget",
             StopReason::RoundCap => "round cap",
             StopReason::StopAfterPlan => "stop_after plan",
         }
@@ -65,8 +62,6 @@ pub(super) struct CallEnd {
     pub(super) drawn_stable: bool,
     /// Every run ended because its routes were stable.
     pub(super) stable_all: bool,
-    /// Some run ended at the re-lay budget (TW3 D2).
-    pub(super) relay_any: bool,
     /// `[run] stop_after = "plan"`.
     pub(super) plan_only: bool,
 }
@@ -91,9 +86,6 @@ impl CallEnd {
             StopReason::Timeout
         } else if self.stable_all {
             StopReason::Stable
-        } else if self.relay_any {
-            // TW3 D2: a work cap like rounds, named for what ended it
-            StopReason::RelayBudget
         } else {
             StopReason::RoundCap
         }
@@ -398,9 +390,9 @@ mod tests {
     #[test]
     fn the_stop_reason_timed_out_and_time_hit_agree_for_every_end() {
         let (ctl, opts) = (RunControl::new(), Options::default());
-        for bits in 0u32..(1 << 8) {
+        for bits in 0u32..(1 << 7) {
             let b = |i: u32| bits & (1 << i) != 0;
-            let e = CallEnd { cancel: b(0), time_hit: b(1), share_all: b(2), share_end_s: 1.0, draw_cut: b(3), drawn_stable: b(4), stable_all: b(5), relay_any: b(6), plan_only: b(7) };
+            let e = CallEnd { cancel: b(0), time_hit: b(1), share_all: b(2), share_end_s: 1.0, draw_cut: b(3), drawn_stable: b(4), stable_all: b(5), plan_only: b(6) };
             let (why, reason, t) = (e.time_hit_why(&ctl, &opts), e.stop_reason(), e.timed_out());
             assert_eq!(why.is_some(), t, "{e:?}: TIME_HIT iff timed out");
             assert_eq!(t, e.time_hit || e.draw_cut, "{e:?}");
@@ -410,7 +402,6 @@ mod tests {
                 _ if e.time_hit && !e.draw_cut && e.share_all => StopReason::LoopTimeShare,
                 _ if e.time_hit || e.draw_cut => StopReason::Timeout,
                 _ if e.stable_all => StopReason::Stable,
-                _ if e.relay_any => StopReason::RelayBudget,
                 _ => StopReason::RoundCap,
             };
             assert_eq!(reason, want, "{e:?}");
@@ -427,7 +418,7 @@ mod tests {
                 assert_eq!(w, "Accept stopped the run", "{e:?}");
             }
         }
-        for r in [StopReason::NothingToRoute, StopReason::StitchOnly, StopReason::Cancel, StopReason::Stable, StopReason::Timeout, StopReason::LoopTimeShare, StopReason::RelayBudget, StopReason::RoundCap, StopReason::StopAfterPlan] {
+        for r in [StopReason::NothingToRoute, StopReason::StitchOnly, StopReason::Cancel, StopReason::Stable, StopReason::Timeout, StopReason::LoopTimeShare, StopReason::RoundCap, StopReason::StopAfterPlan] {
             assert!(!r.as_str().is_empty());
         }
     }

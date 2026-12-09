@@ -73,7 +73,7 @@ fn cancel_at_any_time_ends_quickly_with_the_best_so_far() {
 #[test]
 fn cancel_in_the_topor_loop_draws_one_pick_quickly() {
     // 1.5 s after a run began its loop (M0: with the cut model P3/P4 takes seconds in a debug build)
-    let (r, s) = cancel_after(opts(r#", "search_length": "taut""#), After::Loop, Duration::from_millis(1500));
+    let (r, s) = cancel_after(opts(r#""#), After::Loop, Duration::from_millis(1500));
     assert!(s < BOUND_S, "Cancel in the TopoR loop took {s:.2} s to end the run");
     assert_eq!(r.routed, r.connections_total, "the loop's pick is drawn completely: {:?}", r.warnings);
     let skipped = r.warnings.iter().filter(|w| w.contains("pick not drawn (another run")).count();
@@ -157,7 +157,7 @@ fn cancel_in_p3_p4_ends_quickly() {
 /// the time limit does. The run draws from its ERBS, no `erbs_timeout` line.
 #[test]
 fn cancel_in_the_topor_loop_keeps_the_erbs() {
-    let (r, _) = cancel_after(opts(r#", "search_length": "taut", "runs": 1, "realise": "erbs""#), After::Loop, Duration::from_millis(1500));
+    let (r, _) = cancel_after(opts(r#", "runs": 1, "realise": "erbs""#), After::Loop, Duration::from_millis(1500));
     assert_eq!(r.routed, r.connections_total, "{:?}", r.warnings);
     assert!(!r.warnings.iter().any(|w| w.starts_with("erbs_timeout")), "{:?}", r.warnings);
     let line = r.warnings.iter().find(|w| w.starts_with("ERBS drawing")).unwrap_or_else(|| panic!("{:?}", r.warnings));

@@ -28,7 +28,7 @@ fn fixture_text(name: &str) -> String {
 
 /// Headless, two runs, six loop cycles; the wall limit is a day (nothing here may be cut by the clock).
 fn opts() -> Options {
-    Options::from_json(r#"{"wall_clock_s": 86400.0, "search_length": "taut", "topo_rounds": 6, "runs": 2}"#).expect("options parse")
+    Options::from_json(r#"{"wall_clock_s": 86400.0, "topo_rounds": 6, "runs": 2}"#).expect("options parse")
 }
 
 /// The copper and the connections.
@@ -227,7 +227,7 @@ fn the_pick_sketch_is_the_pick_at_every_hook_point() {
     for fixture in [EPROM, "esp-rust-board-usb-crop.json"] {
         let text = fixture_text(fixture);
         let m = BoardModel::from_json(&text).expect("fixture parses");
-        let o = Options::from_json(r#"{"wall_clock_s": 86400.0, "search_length": "taut", "topo_rounds": 12, "runs": 1, "refine_lanes": 1}"#).expect("options parse");
+        let o = Options::from_json(r#"{"wall_clock_s": 86400.0, "topo_rounds": 12, "runs": 1, "refine_lanes": 1}"#).expect("options parse");
         let ctl = RunControl::new();
         ctl.limit.init(o.wall_clock_s);
         ctl.sketches.enable();
@@ -260,7 +260,7 @@ fn the_pick_sketch_is_the_pick_at_every_hook_point() {
 fn the_last_sketch_is_the_judged_copper() {
     let text = fixture_text("esp-rust-board-usb-crop.json");
     let m = BoardModel::from_json(&text).expect("fixture parses");
-    let o = Options::from_json(r#"{"wall_clock_s": 86400.0, "search_length": "taut", "topo_rounds": 2, "runs": 1, "refine_lanes": 1}"#).expect("options parse");
+    let o = Options::from_json(r#"{"wall_clock_s": 86400.0, "topo_rounds": 2, "runs": 1, "refine_lanes": 1}"#).expect("options parse");
     let (_, ctl) = run(&m, &o, 2, true);
     let p = ctl.snapshot();
     let last = ctl.sketches.get(false, 0).expect("a last sketch");
@@ -274,7 +274,7 @@ fn the_last_sketch_is_the_judged_copper() {
 #[test]
 fn the_progress_restart_count_is_the_loops_restart_count() {
     let m = BoardModel::from_json(&fixture_text(EPROM)).expect("fixture parses");
-    let o = Options::from_json(r#"{"wall_clock_s": 86400.0, "search_length": "taut", "topo_rounds": 30, "runs": 1, "restart": "stall", "loop_restart": 2}"#).expect("options parse");
+    let o = Options::from_json(r#"{"wall_clock_s": 86400.0, "topo_rounds": 30, "runs": 1, "restart": "stall", "loop_restart": 2}"#).expect("options parse");
     let ctl = RunControl::new();
     ctl.limit.init(o.wall_clock_s);
     let seen: Arc<std::sync::Mutex<Vec<u32>>> = Arc::default();
@@ -384,7 +384,7 @@ fn every_plan_sketch_has_one_dot_per_predicted_violation() {
     // predicted over the cycles before, 0 now); `channel_overfull` keeps a predicted violation.
     for fixture in [EPROM, "esp-rust-board-usb-crop.json", "channel_overfull"] {
         let m = if fixture == "channel_overfull" { channel_overfull() } else { BoardModel::from_json(&fixture_text(fixture)).expect("fixture parses") };
-        let o = Options::from_json(r#"{"wall_clock_s": 86400.0, "search_length": "taut", "topo_rounds": 4, "runs": 1, "refine_lanes": 1}"#).expect("options parse");
+        let o = Options::from_json(r#"{"wall_clock_s": 86400.0, "topo_rounds": 4, "runs": 1, "refine_lanes": 1}"#).expect("options parse");
         let seen = plan_sketches(&m, &o);
         assert!(!seen.is_empty(), "{fixture}: no plan sketch");
         for sk in &seen {
@@ -421,7 +421,7 @@ fn board(w: f64, h: f64, layers: usize, pads: &[(i32, f64, f64, f64, f64, i32)])
 }
 
 fn loop_opts() -> Options {
-    Options::from_json(r#"{"wall_clock_s": 120.0, "search_length": "taut", "topo_rounds": 2, "runs": 1, "refine_lanes": 1}"#).expect("options parse")
+    Options::from_json(r#"{"wall_clock_s": 120.0, "topo_rounds": 2, "runs": 1, "refine_lanes": 1}"#).expect("options parse")
 }
 
 /// plan-dots: a wall of another net's copper (net B, x 4.5..5.5 mm, the board's whole height, on
@@ -470,7 +470,7 @@ fn hand_plan_with(m: &BoardModel, edit: impl FnOnce(&mut topor_engine::topo::lay
     let dirs = packer.taut_dirs(&st);
     let bottom = 1;
     let cm = CapModel::new(&st, &packer, &dirs, &lr.events, bottom, 1.0);
-    let pl = topor_engine::topo::compass::plan_places(&st, &lr, &cm, bottom, 0, &[]);
+    let pl = topor_engine::topo::compass::plan_places(&st, &lr, &cm, bottom, 0);
     let fc = foreign_copper(&st, &layers_now(&st, &lr.events, bottom)).0;
     (pl, cm.overfull(), lr.unlayerable.len(), fc)
 }

@@ -293,9 +293,6 @@ pub struct LoopParams {
     pub restart_min_cycles: usize,
     pub run: usize,
     pub runs: usize,
-    /// TW3 `[optimize] loop_relays`: the run's loop ends after this many re-lays (the work clock;
-    /// 0 = no budget). A work cap like `cycles`: the same settings give the same result anywhere.
-    pub relay_budget: usize,
 }
 
 /// pour-pad-join: per-cycle lines a [`LoopReport`] keeps from the loop's start and its end.
@@ -335,8 +332,6 @@ pub enum LoopStop {
     /// limit or the loop's time share.
     TimeLimit,
     Stable,
-    /// TW3 D2: the re-lay work cap.
-    RelayBudget,
     /// A draw-only round: no loop ran.
     DrawOnly,
     Accept,
@@ -350,7 +345,6 @@ impl LoopStop {
             LoopStop::CycleCap => "cycle cap",
             LoopStop::TimeLimit => "time limit",
             LoopStop::Stable => "stable",
-            LoopStop::RelayBudget => "re-lay budget",
             LoopStop::DrawOnly => "draw-only",
             LoopStop::Accept => "Accept",
             LoopStop::LoopTimeShare => "loop_time_share",
@@ -498,10 +492,6 @@ fn optimise_in<S: Space>(sp: &mut S, arch: &mut Archive<Gen<S::Var>>, p: &LoopPa
     for cycle in 1..=p.cycles.max(1) {
         if stop() {
             rep.stop = LoopStop::TimeLimit;
-            break;
-        }
-        if p.relay_budget > 0 && rep.relays >= p.relay_budget {
-            rep.stop = LoopStop::RelayBudget;
             break;
         }
         let (mut sync_s, mut restart_from) = (0.0f64, None);
@@ -693,9 +683,6 @@ pub struct MeasureParts {
     /// tw4 T1: the neck-depth part of `graded` (`[factors] neck_depth` / violation weight x the
     /// state's Σ d², [`super::state::State::neck_depth`]); no count.
     pub neck: f64,
-    /// tw4-r2 (3) (`[capacity] pour_cuts`): the pour terminals the plan's copper cuts off
-    /// `(count, graded)` ([`super::pourplan::pour_cuts`]).
-    pub pour: (usize, f64),
     /// graded-nosite-pick: the shortfall part of the vias without a site, `[optimize]
     /// nosite_depth` x [`super::refine::CapModel::nosite_depth`]; in `graded` and in the plan's
     /// ranked errors ([`Criteria::nosite`]), no count (each such via is already 1 in `cap`).
@@ -719,13 +706,13 @@ impl Predicted {
     /// connections. O(1).
     pub fn of(cap: (usize, f64), unlayerable: usize, forced: usize) -> Predicted {
         let n = unlayerable + forced;
-        let parts = MeasureParts { cap, unlayerable, forced, foreign: (0, 0.0, 0), neck: 0.0, pour: (0, 0.0), nosite: 0.0, sq: 0.0 };
+        let parts = MeasureParts { cap, unlayerable, forced, foreign: (0, 0.0, 0), neck: 0.0, nosite: 0.0, sq: 0.0 };
         Predicted { count: cap.0 + n, graded: cap.1 + n as f64, shorts: unlayerable, kind_extra: [0.0; 5], parts }
     }
     /// loop-local: the prediction of `parts` (the per-edge model; no shrinkages), ranked as
     /// [`Predicted::ranked_by`]. Equal to the measure's own prediction of the same parts. O(1).
     pub fn from_parts(parts: MeasureParts, opts: &crate::model::Options) -> Predicted {
-        Predicted::of(parts.cap, parts.unlayerable, parts.forced).with_foreign(parts.foreign).with_neck(parts.neck).with_pour(parts.pour).with_nosite(parts.nosite).with_sq(parts.sq).ranked_by(opts)
+        Predicted::of(parts.cap, parts.unlayerable, parts.forced).with_foreign(parts.foreign).with_neck(parts.neck).with_nosite(parts.nosite).with_sq(parts.sq).ranked_by(opts)
     }
     /// error-kinds: the predicted places per kind ([`super::archive::KINDS`]): short = the
     /// unlayerable crossings and the traversals of another net's copper; clearance = the capacity
@@ -767,15 +754,6 @@ impl Predicted {
         }
         let parts = MeasureParts { sq: self.parts.sq + x, ..self.parts };
         Predicted { graded: self.graded + x, parts, ..self }
-    }
-    /// tw4-r2 (3): plus the pour terminals the plan cuts off `(count, graded)` (both 0 leaves it
-    /// as it was). O(1).
-    pub fn with_pour(self, x: (usize, f64)) -> Predicted {
-        if x.0 == 0 && x.1 == 0.0 {
-            return self;
-        }
-        let parts = MeasureParts { pour: (self.parts.pour.0 + x.0, self.parts.pour.1 + x.1), ..self.parts };
-        Predicted { count: self.count + x.0, graded: self.graded + x.1, parts, ..self }
     }
     /// The same prediction ranked by `opts`: the kinds at their weights ([`super::archive::kind_extra`]:
     /// `[optimize] error_weights`, the short's `short_weight`), the shorts a key of their own
@@ -1000,18 +978,6 @@ pub fn reroute_set<'p>(st: &mut State<'p>, set: &[WireId], r: &mut dyn Rerouter<
 #[cfg(test)]
 mod tests {
 
-    /// tw4-r2 (3): the pour part is a predicted violation per cut-off component (count) with its
-    /// graded amount, kept in the parts so the local judge rebuilds the same prediction.
-    #[test]
-    fn the_pour_part_counts_and_grades() {
-        let p = Predicted::of((2, 2.5), 1, 0).with_pour((1, 1.25));
-        assert_eq!((p.count, p.graded), (4, 4.75));
-        assert_eq!(p.parts.pour, (1, 1.25));
-        // The loop-local prediction of the same parts (shorts ranked at weight 1 keep `of`'s shorts).
-        assert_eq!(Predicted::from_parts(p.parts, &crate::model::Options::default()), p);
-        assert_eq!(Predicted::of((2, 2.5), 1, 0).with_pour((0, 0.0)), Predicted::of((2, 2.5), 1, 0));
-    }
-
     /// graded-nosite-pick: the no-site shortfall part is graded, no count, kept in the parts (the
     /// local judge rebuilds it) and reaches the plan's ranked errors; at `[optimize] nosite_depth`
     /// 0 (the caller passes 0) the prediction and the criteria are main's, bit for bit.
@@ -1033,7 +999,7 @@ mod tests {
         assert_eq!(cz.ranked().to_bits(), 3.0f64.to_bits());
     }
     use super::*;
-    use crate::model::{ObjectiveKind, Pick};
+    use crate::model::Pick;
 
     /// A toy topology: per "wire" a length; a wire with an odd length has a via. A cycle shortens
     /// or lengthens wires at random (seeded) and keeps a change when its price (length + via weight
@@ -1104,7 +1070,6 @@ mod tests {
             restart: Restart::Stall,
             restart_relays: 2400,
             restart_min_cycles: 8,
-            relay_budget: 0,
             run: 0,
             runs: 1,
         }
@@ -1409,14 +1374,8 @@ mod tests {
     /// reports.
     #[allow(clippy::type_complexity)]
     fn shared_run(runs: usize, jitter: Option<u64>, restart: Restart, relays: usize, stable: bool) -> (Vec<(Vec<(usize, String)>, Vec<Vec<i64>>, Vec<Vec<i64>>)>, Vec<String>, Vec<LoopReport>) {
-        shared_run_lag(runs, jitter, restart, relays, stable, 0)
-    }
-
-    /// [`shared_run`] with the table read at lag `lag` (`[optimize] table_lag`).
-    #[allow(clippy::type_complexity)]
-    fn shared_run_lag(runs: usize, jitter: Option<u64>, restart: Restart, relays: usize, stable: bool, lag: usize) -> (Vec<(Vec<(usize, String)>, Vec<Vec<i64>>, Vec<Vec<i64>>)>, Vec<String>, Vec<LoopReport>) {
-        let obj = Objective::from_options(ObjectiveKind::LengthVias, 25.0, Pick::Best);
-        let t = super::super::table::SharedTable::new(runs, 4, obj, 3).with_lag(lag);
+        let obj = Objective::from_options(25.0, Pick::Best);
+        let t = super::super::table::SharedTable::new(runs, 4, obj, 3);
         let out: Vec<(Vec<(usize, String)>, Vec<Vec<i64>>, Vec<Vec<i64>>, LoopReport)> = std::thread::scope(|sc| {
             let hs: Vec<_> = (0..runs)
                 .map(|k| {
@@ -1452,25 +1411,6 @@ mod tests {
         }
     }
 
-    /// sync-wait: with the table read at a lag the loop is as independent of the runs' speed as in
-    /// lock-step, and its restarts differ from lock-step's (the views are older).
-    #[test]
-    fn the_lagged_shared_loop_does_not_depend_on_the_runs_speed() {
-        let lock = shared_run_lag(3, None, Restart::Hybrid, 16, false, 0);
-        for lag in [1usize, 2] {
-            let base = shared_run_lag(3, None, Restart::Hybrid, 16, false, lag);
-            assert!(base.2.iter().map(|r| r.restarts.len()).sum::<usize>() > 0, "lag {lag}: the toy restarts");
-            for j in 1..4u64 {
-                let r = shared_run_lag(3, Some(j), Restart::Hybrid, 16, false, lag);
-                assert_eq!(r.0, base.0, "lag {lag} jitter {j}");
-                assert_eq!(r.1, base.1, "lag {lag} jitter {j}");
-            }
-            if lag == 2 {
-                assert_ne!(base.0, lock.0, "lag 2 reads older tables than lock-step (premise: the lag is used)");
-            }
-        }
-    }
-
     #[test]
     fn a_periodic_restart_never_goes_to_the_runs_own_state() {
         let (per, _, reps) = shared_run(3, None, Restart::Periodic, 16, false);
@@ -1491,7 +1431,7 @@ mod tests {
     #[test]
     fn a_hybrid_stall_restarts_through_the_table_without_a_floor() {
         let go = |jitter: Option<u64>| {
-            let obj = Objective::from_options(ObjectiveKind::LengthVias, 25.0, Pick::Best);
+            let obj = Objective::from_options(25.0, Pick::Best);
             let t = super::super::table::SharedTable::new(2, 4, obj, 3);
             std::thread::scope(|sc| {
                 let hs: Vec<_> = (0..2)
@@ -1524,17 +1464,6 @@ mod tests {
         // the same restarts whatever the runs' speed
         let b = go(Some(7));
         assert_eq!(a.iter().map(|x| x.0.restarts.clone()).collect::<Vec<_>>(), b.iter().map(|x| x.0.restarts.clone()).collect::<Vec<_>>());
-    }
-
-    /// TW3 `loop_relays`: the loop ends at its re-lay budget.
-    #[test]
-    fn the_loop_ends_at_its_relay_budget() {
-        let mut sp = toy();
-        let mut a = Archive::new(6);
-        let p = LoopParams { relay_budget: 10, ..params(0, 0) };
-        let rep = optimise(&mut sp, &mut a, &p, &mut || false, &mut || false, &|| 0.0, &mut |_, _, _| {});
-        assert_eq!(rep.stop, LoopStop::RelayBudget, "{rep:?}");
-        assert!(rep.relays >= 10 && rep.cycles < p.cycles, "{rep:?}");
     }
 
     /// A toy whose every cycle is a new best (shorter, no vias): its descent always gains.
@@ -1582,7 +1511,7 @@ mod tests {
 
     #[test]
     fn a_descent_that_still_gains_is_never_cut() {
-        let obj = Objective::from_options(ObjectiveKind::LengthVias, 25.0, Pick::Best);
+        let obj = Objective::from_options(25.0, Pick::Best);
         let t = super::super::table::SharedTable::new(1, 4, obj, 3);
         let mut sp = Gainer { len: 1000 };
         let mut a = Archive::new(4);

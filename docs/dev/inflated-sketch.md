@@ -483,9 +483,8 @@ Numbered as in the design; code cites some numbers.
    S-route proof are not available (§2.5). Necessity is safe; sufficiency for our construction rests on the checker
    and the boardlets.
 6. **Mixed clearances.** KiCad's max(s_i, s_j) and same-net zero gap are outside Maley's additive model and
-   Staepelaere's one spacing per layer. Exact for single-clearance layers; elsewhere `[capacity] mixed_clearance =
-   "conservative"` (default, every gap at the cut's largest clearance) or `"pairwise"` (KiCad's rule, more room, no
-   longer exact). Conservative costs room near high-clearance nets.
+   Staepelaere's one spacing per layer. Exact for single-clearance layers; elsewhere every gap is charged at the
+   cut's largest clearance (`mixed_clearance = "pairwise"`, KiCad's rule, was deleted 2026-12-09: worse on bh26). Conservative costs room near high-clearance nets.
 7. **Cut count.** If unshadowed critical cuts reach ~10^5 per layer and get slow, `cut_radius_mm` is the escape; it
    stays an option and is reported (Maley p. 53).
 8. **Vias move.** The test needs fixed via points, but the plan moves via intervals. Batch per round works; the

@@ -1306,7 +1306,7 @@ impl<'a> Frame<'a> {
                 // M3 slack: the crosser may cross `w` anywhere its passage around the crossing
                 // lets it ([`Frame::shifted_lanes`]); the window ends at the crossing farthest out.
                 let no = st.wires[x.other].passes.len();
-                let alt = if no > 0 && !self.packer.site_window_taut { self.shifted_lanes(w, x.other, x.other_k.saturating_sub(1).min(no - 1), x.other_k.min(no - 1)) } else { Vec::new() };
+                let alt = if no > 0 { self.shifted_lanes(w, x.other, x.other_k.saturating_sub(1).min(no - 1), x.other_k.min(no - 1)) } else { Vec::new() };
                 let arcs = alt.into_iter().filter_map(|pts| super::viaopt::track_crossing(&trk, &super::viaopt::Track { pts, cum: Vec::new(), sig: Vec::new() }, klo, khi));
                 if s <= s0 + 1e-6 {
                     lo = lo.max(arcs.fold(arc, f64::min));
@@ -1328,18 +1328,8 @@ impl<'a> Frame<'a> {
             let ok_t = pr.inradius(t) >= need && !self.site_taken(m, w, t);
             let [pa, pb, pc] = pr.tris[t].map(|v| pr.pos[v]);
             let samples = (0..SAMPLES).filter(|_| hi > lo).map(|i| trk.at(lo + (hi - lo) * (i as f64 + 0.5) / SAMPLES as f64));
-            // `[vias] site_window = "taut"`: a candidate stays on the window's side of every
-            // bounding crosser's taut track (the crosser bends away from the via, never past it;
-            // a static point of the triangle may lie outside the window).
-            let taut_side = |q: Vec2| {
-                !self.packer.site_window_taut
-                    || bound.iter().all(|&(o, _)| {
-                        let tp = &self.track(o).pts;
-                        poly_side(tp, q) * poly_side(tp, r(o)) >= 0.0
-                    })
-            };
             for q in samples.chain(super::pack::tri_site_points(pa, pb, pc)) {
-                let room = if ok_t && hi > lo && taut_side(q) { self.lane_room(w, t, q, &r).min(self.point_free(w, q)) } else { f64::NEG_INFINITY };
+                let room = if ok_t && hi > lo { self.lane_room(w, t, q, &r).min(self.point_free(w, q)) } else { f64::NEG_INFINITY };
                 if room > best.1 {
                     best = (Some((k, q)), room);
                 }
@@ -1434,7 +1424,7 @@ impl<'a> Frame<'a> {
         if self.packer.lead_ends.is_empty() {
             return None;
         }
-        let (st, wi) = (self.st, &self.st.wires[w]);
+        let wi = &self.st.wires[w];
         let (ka, kb) = ev.windows(2).filter(|x| x[0].2 != x[1].2).nth(i).map(|x| (x[0].0, x[1].0))?;
         let n = wi.passes.len();
         for (end, ob) in [(0usize, wi.pa), (1, wi.pb)] {
@@ -1443,10 +1433,6 @@ impl<'a> Frame<'a> {
             }
             let Some(k) = self.packer.lead_ends.iter().find(|k| k.obs == ob) else { continue };
             let Some(ve) = k.via_end else { continue };
-            let p = st.proj.pos[if end == 0 { wi.a } else { wi.b }];
-            if !k.choices.is_empty() && k.lead_point_t(st.proj, p).is_some_and(|t| (ve.0 - k.at).len() > t + 1.0) {
-                continue;
-            }
             return Some(ve.0);
         }
         None
@@ -1711,7 +1697,7 @@ impl<'a> Frame<'a> {
         }
         let st = self.st;
         let wi = &st.wires[w];
-        let ramp = self.packer.via_ramp;
+        let ramp = 0.0;
         let on = |x: WireId, k: usize, l: usize| {
             let ps = &st.wires[x].passes;
             let mut any = false;
@@ -1731,15 +1717,10 @@ impl<'a> Frame<'a> {
         let r = 0.5 * self.wire_d[w];
         for g in geos.iter() {
             let at = (g.a + g.b) * 0.5;
-            let pitch = (g.w_e + wi.s).max(1.0);
             // The pad's layer as a planning layer (a pad off the signal layers prices no cuts).
             let pl = st.proj.n_layers.min(64);
             if g.layer >= pl {
                 continue;
-            }
-            // (a)
-            if let Some((fv, c)) = viacut::price(g.stat, pitch, ramp).filter(|_| self.packer.pad_exit_static) {
-                f(at, viacut::Over { count: c as usize, graded: fv });
             }
             // (b)
             let stub = super::demand::Item { net: wi.net, w: g.w_e, s: wi.s };
@@ -1802,8 +1783,7 @@ impl<'a> Frame<'a> {
     }
 
     /// plan-dots: [`Frame::via_over`] via by via, in its order: `f(place, term)` per planned via
-    /// point of `w`, the place being the point the via was measured at (its planned point, or
-    /// with `[capacity] via_best_point` the better candidate point taken). The sum of the terms in
+    /// point of `w`, the place being the point the via was measured at (its planned point). The sum of the terms in
     /// call order is `via_over` (bit for bit: `via_over` is this sum). O(as via_over).
     pub(crate) fn via_over_each<M: MemRead + ?Sized>(&self, m: &M, w: WireId, mut f: impl FnMut(Vec2, viacut::Over)) {
         let Some(norm) = self.packer.via_cuts else { return };
@@ -1834,7 +1814,7 @@ impl<'a> Frame<'a> {
             super::demand::Item { net: xi.net, w: wd, s: xi.s }
         };
         let on1 = |x: WireId, k: usize| (0..self.nl).find(|&l| on(x, k, l));
-        let ramp = self.packer.via_ramp;
+        let ramp = 0.0;
         for (i, &vp) in m.vpts(w).iter().enumerate() {
             let Some((t, p)) = vp else { continue };
             // The gap cuts of the via at `g.at` and its via-to-via cuts to the partners in the
@@ -1871,25 +1851,8 @@ impl<'a> Frame<'a> {
                 }
                 o
             };
-            let mut o = at(&self.geo(t, wi.net, p, norm));
-            let mut op = p;
-            // tw4-r2 `[capacity] via_best_point`: an over-full via is priced at the least-over
-            // site point of its triangle with static room (Maley 1987 pp. 32-33: routable iff no
-            // critical cut is over-full for the via at some position; the drawing relocates vias).
-            // Ties keep the planned point; a via that fits there is never re-measured.
-            if self.packer.via_best && o.graded > 0.0 {
-                for &q in self.packer.via_cands(t, wi.net, d, wi.s).iter().filter(|&&q| q != p) {
-                    let oq = at(&self.geo(t, wi.net, q, norm));
-                    if oq.graded < o.graded {
-                        o = oq;
-                        op = q;
-                        if o.graded <= 0.0 {
-                            break;
-                        }
-                    }
-                }
-            }
-            f(op, o);
+            let o = at(&self.geo(t, wi.net, p, norm));
+            f(p, o);
         }
     }
 
@@ -2747,11 +2710,9 @@ impl<'a> CapModel<'a> {
         (0..self.vpts.len()).filter(|&w| self.via_counted(w)).flat_map(|w| self.vpts[w].iter().flatten().map(move |&(_, p)| (w, p))).collect()
     }
 
-    /// Whether wire `w` has a via entry that counts as a predicted violation: a price, and with
-    /// `[capacity] via_over_ramp` an over-full cut at least the ramp over ([`viacut::price`]).
-    /// O(1), or O(its vias' pricing) with a ramp.
+    /// Whether wire `w` has a via entry that counts as a predicted violation: a price. O(1).
     fn via_counted(&self, w: WireId) -> bool {
-        self.cost[self.fx.vbase + w] > 0.0 && (self.fx.packer.via_ramp <= 0.0 || self.fx.via_over(&self.a, w).count > 0)
+        self.cost[self.fx.vbase + w] > 0.0
     }
 
     /// The predicted violations of this labelling as the TopoR loop's archive and every loop move

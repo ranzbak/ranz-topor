@@ -31,18 +31,17 @@ pub(super) struct DrawFacts<'a, 'd> {
     pub(super) plan_vias: usize,
     /// The final wire vias by placement rung ([`final_via_placements`]).
     pub(super) via_counts: &'a crate::route::ViaPlacements,
-    pub(super) junction_join_vias: usize,
 }
 
 /// The drawing's report lines in their order: layers, pad ends, ERBS, octilinear pieces as drawn,
 /// via relocation, vias plan vs drawn.
 pub(super) fn draw_report_lines(f: &DrawFacts) -> Vec<String> {
-    let DrawFacts { dr, diag, lr, opts, plans, drawn, live, plane_res, erbs_line, erbs_runs, erbs_err, erbs_failed, plan_over, plan_nosite, n_dropped, over_n, plan_vs_draw, drawn_ok, plan_vias, junction_join_vias, via_counts } = *f;
+    let DrawFacts { dr, diag, lr, opts, plans, drawn, live, plane_res, erbs_line, erbs_runs, erbs_err, erbs_failed, plan_over, plan_nosite, n_dropped, over_n, plan_vs_draw, drawn_ok, plan_vias, via_counts } = *f;
     let mut lines = Vec::new();
     {
         let cnt = |c: &str| diag.iter().filter(|d| d.class == c).count();
         lines.push(format!(
-            "layers: P3 capacity refinement over-full (edge-layers + vias without a site, on the state before the unlayerable drops) {} before, {} after ({} moves); plan handed to the drawing: {} over-full edge-layers, {} vias without a site ({} wires dropped as unlayerable); drawing packer over-full edge-layers {}; plan vs drawing packer: {} edge-layers planned to fit but over-full when drawn, {} planned over-full but fitting when drawn; drawing yield: {} wires entered drawing, {} drawn ({} lost at the via stage); rejected runs {}: packing {}, repair {}, chord {}, of which infeasible against the static board alone {}; runs accepted by the exact path {}, by the S2a funnel+repair fallback {}, exact path without result {} ({:.1} s in the exact search)",
+            "layers: P3 capacity refinement over-full (edge-layers + vias without a site, on the state before the unlayerable drops) {} before, {} after ({} moves); plan handed to the drawing: {} over-full edge-layers, {} vias without a site ({} wires dropped as unlayerable); drawing packer over-full edge-layers {}; plan vs drawing packer: {} edge-layers planned to fit but over-full when drawn, {} planned over-full but fitting when drawn; drawing yield: {} wires entered drawing, {} drawn ({} lost at the via stage); rejected runs {}: packing {}, repair {}, chord {}; runs accepted by the exact path {}, by the S2a funnel+repair fallback {}, exact path without result {} ({:.1} s in the exact search)",
             lr.overfull_before,
             lr.overfull_after,
             lr.refine_moves,
@@ -59,7 +58,6 @@ pub(super) fn draw_report_lines(f: &DrawFacts) -> Vec<String> {
             cnt("packing"),
             cnt("repair"),
             cnt("chord"),
-            diag.iter().filter(|d| d.static_infeasible).count(),
             dr.stats.exact_ok,
             dr.stats.fallback_ok,
             dr.stats.exact_none,
@@ -133,7 +131,7 @@ pub(super) fn draw_report_lines(f: &DrawFacts) -> Vec<String> {
             dr.stats.octi_asis, dr.stats.octi_asis_below
         ));
     }
-    if opts.via_relocate && opts.search_length == SearchLength::Taut {
+    if opts.via_relocate {
         lines.push(format!(
             "via relocation in the drawing ([vias] relocate): {} vias at their planned site, {} planned sites not free (drawn at the usual search's site)",
             dr.stats.planned_sites, dr.stats.planned_sites_missed
@@ -149,14 +147,13 @@ pub(super) fn draw_report_lines(f: &DrawFacts) -> Vec<String> {
         let plane_vias = plane_res.iter().filter(|(_, r)| r.as_ref().is_ok_and(|o| o.via.is_some())).count();
         let lost: usize = plans.iter().filter(|(w, _)| !drawn.contains_key(w)).map(|(_, p)| p.vias.len()).sum();
         lines.push(format!(
-            "vias, plan vs drawn: plan {plan_vias} wire vias, drawn {drawn_vias} wire vias (+ {plane_vias} plane stub vias decided before the topology); placements of the final vias: {} at the planned site, {} by the drawing's site search ({} of the searched or forced where the planned site was not free), {} by force (never drop); {} out of the plan's class (no site in it); {} placed without a record (a junction join's via); {} added joining a branch to its trunk by force; {} planned vias on wires not drawn; {} corners removed by the taut pull of the drawn runs (P6 c, [drawing] pull_taut)",
+            "vias, plan vs drawn: plan {plan_vias} wire vias, drawn {drawn_vias} wire vias (+ {plane_vias} plane stub vias decided before the topology); placements of the final vias: {} at the planned site, {} by the drawing's site search ({} of the searched or forced where the planned site was not free), {} by force (never drop); {} out of the plan's class (no site in it); {} placed without a record; {} planned vias on wires not drawn; {} corners removed by the taut pull of the drawn runs (P6 c, [drawing] pull_taut)",
             via_counts.planned,
             via_counts.searched,
             via_counts.planned_not_free,
             via_counts.forced,
             via_counts.out_of_class,
             via_counts.unrecorded,
-            junction_join_vias,
             lost,
             dr.stats.pulled
         ));
@@ -404,7 +401,7 @@ mod tally_tests {
         ]
         .into_iter()
         .collect();
-        // wire 3 has one via with no record (a junction join's)
+        // wire 3 has one via with no record
         let c = tally_via_why(&why, [(0, 2), (1, 2), (2, 3), (3, 1), (9, 1)].into_iter());
         let want = crate::route::ViaPlacements { total: 9, planned: 2, searched: 3, forced: 2, out_of_class: 2, planned_not_free: 2, unrecorded: 2 };
         // wire 9 via 0 has no record either

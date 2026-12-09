@@ -57,16 +57,16 @@ fn tree_route(st: &mut State, c: &Conn, pads: &BTreeMap<i32, Vec<(VertId, usize)
 /// pads; `pour_terms` and the dangling ends `dang` as given, no lead choices).
 fn ends(st: &State, c: &Conn, pads: &BTreeMap<i32, Vec<(VertId, usize)>>, rad: &[f64], junctions: bool, pour_terms: &[VertId], dang: &[VertId]) -> Option<(Vec<TreeEnd>, Vec<TreeEnd>)> {
     let smd = vec![false; st.proj.obstacles.len()];
-    let cx = EndsCtx { pads, rad, junctions, reward: 0.0, smd_cost: 0.0, smd: &smd, pad_nm: 1.0 * MM };
-    tree::search_ends(st, &cx, c, &pour_terms.iter().copied().collect(), pads[&c.net].iter().map(|p| p.0), &dang.iter().copied().collect(), &BTreeMap::new())
+    let cx = EndsCtx { pads, rad, junctions, reward: 0.0, smd_cost: 0.0, smd: &smd };
+    tree::search_ends(st, &cx, c, &pour_terms.iter().copied().collect(), pads[&c.net].iter().map(|p| p.0), &dang.iter().copied().collect())
 }
 
 /// [`tree_route`] with branch points on traces allowed or not; the ends as the core picks them
 /// ([`tree::search_ends`] over the net's pads).
 fn tree_route_in(st: &mut State, c: &Conn, pads: &BTreeMap<i32, Vec<(VertId, usize)>>, rad: &[f64], reward: f64, junctions: bool) -> usize {
     let smd = vec![false; st.proj.obstacles.len()];
-    let cx = EndsCtx { pads, rad, junctions, reward, smd_cost: 0.0, smd: &smd, pad_nm: 1.0 * MM };
-    let (src, dst) = tree::search_ends(st, &cx, c, &Default::default(), pads[&c.net].iter().map(|p| p.0), &Default::default(), &BTreeMap::new()).expect("a part of the net apart");
+    let cx = EndsCtx { pads, rad, junctions, reward, smd_cost: 0.0, smd: &smd };
+    let (src, dst) = tree::search_ends(st, &cx, c, &Default::default(), pads[&c.net].iter().map(|p| p.0), &Default::default()).expect("a part of the net apart");
     let ((path, tris), i, j) = st.search_tree(c, &src, &dst, &InitWeights::default(), 1.0, None).expect("a path");
     let (sa, sb): (TreeEnd, TreeEnd) = (src[i], dst[j]);
     for e in [sa, sb] {

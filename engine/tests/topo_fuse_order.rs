@@ -207,19 +207,6 @@ fn the_polish_keeps_the_foot_of_a_fused_branch_on_its_free_angle_trunk() {
     assert!(line(&r, "split guard").is_none(), "{:?}", line(&r, "split guard"));
 }
 
-/// H1 part 2: the split guard. With the polish's fixed vertices taken away (hook "polish drops
-/// feet", the r3 bug) every elbow and Z of the trunk segment drops the foot; the guard refuses
-/// them, the net stays one piece and the report says so.
-#[test]
-fn the_split_guard_refuses_a_polish_that_drops_a_branch_foot() {
-    let r = free_trunk(&["polish drops feet"]);
-    assert_eq!(pieces(&r, &FREE_TRUNK), (1, 0), "{:?}", tracks(&r));
-    let l = line(&r, "split guard after drawing: ").expect("split guard line");
-    assert!(l.starts_with("split guard after drawing: 0 fuse and 4 polish steps not taken"), "{l}");
-    assert!(!l.contains("engine bug"), "{l}");
-    assert!(!free_angle(&r).is_empty(), "the trunk segment under the foot stays as drawn: {:?}", tracks(&r));
-}
-
 /// r6 (r5 verifier L2): the polish keeps the feet of other copper found on the geometry, not only
 /// its own bookkeeping feet. With those taken away (hook "polish drops anchors") the branch's end
 /// on the free-angle trunk is still a fixed vertex: no step refused, all octilinear, one piece.
@@ -230,18 +217,6 @@ fn the_polish_keeps_feet_it_finds_on_the_copper() {
     assert_eq!(pieces(&r, &FREE_TRUNK), (1, 0), "{:?}", tracks(&r));
     assert!(free_angle(&r).is_empty(), "{:?}", tracks(&r));
     assert!(line(&r, "split guard").is_none(), "{:?}", line(&r, "split guard"));
-}
-
-/// H1 part 2, the self-check (rule 12: every path): with the guard off as well, the dropped foot
-/// dangles, and the self-check after the steps names the net as an engine bug.
-#[test]
-fn the_split_self_check_names_a_net_the_steps_split() {
-    let r = free_trunk(&["polish drops feet", "split guard off"]);
-    // The branch still crosses the elbow of the trunk (KiCad joins crossing copper: one piece), but
-    // its foot is left dangling (KiCad Cleanup "dangling track").
-    assert_eq!(pieces(&r, &FREE_TRUNK), (1, 1), "{:?}", tracks(&r));
-    let l = line(&r, "split guard after drawing: ").expect("split guard line");
-    assert!(l.starts_with("split guard after drawing: 0 fuse and 0 polish steps not taken") && l.ends_with("; engine bug: 1 net with copper apart or a new dangling end after the steps after the drawing: N"), "{l}");
 }
 
 /// r5 verifier L4 (survivor best_of_trunk_min): three wires end at pad P (fixture
@@ -279,21 +254,6 @@ fn the_fuse_skips_a_cut_part_that_carries_copper_it_finds_on_the_geometry() {
     assert_eq!(pieces(&r, &CUT_PART), (1, 0), "{:?}", tracks(&r));
     assert_eq!(tracks(&g), tracks(&r));
     assert!(line(&g, "split guard").is_none(), "{:?}", line(&g, "split guard"));
-}
-
-/// The split guard is the second line (rule 12: every path). With the fuse's cut-part skip off
-/// (hook "fuse skips no anchors") the step is tried and refused: one fuse step not taken, one piece.
-/// With the guard off as well the net splits and dangles.
-#[test]
-fn the_split_guard_refuses_a_fuse_that_cuts_away_joined_copper() {
-    let r = cut_part(&["fuse skips no anchors"]);
-    assert_eq!(pieces(&r, &CUT_PART), (1, 0), "{:?}", tracks(&r));
-    let l = line(&r, "split guard after drawing: ").expect("split guard line");
-    assert!(l.starts_with("split guard after drawing: 1 fuse and 0 polish steps not taken") && !l.contains("engine bug"), "{l}");
-    let off = cut_part(&["fuse skips no anchors", "split guard off"]);
-    assert_eq!(pieces(&off, &CUT_PART), (2, 1), "{:?}", tracks(&off));
-    let l = line(&off, "split guard after drawing: ").expect("self-check line");
-    assert!(l.contains("engine bug"), "{l}");
 }
 
 /// draw-bound r2 (the final drawing off the clock stops its optional passes at timeout_s + drawing_grace_s): with a 1 ms limit

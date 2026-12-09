@@ -3,7 +3,7 @@
 //! passes (edge ends, position in the edge's order, room per layer, need) and its crossings in
 //! order along the wire with the layers of both wires there (the crossing order and homotopy).
 //!
-//! Two users: the debug dump `TOPO_PLANDUMP=<file>` ([`wire_json`] per wire, before the
+//! Two users: the plan.json.gz of the report folder ([`wire_json`] per wire, before the
 //! unlayerable drops, every drawn round), and the plan report (`[output] plan_report`, thick-layer
 //! F4 / alt-route-probe R4): [`plan_json`] of the plan the drawing got, carried in the round's
 //! `RouteResult::plan` with the row it belongs to (label, roles, round, seed), so the result handed
@@ -43,7 +43,7 @@ fn bits(m: u64) -> Vec<u32> {
     (0..64).filter(|&l| m >> l & 1 == 1).collect()
 }
 
-/// One wire of the plan (the fields of the `TOPO_PLANDUMP` debug dump; `lnow` =
+/// One wire of the plan (the fields of the plan dump; `lnow` =
 /// [`super::optimise::layers_now`] of the same layering). The crossings carry the layers of both
 /// wires at the crossing's triangle (`layers`, `other_layers`: signal layer indices), so their
 /// order along the wire reads as the crossing order on each layer. O(passes + crossings).

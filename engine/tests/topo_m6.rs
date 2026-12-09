@@ -8,7 +8,7 @@
 
 use topor_engine::model::{BoardModel, Options};
 use topor_engine::route::route;
-use topor_engine::topo::core::{fuse_line, polish_line, split_line};
+use topor_engine::topo::core::{fuse_line, polish_line};
 
 fn opts(json: &str) -> Options {
     Options::from_json(json).expect("options parse")
@@ -32,20 +32,6 @@ fn fuse_line_keeps_length_and_angle_price_apart() {
     assert!(polish_line(34, 3.013).ends_with(": 34 segments not at 0/45/90 degrees (fused branch ends) redrawn as an elbow or Z: 3.0 mm added in length"));
     assert!(polish_line(0, 0.0).ends_with(": 0.0 mm added in length"));
     assert!(polish_line(1, -0.26).ends_with(": 0.3 mm saved in length"));
-}
-
-/// fuse-octi r4 (H1 part 2): the split guard's line, every form: nothing to say, steps refused by
-/// the fuse and the polish, and the self-check's nets (one, several).
-#[test]
-fn split_line_names_the_refused_steps_and_the_split_nets() {
-    assert_eq!(split_line(0, 0, &[]), None);
-    let l = split_line(2, 0, &[]).unwrap();
-    assert_eq!(l, "split guard after drawing: 2 fuse and 0 polish steps not taken (each would have split copper of a net that was joined or left a new dangling end: a dangling branch)");
-    assert!(split_line(0, 4, &[]).unwrap().starts_with("split guard after drawing: 0 fuse and 4 polish steps not taken ("));
-    let l = split_line(0, 0, &["JS2_9".into()]).unwrap();
-    assert!(l.starts_with("split guard after drawing: 0 fuse and 0 polish steps") && l.ends_with("; engine bug: 1 net with copper apart or a new dangling end after the steps after the drawing: JS2_9"), "{l}");
-    let l = split_line(1, 1, &["A".into(), "B".into()]).unwrap();
-    assert!(l.ends_with("; engine bug: nets with copper apart or a new dangling end after the steps after the drawing: A, B"), "{l}");
 }
 
 #[test]
