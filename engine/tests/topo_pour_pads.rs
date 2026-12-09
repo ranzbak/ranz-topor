@@ -342,6 +342,11 @@ fn a_wire_joined_only_through_a_pour_terminal_is_laid_pad_to_pad() {
     let ends: BTreeSet<String> = r.connections.iter().map(|c| format!("{}>{}", c.from.label, c.to.label)).collect();
     assert_eq!(r.failed + r.partial, 0, "{ends:?}");
     assert!(ends.contains("C5.1>C2.1"), "C5.1 is laid pad to pad: {ends:?}");
+    // The ghost length is the real-ends C5-C2 pad centre distance (not the planned far terminal's).
+    let c = r.connections.iter().find(|c| format!("{}>{}", c.from.label, c.to.label) == "C5.1>C2.1").unwrap();
+    let want = (2.12f64).hypot(0.87) * MM;
+    let got = c.ghost_len_nm.expect("ghost_len_nm") as f64;
+    assert!((got - want).abs() < 0.01 * MM, "ghost {got} vs pad distance {want}");
 }
 
 

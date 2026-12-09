@@ -583,7 +583,7 @@ mod tests {
         assert!(finals.windows(2).all(|w| w[0] == w[1]), "the final table is the same for each of the seeded interleavings");
     }
 
-    /// A run whose loop ended (time limit, its own stable, re-lay budget) holds no view back: the
+    /// A run whose loop ended (time limit, its own stable) holds no view back: the
     /// others read without waiting for cycles it will never offer, at any lag.
     #[test]
     fn a_run_that_ended_is_never_waited_for() {

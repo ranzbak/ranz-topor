@@ -742,7 +742,7 @@ impl Run {
 
     /// CO-1: the one mapping of the TopoR loop's end `e` (in round `cycle`) to the run's flags.
     /// `interrupted`: the limit or a Cancel cut the round's drawing, so the loop's own stop
-    /// (stable, re-lay budget, time share) is no longer what ended the run. A round that drew
+    /// (stable, time share) is no longer what ended the run. A round that drew
     /// nothing (its pick another run draws) is never interrupted.
     fn apply_loop_end(&mut self, e: LoopEnd, cycle: usize, interrupted: bool) {
         if e.stable {
