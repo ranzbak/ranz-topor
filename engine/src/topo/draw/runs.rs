@@ -649,10 +649,8 @@ impl<'a> Drawer<'a> {
         // M-45: the legal taut run redrawn octilinear where that keeps every rule
         // (`super::super::octi`); else the taut run stays (its any-angle stretches priced).
         let (mut pts, mut items, mut pneck_out) = (pts, items, pneck_out);
-        if self.octi.on && pts.len() >= 2 && !restored {
-            if !self.legal_octi(w, run, rt, attempt, &mut pts, &mut items, &mut pneck_out) {
-                return false;
-            }
+        if self.octi.on && pts.len() >= 2 && !restored && !self.legal_octi(w, run, rt, attempt, &mut pts, &mut items, &mut pneck_out) {
+            return false;
         }
         // P6 (c): pulled taut in its corridor (no bumps, no spikes). An ERBS is taut
         // by construction, and keeps the room of the wires not drawn yet.

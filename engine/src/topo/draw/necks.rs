@@ -644,8 +644,7 @@ impl<'a> Drawer<'a> {
                 nk = n;
             }
         }
-        let nk = self.neck_out_of_pads(w, lid, pts, nk);
-        nk
+        self.neck_out_of_pads(w, lid, pts, nk)
     }
 
     /// `neck` with each zone shrunk to the smallest radius at which the run `pts` necked to `wn`
