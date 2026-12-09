@@ -999,7 +999,7 @@ mod tests {
         assert_eq!(cz.ranked().to_bits(), 3.0f64.to_bits());
     }
     use super::*;
-    use crate::model::{ObjectiveKind, Pick};
+    use crate::model::Pick;
 
     /// A toy topology: per "wire" a length; a wire with an odd length has a via. A cycle shortens
     /// or lengthens wires at random (seeded) and keeps a change when its price (length + via weight
@@ -1374,7 +1374,7 @@ mod tests {
     /// reports.
     #[allow(clippy::type_complexity)]
     fn shared_run(runs: usize, jitter: Option<u64>, restart: Restart, relays: usize, stable: bool) -> (Vec<(Vec<(usize, String)>, Vec<Vec<i64>>, Vec<Vec<i64>>)>, Vec<String>, Vec<LoopReport>) {
-        let obj = Objective::from_options(ObjectiveKind::LengthVias, 25.0, Pick::Best);
+        let obj = Objective::from_options(25.0, Pick::Best);
         let t = super::super::table::SharedTable::new(runs, 4, obj, 3);
         let out: Vec<(Vec<(usize, String)>, Vec<Vec<i64>>, Vec<Vec<i64>>, LoopReport)> = std::thread::scope(|sc| {
             let hs: Vec<_> = (0..runs)
@@ -1431,7 +1431,7 @@ mod tests {
     #[test]
     fn a_hybrid_stall_restarts_through_the_table_without_a_floor() {
         let go = |jitter: Option<u64>| {
-            let obj = Objective::from_options(ObjectiveKind::LengthVias, 25.0, Pick::Best);
+            let obj = Objective::from_options(25.0, Pick::Best);
             let t = super::super::table::SharedTable::new(2, 4, obj, 3);
             std::thread::scope(|sc| {
                 let hs: Vec<_> = (0..2)
@@ -1511,7 +1511,7 @@ mod tests {
 
     #[test]
     fn a_descent_that_still_gains_is_never_cut() {
-        let obj = Objective::from_options(ObjectiveKind::LengthVias, 25.0, Pick::Best);
+        let obj = Objective::from_options(25.0, Pick::Best);
         let t = super::super::table::SharedTable::new(1, 4, obj, 3);
         let mut sp = Gainer { len: 1000 };
         let mut a = Archive::new(4);

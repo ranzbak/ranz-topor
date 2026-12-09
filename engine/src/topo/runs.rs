@@ -32,8 +32,6 @@ pub(super) struct RunOut {
     /// Its summary for the report, and its cycle by cycle line.
     pub(super) line: String,
     pub(super) cycles_line: String,
-    /// CO-2: its variant table's report line (in `result.warnings`), for a role pick's row.
-    pub(super) table_line: String,
 }
 
 /// The coordinator of the runs of one call: the progress fields of M-B0 over all runs.
@@ -664,9 +662,6 @@ impl Run {
                 }
             };
             let tag = drew.as_ref().map(|d| format!(" (table row {}: {})", d.label, d.roles.iter().map(|r| r.name()).collect::<Vec<_>>().join(", "))).unwrap_or_default();
-            if crate::dbg::on("TOPO_FUSEDBG") {
-                eprintln!("STITCH variant: round {cycle}");
-            }
             let (r, c) = stitched(with_counts(result), crit);
             (cyc_err, cyc_viol) = (c.errors, c.violations);
             if !past() || self.arch.items.is_empty() {
@@ -769,8 +764,7 @@ impl Run {
         let crit = self.arch.items[pick].crit;
         let mut best = self.arch.items[pick].payload.result.clone();
         best.variants = self.arch.table(Some(pick), &obj);
-        let table_line = format!("{} ({} offered)", table_text(&best.variants, &obj), self.arch.offered);
-        best.warnings.push(table_line.clone());
+        best.warnings.push(format!("{} ({} offered)", table_text(&best.variants, &obj), self.arch.offered));
         let run = if opts.runs.max(1) == 1 { String::new() } else { format!("run {} ", self.k + 1) };
         let stable_txt = match self.stable_at {
             Some(s) => format!("stable after cycle {s}"),
@@ -797,7 +791,7 @@ impl Run {
             self.arch.items[pick].payload.cycle,
             self.busy_s
         );
-        Ok(RunOut { k: self.k, rows_drawn: std::mem::take(&mut self.rows_drawn), result: best, crit, time_hit: self.time_hit, stable_stop: self.stable_stop, share_stop: self.share_stop, loop_cycles: self.loop_cycles, loop_end_s: self.loop_end_s, draw_cut: self.draw_cut, stable: self.stable_at.is_some(), line, cycles_line, table_line })
+        Ok(RunOut { k: self.k, rows_drawn: std::mem::take(&mut self.rows_drawn), result: best, crit, time_hit: self.time_hit, stable_stop: self.stable_stop, share_stop: self.share_stop, loop_cycles: self.loop_cycles, loop_end_s: self.loop_end_s, draw_cut: self.draw_cut, stable: self.stable_at.is_some(), line, cycles_line })
     }
 }
 

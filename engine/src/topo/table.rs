@@ -361,7 +361,7 @@ impl<V> SharedTable<V> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{ObjectiveKind, Pick};
+    use crate::model::Pick;
     /// A toy offer: (run, cycle, criteria, check).
     type ToyOffer = (usize, usize, Criteria, u8);
 
@@ -378,7 +378,7 @@ mod tests {
     fn the_table_does_not_depend_on_the_arrival_order() {
         use rand::seq::SliceRandom;
         use rand::SeedableRng;
-        let obj = Objective::from_options(ObjectiveKind::LengthVias, 25.0, Pick::Best);
+        let obj = Objective::from_options(25.0, Pick::Best);
         let offers: Vec<(usize, usize, Criteria)> = (0..3).flat_map(|r| (0..6).map(move |cy| (r, cy, c((7 * r + 3 * cy) % 5, (11 * r + 5 * cy) % 9, 100.0 + ((13 * r + 7 * cy) % 17) as f64)))).collect();
         let run_table = |order: &[(usize, usize, Criteria)]| {
             let t: SharedTable<usize> = SharedTable::new(3, 3, obj, 4);
@@ -410,7 +410,7 @@ mod tests {
     /// Offers are held until every run in its loop passed that cycle.
     #[test]
     fn offers_wait_for_the_slowest_run() {
-        let obj = Objective::from_options(ObjectiveKind::LengthVias, 25.0, Pick::Best);
+        let obj = Objective::from_options(25.0, Pick::Best);
         let t: SharedTable<usize> = SharedTable::new(2, 8, obj, 4);
         t.offer(0, 0, "a0".into(), c(3, 1, 10.0), row(0, 0), CHECK_NONE);
         t.offer(0, 1, "a1".into(), c(1, 1, 10.0), row(0, 1), CHECK_NONE);
@@ -428,7 +428,7 @@ mod tests {
     /// A sync waits for the other runs and sees only the cycles before its own.
     #[test]
     fn sync_sees_the_commit_of_the_cycles_before() {
-        let obj = Objective::from_options(ObjectiveKind::LengthVias, 25.0, Pick::Best);
+        let obj = Objective::from_options(25.0, Pick::Best);
         let t: Arc<SharedTable<usize>> = Arc::new(SharedTable::new(2, 8, obj, 4));
         t.offer(0, 0, "a0".into(), c(3, 1, 10.0), row(0, 0), CHECK_NONE);
         t.offer(0, 1, "a1".into(), c(3, 0, 50.0), row(0, 1), CHECK_NONE);
@@ -476,7 +476,7 @@ mod tests {
     /// Stable (headless) needs a window without a gain of the four bests and two free checks since.
     #[test]
     fn stable_needs_no_gain_and_two_restarts() {
-        let obj = Objective::from_options(ObjectiveKind::LengthVias, 25.0, Pick::Best);
+        let obj = Objective::from_options(25.0, Pick::Best);
         for restarts in [0usize, 1, 2] {
             let t: SharedTable<usize> = SharedTable::new(1, 8, obj, 3);
             t.offer(0, 0, "a0".into(), c(1, 1, 10.0), row(0, 0), CHECK_NONE);
@@ -522,7 +522,7 @@ mod tests {
     /// T(need) as the lock-step table (lag 0) gives it: every run offered every cycle through `need`,
     /// read by `run` at cycle need + 1.
     fn reference(offers: &[ToyOffer], runs: usize, run: usize, need: usize) -> ViewKey {
-        let obj = Objective::from_options(ObjectiveKind::LengthVias, 25.0, Pick::Best);
+        let obj = Objective::from_options(25.0, Pick::Best);
         let t: SharedTable<usize> = SharedTable::new(runs, 3, obj, 2);
         for o in offers.iter().filter(|o| o.1 <= need) {
             put(&t, o);
@@ -539,7 +539,7 @@ mod tests {
         use rand::seq::SliceRandom;
         use rand::{Rng, SeedableRng};
         let (runs, last) = (3usize, 9usize);
-        let obj = Objective::from_options(ObjectiveKind::LengthVias, 25.0, Pick::Best);
+        let obj = Objective::from_options(25.0, Pick::Best);
         let offers = toy_offers(runs, last);
         let mut finals = Vec::new();
         let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(11);
@@ -587,7 +587,7 @@ mod tests {
     /// others read without waiting for cycles it will never offer, at any lag.
     #[test]
     fn a_run_that_ended_is_never_waited_for() {
-        let obj = Objective::from_options(ObjectiveKind::LengthVias, 25.0, Pick::Best);
+        let obj = Objective::from_options(25.0, Pick::Best);
         for lag in [0usize] {
             let t: SharedTable<usize> = SharedTable::new(2, 8, obj, 4);
             t.offer(1, 0, "b0".into(), c(1, 1, 20.0), row(1, 0), CHECK_NONE);

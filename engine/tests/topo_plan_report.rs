@@ -17,7 +17,7 @@ mod common;
 use common::eprom;
 
 fn topor(extra: &str) -> Options {
-    let mut o: serde_json::Map<String, serde_json::Value> = serde_json::from_str(r#"{"wall_clock_s": 86400.0, "search_length": "taut", "runs": 3, "restart_relays": 60, "topo_rounds": 12}"#).expect("base");
+    let mut o: serde_json::Map<String, serde_json::Value> = serde_json::from_str(r#"{"wall_clock_s": 86400.0, "runs": 3, "restart_relays": 60, "topo_rounds": 12}"#).expect("base");
     let more: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&format!("{{{}}}", extra.trim_start_matches(','))).expect("extra options");
     o.extend(more);
     Options::from_json(&serde_json::Value::Object(o).to_string()).expect("options parse")
@@ -39,7 +39,7 @@ fn plan(r: &RouteResult) -> serde_json::Value {
 #[test]
 fn the_plan_is_the_applied_rows_plan_for_every_pick() {
     let m = eprom();
-    for pick in ["best", "vias", "shortest"] {
+    for pick in ["best", "errors_weighted", "errors_vias_length"] {
         let r = run(&m, &topor(&format!(r#", "pick": "{pick}""#)));
         let p = plan(&r);
         assert_eq!(p["format"], "topor-plan");

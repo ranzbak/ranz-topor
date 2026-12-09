@@ -71,7 +71,6 @@ fn opts54(steiner: bool) -> Options {
     Options {
         via_size: topor_engine::model::ViaSize::BoardMin,
         via_relocate: true,
-        search_length: topor_engine::model::SearchLength::Taut,
         steiner,
         ..Options::default()
     }
@@ -116,7 +115,7 @@ fn via_size_rule_board_min() {
     }
     clean(&m, &r.items);
     // The old behaviour stays the default: the net class via.
-    let r0 = route_with(&m, &Options { search_length: topor_engine::model::SearchLength::Taut, ..Options::default() }, &RunControl::new());
+    let r0 = route_with(&m, &Options::default(), &RunControl::new());
     assert!(vias(&r0.items).iter().all(|x| (x.2 - 0.8).abs() < 1e-6 && (x.3 - 0.4).abs() < 1e-6), "{:?}", vias(&r0.items));
 }
 

@@ -42,8 +42,7 @@ What works on this branch:
   keepouts in the fill estimate; copper graphics are obstacles on their layer;
 - pour-island stitching after routing, and KiCad's minimum connection width respected by vias and stubs;
 - layer-aware crossings: the search knows the layers each crossed trace is held to and does not cross where
-  no layer assignment can separate the two (`[search] crossing_vias = "via"` also prices the implied via;
-  off by default, the crossing factor stands for it);
+  no layer assignment can separate the two (the crossing factor stands for the implied via);
 - net-tree junctions in the layer assignment (two layers): a T junction is one layer domain (Polubasov's tee
   rule: two arms on one layer, the via on the third), and a via next to a junction stands at the junction;
   the junction angle price follows the Steiner-tree length bound (`junction_angle`, ψ curve, 0 from 120°);

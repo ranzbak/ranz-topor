@@ -54,7 +54,6 @@
 //!    smooth.
 //!
 //! Nothing reads this yet (step c draws from the tips and radii).
-//! Debug: `TOPO_RADII=1` with a cut report prints the summary of the plan handed to the drawing.
 //!
 //! Complexity per layer: O(items x curve segments of their stretch) for the keys (a bounding-box
 //! reject per segment), O(n log n) per cut for the order and the disagreement count, O(e log e)

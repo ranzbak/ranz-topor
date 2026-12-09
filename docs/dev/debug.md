@@ -187,7 +187,7 @@ Timing numbers that decide something come from an exclusive VM, one board at a t
 **Reading the table.** Rows partition the run's wall time: python before the engine, the engine stages (plane stubs,
 projection, P2-P4, TopoR loop, via/branch relocation, drawing, tail), the engine job's own overhead, python after the
 engine; the shares sum to 100 % (`sum of the rows`). "of it" rows are parts of the row above: the loop split (judge,
-only with `[optimize] loop_judge = "global"`; the default local judge counts inside search; search, layering,
+always 0 since E1 (2026-12-09: the whole-board judge is gone); the local judge counts inside search; search, layering,
 crossing, pair, cycle setup, other) and the python split from `log.txt` (baseline DRC, DRC after, refill, commit). The
 loop's counter keys (`rr_viol_after`, `assign_with`, `refine`, `search_tree`, ...) are inclusive and summed over all
 threads: they overlap and can exceed the wall time. The profile JSON also holds `notes` (e.g. `point_free_memo`).
@@ -265,9 +265,8 @@ and crossing order, room per layer, need), crossings in order (`k`, the other wi
 
 prints the row and one block per wire; in Python `toporlib.plandump.load(dir)` gives the dict. To tell a plan error
 from a drawing error, compare it with the drawn copper (`result.json` `route.violations`, `route.connections`) or with
-a `TOPO_DUMP` of a rerun. Size: a few hundred kB gzipped on qmtech. Building it is measurement only (well under a
-second, counted as router time) and changes no copper (`engine/tests/topo_plan_report.rs`). `TOPO_PLANDUMP` writes
-the same per-wire fields for every drawn round, before the unlayerable drops ([switches](#engine-debug-switches-topo_-enginesrcdbgrs)).
+the copper of a rerun. Size: a few hundred kB gzipped on qmtech. Building it is measurement only (well under a
+second, counted as router time) and changes no copper (`engine/tests/topo_plan_report.rs`).
 
 ## Reading copper as numbers (`harness/copper_check.py`)
 
@@ -450,78 +449,28 @@ to run with any of them set. The print switches write to stderr (or the named fi
 | `TOPOR_CDT_NODING` | changes the run | `always`: every board takes the noded CDT path; `never`: the noded path is skipped (the behaviour before robust-cdt), so a degenerate board fails fast |
 | `TOPO_CREW_SPIN` | scheduling only | a number: how often a parallel lane spins before it sleeps on the condvar (0 = at once) |
 | `TOPO_PROF` | print / dump | adds the `profile` member (the run's counters, topo/prof.rs) to the result JSON |
-| `P2_PROF` | print / dump | prints the initial routing's (P2) time per step |
-| `TOPO_A3DBG` | print / dump | prints the ERBS realisation's A3 band decisions |
-| `TOPO_BANDDBG` | print / dump | prints a drawn run's crossings of P2 bands |
-| `TOPO_DEBUG` | print / dump | prints the exact fixes (local path, exact_fix_wp) and the forced draw |
-| `TOPO_DIAG` | print / dump | a file path: writes the drawing diagnosis of the picked variant there |
-| `TOPO_DIAG_DEEP` | print / dump | prints a deeper diagnosis of failed runs (runs one extra exact fix each: costs time) |
 | `TOPO_DPDBG` | print / dump | prints the differential-pair decisions |
-| `TOPO_DUMP` | print / dump | a file path: writes the planned topology and drawn runs there (section 'The plan of the drawn row') |
-| `TOPO_ERBS_DEBUG` | print / dump | prints the ERBS decisions of the drawing per run |
 | `TOPO_ERBS_DUMP` | print / dump | a folder: writes the ERBS bands (erbs-<layer>.json) and realisations (realise-L<n>.json) there (harness/erbs_accept.py) |
 | `TOPO_ERBS_SLEEVE` | print / dump | prints the ERBS sleeves; `bad`: also re-runs a stretch much longer than its band for the print (costs time) |
-| `TOPO_ERBS_TIME` | print / dump | prints the ERBS timings |
 | `TOPO_EXITDBG` | print / dump | prints the pad-exit decisions of the board build |
-| `TOPO_FORCEDBG` | print / dump | prints the forced (never drop) drawing's candidates |
 | `TOPO_FORCED_CHECK` | print / dump | prices every forced candidate and prints it (costs time) |
-| `TOPO_FREEDBG` | print / dump | prints the free-angle fallbacks of the octilinear drawing |
-| `TOPO_FUSEDBG` | print / dump | prints the branch fuse and the pour stitching decisions |
-| `TOPO_JREL` | print / dump | prints the junction relocation |
 | `TOPO_KEPTDBG` | print / dump | prints the kept (existing) copper the board build takes over |
-| `TOPO_LANEDBG` | print / dump | prints the lane walls of the octilinear DP |
 | `TOPO_LOCALCHECK` | print / dump | checks the TopoR loop's local judge against a full one and counts the faults in the loop line (costs time) |
 | `TOPO_LOOPDBG` | print / dump | prints the TopoR loop per cycle (engine/tests/loopdbg_copper.rs: the copper stays the same) |
-| `TOPO_NECKDBG` | print / dump | prints the neck decisions (exit test, refit, neck zones) |
-| `TOPO_OCTIDBG` | print / dump | prints the octilinear drawing per run |
 | `TOPO_OCTINODES` | print / dump | wire ids `<w>[,<w>...]`: dumps the octilinear DP's nodes, chain and gates of these wires |
-| `TOPO_OCTIPROBE` | print / dump | prints probes of the octilinear DP |
 | `TOPO_OCTIWHYF` | print / dump | prints why the octilinear DP failed |
-| `TOPO_PADSNAPDBG` | print / dump | prints the tidy's pad snaps |
-| `TOPO_PAIRVIADBG` | print / dump | prints the via-pair decisions of the drawing |
-| `TOPO_PATDBG` | print / dump | prints the TopoR loop's pattern moves |
-| `TOPO_PLANDUMP` | print / dump | a file path: writes the plan handed to the drawing there (section 'The plan of the drawn row') |
-| `TOPO_POOL_PROBE` | print / dump | prints the thread-pool sizes the route's parallel units ran on |
-| `TOPO_POURDUMP` | print / dump | a file path: writes the pour stitching's areas there |
-| `TOPO_RADII` | print / dump | computes and prints the ERBS radii per layer (costs time) |
-| `TOPO_REDUCEDBG` | print / dump | prints octilinear calls over 0.5 s |
 | `TOPO_REFINE_TRACE` | print / dump | a folder: writes the layer refinement's trace there (topo/rtrace.rs) |
-| `TOPO_RUNPROV` | print / dump | prints the provenance of each drawn run |
-| `TOPO_STRDBG` | print / dump | prints the straightening |
-| `TOPO_T3DBG` | print / dump | prints the T3 terminal decisions |
 | `TOPO_TAUTDBG` | print / dump | wire ids `<w>[,<w>...]`: prints the taut paths of these wires |
 | `TOPO_TEEDBG` | print / dump | prints the tee (junction) layer decisions |
 | `TOPO_TEST_DUMP` | print / dump | a folder: tests of topo/radii.rs write their pictures there |
 | `TOPO_TIMES` | print / dump | prints timings of the route's steps |
-| `TOPO_TIPDBG` | print / dump | prints the pad-tip anchors |
 | `TOPO_TREEDBG` | print / dump | prints the net-tree decisions |
 | `TOPO_UNLDBG` | print / dump | prints the unlayerable crossings of the layer assignment |
 | `TOPO_VIACHECK` | print / dump | checks the via intervals of the layer refinement and counts the faults (costs time) |
-| `TOPO_VIADBG` | print / dump | prints the via-site search (also computes the via reach where its price is 0: costs time) |
-| `TOPO_VIAFINAL` | print / dump | prints the final via placement |
-| `TOPO_VIAPLANDBG` | print / dump | prints the planned-room price of each via site |
-| `TOPO_VIAREJAT` | print / dump | points `x,y;x,y` (KiCad mm), with TOPO_VIADBG: every test of the via sites within 0.06 mm of them |
 | `TOPO_VIAREL` | print / dump | prints the via relocation |
-| `TOPO_VIASIDE` | print / dump | with TOPO_VIADBG: prints the side test of the planned via site |
 | `TOPO_XRDBG` | print / dump | prints the crossing-rules passes |
 
-Notes on the dump switches:
-
-- `TOPO_DIAG=<file>`: one JSON row per rejected run (wire, net, layer, width, passes, class, violated object, gap and
-  requirement, location in mm, endpoints; `static_infeasible` with `TOPO_DIAG_DEEP=1`), one file per round
-  (`<file>.r<round>`).
-- `TOPO_DUMP=<file>`: the drawn copper, pad polygons and the failed runs' polylines, `<file>.s<seed>.r<round>`.
-- `TOPO_PLANDUMP=<file>`: the plan handed to the drawing per wire (net, connection, taut points, stretches and
-  events, passes with room per layer and need, crossings), `<file>.s<seed>.r<round>`. Compare with `TOPO_DUMP` of
-  the same seed and round to tell a plan error from a drawing error; join wires by net and end points.
-- `TOPO_VIADBG=1`: why a via interval had no site; for a never-drop via whose in-class site shorts while a legal
-  site out of the class exists, a `VIAWAY` line (that site's chord reach, its way from the previous / next anchor, the
-  in-class short it competes with).
-- `TOPO_VIAFINAL=1`: `VIAPLACE wire w via i <origin> at (x,y) d .. viols [..]` for every via as placed (origin: lead,
-  planned, searched, out_of_class, forced) against the copper drawn so far, and `VIAFINAL ...` for every via of the
-  final drawing against the final copper.
-- `TOPO_LANEDBG=1`: per pass of every octilinear redraw, the edge, the interval, the bounds used, the planned-room
-  bounds of the undrawn neighbours and the lane (wires, spacing, drawn crossings).
+Removed switches (2026-12-09, code-health U5; the report folder's trace.json.gz, plan.json.gz and stage snapshots replace them): `P2_PROF`, `TOPO_POOL_PROBE`, `TOPO_A3DBG`, `TOPO_BANDDBG`, `TOPO_DEBUG`, `TOPO_DIAG`, `TOPO_DIAG_DEEP`, `TOPO_DUMP`, `TOPO_PLANDUMP`, `TOPO_ERBS_DEBUG`, `TOPO_ERBS_TIME`, `TOPO_FORCEDBG`, `TOPO_FREEDBG`, `TOPO_FUSEDBG`, `TOPO_JREL`, `TOPO_LANEDBG`, `TOPO_NECKDBG`, `TOPO_OCTIDBG`, `TOPO_OCTIPROBE`, `TOPO_PADSNAPDBG`, `TOPO_PAIRVIADBG`, `TOPO_PATDBG`, `TOPO_POURDUMP`, `TOPO_RADII`, `TOPO_REDUCEDBG`, `TOPO_RUNPROV`, `TOPO_STRDBG`, `TOPO_T3DBG` (its code went with the O1 options), `TOPO_TIPDBG`, `TOPO_VIADBG` (with `TOPO_VIAREJAT`, `TOPO_VIASIDE`, `TOPO_VIAPLANDBG`), `TOPO_VIAFINAL`.
 
 Removed switches (2026-12-03/04, they do nothing): `TOPO_FD45_OFF` / `TOPO_FD45_ON`, `TOPOR_FUSE_NO_FEET`,
 `TOPO_NOREDUCE`, `TOPO_PX_TERMS`, `TOPO_CUT_FULL`, `TOPO_CAPVIA`, `TOPO_NOCAP`, `TOPO_NOSCACHE`; `TOPO_TW3_DRAWONLY`

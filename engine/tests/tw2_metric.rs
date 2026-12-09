@@ -131,26 +131,6 @@ fn forced_runs_are_counted() {
     }
 }
 
-/// A band whose any-angle form misses the clearance to a kept band keeps its octilinear form
-/// where that is legal against everything kept (`octi_rescued`, best key first): swap_vias
-/// octilinear draws every run from its ERBS, none cut back, no violation.
-///
-/// Pinned to `octi_order = "bends"` (fd45 r10, lead decision; shopping list TW2-SWEEP): under the
-/// sweep order the joint loser X2 draws after its kept neighbours X3 (a 25-bend staircase hugging
-/// its any-angle band, STAIRCASE-HUG) and X1 (a 45 degree end into the pad row), which leave it
-/// no legal form: cut back and forced, (1, 1, 1). Drawing joint losers first fixed it but added
-/// 15 DRC items on esp (measured, not kept). Under bends the P2 walls (3a) keep
-/// Y4's octilinear rescue out of Y1's band.
-#[test]
-fn a_band_that_misses_any_angle_keeps_its_octilinear_form() {
-    let r = route("erbs", "swap_vias", "octilinear", &[("octi_order", serde_json::json!("bends"))], &[]);
-    let e = erbs(&r);
-    partition_holds(&e);
-    let viol: usize = r.connections.iter().map(|c| c.violations).sum();
-    assert!(e.octi_rescued >= 1, "{e:?}");
-    assert_eq!((e.cut_back, e.forced, viol), (0, 0, 0), "{e:?}");
-}
-
 /// Hook "joint conflict": every two bands next in the order conflict in the joint check, so the
 /// selector rejects bands whose copper is legal. Each rejected band whose octilinear form is legal
 /// against the kept bands is kept in that form (`octi_rescued`, best key first) instead of being

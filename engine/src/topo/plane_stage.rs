@@ -465,7 +465,6 @@ pub(super) fn pick_far(model: &BoardModel, opts: &Options, reg: &Registry, dec: 
         }
     };
     let mut st = State::new(&b2.proj);
-    st.cross_vias = opts.crossing_vias == CrossingVias::Via;
     st.free_crossing = opts.free_crossing;
     st.taut_len = true;
     let ws0 = (model.rules.default.width + model.rules.default.clearance) as f64;

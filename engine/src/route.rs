@@ -791,11 +791,6 @@ pub fn route_with(model: &BoardModel, opts: &Options, ctl: &RunControl) -> Route
         let pool = rayon::ThreadPoolBuilder::new().num_threads(opts.threads).build().expect("rayon pool");
         set_route_pool(Some(std::sync::Arc::new(pool)))
     });
-    // TOPO_POOL_PROBE (debug): log the pool sizes the route's parallel units ran on ([`note_pool`])
-    let probe = crate::dbg::on("TOPO_POOL_PROBE");
-    if probe {
-        POOL_PROBE.store(true, std::sync::atomic::Ordering::Relaxed);
-    }
     let mut r = route_in_pool(model, opts, ctl);
     let stages = ctl.sketches.take_stages();
     if !stages.is_empty() {
@@ -805,10 +800,6 @@ pub fn route_with(model: &BoardModel, opts: &Options, ctl: &RunControl) -> Route
     // OP-3: a set behaviour / scheduling switch is named in the result, never silent.
     r.warnings.extend(crate::dbg::warnings());
     r.debug_switches = crate::dbg::set_switches().into_iter().map(|(s, v)| (s.name.to_string(), v.to_string())).collect();
-    if probe {
-        let seen = POOLS_SEEN.load(std::sync::atomic::Ordering::Relaxed);
-        eprintln!("pool-probe: [run] threads {}: parallel units ran on pools of sizes {:?}", opts.threads, (0..64).filter(|b| seen >> b & 1 == 1).collect::<Vec<_>>());
-    }
     r
 }
 

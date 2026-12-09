@@ -461,7 +461,7 @@ impl Drawer<'_> {
             // narrower than the minimum (they are kept apart without a clearance).
             // An exit stub (5.10) is no copper: the wires of its own net pass through it freely.
             let own_pad = e.net == Some(wp.net) && i < n_obs && !wp.own.contains(&i) && !self.is_exit_stub(i) && !self.is_kept_end(i);
-            e.live && (wp.layer == usize::MAX || (e.mask >> wp.layer) & 1 == 1) && (e.net != Some(wp.net) || own_pad) && (i < self.n_static || !self.only_static.load(std::sync::atomic::Ordering::Relaxed))
+            e.live && (wp.layer == usize::MAX || (e.mask >> wp.layer) & 1 == 1) && (e.net != Some(wp.net) || own_pad)
         });
         ids
     }
@@ -744,9 +744,6 @@ impl Drawer<'_> {
         let mut nodes: Vec<Vec2> = vec![a, b];
         for p in cand {
             if nodes.len() > MAX_NODES {
-                if crate::dbg::on("TOPO_DEBUG") {
-                    eprintln!("EXACTWIN wire {} cap: more than {MAX_NODES} nodes in a {:.1} x {:.1} mm window", wp.wire, (bb.max.x - bb.min.x) / 1e6, (bb.max.y - bb.min.y) / 1e6);
-                }
                 return None;
             }
             if p.x < bb.min.x || p.x > bb.max.x || p.y < bb.min.y || p.y > bb.max.y {
@@ -790,21 +787,6 @@ impl Drawer<'_> {
             }
         }
         if !done[1] {
-            if crate::dbg::on("TOPO_DEBUG") {
-                let reached: Vec<String> = (0..n).filter(|&i| done[i]).map(|i| format!("({:.3},{:.3})", nodes[i].x / 1e6, -nodes[i].y / 1e6)).collect();
-                eprintln!(
-                    "EXACTWIN wire {} no path: {n} nodes in a {:.1} x {:.1} mm window; from ({:.3},{:.3}) to ({:.3},{:.3}); reached {}: {}",
-                    wp.wire,
-                    (bb.max.x - bb.min.x) / 1e6,
-                    (bb.max.y - bb.min.y) / 1e6,
-                    a.x / 1e6,
-                    -a.y / 1e6,
-                    b.x / 1e6,
-                    -b.y / 1e6,
-                    reached.len(),
-                    reached.join(" ")
-                );
-            }
             return None;
         }
         let mut path = vec![b];
@@ -906,7 +888,6 @@ impl Drawer<'_> {
     /// it cannot repair, with the objects the failing segment comes too close to under `wp` (empty
     /// when none, e.g. the repeat cap). O(repairs x local path).
     fn exact_fix_wp(&self, w: WireId, k0: usize, k1: usize, layer: usize, mut pts: Vec<Vec2>, wp: &Wp) -> Result<Vec<Vec2>, Vec<usize>> {
-        let wi = &self.st.wires[w];
         let wp = *wp;
         let mut strip = self.strip(w, k0, k1);
         // The chords of other nets' vias in the sleeve are walls too (see `via_walls`); a stretch
@@ -951,24 +932,6 @@ impl Drawer<'_> {
                 }
             }
             let Some(sub) = sub else {
-                if crate::dbg::on("TOPO_DEBUG") {
-                    // Diagnosis: what the violating segment hits, and whether the static board
-                    // alone already blocks the stretch.
-                    let ents = self.local_ents(&wp, bbox_of(&[pts[i], pts[i + 1]]).grow(self.qgrow));
-                    let hit: Vec<String> = ents
-                        .iter()
-                        .filter(|&&id| !self.seg_clear(&[id], &wp, pts[i], pts[i + 1]))
-                        .map(|&id| format!("{}{}", if id < self.n_static { "static" } else { "drawn" }, if self.ents[id].grow > 0.0 && matches!(self.ents[id].core, Core::Pt(_)) { "-disc" } else { "" }))
-                        .collect();
-                    eprintln!(
-                        "EXACTNONE wire {w} net {} L{layer} k {k0}..{k1} stretch {l}..{r} of {} at ({:.3},{:.3}) mm hits {:?}",
-                        wi.net,
-                        pts.len(),
-                        0.5 * (pts[i].x + pts[i + 1].x) / 1e6,
-                        -0.5 * (pts[i].y + pts[i + 1].y) / 1e6,
-                        hit
-                    );
-                }
                 let ents = self.local_ents(&wp, bbox_of(&[pts[i], pts[i + 1]]).grow(self.qgrow));
                 return Err(ents.into_iter().filter(|&id| !self.seg_clear(&[id], &wp, pts[i], pts[i + 1])).collect());
             };
@@ -1185,9 +1148,6 @@ mod tests {
     /// planned room pays it with `via_search_room`; each option off leaves its part unpriced.
     #[test]
     fn via_site_short_prices_drawn_reach_and_planned_room_per_option() {
-        if crate::dbg::on("TOPO_VIADBG") {
-            return;
-        }
         let none = crate::topo::draw::ClassCrossings::new();
         let dv = 600_000.0;
         type Site = (f64, (f64, f64), (f64, f64));
@@ -1236,9 +1196,6 @@ mod tests {
     /// in class, its copper still on HPD_C's track).
     #[test]
     fn via_reach_short_is_the_overlap_depth_in_class_or_not() {
-        if crate::dbg::on("TOPO_VIADBG") {
-            return;
-        }
         let none = crate::topo::draw::ClassCrossings::new();
         let (mut shorts, mut sites) = (0usize, 0usize);
         with_fields_opts(&Options::default(), &mut |dr, g| {

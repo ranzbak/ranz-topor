@@ -726,10 +726,6 @@ impl<'d> Drawer<'d> {
             }
             _ => self.octilinear_dp(w, k0, k1, layer, pts, neck, exits, forced, false, &mut [0.0; 3]),
         };
-        // first-draw-45 r9 debug (`TOPO_REDUCEDBG`, copper-neutral): an octilinear call over 0.5 s.
-        if crate::dbg::on("TOPO_REDUCEDBG") && t.elapsed().as_secs_f64() > 0.5 {
-            eprintln!("OCTISLOW w{w} L{layer} passes {k0}..{k1} taut pts {} forced {} -> {}: {:.2} s", pts.len(), forced.is_some(), r.as_ref().map_or(0, |o| o.pts.len()), t.elapsed().as_secs_f64());
-        }
         super::par::meter::time(super::par::meter::OCTI, t);
         super::par::meter::count(super::par::meter::OCTI_CALLS, 1);
         r
@@ -801,8 +797,9 @@ impl<'d> Drawer<'d> {
         out
     }
 
-    /// Debug (`TOPO_OCTIDBG`, forced-draw): the forced DP's violation amounts `[clearance,
-    /// short]` per leg of `pts` (the near set the DP builds for this run). Read only.
+    /// Test helper: the forced DP's violation amounts `[clearance, short]` per leg of `pts` (the
+    /// near set the DP builds for this run). Read only.
+    #[cfg(test)]
     pub(super) fn forced_leg_deficits(&self, w: WireId, layer: usize, pts: &[Vec2], neck: Option<Neck>) -> Vec<[f64; 2]> {
         let wi = &self.st.wires[w];
         let wp = Wp { wire: w, net: wi.net, w: wi.w, s: wi.s, layer, own: [wi.pa, wi.pb], neck, relax: 0.0, relax_on: None };
@@ -820,7 +817,6 @@ impl<'d> Drawer<'d> {
     #[allow(clippy::too_many_arguments)]
     fn octilinear_dp(&self, w: WireId, k0: usize, k1: usize, layer: usize, pts: &[Vec2], neck: Option<Neck>, exits: [Option<Exit>; 2], forced: Option<f64>, grid: bool, price: &mut [f64; 3]) -> Option<OctiOut> {
         let ctx = self.octi_ctx(w, k0, k1, layer, pts, neck, exits, forced, grid)?;
-        ctx.debug_probe();
         let mut memo = Memo::default();
         let dp = run_dp(&ctx, &mut memo);
         ctx.debug_whyf(&memo);
@@ -860,9 +856,7 @@ impl<'d> Drawer<'d> {
         }
         ctx.debug_legs(&chain);
         let (asis, asis_below) = ctx.asis_count(&chain);
-        ctx.debug_free(&chain);
         let out = form_points(taut[0], chain);
-        ctx.debug_band(&out);
         if out == *taut {
             return None;
         }
@@ -989,6 +983,7 @@ impl<'d> Drawer<'d> {
             strip,
             zones,
             gates,
+            #[cfg(test)]
             cors,
             region,
             nr,
@@ -1048,7 +1043,6 @@ impl<'d> Drawer<'d> {
         {
             let (st, pr) = (self.st, &self.b.proj);
             let mut guard: Vec<(usize, [Option<Vec2>; 2])> = Vec::new();
-            let dbg = crate::dbg::on("TOPO_LANEDBG");
             for k in k0..k1 {
                 let pid = wi.passes[k];
                 let [p, q] = pr.edges[st.passes[pid].edge];
@@ -1090,25 +1084,6 @@ impl<'d> Drawer<'d> {
                 let (prev_drawn, next_drawn) = self.lane_next_drawn(pid);
                 let g_lo = (before && !prev_drawn).then(|| self.neighbour_bound(pid, false)).flatten().map(|x| pp + u * x.clamp(0.0, len));
                 let g_hi = (after && !next_drawn).then(|| self.neighbour_bound(pid, true)).flatten().map(|x| pp + u * x.clamp(0.0, len));
-                if dbg {
-                    eprintln!(
-                        "LANE wire {w} k {k} edge {} ({:.3},{:.3})-({:.3},{:.3}) len {:.3} iv {:.3}..{:.3} tight {:?} lohi {:.3}..{:.3} room {:?} {:?} lane {}",
-                        st.passes[pid].edge,
-                        pp.x / 1e6,
-                        -pp.y / 1e6,
-                        pq.x / 1e6,
-                        -pq.y / 1e6,
-                        len / 1e6,
-                        self.iv.lo[pid] * len / 1e6,
-                        self.iv.hi[pid] * len / 1e6,
-                        self.tight_span(pid).map(|(a, b)| (a / 1e6, b / 1e6)),
-                        lo / 1e6,
-                        hi / 1e6,
-                        self.neighbour_bound(pid, false).map(|x| x / 1e6),
-                        self.neighbour_bound(pid, true).map(|x| x / 1e6),
-                        self.lane_dbg(pid)
-                    );
-                }
                 // bundle-turn (1): where an undrawn lane neighbour turns off (into a triangle the
                 // wire leaves through another edge, or to its end there), its planned path through
                 // that triangle, offset by the lane spacing towards the wire, bounds its room too
@@ -1150,16 +1125,10 @@ impl<'d> Drawer<'d> {
                             d > 0.0 && d < 2.0 * gap && (0.0..=zl).contains(&t)
                         };
                         if covers(taut[0]) || covers(taut[taut.len() - 1]) {
-                            if dbg {
-                                eprintln!("LANEFORK wire {w} k {k} after {after} fwd {fwd}: zone over the run's end, dropped");
-                            }
                             continue;
                         }
                         if (b - a).len2() >= 1.0 {
                             zones.push(if fwd { (a, b, sign, 2.0 * gap) } else { (b, a, sign, 2.0 * gap) });
-                            if dbg {
-                                eprintln!("LANEFORK wire {w} k {k} after {after} fwd {fwd} zone ({:.3},{:.3})-({:.3},{:.3}) sign {sign} depth {:.3}", a.x / 1e6, -a.y / 1e6, b.x / 1e6, -b.y / 1e6, 2.0 * gap / 1e6);
-                            }
                         }
                     }
                 }
@@ -1687,7 +1656,8 @@ struct OctiCtx<'a, 'd> {
     zones: Vec<(Vec2, Vec2, f64, f64)>,
     /// Lane-slot gates (first end, unit direction, length, span lo, span hi), P2's own included.
     gates: Vec<(Vec2, Vec2, f64, f64, f64)>,
-    /// Joint losers' corridors and P2 bands ([`merge_bands`]).
+    /// Joint losers' corridors and P2 bands ([`merge_bands`]); read by the tests' reference scan.
+    #[cfg(test)]
     cors: Vec<Corridor>,
     region: Aabb,
     ents: Vec<usize>,
@@ -2306,33 +2276,6 @@ impl OctiCtx<'_, '_> {
         (asis, asis_below)
     }
 
-    /// bundle-turn RCA (`TOPO_OCTIPROBE=<wire>:x,y;x,y;...`, KiCad mm, copper-neutral): the leg
-    /// tests and prices of a given polyline in this call of the DP.
-    fn debug_probe(&self) {
-        let (w, region, strip, forced) = (self.w, &self.region, &self.strip, self.forced);
-        if let Some(v) = crate::dbg::val("TOPO_OCTIPROBE") {
-            for spec in v.split('|') {
-                let Some((ws, pl)) = spec.split_once(':') else { continue };
-                if ws.trim().parse::<usize>().ok() != Some(w) {
-                    continue;
-                }
-                let pts: Vec<Vec2> = pl.split(';').filter_map(|p| p.split_once(',').and_then(|(x, y)| Some(Vec2 { x: x.trim().parse::<f64>().ok()? * MM, y: -y.trim().parse::<f64>().ok()? * MM }))).collect();
-                for s in pts.windows(2) {
-                    let (a, b) = (s[0], s[1]);
-                    let bb = bbox_of(&[a, b]);
-                    let in_region = bb.min.x >= region.min.x && bb.min.y >= region.min.y && bb.max.x <= region.max.x && bb.max.y <= region.max.y;
-                    let walls: Vec<String> = strip.walls.iter().filter(|&&(c, d)| super::draw::seg_proper(a, b, c, d)).map(|(c, d)| format!("({:.3},{:.3})-({:.3},{:.3})", c.x / MM, -c.y / MM, d.x / MM, -d.y / MM)).collect();
-                    eprintln!(
-                        "OCTIPROBE w{w} forced {forced} ({:.3},{:.3})->({:.3},{:.3}) region {in_region} strip_b {} strip_mid {} walls {:?} clear {} viol {:.3} room {:.3} legal {}",
-                        a.x / MM, -a.y / MM, b.x / MM, -b.y / MM,
-                        strip.contains(b), strip.contains((a + b) * 0.5), walls, self.dr.seg_clear_near(&self.nr, a, b),
-                        self.viol_x(a, b) / MM, self.room_x(a, b) / MM, self.legal(a, b)
-                    );
-                }
-            }
-        }
-    }
-
     /// Debug (`TOPO_OCTIWHYF`, forced-draw): a forced run's (relax > 0) octilinear legs the
     /// legality refused, by the first test that failed (read only).
     fn debug_whyf(&self, memo: &Memo) {
@@ -2392,45 +2335,6 @@ impl OctiCtx<'_, '_> {
         }
     }
 
-    /// first-draw-45 r9 forensics (`TOPO_FREEDBG`, copper-neutral): every free-angle leg the chain
-    /// takes, with the octilinear connectors between its ends whose legs all pass the leg test.
-    fn debug_free(&self, chain: &[Vec<Leg>]) {
-        let (w, layer, forced) = (self.w, self.layer, self.forced);
-        if crate::dbg::on("TOPO_FREEDBG") {
-            let mut from = self.taut[0];
-            for s in chain {
-                for &(e, dk) in s {
-                    if dk.is_none() && (e - from).len2() >= 1.0 {
-                        let forms = connectors(from, e);
-                        let legal = forms
-                            .iter()
-                            .filter(|sh| {
-                                let mut a = from;
-                                sh.iter().all(|&(q, _)| {
-                                    let ok = (q - a).len2() < 1.0 || self.legal(a, q);
-                                    a = q;
-                                    ok
-                                })
-                            })
-                            .count();
-                        eprintln!("FREEDP w{w} L{layer} forced {forced} ({:.6}, {:.6}) ({:.6}, {:.6}) len {:.4} legal_octi_forms {legal}/{}", from.x / MM, -from.y / MM, e.x / MM, -e.y / MM, (e - from).len() / MM, forms.len());
-                    }
-                    from = e;
-                }
-            }
-        }
-    }
-
-    /// fd45 r11 debug (`TOPO_BANDDBG`, copper-neutral): a form that crosses a P2 band, with the
-    /// undrawn wire, the draw kind (first / forced) and the run's ends.
-    fn debug_band(&self, out: &[Vec2]) {
-        let (w, layer, forced, wi) = (self.w, self.layer, self.forced, self.wi);
-        if crate::dbg::on("TOPO_BANDDBG") {
-            for (ow, nx) in band_crossings(&self.cors, out) {
-                eprintln!("BANDX w{w} net {} L{layer} {} crosses w{ow} net {} x{nx} from ({:.3},{:.3}) to ({:.3},{:.3})", wi.net, if forced { "forced" } else { "first" }, self.dr.st.wires[ow].net, out[0].x / MM, -out[0].y / MM, out[out.len() - 1].x / MM, -out[out.len() - 1].y / MM);
-            }
-        }
-    }
 }
 
 /// The `planned_room` zones (a, b, sign, depth) and lane-slot gates (first end, unit direction,
@@ -2531,8 +2435,9 @@ pub(super) fn corridor_cross(cors: &[Corridor], a: Vec2, b: Vec2) -> f64 {
     tot
 }
 
-/// fd45 r11 debug (`TOPO_BANDDBG`, copper-neutral): the band crossings of a drawn run `pts`,
+/// Test helper: the band crossings of a drawn run `pts`,
 /// (undrawn wire, crossings) per band with a crossing price.
+#[cfg(test)]
 pub(super) fn band_crossings(cors: &[Corridor], pts: &[Vec2]) -> Vec<(WireId, usize)> {
     cors.iter()
         .filter(|c| c.viol_nm > 0.0)
@@ -2914,7 +2819,6 @@ impl Drawer<'_> {
         let leff = jog_leg(&cfg, pitch);
         let tol = 0.05 * pitch + 1_000.0;
         let plen = |p: &[Vec2]| p.windows(2).map(|x| (x[1] - x[0]).len()).sum::<f64>();
-        let dbg = crate::dbg::on("TOPO_STRDBG");
         let mut n = 0;
         for r in 0..wo.runs.len() {
             crate::control::pause_point(); // pause-button: refit trials per corner, no stop test
@@ -2927,9 +2831,6 @@ impl Drawer<'_> {
             // skipped. Every form would be priced and then refused with no side effect, so the
             // copper is the same (qmtech-bh26: 78 % of the trials, the forced JS2 bundle).
             if self.refit_counts(wo, r).is_none() {
-                if dbg {
-                    eprintln!("STRAIGHTEN wire {w} run {r}: {} pts, skipped (refit refuses this wire)", cur.len());
-                }
                 continue;
             }
             let layer = wo.runs[r].0;
@@ -2952,9 +2853,6 @@ impl Drawer<'_> {
                 }
                 p.windows(2).filter_map(|x| octi_dir(x[1] - x[0]).map(|k| fidx.follow(&side, tol, x[0], x[1], k))).sum()
             };
-            if dbg {
-                eprintln!("STRAIGHTEN wire {w} run {r}: {} pts, side {}, refit preconditions {}", cur.len(), side.len(), self.refit_legal(wo, r, &wo.runs[r].1));
-            }
             // The whole run's price: a step is taken only where it lowers this (by more than 1 nm),
             // so the pass ends. The span price alone is not enough: the style price is not a sum
             // over the spans (a jog's price reads both legs beside it), two overlapping spans can
@@ -3074,18 +2972,12 @@ impl Drawer<'_> {
                         })
                         .collect();
                     cands.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
-                    for (p, _, trial) in cands {
+                    for (_, _, trial) in cands {
                         let snap = wo.clone();
                         self.stats.straighten_trials += 1;
                         let ok = self.refit_run(wo, r, trial.clone());
-                        if dbg {
-                            eprintln!("STRAIGHTEN wire {w} run {r} i {i} j {j}: old {old:.0} form {p:.0} legal {ok}");
-                        }
                         if ok {
                             if !joined(&snap, wo) {
-                                if dbg {
-                                    eprintln!("STRAIGHTEN wire {w} run {r} i {i} j {j}: refused by the split guard");
-                                }
                                 let back = self.restore_wire(wo, &snap);
                                 *wo = back;
                                 continue;

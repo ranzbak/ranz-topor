@@ -757,9 +757,6 @@ pub struct Diag {
     /// Per attempt: the funnel before the repair violates.
     pub pre_bad: [bool; 3],
     pub bumps: usize,
-    /// The exact search also found no path with the drawn copper ignored: the topology does not
-    /// fit the static board (pads, holes, edge, keepouts, existing copper) at this width.
-    pub static_infeasible: bool,
     /// The violated object is a via the router placed (diagnosis: does a wire lose to a via?).
     pub against_via: bool,
 }
@@ -1462,8 +1459,6 @@ pub struct Drawer<'a> {
     pub(super) n_static: usize,
     /// The wire of each drawn (dynamic) object that has one, by ent id ([`Drawer::pair_disc_clear`]).
     ent_wire: BTreeMap<usize, usize>,
-    /// Diagnosis: ignore the copper drawn so far.
-    pub(super) only_static: std::sync::atomic::AtomicBool,
     /// Per-stretch widths (the drawing witness); `None`: every wire has its own single width.
     pub widths: Option<Widths<'a>>,
     /// D0 experiment, off by default (the drawing witness sets it with `--tight`): the funnel of
@@ -1615,7 +1610,6 @@ impl<'a> Drawer<'a> {
             qgrow: 0.0,
             n_static: 0,
             ent_wire: BTreeMap::new(),
-            only_static: std::sync::atomic::AtomicBool::new(false),
             widths: None,
             tight: false,
             prov_layer: Vec::new(),
@@ -2048,13 +2042,6 @@ impl<'a> Drawer<'a> {
         (i > 0 && drawn(i - 1), drawn(i + 1))
     }
 
-    pub(super) fn lane_dbg(&self, pid: PassId) -> String {
-        let Some((e, l, i, lmin, rmax)) = self.slot[pid] else { return "none".into() };
-        let Some(ln) = self.lanes.get(&(e, l)) else { return "nolane".into() };
-        let v: Vec<String> = ln.pids.iter().enumerate().map(|(j, &q)| format!("{}{}w{}n{}@{:.3}{}", if j == i { "*" } else { "" }, j, self.st.passes[q].wire, self.st.wires[self.st.passes[q].wire].net, ln.cum[j] / 1e6, self.live_x(q).map(|x| format!("D{:.3}", x / 1e6)).unwrap_or_default())).collect();
-        format!("l{l} [{:.3},{:.3}] {}", lmin / 1e6, rmax / 1e6, v.join(" "))
-    }
-
     /// The bound (nm along the edge from its first end) the plan keeps for the neighbour of
     /// `pid` in its packed lane, before it (`after` false) or after it: the neighbour's planned
     /// crossing ([`Drawer::planned_x`]) less the spacing the lane needs between the two.
@@ -2350,18 +2337,6 @@ pub fn viols_measured(model: &BoardModel, _opts: &Options, checker: &Checker, id
     }
 }
 
-/// Debug (`TOPO_RUNPROV`, forced-draw): one stderr line per committed run of the drawing: the
-/// writer (`ladder` = the first-draw ladder, `forced` = never drop), its source, the forced run's
-/// octilinear outcome, its free-angle stretches and its points (mm, KiCad frame). Read only.
-fn run_prov(kind: &str, w: WireId, net: i32, layer: usize, src: impl std::fmt::Display, tag: &str, pts: &[Vec2]) {
-    if !crate::dbg::on("TOPO_RUNPROV") {
-        return;
-    }
-    let any = super::octi::breaks(pts).0;
-    let mm = pts.iter().map(|p| format!("({:.6}, {:.6})", p.x / 1e6, -p.y / 1e6)).collect::<Vec<_>>().join(", ");
-    eprintln!("RUNPROV {kind} w{w} net {net} L{layer} src {src} octi {tag} any {} {:.3} pts [{mm}]", any.len(), any.iter().map(|a| a.2).sum::<f64>() / 1e6);
-}
-
 /// draw-loss-shorts r2 (`[drawing] via_size_room`): whether a legal via size whose planned-room
 /// price ([`Drawer::via_plan_price`]) is `pp` replaces the best size so far (`best`: its price,
 /// `None` before the first legal size). The sizes come largest first, so a later (smaller) size
@@ -2467,11 +2442,6 @@ fn search_size_pick<T>(carry: SizePick<T>, best: SizePick<T>, last: bool) -> (Si
         Some(x) if x.1 < 0.0 && !last => (None, Some(x)),
         c => (c, None),
     }
-}
-
-/// nd-perf F2: `via_reach` prices its reach segments only for the `TOPO_VIADBG` line that prints it.
-pub fn reach_priced() -> bool {
-    crate::dbg::on("TOPO_VIADBG")
 }
 
 /// The key a forced candidate is chosen by: `(short amount, total amount, price)` ([`viol_key`]).

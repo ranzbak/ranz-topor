@@ -41,7 +41,7 @@ pub(super) fn draw_report_lines(f: &DrawFacts) -> Vec<String> {
     {
         let cnt = |c: &str| diag.iter().filter(|d| d.class == c).count();
         lines.push(format!(
-            "layers: P3 capacity refinement over-full (edge-layers + vias without a site, on the state before the unlayerable drops) {} before, {} after ({} moves); plan handed to the drawing: {} over-full edge-layers, {} vias without a site ({} wires dropped as unlayerable); drawing packer over-full edge-layers {}; plan vs drawing packer: {} edge-layers planned to fit but over-full when drawn, {} planned over-full but fitting when drawn; drawing yield: {} wires entered drawing, {} drawn ({} lost at the via stage); rejected runs {}: packing {}, repair {}, chord {}, of which infeasible against the static board alone {}; runs accepted by the exact path {}, by the S2a funnel+repair fallback {}, exact path without result {} ({:.1} s in the exact search)",
+            "layers: P3 capacity refinement over-full (edge-layers + vias without a site, on the state before the unlayerable drops) {} before, {} after ({} moves); plan handed to the drawing: {} over-full edge-layers, {} vias without a site ({} wires dropped as unlayerable); drawing packer over-full edge-layers {}; plan vs drawing packer: {} edge-layers planned to fit but over-full when drawn, {} planned over-full but fitting when drawn; drawing yield: {} wires entered drawing, {} drawn ({} lost at the via stage); rejected runs {}: packing {}, repair {}, chord {}; runs accepted by the exact path {}, by the S2a funnel+repair fallback {}, exact path without result {} ({:.1} s in the exact search)",
             lr.overfull_before,
             lr.overfull_after,
             lr.refine_moves,
@@ -58,7 +58,6 @@ pub(super) fn draw_report_lines(f: &DrawFacts) -> Vec<String> {
             cnt("packing"),
             cnt("repair"),
             cnt("chord"),
-            diag.iter().filter(|d| d.static_infeasible).count(),
             dr.stats.exact_ok,
             dr.stats.fallback_ok,
             dr.stats.exact_none,
@@ -132,7 +131,7 @@ pub(super) fn draw_report_lines(f: &DrawFacts) -> Vec<String> {
             dr.stats.octi_asis, dr.stats.octi_asis_below
         ));
     }
-    if opts.via_relocate && opts.search_length == SearchLength::Taut {
+    if opts.via_relocate {
         lines.push(format!(
             "via relocation in the drawing ([vias] relocate): {} vias at their planned site, {} planned sites not free (drawn at the usual search's site)",
             dr.stats.planned_sites, dr.stats.planned_sites_missed

@@ -54,9 +54,8 @@
 //! obtained (inflated-sketch §2.5), so it is measured: a violation where an over-full cut carries
 //! both parties (or the plan crosses them) is **predicted**; any other is an **`erbs_gap`**.
 //!
-//! Debug: `TOPO_RADII` puts the ERBS counts per layer in the cut report's summary;
-//! `TOPO_ERBS_DUMP=<dir>` writes every layer's ERBS (cut report: `erbs-<layer>.json`, drawing:
-//! `realise-L<n>.json`; read by `harness/erbs_accept.py`); `TOPO_ERBS_TIME` one line per stretch; `TOPO_ERBS_SLEEVE` the band, points, rough path,
+//! Debug: `TOPO_ERBS_DUMP=<dir>` writes every layer's ERBS (cut report: `erbs-<layer>.json`, drawing:
+//! `realise-L<n>.json`; read by `harness/erbs_accept.py`); `TOPO_ERBS_SLEEVE` the band, points, rough path,
 //! portals and path of every stretch (mm; `TOPO_ERBS_SLEEVE=bad`: only failed stretches and those over 1.3 x their band).
 //!
 //! Complexity per stretch: O(n log n) for n obstacle points (the triangulation; the walk and the
@@ -118,8 +117,6 @@ pub struct ErbsOpts {
     /// grown features keep `half width + clearance + margin`, so the ERBS copper keeps the rule
     /// after rounding to whole nm. 0 = exact (the model tests).
     pub margin: f64,
-    /// first-draw-45 P3 (`[drawing] octi_order`): the order of the wires for the drawing.
-    pub octi_order: OctiOrder,
     /// draw-loss-shorts B (`[drawing] via_band_side`, docs/dev/design/via-band-side.md §3 B): a
     /// planned via disc the band runs through (or wraps on its inside) is no "through" feature
     /// without a side but an obstacle on the plan's side of the band (the side of its wrapped
@@ -129,7 +126,7 @@ pub struct ErbsOpts {
 
 impl Default for ErbsOpts {
     fn default() -> Self {
-        ErbsOpts { arc_step_deg: 22.5, deadline: None, limit: None, draw_start: None, floor: None, fail_first: false, margin: 0.0, octi_order: OctiOrder::Sweep, via_band_side: false }
+        ErbsOpts { arc_step_deg: 22.5, deadline: None, limit: None, draw_start: None, floor: None, fail_first: false, margin: 0.0, via_band_side: false }
     }
 }
 
@@ -1590,31 +1587,29 @@ pub fn erbs_layer_with(sh: &LayerSheet, sts: &[Stretch], mine: &[usize], o: &Lay
     let mut own: Vec<usize> = mine.to_vec();
     own.sort_unstable();
     own.dedup();
-    let time = crate::dbg::on("TOPO_ERBS_TIME");
     let ids: Vec<usize> = own.into_iter().filter(|&si| sts[si].band.len() >= 2).collect();
     // par-draw phase A: every stretch is a pure unit (its obstacles come from the plan, never from
     // another ERBS) and may run on its own lane ([`super::par::map`]); the fold below takes the
     // results in stretch order. A stretch that starts after the limit is cut (`None`); from the
     // first cut one in stretch order on, every later stretch counts as cut too, as when they ran
     // one after the other (the limit only moves forward).
-    type Unit = Result<(Result<Erbs, String>, f64), ErbsStop>;
+    type Unit = Result<Result<Erbs, String>, ErbsStop>;
     let res: Vec<Unit> = super::par::map(&ids, |k, &si| {
         if let Some(why) = opts.expired() {
             return Err(why);
         }
-        let t = std::time::Instant::now();
         let r = if opts.fail_first && k == 0 {
             Err("injected sleeve failure (test hook)".to_string())
         } else {
             erbs_stretch(sh, &ctx, &sts[si], si, o, opts)
         };
-        Ok((r, t.elapsed().as_secs_f64()))
+        Ok(r)
     });
     let mut out = LayerErbs::default();
     let (kept, cut, stopped) = cut_prefix(res);
     out.timed_out += cut;
     out.stopped = stopped;
-    for (k, (r, secs)) in kept {
+    for (k, r) in kept {
         let si = ids[k];
         let s = &sts[si];
         // Debug: `TOPO_ERBS_SLEEVE=bad` prints the sleeve of a failed stretch or one longer
@@ -1624,12 +1619,6 @@ pub fn erbs_layer_with(sh: &LayerSheet, sts: &[Stretch], mine: &[usize], o: &Lay
             SLEEVE_AGAIN.with(|c| c.set(true));
             let _ = erbs_stretch(sh, &ctx, s, si, o, opts);
             SLEEVE_AGAIN.with(|c| c.set(false));
-        }
-        if time {
-            match &r {
-                Ok(e) => eprintln!("ERBS time st {si} wire {} points {} portals {} conflicts {} len/band {:.4} {:.2} ms", s.wire, e.points, e.portals, e.conflicts, e.len / e.band_len.max(1.0), secs * 1e3),
-                Err(m) => eprintln!("ERBS time st {si} wire {} FAILED {m} {:.2} ms", s.wire, secs * 1e3),
-            }
         }
         match r {
             Ok(e) => out.es.push(e),
@@ -2365,7 +2354,6 @@ fn greedy_keep(comp: &[usize], keys: &[(u8, usize)], adj: &[BTreeSet<usize>], mo
     sel
 }
 
-pub use crate::model::OctiOrder;
 
 /// first-draw-45 P3: the sweep relation of Staepelaere 1992 (UCSC-CRL-92-39), OrderSegments: a
 /// segment `a` precedes `b` when a vertical line meets `a` below `b` (PDF p. 22); the segments
@@ -2483,12 +2471,11 @@ pub fn add_sweep(score: &BTreeMap<(usize, usize), [f64; 4]>, before: &mut BTreeS
 }
 
 /// Topological order of `given` under `before` (pairs of wires), the given order as tie-break.
-/// When every wire left has an unmet predecessor (a cycle): `Bends` takes the earliest of the given
-/// order; `Sweep` (first-draw-45 P3) the one with the least unmet weight (the pair weights of
+/// When every wire left has an unmet predecessor (a cycle): the one with the least unmet weight (the pair weights of
 /// [`add_sweep`], 1 where `weight` has none: with only bend pairs, the fewest unmet
 /// predecessors), ties in the given order, so a cycle of two bundle neighbours does not put the
 /// wire most others precede first.
-pub fn precedes_order(given: &[usize], before: &BTreeSet<(usize, usize)>, weight: &BTreeMap<(usize, usize), f64>, mode: OctiOrder) -> Vec<usize> {
+pub fn precedes_order(given: &[usize], before: &BTreeSet<(usize, usize)>, weight: &BTreeMap<(usize, usize), f64>) -> Vec<usize> {
     let pos: BTreeMap<usize, usize> = given.iter().enumerate().map(|(i, &w)| (w, i)).collect();
     let n = given.len();
     let mut succ: Vec<Vec<(usize, f64)>> = vec![Vec::new(); n];
@@ -2508,10 +2495,7 @@ pub fn precedes_order(given: &[usize], before: &BTreeSet<(usize, usize)>, weight
     let mut done = vec![false; n];
     let mut out = Vec::with_capacity(n);
     while out.len() < n {
-        let i = free.pop_first().unwrap_or_else(|| match mode {
-            OctiOrder::Bends => (0..n).find(|&i| !done[i]).expect("left"),
-            OctiOrder::Sweep => (0..n).filter(|&i| !done[i]).min_by(|&i, &j| unmet[i].total_cmp(&unmet[j]).then(i.cmp(&j))).expect("left"),
-        });
+        let i = free.pop_first().unwrap_or_else(|| (0..n).filter(|&i| !done[i]).min_by(|&i, &j| unmet[i].total_cmp(&unmet[j]).then(i.cmp(&j))).expect("left"));
         if done[i] {
             continue;
         }
@@ -2582,9 +2566,7 @@ pub fn realise(st: &super::state::State, events: &[Vec<super::refine::LEv>], pac
             gap.entry(s).or_default().push(at);
         }
         precedes(&le.es, &m.stretches, o, &mut before);
-        if stops.octi_order == OctiOrder::Sweep {
-            sweep_scores(&lf.sheet, &m.stretches, o, &mut sweep);
-        }
+        sweep_scores(&lf.sheet, &m.stretches, o, &mut sweep);
         for e in &le.es {
             let s = &m.stretches[e.stretch];
             out.runs.entry(s.wire).or_default().push(RunBand { layer: s.layer, s: e.pts[0], e: e.pts[e.pts.len() - 1], path: e.path.clone(), band_len: e.band_len, gaps: gap.get(&e.stretch).cloned().unwrap_or_default() });
@@ -2602,13 +2584,8 @@ pub fn realise(st: &super::state::State, events: &[Vec<super::refine::LEv>], pac
         t.erbs_gap += r.erbs_gap;
         t.worst_gap = t.worst_gap.max(r.worst_gap);
     }
-    if stops.octi_order == OctiOrder::Sweep {
-        add_sweep(&sweep, &mut before, &mut weight);
-    }
-    out.order = precedes_order(given, &before, &weight, stops.octi_order);
-    if crate::dbg::on("TOPO_ERBS_DEBUG") {
-        eprintln!("ERBS precedes {:?} given {:?} order {:?} weights {:?} sweep [vy, vx, |vy|, |vx|] {:?}", before, given, out.order, weight, sweep);
-    }
+    add_sweep(&sweep, &mut before, &mut weight);
+    out.order = precedes_order(given, &before, &weight);
     out.seconds = t0.elapsed().as_secs_f64();
     Ok(out)
 }
@@ -2660,7 +2637,7 @@ mod tests {
         let mut before = BTreeSet::new();
         add_sweep(&sc, &mut before, &mut BTreeMap::new());
         assert_eq!(before, BTreeSet::from([(0, 1), (1, 2), (2, 3), (4, 0), (5, 4)]), "{sc:?}");
-        assert_eq!(precedes_order(&[0, 1, 2, 5, 3, 4], &before, &BTreeMap::new(), OctiOrder::Sweep), vec![5, 4, 0, 1, 2, 3]);
+        assert_eq!(precedes_order(&[0, 1, 2, 5, 3, 4], &before, &BTreeMap::new()), vec![5, 4, 0, 1, 2, 3]);
         // Two groups that never meet get their own axes: a vertical pair (y) beside the chain.
         let mut sc2 = sc.clone();
         sc2.insert((8, 9), s4(-3.0e6, 0.1e6));
@@ -2686,14 +2663,10 @@ mod tests {
     fn cycle_break_takes_the_fewest_unmet_predecessors() {
         let given = [0, 1, 2, 3];
         let before = BTreeSet::from([(1, 0), (2, 0), (3, 0), (1, 2), (2, 1), (3, 1), (3, 2)]);
-        assert_eq!(precedes_order(&given, &before, &BTreeMap::new(), OctiOrder::Sweep), vec![3, 1, 2, 0]);
-        // 3 is free from the start: both modes take it; then 0 (Bends: earliest), with three
-        // unmet predecessors, against 1 (Sweep: one unmet predecessor, 2).
-        assert_eq!(precedes_order(&given, &before, &BTreeMap::new(), OctiOrder::Bends), vec![3, 0, 1, 2]);
-        // Without a cycle the modes agree (Kahn's sort, ties in the given order).
+        assert_eq!(precedes_order(&given, &before, &BTreeMap::new()), vec![3, 1, 2, 0]);
+        // Without a cycle: Kahn's sort, ties in the given order.
         let dag = BTreeSet::from([(2, 0), (3, 1)]);
-        assert_eq!(precedes_order(&given, &dag, &BTreeMap::new(), OctiOrder::Sweep), precedes_order(&given, &dag, &BTreeMap::new(), OctiOrder::Bends));
-        assert_eq!(precedes_order(&given, &dag, &BTreeMap::new(), OctiOrder::Sweep), vec![2, 0, 3, 1]);
+        assert_eq!(precedes_order(&given, &dag, &BTreeMap::new()), vec![2, 0, 3, 1]);
     }
 
     /// first-draw-45 r10 (3b, lead-approved): a sweep pair weighs its side consistency
@@ -2718,15 +2691,15 @@ mod tests {
             let (mut before, mut weight) = (BTreeSet::from([(2, 0)]), BTreeMap::new());
             add_sweep(&sc, &mut before, &mut weight);
             assert_eq!(before, BTreeSet::from([(0, 1), (1, 2), (2, 0)]));
-            assert_eq!(precedes_order(&[0, 1, 2], &before, &weight, OctiOrder::Sweep), want, "c {c}: {weight:?}");
-            assert_eq!(precedes_order(&[0, 1, 2], &before, &BTreeMap::new(), OctiOrder::Sweep), vec![0, 1, 2]);
+            assert_eq!(precedes_order(&[0, 1, 2], &before, &weight), want, "c {c}: {weight:?}");
+            assert_eq!(precedes_order(&[0, 1, 2], &before, &BTreeMap::new()), vec![0, 1, 2]);
         }
         // A bend 2-cycle 1 <-> 2 stays the bends' (no weight): the cycle break takes the given order.
         let sc = BTreeMap::from([((1, 2), s4(0.0, -5e6))]);
         let (mut before, mut weight) = (BTreeSet::from([(1, 2), (2, 1)]), BTreeMap::new());
         add_sweep(&sc, &mut before, &mut weight);
         assert!(weight.is_empty(), "{weight:?}");
-        assert_eq!(precedes_order(&[1, 2], &before, &weight, OctiOrder::Sweep), vec![1, 2]);
+        assert_eq!(precedes_order(&[1, 2], &before, &weight), vec![1, 2]);
         // One bend pair the other way (no 2-cycle) still wins outright.
         let (mut before, mut weight) = (BTreeSet::from([(1, 2)]), BTreeMap::new());
         add_sweep(&sc, &mut before, &mut weight);

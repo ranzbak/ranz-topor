@@ -220,9 +220,6 @@ impl<'a> Drawer<'a> {
                 let pitch = (oi.w + s).max(1.0);
                 let depth = 0.5 * d + s + 0.5 * oi.w - dist;
                 if depth > 0.0 {
-                    if crate::dbg::on("TOPO_VIAPLANDBG") {
-                        eprintln!("VIAPLANP wire {w} at ({:.3},{:.3}) other {o} net {} ok {ok} dist {:.3} depth {:.3} pitch {:.3}", p.x / 1e6, -p.y / 1e6, oi.net, dist / 1e6, depth / 1e6, pitch / 1e6);
-                    }
                     let x = depth / pitch;
                     parts.push(pitch * graded(x));
                 }
@@ -395,7 +392,6 @@ impl<'a> Drawer<'a> {
             if self.via_fallback(&cx, w, plan, i, (ka, kb), oob, ids, &mut out) {
                 continue;
             }
-            self.via_none_dbg(&cx, w, (ka, kb));
             return Err(format!("via {} of {}: no site in its interval (no free disc for a via)", i + 1, plan.vias.len()));
         }
         Ok(out)
@@ -428,7 +424,7 @@ impl<'a> Drawer<'a> {
 
     /// DR-7: via `i` of wire `w` at `(k, p, sz)` (traversal, centre, size), between the plan's layers
     /// `i` and `i + 1`: indexed, marked, recorded in `ids` and `out`, with why it is smaller than the
-    /// net class via (`why`, reported per net); `origin`: the rung that placed it (`TOPO_VIAFINAL`). O(log n).
+    /// net class via (`why`, reported per net); `origin`: the rung that placed it. O(log n).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn commit_via(&mut self, w: WireId, plan: &Plan, i: usize, (k, p, sz): (usize, Vec2, ViaSize), origin: &str, why: Option<&'static str>, ids: &mut Vec<usize>, out: &mut Vec<(usize, Vec2, ViaSize)>) {
         let id = self.commit(&via_item(self.st.wires[w].net, p, sz, Some(w)));
@@ -443,7 +439,6 @@ impl<'a> Drawer<'a> {
         }
         self.via_why.insert((w, out.len()), why_v);
         self.via_marks.push((w, k, p, plan.layers[i], plan.layers[i + 1], id));
-        self.via_place_dbg(w, i, p, sz, origin);
         ids.push(id);
         out.push((k, p, sz));
         if let Some(why) = why {
@@ -524,13 +519,11 @@ impl<'a> Drawer<'a> {
             let why = (sz != sizes[0]).then(|| if self.check_ok(&via_item(net, p, sizes[0], Some(w))) && self.via_hole_ok(p, sizes[0], net) { SHRINK_ROOM } else { SHRINK_NO_SITE });
             self.commit_via(w, plan, i, (k, p, sz), "planned", why, ids, out);
             self.stats.planned_sites += 1;
-            self.pair_via_dbg(w, i, "planned", p, sz, 0);
             return ControlFlow::Break(());
         }
         self.stats.planned_sites_missed += 1;
         let miss = self.via_miss_why(cx, w, plan, i, (k, p), out.last().copied());
         self.via_miss.insert((w, i), miss);
-        self.via_miss_dbg(cx, w, plan, i, (k, p), out.last().copied());
         // A site the relocation marked tight (no legal room on the plan's geometry,
         // planned_crossing_window: the taut crossing lies outside the via window) tells
         // nothing about where the next-best site is: the search runs as without a plan.
@@ -570,26 +563,6 @@ impl<'a> Drawer<'a> {
         "every size refused (a smaller size broke a rule the class size keeps)".into()
     }
 
-    /// `TOPO_VIADBG` diagnosis only: which test refused the planned site `(k, p)` of via `i` (first size).
-    pub(super) fn via_miss_dbg(&self, cx: &ViaCx, w: WireId, plan: &Plan, i: usize, (k, p): (usize, Vec2), prev: Option<(usize, Vec2, ViaSize)>) {
-        let (net, sizes, xs) = (cx.net, &cx.sizes, &cx.xs);
-        if crate::dbg::on("TOPO_VIADBG") {
-            // Diagnosis only: which test refused the planned site (first size).
-            let sz = sizes[0];
-            let item = via_item(net, p, sz, Some(w));
-            let (la, lb) = (plan.layers[i], plan.layers[i + 1]);
-            let rep = self.checker.check_against(&self.idx, std::slice::from_ref(&item), &[]);
-            eprintln!(
-                "VIAMISS wire {w} net {net} via {i} planned ({:.3},{:.3}) d {} side {} taut {} tight {} pair {} check {:?} hole {} own {} pairdisc {}",
-                p.x / 1e6, -p.y / 1e6, sz.d,
-                self.via_side_ok(w, k, p, la, lb), self.via_side_ok_taut(w, k, p, la, lb), self.via_site_tight.contains(&(w, i)),
-                self.via_pair_price(w, prev, xs, k, p, sz),
-                rep.violations.iter().take(3).map(|v| (v.against.clone(), v.gap, v.required)).collect::<Vec<_>>(),
-                self.via_hole_ok(p, sz, net), self.via_own_pad_ok(p, sz, net), self.pair_via_ok(w, p, sz, net)
-            );
-        }
-    }
-
     /// DR-7 rung 3: the search for via `i` of wire `w` over the sizes (net class first): of the valid
     /// sites in the first traversal that has one, the cheapest ([`Drawer::via_plan_price`], the
     /// pair price, the squeeze, the short prices); `missed`: the planned site that was not free
@@ -627,8 +600,6 @@ impl<'a> Drawer<'a> {
             // copper-trace: the chosen site's price terms and the best rejected site (price, place)
             let mut best_terms = serde_json::Value::Null;
             let mut second: Option<(f64, Vec2)> = None;
-            let dbg = crate::dbg::on("TOPO_VIADBG");
-            let (mut n_side, mut n_check) = (0usize, 0usize);
             // In a traversal where the wire turns at a junction, only the junction itself:
             // elsewhere in it the via could stand on the wrong side of the tee (D6b).
             let turn_at = |k: usize| self.st.wires[w].turns.iter().find(|x| x.0 == k).map(|x| self.b.proj.pos[x.1]);
@@ -640,24 +611,10 @@ impl<'a> Drawer<'a> {
                 if turn_at(k).is_some_and(|q| (q - p).len() > 1.0) {
                     continue;
                 }
-                if dbg {
-                    self.via_rej_at_dbg(w, plan, i, (k, p, sz));
-                }
                 if !self.via_side_ok(w, k, p, plan.layers[i], plan.layers[i + 1]) {
-                    n_side += usize::from(Some(k) == at);
-                    if dbg && Some(k) == at && crate::dbg::on("TOPO_VIASIDE") {
-                        eprintln!("VIASIDE wire {w} via {i} k {k} at ({:.3},{:.3}) la {} lb {} entry ({:.3},{:.3}) exit ({:.3},{:.3})", p.x / 1e6, -p.y / 1e6, plan.layers[i], plan.layers[i + 1], self.chord_pt(w, k).x / 1e6, -self.chord_pt(w, k).y / 1e6, self.chord_pt(w, k + 1).x / 1e6, -self.chord_pt(w, k + 1).y / 1e6);
-                    }
                     continue;
                 }
                 let item = via_item(net, p, sz, Some(w));
-                if dbg && Some(k) == at && !(self.check_ok(&item) && self.via_hole_ok(p, sz, net) && self.via_own_pad_ok(p, sz, net)) {
-                    n_check += 1;
-                    if n_check <= 2 {
-                        let rep = self.checker.check_against(&self.idx, std::slice::from_ref(&item), &[]);
-                        eprintln!("VIAREJ wire {w} via {i} k {k} at ({:.3},{:.3}): {:?} hole {} own {}", p.x / 1e6, -p.y / 1e6, rep.violations.first().map(|v| (v.against.clone(), v.gap, v.required)), self.via_hole_ok(p, sz, net), self.via_own_pad_ok(p, sz, net));
-                    }
-                }
                 if self.check_ok(&item) && self.via_hole_ok(p, sz, net) && self.via_own_pad_ok(p, sz, net) && self.pair_via_ok(w, p, sz, net) {
                     let room = self.via_room(w, k, p, sz);
                     // The room around the via is priced the same way (short of one via
@@ -686,9 +643,6 @@ impl<'a> Drawer<'a> {
                     // r5: a size smaller than the class via pays its shrink in the carry over
                     // the sizes (graded: the largest size that keeps the room wins).
                     let price = price + if search_room { via_shrink_price(self.opts.via_shrink_price, self.octi.room, class_d, sz.d as f64) } else { 0.0 };
-                    if dbg {
-                        eprintln!("VIACAND wire {w} via {i} k {k} at ({:.3},{:.3}) room {:.0} price {:.0} plan {plan_p:.0} squeeze {squeeze:.0} reach_short {reach_short:.0} in class {in_class}", p.x / 1e6, -p.y / 1e6, room, price);
-                    }
                     if !in_class {
                         if oob.as_ref().is_none_or(|o| price < o.0 - 1.0 || (price <= o.0 + 1.0 && room > o.1 + 1.0)) {
                             oob = Some((price, room, k, p, sz, reach_short));
@@ -721,18 +675,7 @@ impl<'a> Drawer<'a> {
             } else {
                 best.map(|(room, k, p)| (room, k, p, sz))
             };
-            if let Some((room, k, p, sz)) = best {
-                if dbg {
-                    for pad in self.model.pads.iter().filter(|pad| pad.net == net) {
-                        for &l in &pad.layers {
-                            let d = crate::geom::point_skeleton(p, &self.model.skeleton(pad, l));
-                            if d < 0.5 * sz.d as f64 + 1e5 {
-                                eprintln!("VIAOWN wire {w} via at ({:.3},{:.3}) pad {}.{} layer {l} d {d:.0} r {}", p.x / 1e6, -p.y / 1e6, pad.ref_, pad.number, sz.d / 2);
-                            }
-                        }
-                    }
-                    eprintln!("VIAPICK wire {w} net {net} via {i} ka {ka} kb {kb} planned {at:?} chosen k {k} at ({:.3},{:.3}) room {:.0} size {} (planned triangle: {n_side} wrong side, {n_check} rejected)", p.x / 1e6, -p.y / 1e6, room, sz.d);
-                }
+            if let Some((_, k, p, sz)) = best {
                 // r5: a smaller size in the search: the class via's best site took planned
                 // room (the carry), else the class via had no legal site
                 let why = (sz != sizes[0]).then_some(if search_room && class_best_room { SHRINK_SEARCH_ROOM } else { SHRINK_NO_SITE });
@@ -742,7 +685,6 @@ impl<'a> Drawer<'a> {
                     v["best_rejected"] = second.map_or(serde_json::Value::Null, |(pr, q)| serde_json::json!({"price_mm": pr / 1e6, "at": super::super::trace::pt(q), "lost": "higher price (first traversal with a legal site decides)"}));
                 }
                 self.stats.via_searched += 1;
-                self.pair_via_dbg(w, i, if self.via_site.contains_key(&(w, i)) { "searched (planned site not free)" } else { "searched (no planned site)" }, p, sz, 0);
                 return ControlFlow::Break(());
             }
         }
@@ -791,23 +733,6 @@ impl<'a> Drawer<'a> {
         sites
     }
 
-    /// `TOPO_VIADBG` RCA aid: `TOPO_VIAREJAT="x,y;x,y"` (KiCad mm): every test of the search's
-    /// sites `(k, p)` of size `sz` within 0.06 mm of such a point, with the blocking item's net.
-    pub(super) fn via_rej_at_dbg(&self, w: WireId, plan: &Plan, i: usize, (k, p, sz): (usize, Vec2, ViaSize)) {
-        let net = self.st.wires[w].net;
-        // RCA aid: TOPO_VIAREJAT="x,y;x,y" (KiCad mm): every test of the sites within
-        // 0.06 mm of that point, with the blocking item's net.
-        let pts: Vec<(f64, f64)> = crate::dbg::val("TOPO_VIAREJAT").unwrap_or_default().split(';').filter_map(|v| v.split_once(',').and_then(|(a, b)| Some((a.parse::<f64>().ok()?, b.parse::<f64>().ok()?)))).collect();
-        {
-            if pts.iter().any(|&(qx, qy)| (p.x / 1e6 - qx).hypot(-p.y / 1e6 - qy) < 0.06) {
-                let item = via_item(net, p, sz, Some(w));
-                let rep = self.checker.check_against(&self.idx, std::slice::from_ref(&item), &[]);
-                let who: Vec<_> = rep.violations.iter().take(3).map(|v| (v.against.clone(), v.against.strip_prefix("item:").and_then(|x| x.parse::<usize>().ok()).and_then(|id| self.idx.net_of(id)), v.gap, v.required)).collect();
-                eprintln!("VIAREJAT wire {w} via {i} k {k} at ({:.3},{:.3}) side {} check {who:?} hole {} own {} pair {}", p.x / 1e6, -p.y / 1e6, self.via_side_ok(w, k, p, plan.layers[i], plan.layers[i + 1]), self.via_hole_ok(p, sz, net), self.via_own_pad_ok(p, sz, net), self.pair_via_ok(w, p, sz, net));
-            }
-        }
-    }
-
     /// DR-7 rungs 4 and 5. No legal site in the plan's class: in force mode the cheapest site in the class with
     /// its violations (costly, not failed); with no site in the class at all, the cheapest
     /// legal one out of it (as before the class test), counted and reported.
@@ -831,15 +756,8 @@ impl<'a> Drawer<'a> {
         // that puts it out of the class ([`way_cross_short`]); it beats a shorting class site
         // only when that is the smaller short.
         let oob_wins = |o: &OobSite| short_in.as_ref().is_none_or(|s| class_short_gives_way(s.4, Some([way_cross_short(self.way_depth(w, o.2, o.3, plan.layers[i], plan.layers[i + 1], prev, next), wi.w), 0.0, 0.0])));
-        if let (Some(o), Some(sh), true) = (oob.as_ref(), short_in.as_ref(), crate::dbg::on("TOPO_VIADBG")) {
-            // r10 RCA (copper-neutral): the out-of-class site's chord reach vs its way from the anchors
-            eprintln!("VIAWAY wire {w} via {i} oob ({:.3},{:.3}) reach_short {:.0} way {:.0} short_in {:?}", o.3.x / 1e6, -o.3.y / 1e6, o.5, self.way_depth(w, o.2, o.3, plan.layers[i], plan.layers[i + 1], prev, next), sh.4);
-        }
         if forced_in.is_none() && oob.as_ref().is_some_and(oob_wins) {
-            if let Some((_, room, k, p, sz, _)) = oob {
-                if crate::dbg::on("TOPO_VIADBG") {
-                    eprintln!("VIAPICK wire {w} net {net} via {i} out of class at ({:.3},{:.3}) room {room:.0} size {}", p.x / 1e6, -p.y / 1e6, sz.d);
-                }
+            if let Some((_, _, k, p, sz, _)) = oob {
                 self.commit_via(w, plan, i, (k, p, sz), "out_of_class", (sz != sizes[0]).then_some(SHRINK_NO_SITE), ids, out);
                 self.stats.via_searched += 1;
                 self.stats.via_out_of_class += 1;
@@ -868,7 +786,6 @@ impl<'a> Drawer<'a> {
                     v["out_of_class"] = serde_json::Value::Bool(out_of_class);
                     v["forced_viol"] = serde_json::Value::Array(vs.iter().map(|x| serde_json::json!({"kind": x.kind, "against": x.against, "depth_mm": x.depth_nm / 1e6})).collect());
                 }
-                self.pair_via_dbg(w, i, if self.via_site.contains_key(&(w, i)) { "forced (planned site not free)" } else { "forced (no planned site)" }, p, sz, vs.len());
                 let mut vs = vs;
                 let base = ViolSrc { mech: "forced_via", cand: "via", run: i, w_nm: self.st.wires[w].w, w_min_nm: self.st.w_min(net, self.st.wires[w].w), ..ViolSrc::default() };
                 self.tag_viols(&mut vs, &base);
@@ -878,73 +795,6 @@ impl<'a> Drawer<'a> {
             }
         }
         false
-    }
-
-    /// `TOPO_VIADBG` diagnosis only (D1 via stage): why via interval `ka..=kb` of wire `w` has no site.
-    pub(super) fn via_none_dbg(&self, cx: &ViaCx, w: WireId, (ka, kb): (usize, usize)) {
-        let (net, sizes) = (cx.net, &cx.sizes);
-        if crate::dbg::on("TOPO_VIADBG") {
-            let wi = &self.st.wires[w];
-            let pr = &self.b.proj;
-            let need_r = 0.5 * sizes[0].d as f64 + self.model.rules.clearance_of(net) as f64;
-            let tr: Vec<(f64, bool, usize)> = (ka..=kb.max(ka)).map(|k| { let t = wi.tris[k]; (pr.inradius(t), pr.tri_out[t] || !pr.tri_obs[t].is_empty(), self.st.tri_trav[t].len()) }).collect();
-            let best = tr.iter().filter(|x| !x.1).map(|x| x.0).fold(0.0, f64::max);
-            // Report only (D1 via-stage diagnosis): would a via inside one of the wire's
-            // own-net pads in the interval (via-in-pad, at the pad centre) be clean?
-            let own: std::collections::BTreeSet<usize> = (ka..=kb.max(ka))
-                .flat_map(|k| pr.tri_obs[wi.tris[k]].iter().copied())
-                .filter(|&o| pr.obstacles[o].net == Some(net) && pr.obstacles[o].kind == super::super::state::ObsKind::Pad)
-                .collect();
-            let vip = own.iter().any(|&o| {
-                let c = pr.obstacles[o].center;
-                sizes.iter().any(|&sz| self.check_ok(&via_item(net, c, sz, Some(w))) && self.via_hole_ok(c, sz, net))
-            });
-            let blocked = tr.iter().filter(|x| !x.1 && x.0 >= need_r).count();
-            let mid = pr.pos[pr.tris[wi.tris[(ka + kb.max(ka)) / 2]][0]];
-            // Every candidate site of every size against the static board only (no
-            // other via placed yet), and what rejects it there.
-            let (mut n_sites, mut static_ok, mut hole_only, mut own_only) = (0usize, 0usize, 0usize, 0usize);
-            let r = &self.model.rules;
-            let hole_req = r.via_hole_clear() + self.opts.margin_nm;
-            let copper_req = r.clearance_of(net) + self.opts.margin_nm;
-            for &sz in sizes {
-                let need = 0.5 * sz.d as f64 + r.clearance_of(net) as f64;
-                let mut sites = self.via_candidates(w, ka, kb.max(ka), need, None);
-                if self.opts.via_offset_sites {
-                    sites.extend(self.via_extra(w, ka, kb.max(ka), sz.d as f64, r.clearance_of(net) as f64));
-                }
-                for (_, p) in sites {
-                    n_sites += 1;
-                    let rep = self.checker.check_items(&[via_item(net, p, sz, Some(w))]);
-                    let hole = self.via_hole_ok(p, sz, net);
-                    let own_ok = self.via_own_pad_ok(p, sz, net);
-                    if rep.violations.is_empty() && hole && own_ok {
-                        static_ok += 1;
-                    } else if rep.violations.is_empty() && hole {
-                        own_only += 1;
-                    } else if hole_req != copper_req && !rep.violations.is_empty() && rep.violations.iter().all(|v| v.required == hole_req) {
-                        hole_only += 1;
-                    }
-                }
-            }
-            eprintln!(
-                "VIADBG wire {w} net {net} ka {ka} kb {kb} tris {} usable {} wide-enough {} best inradius {:.0} need_r {:.0} sizes {} sites {} static-ok {} hole-only {} own-pad-only {} own-pads {} via-in-pad-ok {} at ({:.3},{:.3})",
-                tr.len(),
-                tr.iter().filter(|x| !x.1).count(),
-                blocked,
-                best,
-                need_r,
-                sizes.len(),
-                n_sites,
-                static_ok,
-                hole_only,
-                own_only,
-                own.len(),
-                vip,
-                mid.x / 1e6,
-                -mid.y / 1e6
-            );
-        }
     }
 
     /// Via `i` of wire `w` by force (M-B1 never drop): of every candidate site in its interval
@@ -969,12 +819,6 @@ impl<'a> Drawer<'a> {
         let turn_at = |k: usize| wi.turns.iter().find(|x| x.0 == k).map(|x| pr.pos[x.1]);
         #[allow(clippy::type_complexity)]
         let mut best: Option<([f64; 3], f64, usize, Vec2, ViaSize, Vec<Viol>)> = None;
-        // pad-snap r2b debug (`TOPO_VIADBG`): every forced candidate site with its price
-        let fdbg = crate::dbg::on("TOPO_VIADBG");
-        let mut cands: Vec<(f64, usize, Vec2, i64, String)> = Vec::new();
-        // TOPO_VIADBG (copper-neutral): every priced site as (price, short amount, k, site, size).
-        let dbg = crate::dbg::on("TOPO_VIADBG");
-        let mut seen: Vec<(f64, f64, usize, Vec2, i64)> = Vec::new();
         // r8: the trace width the power via rule prices a smaller drill against (0 = rule off)
         let carry_w = if self.opts.via_size_room || self.opts.via_search_room { wi.w } else { 0.0 };
         for &sz in sizes {
@@ -999,48 +843,12 @@ impl<'a> Drawer<'a> {
                     key[0] += way_cross_short(self.way_depth(w, k, p, plan.layers[i], plan.layers[i + 1], anchors.0, anchors.1), wi.w);
                 }
                 let room = self.via_room(w, k, p, sz);
-                if dbg {
-                    seen.push((key[2], key[0], k, p, sz.d));
-                }
-                if fdbg {
-                    cands.push((key[2], k, p, sz.d, vs.iter().map(|v| format!("{} {} d{:.0} l{:.0}", v.kind, v.against, v.depth_nm / 1e3, v.len_nm / 1e3)).collect::<Vec<_>>().join("; ")));
-                }
                 if best.as_ref().is_none_or(|b| force_via_better(key, b.0) || !force_via_better(b.0, key) && room > b.1 + 1.0) {
                     best = Some((key, room, k, p, sz, vs));
                 }
             }
         }
-        if fdbg {
-            cands.sort_by(|a, b| a.0.total_cmp(&b.0));
-            eprintln!("FORCEVIA wire {w} net {net} via {i} class {class_only} chosen {:?} of {} sites", best.as_ref().map(|b| (b.0, b.3.x / 1e6, -b.3.y / 1e6)), cands.len());
-            for c in cands.iter().take(8) {
-                eprintln!("  FORCEVIA cand price {:.3} k {} ({:.4},{:.4}) d {} [{}]", c.0, c.1, c.2.x / 1e6, -c.2.y / 1e6, c.3, c.4);
-            }
-        }
-        if dbg {
-            let line = |x: &(f64, f64, usize, Vec2, i64)| format!("{:.2}/short {:.2} k{} ({:.3},{:.3}) d{}", x.0, x.1, x.2, x.3.x / 1e6, -x.3.y / 1e6, x.4);
-            let mut by_price = seen.clone();
-            by_price.sort_by(|a, b| a.0.total_cmp(&b.0));
-            let mut by_short = seen.clone();
-            by_short.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.total_cmp(&b.0)));
-            eprintln!(
-                "FORCEVIASITES wire {w} via {i} class {class_only} sites {} short-free {} | cheapest [{}] | least short [{}]",
-                seen.len(),
-                seen.iter().filter(|x| x.1 <= 0.0).count(),
-                by_price.iter().take(6).map(line).collect::<Vec<_>>().join("; "),
-                by_short.iter().take(4).map(line).collect::<Vec<_>>().join("; ")
-            );
-        }
         best.map(|b| (b.2, b.3, b.4, b.5, b.0))
-    }
-
-    /// r8 RCA (`TOPO_VIAFINAL`, copper-neutral): a via just placed, how (`origin`), and its
-    /// violations against the copper indexed now.
-    pub(super) fn via_place_dbg(&self, w: WireId, i: usize, p: Vec2, sz: ViaSize, origin: &str) {
-        if crate::dbg::on("TOPO_VIAFINAL") {
-            let v = self.via_site_viols(w, p, sz);
-            eprintln!("VIAPLACE wire {w} via {i} {origin} at ({:.4},{:.4}) d {} viols [{}]", p.x / 1e6, -p.y / 1e6, sz.d, v.iter().map(|x| format!("{} {} {:.0}", x.kind, x.against, x.depth_nm)).collect::<Vec<_>>().join("; "));
-        }
     }
 
     /// The candidate sites of [`Drawer::force_via`] in the interval `ka..=kb` of wire `w` (via
@@ -1169,7 +977,7 @@ impl<'a> Drawer<'a> {
     /// run is forced across it (qm HPD_C x HDMI5V). Read from the class test's own report. O(chord
     /// + objects nearby).
     pub fn via_reach_short(&self, w: WireId, k: usize, p: Vec2, la: usize, lb: usize, crossed: &ClassCrossings) -> (bool, f64, f64) {
-        self.via_reach_short_(w, k, p, la, lb, crossed, reach_priced())
+        self.via_reach_short_(w, k, p, la, lb, crossed, false)
     }
 
     /// The point of the plan's chord of wire `w` in traversal `k` ([`Drawer::taut_chord`]) nearest

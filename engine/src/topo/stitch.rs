@@ -1175,9 +1175,6 @@ pub fn stitch_until(model: &BoardModel, opts: &Options, reg: &Registry, items: &
             Some(r) => r,
             None => check_pour_reach_until(model, &cx.all, routed_pads, deadline),
         };
-        if let Some(path) = crate::dbg::val("TOPO_POURDUMP") {
-            reach.dump(&format!("{path}.p{pass}"));
-        }
         if pass == 0 {
             out.before = reach.cuts.len();
             for c in &reach.cuts {
@@ -1451,9 +1448,6 @@ pub fn stitch_until(model: &BoardModel, opts: &Options, reg: &Registry, items: &
         if over {
             if placed_any {
                 let reach = check_pour_reach_until(model, &cx.all, routed_pads, deadline);
-                if let Some(path) = crate::dbg::val("TOPO_POURDUMP") {
-                    reach.dump(&format!("{path}.p{}", pass + 1));
-                }
                 out.after = reach.cuts.len();
                 left = reach.cuts.clone();
             }
@@ -1494,12 +1488,6 @@ pub fn stitch_until(model: &BoardModel, opts: &Options, reg: &Registry, items: &
             for w in why {
                 out.note(format!("no dog-bone via fits for {w}"));
             }
-        }
-    }
-    if crate::dbg::on("TOPO_FUSEDBG") {
-        // Debug: the pieces left cut off, to compare the variants' stitchings.
-        for c in &left {
-            eprintln!("STITCH left ({} before, {} after): {}", out.before, out.after, cut_text(model, c));
         }
     }
     out.sync();

@@ -109,8 +109,8 @@ fn inner_wire_keeps_its_erbs_against_a_shortcut_across_the_outer() {
 
 /// Condition 1 (lead, round i): an undrawn wire without an ERBS (its sleeve failed: the test hook
 /// fails the first stretch, B's) is checked by its planned path, never skipped.
-/// fd45 r10 (lead): the precondition is that A is drawn while B is undrawn. Under the default
-/// `octi_order = "sweep"` (left first) the fixture as approved draws B first (B is checked as
+/// fd45 r10 (lead): the precondition is that A is drawn while B is undrawn. Under the sweep order
+/// (left first) the fixture as approved draws B first (B is checked as
 /// drawn copper then, the class test has no case); mirrored in x, A comes first. The order is
 /// asserted, so a future order change fails here instead of testing nothing.
 #[test]

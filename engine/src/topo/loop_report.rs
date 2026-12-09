@@ -22,7 +22,6 @@ pub(super) struct LoopFacts<'a> {
     pub(super) loop_s: f64,
     pub(super) restarts_new_row: usize,
     pub(super) viol_mm: f64,
-    pub(super) judge_local: bool,
     pub(super) local_check: bool,
     pub(super) lctr: &'a LoopCtr,
     pub(super) time_hit: bool,
@@ -32,7 +31,7 @@ pub(super) struct LoopFacts<'a> {
 /// The loop's warning lines in their order, and the judge line again (the loop counters a run
 /// whose pick another run draws passes on).
 pub(super) fn loop_report_lines(f: &LoopFacts) -> (Vec<String>, String) {
-    let LoopFacts { rep, arch, pick, pc, table, opts, ctl, run, loop_s, restarts_new_row, viol_mm, judge_local, local_check, lctr, time_hit, share } = *f;
+    let LoopFacts { rep, arch, pick, pc, table, opts, ctl, run, loop_s, restarts_new_row, viol_mm, local_check, lctr, time_hit, share } = *f;
     let mut lines = Vec::new();
     let judge_line;
     if rep.checks > 0 {
@@ -89,8 +88,7 @@ pub(super) fn loop_report_lines(f: &LoopFacts) -> (Vec<String>, String) {
         let per = |x: usize| x as f64 / rep.cycles.max(1) as f64;
         let mean = |x: usize| x as f64 / st_.layer_local.max(1) as f64;
         let judge = format!(
-            "TopoR loop judge ([optimize] loop_judge = \"{}\"): per cycle {:.1} whole-board layerings, {:.1} whole-board measures, {:.1} local layerings (mean {:.1} wires laid again, {:.1} in the local capacity model; {} wires a move changed besides its own, laid out again with it){}",
-            if judge_local { "local" } else { "global" },
+            "TopoR loop judge (local): per cycle {:.1} whole-board layerings, {:.1} whole-board measures, {:.1} local layerings (mean {:.1} wires laid again, {:.1} in the local capacity model; {} wires a move changed besides its own, laid out again with it){}",
             per(st_.layer_global),
             per(st_.measure_global),
             per(st_.layer_local),
@@ -124,7 +122,7 @@ pub(super) fn loop_report_lines(f: &LoopFacts) -> (Vec<String>, String) {
 
 /// The loop's JSON object (the `loop` key of the round's "plan metrics" line).
 pub(super) fn loop_report_json(f: &LoopFacts) -> serde_json::Value {
-    let LoopFacts { rep, arch, pick, pc, opts, run, loop_s, restarts_new_row, judge_local, .. } = *f;
+    let LoopFacts { rep, arch, pick, pc, opts, run, loop_s, restarts_new_row, .. } = *f;
     serde_json::json!({
         "layer_s": (rep.stats.layer_s * 1e3).round() / 1e3,
         "busy_s": (rep.stats.busy_s * 1e3).round() / 1e3,
@@ -155,7 +153,7 @@ pub(super) fn loop_report_json(f: &LoopFacts) -> serde_json::Value {
         "variants_table": arch.items.iter().map(|v| serde_json::json!({"label": v.label, "gen": v.payload.gen, "cycle": v.payload.cycle, "errors": v.crit.errors, "penalty": (v.crit.penalty * 1e3).round() / 1e3, "vias": v.crit.vias, "length_mm": (v.crit.length_mm * 1e3).round() / 1e3, "shrinkages": v.crit.shrinkages})).collect::<Vec<_>>(),
         "layer_share_pct": (1000.0 * rep.stats.layer_s / loop_s.max(1e-9)).round() / 10.0,
         "judge": {
-            "mode": if judge_local { "local" } else { "global" },
+            "mode": "local",
             "layer_global": rep.stats.layer_global,
             "measure_global": rep.stats.measure_global,
             "layer_local": rep.stats.layer_local,

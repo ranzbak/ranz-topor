@@ -171,15 +171,6 @@ impl<'a> Drawer<'a> {
         })
     }
 
-    /// Diagnosis (`TOPO_PAIRVIADBG`): how via `i` of a pair wire was placed. O(1).
-    pub(super) fn pair_via_dbg(&self, w: WireId, i: usize, how: &str, p: Vec2, sz: ViaSize, viols: usize) {
-        let net = self.st.wires[w].net;
-        if self.model.rules.pair_disc(net) && crate::dbg::on("TOPO_PAIRVIADBG") {
-            let planned = self.via_site.get(&(w, i)).map(|s| format!("({:.3},{:.3})", s.1.x / 1e6, -s.1.y / 1e6)).unwrap_or_else(|| "none".into());
-            eprintln!("PAIRVIA wire {w} net {net} via {i} {how} at ({:.3},{:.3}) d {} planned site {planned} violations {viols}", p.x / 1e6, -p.y / 1e6, sz.d);
-        }
-    }
-
     /// [`Drawer::pair_disc_clear`] of wire `w`'s disc at `p` against the static and the drawn copper;
     /// true for a via that is no pair disc. O(objects nearby).
     pub fn pair_via_ok(&self, w: WireId, p: Vec2, size: ViaSize, net: i32) -> bool {
@@ -271,54 +262,6 @@ impl<'a> Drawer<'a> {
         self.handles.len() - 1
     }
 
-    /// JSON of the drawing state for the debug picture (`TOPO_DUMP`): live dynamic segments,
-    /// static pad polygons, failed runs.
-    pub fn dump(&self) -> String {
-        let pt = |p: Vec2| format!("[{:.0},{:.0}]", p.x, p.y);
-        let mut segs = Vec::new();
-        let mut polys = Vec::new();
-        for e in self.ents.iter().filter(|e| e.live) {
-            match &e.core {
-                Core::Seg(a, b) if e.net.is_some() && !e.fixed => {
-                    segs.push(format!("[{},{},{:.0},{},{}]", pt(*a), pt(*b), 2.0 * e.grow, e.mask, e.net.unwrap_or(0)))
-                }
-                Core::Poly(p) => polys.push(format!("[{},{}]", e.mask, p.iter().map(|&q| pt(q)).collect::<Vec<_>>().join(","))),
-                Core::Pt(c) if e.grow > 0.0 => polys.push(format!(
-                    "[{},{}]",
-                    e.mask,
-                    (0..16)
-                        .map(|i| {
-                            let a = i as f64 * std::f64::consts::PI / 8.0;
-                            pt(*c + Vec2 { x: a.cos() * e.grow, y: a.sin() * e.grow })
-                        })
-                        .collect::<Vec<_>>()
-                        .join(",")
-                )),
-                _ => {}
-            }
-        }
-        let fails: Vec<String> = self
-            .fails
-            .iter()
-            .map(|(w, l, at, r)| {
-                let wi = &self.st.wires[*w];
-                format!(
-                    "{{\"wire\":{w},\"net\":{},\"w\":{},\"layer\":{l},\"reason\":{:?},\"tris\":{:?},\"tries\":[{}]}}",
-                    wi.net,
-                    wi.w,
-                    r,
-                    wi.tris,
-                    at.iter().map(|p| format!("[{}]", p.iter().map(|&q| pt(q)).collect::<Vec<_>>().join(","))).collect::<Vec<_>>().join(",")
-                )
-            })
-            .collect();
-        let pr = &self.b.proj;
-        let tris: Vec<String> = pr.tris.iter().map(|t| format!("[{}]", t.iter().map(|&v| pt(pr.pos[v])).collect::<Vec<_>>().join(","))).collect();
-        // Per triangle: the wires traversing it `[wire, net, k]`.
-        let trav: Vec<String> = self.st.tri_trav.iter().map(|v| format!("[{}]", v.iter().map(|&(w, k)| format!("[{w},{},{k}]", self.st.wires[w].net)).collect::<Vec<_>>().join(","))).collect();
-        format!("{{\"segs\":[{}],\"polys\":[{}],\"fails\":[{}],\"tris\":[{}],\"trav\":[{}]}}", segs.join(","), polys.join(","), fails.join(","), tris.join(","), trav.join(","))
-    }
-
     /// Take the copper of `handle` back out.
     pub fn uncommit(&mut self, handle: usize) {
         let (i, e) = self.handles[handle];
@@ -399,9 +342,6 @@ impl<'a> Drawer<'a> {
                 if let (Some(v), Some(pts)) = (last_viol.as_ref(), tried.last()) {
                     let pts = pts.clone();
                     self.diagnose(w, layer, k0, k1, s, e, v, &pts);
-                }
-                if crate::dbg::on("TOPO_DUMP") {
-                    self.fails.push((w, layer, tried, last_reason.clone()));
                 }
                 for id in committed {
                     self.uncommit(id);
@@ -572,9 +512,6 @@ impl<'a> Drawer<'a> {
             }
             let v = &rep.violations[0];
             rt.last_viol = Some(v.clone());
-            if crate::dbg::on("TOPO_DEBUG") {
-                eprintln!("wire {w} net {} layer {layer} attempt {attempt} k {k0}..{k1}: viol {} gap {} req {} pts {:?}", wi.net, v.against, v.gap, v.required, pts.iter().map(|p| (p.x.round() as i64 / 1000, -p.y.round() as i64 / 1000)).collect::<Vec<_>>());
-            }
             rt.last_reason = format!(
                 "drawing: {} gap {:.3} mm < {:.3} mm against {} on layer {}",
                 if wi.w > 0.0 { "clearance" } else { "gap" },
@@ -632,8 +569,6 @@ impl<'a> Drawer<'a> {
     /// reserved band adopted as committed (attempt -1), the plan's necks where the full width
     /// breaks a rule, an ERBS's own octilinear form where the any-angle one does. O(checker query).
     pub(super) fn attempt_check(&mut self, w: WireId, run: &Run, rt: &mut RunTry, attempt: isize, pts: Vec<Vec2>) -> (Vec<Vec2>, Vec<Item>, NeckOut, CheckReport) {
-        let st = self.st;
-        let wi = &st.wires[w];
         let Run { r, last, k0, k1, layer, lid, pneck, .. } = *run;
         let restored = attempt == ERBS_KEPT;
         let RunTry { res, adopt, kept, erbs_octi, .. } = rt;
@@ -655,14 +590,6 @@ impl<'a> Drawer<'a> {
         if let Some(x) = adopted {
             *erbs_octi = x.octi;
             *adopt = Some(x.handles);
-        }
-        if pneck.is_some() && !full.violations.is_empty() && crate::dbg::on("TOPO_NECKDBG") {
-            let nm = self.model.net_name(wi.net).unwrap_or("?");
-            let vs: Vec<String> = full.violations.iter().map(|v| {
-                let it = &items[v.item.min(items.len().saturating_sub(1))];
-                format!("{}@L{} gap {} req {} item {} {:?}", v.against, v.layer, v.gap, v.required, v.item, it)
-            }).collect();
-            eprintln!("NECKWHY wire {w} net {nm} run {r} attempt {attempt} L{layer} pts {:?} full-width violations {vs:?}", pts.iter().map(|p| ((p.x / 1e3).round() / 1e3, (-p.y / 1e3).round() / 1e3)).collect::<Vec<_>>());
         }
         let mut rep = match &pneck {
             _ if full.violations.is_empty() => full,
@@ -717,29 +644,20 @@ impl<'a> Drawer<'a> {
     pub(super) fn legal_finish(&mut self, w: WireId, run: &Run, rt: &mut RunTry, attempt: isize, (pts, items, pneck_out): RunCopper, out: &mut WireOut, committed: &mut Vec<usize>, ids: &mut Vec<usize>) -> bool {
         let st = self.st;
         let wi = &st.wires[w];
-        let Run { r, k0, k1, layer, lid, pneck, ref band, band_len, cut, .. } = *run;
+        let Run { r, k0, k1, layer, lid, pneck, ref band, cut, .. } = *run;
         let restored = attempt == ERBS_KEPT;
         // M-45: the legal taut run redrawn octilinear where that keeps every rule
         // (`super::super::octi`); else the taut run stays (its any-angle stretches priced).
         let (mut pts, mut items, mut pneck_out) = (pts, items, pneck_out);
-        // Debug (`TOPO_ERBS_DEBUG`): the run before its octilinear form and pull.
-        let pre_octi = (band.is_some() && crate::dbg::on("TOPO_ERBS_DEBUG")).then(|| pts.clone());
-        // first-draw-45 r9 forensics (`TOPO_RUNPROV`): the run's octilinear outcome.
-        let mut otag: &str = if restored { "erbs-kept" } else { "skip" };
-        if self.octi.on && restored && crate::dbg::on("TOPO_OCTIDBG") {
-            eprintln!("OCTISKIP wire {w} net {} L{layer} restored {restored} from ({:.4},{:.4})", wi.net, pts[0].x / 1e6, -pts[0].y / 1e6);
-        }
         if self.octi.on && pts.len() >= 2 && !restored {
-            let Some(tag) = self.legal_octi(w, run, rt, attempt, &mut pts, &mut items, &mut pneck_out) else { return false };
-            otag = tag;
+            if !self.legal_octi(w, run, rt, attempt, &mut pts, &mut items, &mut pneck_out) {
+                return false;
+            }
         }
         // P6 (c): pulled taut in its corridor (no bumps, no spikes). An ERBS is taut
         // by construction, and keeps the room of the wires not drawn yet.
         if self.opts.draw_pull_taut && attempt >= 0 && !restored {
             if let Some((p2, its2, pn2)) = self.pull_taut(w, k0, k1, layer, lid, &pts, &pneck) {
-                if crate::dbg::on("TOPO_OCTIDBG") {
-                    eprintln!("PULL wire {w} {:?} -> {:?}", pts.iter().map(|p| (p.x / 1e6, -p.y / 1e6)).collect::<Vec<_>>(), p2.iter().map(|p| (p.x / 1e6, -p.y / 1e6)).collect::<Vec<_>>());
-                }
                 self.stats.pulled += pts.len() - p2.len();
                 pts = p2;
                 items = its2;
@@ -747,7 +665,7 @@ impl<'a> Drawer<'a> {
             }
         }
         // M3 length factor: the ERBS against a sequential run (`erbs_vs_sequential`).
-        let Some(((pts, items, pneck_out), src, replaced)) = self.length_factor(w, run, rt, attempt, (pts, items, pneck_out), &mut otag, pre_octi.as_ref()) else { return false };
+        let Some(((pts, items, pneck_out), src, replaced)) = self.length_factor(w, run, rt, attempt, (pts, items, pneck_out)) else { return false };
         let adopted = match rt.adopt.take() {
             // The reserved band's copper is already in the index.
             Some(hs) if src < 0 => Some(hs),
@@ -777,12 +695,6 @@ impl<'a> Drawer<'a> {
                 }
             }
         }
-        // Debug (`TOPO_ERBS_DEBUG`): how each run of the ERBS drawing was drawn.
-        if band.is_some() && crate::dbg::on("TOPO_ERBS_DEBUG") {
-            eprintln!("ERBS draw wire {w} net {} L{layer} k {k0}..{k1}: src {src} len {:.3} band {:.3} replaced {replaced}", wi.net, poly_len(&pts) / 1e6, band_len / 1e6);
-            let mm = |v: &[Vec2]| v.iter().map(|p| ((p.x / 1e3).round() / 1e3, (-p.y / 1e3).round() / 1e3)).collect::<Vec<_>>();
-            eprintln!("  pre {:?}\n  drawn {:?}", pre_octi.as_deref().map(mm), mm(&pts));
-        }
         if src < 0 {
             self.stats.erbs_ok += 1;
         } else if src <= 2 {
@@ -795,7 +707,6 @@ impl<'a> Drawer<'a> {
         if src >= 0 && band.is_some() && !replaced {
             self.stats.erbs_fallback += 1;
         }
-        run_prov("ladder", w, wi.net, layer, src, otag, &pts);
         out.items.extend(items);
         out.runs.push((layer, pts));
         out.run_src.push(if self.opts.realise != crate::model::Realise::Erbs {
@@ -811,23 +722,20 @@ impl<'a> Drawer<'a> {
     }
 
     /// M-45: the legal taut run redrawn octilinear where that keeps every rule (`super::super::octi`), in
-    /// place; else the taut run stays (its any-angle stretches priced). Its outcome tag
-    /// (`TOPO_RUNPROV`); `None`: any-angle is forbidden and no octilinear form keeps the rules.
+    /// place; else the taut run stays (its any-angle stretches priced). `false`: any-angle is
+    /// forbidden and no octilinear form keeps the rules.
     /// O(octilinear DP + checker query).
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn legal_octi(&mut self, w: WireId, run: &Run, rt: &mut RunTry, attempt: isize, pts: &mut Vec<Vec2>, items: &mut Vec<Item>, pneck_out: &mut NeckOut) -> Option<&'static str> {
-        let st = self.st;
-        let wi = &st.wires[w];
+    pub(super) fn legal_octi(&mut self, w: WireId, run: &Run, rt: &mut RunTry, attempt: isize, pts: &mut Vec<Vec2>, items: &mut Vec<Item>, pneck_out: &mut NeckOut) -> bool {
         let Run { r, last, k0, k1, layer, lid, pneck, .. } = *run;
         let (ps, pe) = (r == 0, r == last);
         let t_o = std::time::Instant::now();
         let wneck = if pneck_out.is_some() || attempt == 1 { pneck } else { None };
         let exits = [if ps { self.pad_exit(w, 0, pts[1]) } else { None }, if pe { self.pad_exit(w, 1, pts[pts.len() - 2]) } else { None }];
         let got = self.octilinear(w, k0, k1, layer, pts, wneck, exits, None);
-        let dbg = crate::dbg::on("TOPO_OCTIDBG");
         let real = |o_pts: &[Vec2]| self.realise(w, layer, lid, o_pts, &pneck);
-        let tag = match got {
-            Some(o) => match real(&o.pts) {
+        if let Some(o) = got {
+            match real(&o.pts) {
                 Some((its, pn)) => {
                     self.stats.octi_asis += o.asis;
                     self.stats.octi_asis_below += o.asis_below;
@@ -842,35 +750,15 @@ impl<'a> Drawer<'a> {
                             self.uncommit(h);
                         }
                     }
-                    "ok"
                 }
                 None => {
                     // TW2 (lead Q1): the D11 transform's share, counted.
                     if attempt < 0 && rt.adopt.is_some() && self.hits_band(w, layer, &o.pts) {
-                                        rt.octi_vs_band = true;
-                    }
-                    if dbg {
-                        eprintln!("OCTIREJ wire {w} pts {:?}", o.pts.iter().map(|p| (p.x / 1e6, -p.y / 1e6)).collect::<Vec<_>>());
+                        rt.octi_vs_band = true;
                     }
                     self.stats.octi_rejected += 1;
-                    "rejected"
                 }
-            },
-            None => "none",
-        };
-        if dbg {
-            let (any, _) = super::super::octi::breaks(pts);
-            eprintln!(
-                "OCTI wire {w} net {} L{layer} attempt {attempt} {tag}: {} pts, any-angle {} stretches {:.3} mm, from ({:.3},{:.3}) to ({:.3},{:.3})",
-                wi.net,
-                pts.len(),
-                any.len(),
-                any.iter().map(|a| a.2).sum::<f64>() / 1e6,
-                pts[0].x / 1e6,
-                -pts[0].y / 1e6,
-                pts[pts.len() - 1].x / 1e6,
-                -pts[pts.len() - 1].y / 1e6
-            );
+            }
         }
         self.stats.octi_s += t_o.elapsed().as_secs_f64();
         if self.octi.any_forbidden && !super::super::octi::breaks(pts).0.is_empty() {
@@ -878,9 +766,9 @@ impl<'a> Drawer<'a> {
             if self.force {
                 rt.cands.push((0.0, pts.clone(), items.clone(), Vec::new(), attempt_label(attempt), None));
             }
-            return None;
+            return false;
         }
-        Some(tag)
+        true
     }
 
     /// M3 length factor (`erbs_vs_sequential`): a legal ERBS priced past its band is parked in
@@ -889,7 +777,7 @@ impl<'a> Drawer<'a> {
     /// class (round i), else the ERBS is drawn. The run's copper, its source attempt and
     /// whether it replaced the ERBS. O(class test).
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn length_factor(&mut self, w: WireId, run: &Run, rt: &mut RunTry, attempt: isize, c: RunCopper, otag: &mut &'static str, pre_octi: Option<&Vec<Vec2>>) -> Option<(RunCopper, isize, bool)> {
+    pub(super) fn length_factor(&mut self, w: WireId, run: &Run, rt: &mut RunTry, attempt: isize, c: RunCopper) -> Option<(RunCopper, isize, bool)> {
         let st = self.st;
         let wi = &st.wires[w];
         let Run { layer, band_len, .. } = *run;
@@ -922,13 +810,7 @@ impl<'a> Drawer<'a> {
                 let keep = |o: WireId| class_test_wire(w, wi.net, o, st.wires[o].alive, st.wires[o].net, drawn[o]);
                 let cr = self.class_ref.as_ref().expect("built");
                 let (xs, xe) = (cr.crossings(&pts, layer, &keep), cr.crossings(&k.2, layer, &keep));
-                if crate::dbg::on("TOPO_ERBS_DEBUG") {
-                    eprintln!("ERBS class check wire {w} L{layer}: competitor {xs:?}, the ERBS {xe:?}");
-                }
                 if !competitor_keeps_class(&xs, &xe) {
-                    if crate::dbg::on("TOPO_ERBS_DEBUG") {
-                        eprintln!("ERBS class kept wire {w} net {} L{layer}: competitor {:.3} mm crosses {xs:?}, the ERBS {xe:?}; pre {:?}", wi.net, ls / 1e6, pre_octi.as_ref().map(|v| v.len()));
-                    }
                     replaced = false;
                     self.stats.erbs_class_kept += 1;
                 }
@@ -941,7 +823,6 @@ impl<'a> Drawer<'a> {
                 }
             } else {
                 (pts, items, pneck_out, src) = (k.2, k.3, k.4, -1);
-                *otag = "erbs-long-kept";
             }
         }
         Some(((pts, items, pneck_out), src, replaced))
@@ -977,17 +858,9 @@ impl<'a> Drawer<'a> {
     /// ([`Drawer::forced_octi`]), pull and necks ([`Drawer::forced_necks`]), committed with its
     /// violations. True: drawn. O(candidates x checker query).
     pub(super) fn force_run(&mut self, w: WireId, run: &Run, rt: &mut RunTry, out: &mut WireOut, committed: &mut Vec<usize>, ids: &mut Vec<usize>) -> bool {
-        let st = self.st;
-        let wi = &st.wires[w];
         let Run { r, k0, k1, layer, pneck, cut, .. } = *run;
         rt.cands.extend(self.forced_cands(w, run));
         let pick = self.pick_forced(w, &mut rt.cands);
-        if crate::dbg::on("TOPO_FORCEDBG") {
-            for c in &rt.cands {
-                // A candidate the bound ruled out is not priced: "unpriced", graze violations only.
-                eprintln!("FORCED wire {w} layer {layer} k {k0}..{k1}: {} price {}, {} pts, viols {:?}", c.4, if c.5.is_some() { "unpriced".to_string() } else { format!("{:.1}", c.0) }, c.1.len(), c.3.iter().map(|v| (v.kind, v.against.clone(), (v.depth_nm / 1e3).round(), (v.len_nm / 1e3).round())).collect::<Vec<_>>());
-            }
-        }
         // Shorts first, then the total violation price (a funnel run through a via must
         // not beat a relaxed run that only grazes clearances).
         let Some((_, pts, items, vs, src, _)) = pick.and_then(|j| std::mem::take(&mut rt.cands).into_iter().nth(j)) else { return false };
@@ -1044,7 +917,6 @@ impl<'a> Drawer<'a> {
         let fnecks = self.forced_necks(w, run, &pts, &mut items, &vs);
         self.commit_run(w, run, &pts, &items, None, committed, ids);
         out.necks.extend(fnecks);
-        run_prov("forced", w, wi.net, layer, src, ftag, &pts);
         let n_items = items.len();
         out.items.extend(items);
         out.runs.push((layer, pts));
@@ -1143,7 +1015,6 @@ impl<'a> Drawer<'a> {
         let t_o = std::time::Instant::now();
         let (ps, pe) = (r == 0, r == last);
         let exits = [if ps { self.pad_exit(w, 0, pts[1]) } else { None }, if pe { self.pad_exit(w, 1, pts[pts.len() - 2]) } else { None }];
-        let dbg = crate::dbg::on("TOPO_OCTIDBG");
         let mut forms: Vec<(Vec<Vec2>, Vec<Item>, Vec<Viol>)> = Vec::new();
         for short_nm in [self.octi.viol_nm, self.octi.short_nm] {
             let Some(o) = self.octilinear(w, k0, k1, layer, pts, pneck, exits, Some(short_nm)) else { continue };
@@ -1160,15 +1031,6 @@ impl<'a> Drawer<'a> {
             forms.push((o.pts, its, v2));
         }
         let keys: Vec<(f64, f64)> = std::iter::once(forced_form_key(vs, pts, &self.octi)).chain(forms.iter().map(|f| forced_form_key(&f.2, &f.0, &self.octi))).collect();
-        if dbg {
-            let vl = |x: &[Viol]| x.iter().map(|v| format!("{} {} d{:.0} l{:.0} a{:.2}", v.kind, v.against, v.depth_nm / 1e3, v.len_nm / 1e3, v.amount())).collect::<Vec<_>>().join("; ");
-            let pl = |x: &[Vec2]| x.iter().map(|p| format!("({:.4},{:.4})", p.x / 1e6, -p.y / 1e6)).collect::<Vec<_>>().join(" ");
-            let dl = |x: &[Vec2]| self.forced_leg_deficits(w, layer, x, pneck).iter().map(|d| format!("{:.2}/{:.2}", d[0], d[1])).collect::<Vec<_>>().join(" ");
-            eprintln!("OCTIFORCEDBG wire {w} L{layer} keys {keys:?}\n  taut viols [{}]\n  taut pts {}\n  taut dp-legs [{}]", vl(vs), pl(pts), dl(pts));
-            for f in &forms {
-                eprintln!("  form viols [{}]\n  form pts {}\n  form dp-legs [{}]", vl(&f.2), pl(&f.0), dl(&f.0));
-            }
-        }
         if !forms.is_empty() {
             let j = forced_form_pick(&keys);
             if j > 0 {
@@ -1178,13 +1040,8 @@ impl<'a> Drawer<'a> {
                 ftag = "ok";
             } else {
                 ftag = "rejected";
-                if dbg {
-                    eprintln!("OCTIFORCE wire {w} rejected: keys {keys:?}");
-                }
                 self.stats.octi_rejected += 1;
             }
-        } else if dbg {
-            eprintln!("OCTIFORCE wire {w} none");
         }
         self.stats.octi_s += t_o.elapsed().as_secs_f64();
         ftag

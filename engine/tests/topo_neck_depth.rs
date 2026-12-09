@@ -55,7 +55,7 @@ fn the_measure_prices_the_neck_depth_by_its_weight() {
     use topor_engine::topo::optimise::neckcheck;
     let m = gap_board();
     let part = |weight: f64| -> f64 {
-        let _ = route(&m, "global", weight);
+        let _ = route(&m, weight);
         f64::from_bits(neckcheck::LAST.load(Ordering::Relaxed))
     };
     let (p0, p1, p2) = (part(0.0), part(500.0), part(1000.0));
@@ -65,8 +65,8 @@ fn the_measure_prices_the_neck_depth_by_its_weight() {
     assert!((p2 - 2.0 * p1).abs() < 1e-9, "proportional to the weight: {p1} {p2}");
 }
 
-fn route(m: &BoardModel, judge: &str, weight: f64) -> f64 {
-    let s = format!(r#"{{"wall_clock_s": 86400.0, "search_length": "taut", "topo_rounds": 3, "runs": 1, "loop_judge": "{judge}", "factors": {{"weight": {{"neck_depth": {weight}, "shrinkage": 0.0, "necking": 0.0}}}}}}"#);
+fn route(m: &BoardModel, weight: f64) -> f64 {
+    let s = format!(r#"{{"wall_clock_s": 86400.0, "topo_rounds": 3, "runs": 1, "factors": {{"weight": {{"neck_depth": {weight}, "shrinkage": 0.0, "necking": 0.0}}}}}}"#);
     let o = Options::from_json(&s).expect("options parse");
     let ctl = RunControl::new();
     ctl.limit.init(o.wall_clock_s);

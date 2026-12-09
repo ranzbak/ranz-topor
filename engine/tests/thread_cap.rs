@@ -29,7 +29,7 @@ fn setup(name: &str) -> Option<BoardModel> {
 /// lanes start whatever the free slots), `threads` = the cap.
 fn opts(threads: usize, runs: usize) -> Options {
     let j = format!(
-        r#"{{"wall_clock_s": 86400.0, "search_length": "taut", "topo_rounds": 1, "runs": {runs}, "realise": "erbs", "draw_lanes": 2, "refine_lanes": 2, "threads": {threads}}}"#
+        r#"{{"wall_clock_s": 86400.0, "topo_rounds": 1, "runs": {runs}, "realise": "erbs", "draw_lanes": 2, "refine_lanes": 2, "threads": {threads}}}"#
     );
     Options::from_json(&j).expect("options parse")
 }

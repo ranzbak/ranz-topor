@@ -25,7 +25,7 @@ fn serial() -> std::sync::MutexGuard<'static, ()> {
 /// units); the wall limit is a day: nothing is cut by the clock (a cut run differs by timing).
 fn opts(extra: &str) -> Options {
     let mut o: serde_json::Map<String, serde_json::Value> = serde_json::from_str(
-        r#"{"wall_clock_s": 86400.0, "search_length": "taut", "topo_rounds": 2, "runs": 2, "realise": "erbs"}"#,
+        r#"{"wall_clock_s": 86400.0, "topo_rounds": 2, "runs": 2, "realise": "erbs"}"#,
     )
     .expect("base");
     let more: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&format!("{{{}}}", extra.trim_start_matches(','))).expect("extra options");

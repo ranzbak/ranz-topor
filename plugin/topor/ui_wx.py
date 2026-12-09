@@ -240,7 +240,7 @@ WORDING: dict[str, dict[str, str]] = {
         "score_tip_length": "Total trace length (pick = errors_vias_length compares it next; part of Score otherwise).",
         "score_tip_necking": "Necking term, mm-eq: necked copper and neck vias ([optimize] neck_mm_per_mm2, "
                              "neck_via_mm); part of Score with pick = best.",
-        "score_tip_area": "Occupied area, mm² (objective = area compares it after the errors).",
+        "score_tip_area": "Occupied area, mm² (rank key area compares it).",
         "score_tip_score": "The value the pick compares after the errors and shorts: length + weight.via x vias + "
                            "necking (pick = best; + Penalty with errors_weighted or best_penalty), mm.",
         "score_tip_shrinkages": "Necked stretches: the last tie-break.",

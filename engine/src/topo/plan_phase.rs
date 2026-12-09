@@ -1161,7 +1161,6 @@ pub(super) fn plan_phase<'a, 'r>(ri: &RoundIn<'a, 'r>, warnings: &mut Vec<String
     let proj = &b.proj;
     let mut st = State::new(proj);
     st.omega = layers::Omega::of_options(opts, model.rules.default.width as f64);
-    st.cross_vias = opts.crossing_vias == CrossingVias::Via;
     st.free_crossing = opts.free_crossing;
     // exist-term: the hand copper's connectivity and the continued ends' directions.
     for g in exist_groups.values() {
@@ -1169,7 +1168,6 @@ pub(super) fn plan_phase<'a, 'r>(ri: &RoundIn<'a, 'r>, warnings: &mut Vec<String
     }
     st.cont_dir = cont_dirs.clone();
     // 4.3: the length the search prices (`[search] length`).
-    st.taut_len = opts.search_length == SearchLength::Taut;
     // M-C: the plan necks a wire where its nominal width does not fit (width in P2).
     if opts.neck_to_pad {
         for c in &conns {

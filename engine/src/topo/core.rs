@@ -47,7 +47,7 @@ use crate::control::{CutStep, RunControl};
 use crate::decompose::{decompose_with, TermKind, TermRef};
 use crate::geom::dist::seg_foot;
 use crate::geom::Vec2;
-use crate::model::{BoardModel, CrossingVias, Item, LoopJudge, NetTree, Options, Permit, Pick, Realise, Restart, SearchLength, ShareVias, StopAfter, TimeoutMode, TimeoutScope, ViaRelocateCost, ViaSitePrice};
+use crate::model::{BoardModel, Item, NetTree, Options, Permit, Realise, Restart, ShareVias, StopAfter, TimeoutMode, TimeoutScope, ViaSitePrice};
 use crate::route::{kicad, term_out, unrouted, ConnReport, NetRouteReport, RouteResult};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
@@ -133,26 +133,6 @@ fn mono_line(s: &draw::DrawStats) -> Option<String> {
             s.mono_wires, s.mono_mm
         )
     })
-}
-
-/// first-draw-45 r9 forensics (`TOPO_FREEDBG`, copper-neutral): the free-angle segments (not at
-/// 0/45/90 degrees) of every drawn wire after the step `stage` of the drawing, one stderr line
-/// each (mm, KiCad frame), so a segment of the final copper can be traced to the step that wrote
-/// it (the r9 forensics script). Read only.
-fn free_snap(stage: &str, drawn: &BTreeMap<WireId, WireOut>, st: &State) {
-    if !crate::dbg::on("TOPO_FREEDBG") {
-        return;
-    }
-    eprintln!("FREESTAGE {stage}");
-    for (w, wo) in drawn {
-        for (layer, pts) in &wo.runs {
-            for s in pts.windows(2) {
-                if (s[1] - s[0]).len() >= 1_000.0 && super::octi::octi_dir(s[1] - s[0]).is_none() {
-                    eprintln!("FREESNAP {stage} w{w} net {} L{layer} {:.6} {:.6} {:.6} {:.6}", st.wires[*w].net, s[0].x / MM, -s[0].y / MM, s[1].x / MM, -s[1].y / MM);
-                }
-            }
-        }
-    }
 }
 
 /// The round line's text for a decider `(name, delta)` of [`archive::Objective::decider`].
@@ -503,12 +483,8 @@ pub fn route_topo(model: &BoardModel, opts: &Options, ctl: &RunControl, post: &m
         }
     }
     // TW3: the four bests of the one variant table, drawn: compared at 100 % drawn by the same
-    // roles ([`super::archive::bests`] on the drawn criteria); `[optimize] pick` names the one that
-    // goes to KiCad ("best" = the overall best, the pick above).
-    let (bests_json, bests_line, role_result) = four_bests(&outs, &obj, opts.pick);
-    if let Some((k, _)) = role_result.as_ref() {
-        pick = *k;
-    }
+    // roles ([`super::archive::bests`] on the drawn criteria); the overall best goes to KiCad (the pick above).
+    let (bests_json, bests_line) = four_bests(&outs, &obj);
     let lines: Vec<String> = outs.iter().map(|o| o.line.clone()).collect();
     let cycle_lines: Vec<String> = outs.iter().map(|o| o.cycles_line.clone()).collect();
     // CO-7: how the runs ended, read once; the stop reason, `timed_out`, the TIME_HIT line and the
@@ -532,16 +508,7 @@ pub fn route_topo(model: &BoardModel, opts: &Options, ctl: &RunControl, post: &m
     // Every cycle's variants were stitched before they were judged (pour pieces still cut off
     // count as errors), so the picked board is the one the progress showed.
     let pick_k = outs[pick].k;
-    let mut best = match role_result {
-        // CO-2: the role's drawn row has no variant table of its own (`Run::finish` adds it to the
-        // run's pick): the run's table goes with it
-        Some((_, mut r)) => {
-            r.variants = std::mem::take(&mut outs[pick].result.variants);
-            r.warnings.push(std::mem::take(&mut outs[pick].table_line));
-            r
-        }
-        None => outs.swap_remove(pick).result,
-    };
+    let mut best = outs.swap_remove(pick).result;
     best.warnings.extend(cycle_lines);
     if let Some(l) = bests_line {
         best.warnings.push(l);
@@ -584,21 +551,17 @@ pub fn route_topo(model: &BoardModel, opts: &Options, ctl: &RunControl, post: &m
 }
 
 /// TW3: the drawn rows of the four bests over all runs ([`RunOut::rows_drawn`]): their JSON for
-/// `result.json` (`bests`), the report line, and when `pick` names a role other than the overall
-/// best, the run index (into `outs`) and the result of the drawn row holding that role among the
-/// drawn rows. The overall best is the objective's pick of the drawn variants (TopoR 6.3 manual pp.
+/// `result.json` (`bests`) and the report line. The overall best is the objective's pick of the drawn variants (TopoR 6.3 manual pp.
 /// 72-73: violations first, then length at the one via price `weight.via x ω`). O(rows).
-fn four_bests(outs: &[RunOut], obj: &Objective, pick: Pick) -> (Vec<serde_json::Value>, Option<String>, Option<(usize, RouteResult)>) {
+fn four_bests(outs: &[RunOut], obj: &Objective) -> (Vec<serde_json::Value>, Option<String>) {
     use super::archive::{bests, Role};
     let rows: Vec<(usize, &Assigned, &Criteria, &RouteResult)> = outs.iter().enumerate().flat_map(|(i, o)| o.rows_drawn.iter().map(move |(a, c, r)| (i, a, c, r))).collect();
     if rows.is_empty() {
-        return (Vec::new(), None, None);
+        return (Vec::new(), None);
     }
     let cs: Vec<&Criteria> = rows.iter().map(|r| r.2).collect();
     let db = bests(&cs, obj);
-    let role = Role::of_pick(pick);
-    let ri = Role::ALL.iter().position(|&r| r == role).expect("role");
-    let applied = db[ri];
+    let applied = db[0];
     let drawn_roles = |j: usize| -> Vec<&'static str> { Role::ALL.iter().zip(db).filter(|(_, b)| *b == Some(j)).map(|(r, _)| r.name()).collect() };
     let crit_json = |c: &Criteria| serde_json::json!({"errors": c.errors, "shorts": c.shorts, "open": c.open, "violations": c.violations, "vias": c.vias, "length_mm": (c.length_mm * 1e3).round() / 1e3, "shrinkages": c.shrinkages, "neck_mm2": (c.neck_mm2 * 1e3).round() / 1e3 + 0.0, "neck_vias": c.neck_vias, "necking": (c.necking * 1e3).round() / 1e3, "penalty": (c.penalty * 1e3).round() / 1e3});
     let json: Vec<serde_json::Value> = rows
@@ -609,8 +572,7 @@ fn four_bests(outs: &[RunOut], obj: &Objective, pick: Pick) -> (Vec<serde_json::
         })
         .collect();
     let line = format!(
-        "four bests of the variant table drawn ([drawing] candidates; [optimize] pick = \"{}\" applied): {}",
-        role.name(),
+        "four bests of the variant table drawn ([drawing] candidates; the overall best applied): {}",
         rows.iter()
             .enumerate()
             .map(|(j, (i, a, c, _))| format!(
@@ -635,8 +597,7 @@ fn four_bests(outs: &[RunOut], obj: &Objective, pick: Pick) -> (Vec<serde_json::
             .collect::<Vec<_>>()
             .join("; ")
     );
-    let role_result = (role != Role::Overall).then_some(applied).flatten().map(|j| (rows[j].0, rows[j].3.clone()));
-    (json, Some(line), role_result)
+    (json, Some(line))
 }
 
 /// M2.TL: the start of the loud error when Cancel / OK came before any plan was kept.
@@ -1351,7 +1312,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
         // final drawing after it is not counted, `[run] timeout_scope = "optimizing"`).
         let share = opts.loop_time_share.clamp(0.05, 1.0);
         let loop_deadline = || if share >= 1.0 { None } else { ctl.deadline().map(|d| t_loop_c + d.saturating_duration_since(t_loop_c).mul_f64(share)) };
-        let judge_local = opts.loop_judge != LoopJudge::Global;
         let judge = cx.judge();
         let local_check = judge.local_check;
         let measure = |st: &State, lr: &layers::LayerReport| -> Predicted { judge.measure(st, lr) };
@@ -1435,7 +1395,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             pair_move: opts.via_pair_move.then(|| opts.via_pair_max_mm.max(0.0) * MM),
             via_mm: reg.via_mm(),
             scache: scache_ref,
-            local: judge_local.then_some(local_ref),
+            local: local_ref,
             pred_local: false,
             lctr,
             dbg: crate::dbg::on("TOPO_LOOPDBG"),
@@ -1652,7 +1612,7 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             let cs: Vec<usize> = rep.restart_from.iter().map(|r| r.0).collect();
             (0..cs.len()).filter(|&i| t.accepted_in(gate.0, cs[i], cs.get(i + 1).copied().unwrap_or(usize::MAX)) > 0).count()
         });
-        let lf = LoopFacts { rep: &rep, arch: &arch, pick, pc, table: &table, opts, ctl, run: gate.0, loop_s, restarts_new_row, viol_mm, judge_local, local_check, lctr, time_hit, share };
+        let lf = LoopFacts { rep: &rep, arch: &arch, pick, pc, table: &table, opts, ctl, run: gate.0, loop_s, restarts_new_row, viol_mm, local_check, lctr, time_hit, share };
         let (lines, judge) = loop_report_lines(&lf);
         loop_counts.push(judge);
         warnings.extend(lines);
@@ -1661,12 +1621,6 @@ fn route_round_in(model: &BoardModel, opts: &Options, ctl: &RunControl, round: u
             r.stage("after the TopoR loop", &st, &lr.events, packer, bottom, &|w| conn_of_wire(&wire_conn, conn_of, w));
         }
         tlog("TopoR loop", t_loop);
-        // TW7 A (`TOPO_PATDBG`, debug): per wire of the loop's pick with a projected detour over
-        // 1.5, the patterns it takes part in (every detector), so
-        // each detour of a run can be attributed to a detector (docs/dev/design/tw7-moves.md A).
-        if crate::dbg::on("TOPO_PATDBG") {
-            patdbg(model, &st, &lr.unlayerable_pairs, opts.seed);
-        }
         // The one drawing of the loop's pick runs to its end (soft limit: nothing cuts it; hard:
         // the time limit); a run whose pick another run draws stops here, before any copper.
         if let Some(why) = skip_draw {
@@ -1863,30 +1817,9 @@ fn seed_of(seed: u64, round: usize, stage: usize) -> u64 {
     seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ ((round as u64) << 32) ^ stage as u64
 }
 
-/// TW7 A debug dump (`TOPO_PATDBG`): one line per live wire whose projected length is over 1.5
-/// times its straight distance, with every pattern it takes part in ([`super::xrules`]: terminal
-/// clinch, double crossing, unlayerable, U-clinch, mutual evasion; `loop` = a same-net wire whose
-/// projection crosses it) and the other wire's net. Read-only. O(detectors).
-fn patdbg(model: &BoardModel, st: &State, unlayerable: &[(WireId, WireId)], seed: u64) {
-    use super::xrules::{self as xr, Kind, Pair};
-    let mut pairs: Vec<Pair> = xr::terminal_clinches(st);
-    pairs.extend(xr::double_crossings(st));
-    pairs.extend(unlayerable.iter().map(|&(a, b)| Pair { first: a.min(b), second: a.max(b), kind: Kind::Unlayerable }));
-    let uc = xr::u_clinches(st, &|_| false);
-    pairs.extend(xr::mutual_evasions(st, &uc));
-    pairs.extend(uc);
-    let loops = xr::same_net_loops(st);
-    let name = |w: WireId| model.net_name(st.wires[w].net).map_or_else(|| st.wires[w].net.to_string(), String::from);
-    let mm = |v: crate::geom::Vec2| format!("({:.2},{:.2})", v.x / 1e6, -v.y / 1e6);
-    for (w, r, with) in xr::attribute(st, &pairs, &loops, 1.5) {
-        let wi = &st.wires[w];
-        let kinds: Vec<String> = with.iter().map(|&(k, o)| format!("{}:{}", k.map_or("loop", Kind::name), name(o))).collect();
-        eprintln!("PATDBG[{seed}] wire {w} net {} {}-{} ratio {r:.2} patterns [{}]", name(w), mm(st.proj.pos[wi.a]), mm(st.proj.pos[wi.b]), kinds.join(", "));
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use crate::model::Pick;
     /// draw-loss-shorts r9 (bh26 USB_VBUS holes_co_located): own-net vias on one spot are one via
     /// in the result (the larger kept, at the first one's place in the list); another net, another
     /// spot or other layers stay separate.
@@ -2154,11 +2087,10 @@ mod tests {
     }
 
     use super::*;
-    use crate::model::ObjectiveKind;
 
     fn coord_obj() -> Objective {
         let o = Options::default();
-        Objective::from_options(o.objective, Registry::standard().via_mm(), o.pick)
+        Objective::from_options(Registry::standard().via_mm(), o.pick)
     }
 
     fn predicted(errors: usize) -> RunBest {
@@ -2615,7 +2547,7 @@ mod tests {
     #[test]
     fn the_one_evaluation_prices_violations_at_their_weight_and_squeeze_in_mm() {
         use super::super::optimise::{criteria_of, evaluation, Predicted};
-        let (obj, viol) = (Objective::from_options(ObjectiveKind::LengthVias, 25.0, Pick::Best), 1000.0);
+        let (obj, viol) = (Objective::from_options(25.0, Pick::Best), 1000.0);
         let p = Predicted::of((1, 1.0), 0, 0);
         let e = evaluation(&obj, &criteria_of(p, viol, 2, 100.0, 0, 0.0), viol);
         assert_eq!(e, 100.0 + 2.0 * 25.0 + 1000.0);
@@ -2634,7 +2566,7 @@ mod tests {
     fn progress_carries_the_last_round_and_the_best_in_the_pick_order() {
         let ctl = RunControl::new();
         ctl.with_progress(|p| p.error_weights = [3.0, 1.0, 1.0, 1.0, 1.0]);
-        let obj = Objective::from_options(ObjectiveKind::LengthVias, 25.0, Pick::ErrorsViasLength);
+        let obj = Objective::from_options(25.0, Pick::ErrorsViasLength);
         let coord = Coord::new(&ctl, 2, obj, 1);
         let crit = |errors: usize, open: usize, vias: usize, length_mm: f64| Criteria { errors, open, violations: errors - open, vias, length_mm, shrinkages: 1, ..Criteria::default() };
         let round = |k: usize, cycle: usize, c: Criteria, best: Criteria, best_cycle: usize| {
@@ -2710,7 +2642,7 @@ mod tests {
     /// (same pre-loop key); a withdrawn run (not begun, nothing kept) is not waited for.
     #[test]
     fn the_draw_gate_gives_the_four_bests_rows_to_their_runs() {
-        let obj = Objective::from_options(ObjectiveKind::LengthVias, 25.0, Pick::ErrorsViasLength);
+        let obj = Objective::from_options(25.0, Pick::ErrorsViasLength);
         let crit = |errors: usize, vias: usize, length_mm: f64| Criteria { errors, vias, length_mm, ..Criteria::default() };
         // run 3: fewest vias (the overall best), run 0: the shortest, run 2 is nobody's best: no row
         for (quota, cancel, want) in [(1usize, false, vec![3usize]), (2, false, vec![0, 3]), (2, true, vec![3]), (9, false, vec![0, 3])] {

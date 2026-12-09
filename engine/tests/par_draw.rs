@@ -23,7 +23,7 @@ fn fixture(name: &str) -> Option<BoardModel> {
 /// nothing here may be cut by the clock (a cut run differs by timing).
 fn opts(extra: &str) -> Options {
     let mut o: serde_json::Map<String, serde_json::Value> =
-        serde_json::from_str(r#"{"wall_clock_s": 86400.0, "search_length": "taut", "topo_rounds": 1, "runs": 1, "realise": "erbs"}"#).expect("base");
+        serde_json::from_str(r#"{"wall_clock_s": 86400.0, "topo_rounds": 1, "runs": 1, "realise": "erbs"}"#).expect("base");
     let more: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&format!("{{{}}}", extra.trim_start_matches(','))).expect("extra options");
     o.extend(more);
     Options::from_json(&serde_json::Value::Object(o).to_string()).expect("options parse")

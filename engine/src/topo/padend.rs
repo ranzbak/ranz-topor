@@ -331,10 +331,6 @@ impl Drawer<'_> {
         }
         let exit = a + (b - a) * lo;
         let ax = (exit - pc).dot(d);
-        let dbg = crate::dbg::on("TOPO_TIPDBG");
-        if dbg {
-            eprintln!("TIPEND wire {w} end {end} pad ({:.3},{:.3}) exit ({:.3},{:.3}) axial {:.3} hl {:.3} hw {:.3}", pc.x / 1e6, -pc.y / 1e6, exit.x / 1e6, -exit.y / 1e6, ax / 1e6, hl / 1e6, hw / 1e6);
-        }
         // Re-anchored when the band reaches the pad through its long side, or when it does not
         // keep every rule at the full width (the hook round the tip's corner, necked by the
         // neighbour pad): then the axis leg is tried.
@@ -368,30 +364,18 @@ impl Drawer<'_> {
             let mut ring: Vec<Vec2> = vec![c, tp];
             ring.extend(q[1..=j].iter().rev().copied());
             if self.foreign_inside(wi.net, layer, &ring) || self.drawn_inside(wi.net, layer, &ring) {
-                if dbg {
-                    eprintln!("TIPREJ wire {w} t {:.3}: foreign copper between", t / 1e6);
-                }
                 continue;
             }
             // Nor of another net's band on the layer (its wire is not drawn yet): none inside the
             // swept area or across the new tail (the class), none closer to it than to the old
             // tail where that was under the pitch (its planned room).
-            if let Some(why) = self.band_in_way(w, layer, &ring, &[c, tp, q[j]], &q[..=j]) {
-                if dbg {
-                    eprintln!("TIPREJ wire {w} t {:.3}: band of wire {why} in the way", t / 1e6);
-                }
+            if self.band_in_way(w, layer, &ring, &[c, tp, q[j]], &q[..=j]).is_some() {
                 continue;
             }
             let pts: Vec<Vec2> = if end == 1 { np.iter().rev().copied().collect() } else { np.clone() };
             let items = self.run_items(w, layer, &pts[..]);
             if !self.checker.check_against(&self.idx, &items, skip).violations.is_empty() || !self.track_own_pad_ok(w, &items) {
-                if dbg {
-                    eprintln!("TIPREJ wire {w} t {:.3}: rules", t / 1e6);
-                }
                 continue;
-            }
-            if crate::dbg::on("TOPO_TIPDBG") {
-                eprintln!("TIPANCHOR wire {w} end {end} pad ({:.3},{:.3}) exit axial {:.3} hl {:.3} t {:.3}", pc.x / 1e6, -pc.y / 1e6, ax / 1e6, hl / 1e6, t / 1e6);
             }
             return Some(pts);
         }

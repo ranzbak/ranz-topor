@@ -324,8 +324,8 @@ fn thick_dive_grouping_end_sites_only() {
     let m = thick_dive_grouping();
     // draw-absorb A1 (`forced_shrink`) is gone (FF-2 DR-11): no draw-time shrink in either arm.
     // draw-loss-shorts r2 (rule 14c): and the via-band-side keys off (B+C `via_band_side`,
-    // E `via_relocate_cost`, `via_size_room`, default on since r1/r2; D keep_failed_vias is gone, FF-2).
-    let dvn_off = [("neck_trim", serde_json::json!(false)), ("pad_tip_anchor", serde_json::json!(false)), ("via_band_side", serde_json::json!(false)), ("via_relocate_cost", serde_json::json!("maximin")), ("via_size_room", serde_json::json!(false))];
+    // E graded relocation (now the only one), `via_size_room`, default on since r1/r2; D keep_failed_vias is gone, FF-2).
+    let dvn_off = [("neck_trim", serde_json::json!(false)), ("pad_tip_anchor", serde_json::json!(false)), ("via_band_side", serde_json::json!(false)), ("via_size_room", serde_json::json!(false))];
     let o = |on: bool, main_draw: bool| {
         let mut v = vec![main_cap(), ("via_priority_weight", serde_json::json!([0.0, 0.0])), ("via_site_planned", serde_json::json!(on)), ("via_site_slack", serde_json::json!(0.0))];
         if main_draw {
@@ -449,8 +449,7 @@ fn diag_thick_dive_grouping_with() {
     }).collect();
     let sig: Vec<(&str, f64, u32)> = owned.iter().map(|x| (x.0.as_str(), x.1, x.2)).collect();
     let m = thick_dive_grouping_with(&sig);
-    let win = std::env::var("DIAG_WINDOW").unwrap_or_else(|_| "farthest".into());
-    let r = route(&m, &[("via_priority_weight", serde_json::json!([0.0, 0.0])), ("via_site_planned", serde_json::json!(true)), ("via_site_window", serde_json::json!(win))]);
+    let r = route(&m, &[("via_priority_weight", serde_json::json!([0.0, 0.0])), ("via_site_planned", serde_json::json!(true))]);
     let p = plan(&r);
     for w in p["wires"].as_array().unwrap().iter().filter(|w| w["net_name"] == "P") {
         println!("P vias {}", w["vias"]);
@@ -480,75 +479,6 @@ fn thick_dive_grouping_via_past_taut_crossing() {
     let p = plan(&r);
     let pred: u64 = p["conns"].as_object().unwrap().values().map(|c| c["predicted"].as_object().unwrap().values().map(|v| v.as_u64().unwrap()).sum::<u64>()).sum();
     assert!(r.violations.is_empty() || pred > 0, "drawn {} violations, predicted {pred}: {:?}", r.violations.len(), r.violations.iter().map(|v| (&v.name, &v.kind, &v.against)).collect::<Vec<_>>());
-}
-
-/// `[vias] site_window = "taut"` (round 4): the fixture of
-/// [`thick_dive_grouping_via_past_taut_crossing`] with the via window at the bounding crossers'
-/// taut crossings (they bend away from the via only, never past it). With "farthest" the plan puts
-/// P's via 2 at x 10.17, west of F4's taut track (x 10.6), which the drawing does not realise
-/// (ERBS passes F4 on the wrong side). With "taut" no planned via of P lies between F3 (x 9) and
-/// F4's taut track: the loop routes P another way. (That way still draws one clearance item with
-/// B2 that the plan does not predict: a separate drawing gap, not a via site.)
-#[test]
-fn thick_dive_grouping_taut_window_keeps_vias_off_the_crossers_path() {
-    let m = thick_dive_grouping_with(&[("F1", 3.0, 0), ("F2", 4.0, 0), ("B1", 8.0, 2), ("F3", 9.0, 0), ("F4", 10.6, 0), ("B2", 11.0, 2), ("B3", 11.35, 2)]);
-    let xs = |win: &str| {
-        let r = route(&m, &[main_cap(), ("via_priority_weight", serde_json::json!([0.0, 0.0])), ("via_site_planned", serde_json::json!(true)), ("via_site_window", serde_json::json!(win))]);
-        let p = plan(&r);
-        let w = p["wires"].as_array().unwrap().iter().find(|w| w["net_name"] == "P").unwrap().clone();
-        w["vias"].as_array().unwrap().iter().map(|v| v["at"][0].as_f64().unwrap()).collect::<Vec<f64>>()
-    };
-    let (taut, far) = (xs("taut"), xs("farthest"));
-    assert!(taut.iter().all(|&x| !(9.0..10.6).contains(&x)), "taut: {taut:?}");
-    assert!(far.iter().any(|&x| (9.0..10.6).contains(&x)), "farthest (the unrealised site): {far:?}");
-}
-
-/// `site_window = "taut"` keeps the base fixture's result: P's vias sit inside the taut windows
-/// there, so the drawn slack test holds as with "farthest".
-#[test]
-fn thick_dive_grouping_taut_window_draws_clean() {
-    let m = thick_dive_grouping();
-    let r = route(&m, &[("via_priority_weight", serde_json::json!([0.0, 0.0])), ("via_site_planned", serde_json::json!(true)), ("via_site_window", serde_json::json!("taut"))]);
-    assert!(r.violations.is_empty(), "{:?}", r.violations);
-}
-
-/// Fixture for the drawn half of `[vias] site_window` (r5 F2): F4 at x 10.3, B2 at 11.0, B3 at 11.6.
-/// F4's taut track is a way west of where "farthest" puts the window's end for P's via 2; the
-/// plan's site and the via relocation both read the flag.
-fn window_fixture() -> BoardModel {
-    thick_dive_grouping_with(&[("F1", 3.0, 0), ("F2", 4.0, 0), ("B1", 8.0, 2), ("F3", 9.0, 0), ("F4", 10.3, 0), ("B2", 11.0, 2), ("B3", 11.6, 2)])
-}
-
-/// The drawn vias and the planned via x of P (both sorted by x), under a window mode.
-fn window_vias(m: &BoardModel, win: &str) -> (Vec<f64>, Vec<f64>) {
-    // the x > 12.5 of "farthest" below is the never-drop re-pick of the drawing (FORCEVIA,
-    // short-free site at x 13.19; FF-2: the failed wire's vias go with it, no kept vias).
-    let r = route(m, &[main_cap(), ("via_priority_weight", serde_json::json!([0.0, 0.0])), ("via_site_planned", serde_json::json!(true)), ("via_site_window", serde_json::json!(win))]);
-    let p = plan(&r);
-    let w = p["wires"].as_array().unwrap().iter().find(|w| w["net_name"] == "P").unwrap().clone();
-    let mut planned: Vec<f64> = w["vias"].as_array().unwrap().iter().map(|v| v["at"][0].as_f64().unwrap()).collect();
-    planned.sort_by(|a, b| a.total_cmp(b));
-    let mut drawn: Vec<f64> = r.items.iter().map(|it| serde_json::to_value(it).unwrap()).filter(|v| v.get("d").is_some()).map(|v| v["at"][0].as_f64().unwrap() / MM).collect();
-    drawn.sort_by(|a, b| a.total_cmp(b));
-    (drawn, planned)
-}
-
-/// r5 F2 (verifier mutants rl_win_far, rl_win_taut, pl_alt_taut): both modes of `site_window`
-/// reach the drawing's via relocation (`viaopt::relocate_vias`) and the plan's site search
-/// (`refine::Frame` window). "taut": the plan keeps via 2 on the near side of F4's taut track
-/// (x < 10.6) and the drawn via 2 stays there too (x 10.3). "farthest": the window ends at the
-/// crossing farthest out and the drawing puts via 2 past B3 (x > 12.5: the unrealised site the
-/// option exists for). A relocation that read the other mode's window, or a plan that took the
-/// shifted lanes in "taut" (planned x 10.97), fails one of these.
-#[test]
-fn thick_dive_grouping_site_window_reaches_the_drawing() {
-    let m = window_fixture();
-    let (drawn_t, plan_t) = window_vias(&m, "taut");
-    let (drawn_f, _) = window_vias(&m, "farthest");
-    assert_eq!((drawn_t.len(), drawn_f.len(), plan_t.len()), (3, 3, 3), "taut {drawn_t:?} farthest {drawn_f:?} plan {plan_t:?}");
-    assert!(plan_t[2] > 10.0 && plan_t[2] < 10.6, "taut plan: via 2 west of F4's taut track (10.6): {plan_t:?}");
-    assert!(drawn_t[2] > 10.0 && drawn_t[2] < 10.6, "taut drawing: via 2 stays at F4's side: {drawn_t:?}");
-    assert!(drawn_f[2] > 12.5, "farthest drawing: via 2 past the crossers: {drawn_f:?}");
 }
 
 /// 4-layer variant of `thick_dive_grouping` (r5 F3, verifier mutants om_n_off, os_hold_n_off:

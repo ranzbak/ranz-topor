@@ -91,22 +91,6 @@ fn a_via_in_a_pad_gap_takes_its_room_from_the_wire_through_the_gap() {
     assert!(lp.contains("predicted 0 violations"), "{lp}");
 }
 
-/// The same board before CM1 (`[capacity] via_cuts = false`): the plan predicts 0 and the drawing
-/// hits the gap, or the board does not show the case (then the test above proves nothing).
-#[test]
-fn without_via_cuts_the_plan_misses_the_gap() {
-    let m = gap();
-    // draw-loss-shorts r2 (rule 14c): the old model also relocates vias by maximin. The graded
-    // relocation (E, `[vias] relocate_cost = "graded"`, default since r1) alone draws this board
-    // clean (measured), so the case would not show.
-    let o = Options { via_relocate_cost: topor_engine::model::ViaRelocateCost::Maximin, ..opts(false) };
-    let r = route_with(&m, &o, &RunControl::new());
-    let rep = Checker::new(&m, &Options::default()).check_items(&r.items);
-    let lp = r.warnings.iter().find(|w| w.starts_with("TopoR loop (")).expect("loop line");
-    assert!(lp.contains("predicted 0 violations"), "{lp}");
-    assert!(!rep.violations.is_empty(), "the old model must draw into the gap: {lp}");
-}
-
 /// tw4 T2: with via cuts every refinement ends with stored via prices equal to a fresh pricing
 /// (`CapModel::via_check`). The qmtech USB corner (4 layers, planned vias, many rejected moves
 /// in the loop-local judge's serial refinement) is the case: a rejected move must restore its
@@ -117,7 +101,7 @@ fn via_prices_stay_fresh_through_rejected_moves() {
     use topor_engine::topo::refine::viacheck;
     let path = format!("{}/tests/fixtures/qmtech-usb-crop.json", env!("CARGO_MANIFEST_DIR"));
     let m = BoardModel::from_json(&std::fs::read_to_string(path).expect("fixture")).expect("fixture parses");
-    let o = Options::from_json(r#"{"wall_clock_s": 86400.0, "search_length": "taut", "topo_rounds": 2, "via_cuts": true}"#).expect("options parse");
+    let o = Options::from_json(r#"{"wall_clock_s": 86400.0, "topo_rounds": 2, "via_cuts": true}"#).expect("options parse");
     viacheck::ON.store(true, Ordering::Relaxed);
     let ctl = RunControl::new();
     ctl.limit.init(o.wall_clock_s);
@@ -137,7 +121,7 @@ fn the_via_focus_of_the_local_judge_equals_every_wire_in_focus() {
     use topor_engine::topo::refine::viacheck;
     let path = format!("{}/tests/fixtures/qmtech-usb-crop.json", env!("CARGO_MANIFEST_DIR"));
     let m = BoardModel::from_json(&std::fs::read_to_string(path).expect("fixture")).expect("fixture parses");
-    let o = Options::from_json(r#"{"wall_clock_s": 86400.0, "search_length": "taut", "topo_rounds": 2, "via_cuts": true}"#).expect("options parse");
+    let o = Options::from_json(r#"{"wall_clock_s": 86400.0, "topo_rounds": 2, "via_cuts": true}"#).expect("options parse");
     viacheck::FOCUS_ON.store(true, Ordering::Relaxed);
     let ctl = RunControl::new();
     ctl.limit.init(o.wall_clock_s);
@@ -159,7 +143,7 @@ fn disc_heights_stay_fresh_and_focus_exact() {
     let path = format!("{}/tests/fixtures/qmtech-usb-crop.json", env!("CARGO_MANIFEST_DIR"));
     let m = BoardModel::from_json(&std::fs::read_to_string(path).expect("fixture")).expect("fixture parses");
     let o = Options::from_json(
-        r#"{"wall_clock_s": 86400.0, "search_length": "taut", "topo_rounds": 2, "via_cuts": true, "via_disc_height": true}"#,
+        r#"{"wall_clock_s": 86400.0, "topo_rounds": 2, "via_cuts": true, "via_disc_height": true}"#,
     )
     .expect("options parse");
     viacheck::ON.store(true, Ordering::Relaxed);
@@ -206,6 +190,7 @@ fn the_capacity_model_places_one_dot_per_counted_violation() {
                 let b = tb::build(&m, &BuildOpts::default()).unwrap();
                 let conns = b.connections(&m);
                 let mut st = State::new(&b.proj);
+                st.taut_len = false; // set-up geometry measured with even lengths (E1 made taut the State default)
                 for c in &conns {
                     st.route_conn(c, &InitWeights::default(), (c.w + c.s) / 400_000.0).expect("routes");
                 }
@@ -441,7 +426,7 @@ fn nosite_measure(y: f64) -> (usize, Vec<f64>, f64, f64) {
 /// shortfall. With `[optimize] nosite_depth = 0` the two tie, as on main.
 #[test]
 fn the_pick_takes_the_plan_with_the_smaller_no_site_shortfall() {
-    use topor_engine::model::{ObjectiveKind, Pick};
+    use topor_engine::model::Pick;
     use topor_engine::topo::archive::{Archive, Objective, Variant};
     use topor_engine::topo::optimise::{criteria_of, Predicted};
     let (shallow, deep) = (nosite_measure(5.9), nosite_measure(5.7));
@@ -453,7 +438,7 @@ fn the_pick_takes_the_plan_with_the_smaller_no_site_shortfall() {
     assert!(shallow.2 > 0.0 && deep.2 > shallow.2 + 0.1, "a narrower gap, a deeper shortfall: {} vs {}", shallow.2, deep.2);
     for k in [1.0, 0.0] {
         let o = Options { nosite_depth: k, ..Options::default() };
-        let obj = Objective::from_options(ObjectiveKind::LengthVias, 25.0, Pick::Best);
+        let obj = Objective::from_options(25.0, Pick::Best);
         let crit = |m: &(usize, Vec<f64>, f64, f64)| criteria_of(Predicted::of((m.0, m.0 as f64), 0, 0).with_nosite(k * m.2).ranked_by(&o), 1.0, 1, 10.0, 0, 0.0);
         let mut a: Archive<&str> = Archive::new(4);
         a.offer(Variant { label: "deep".into(), crit: crit(&deep), payload: "deep" }, &obj);
@@ -475,7 +460,7 @@ fn the_loop_measure_carries_the_nosite_shortfall() {
     let path = format!("{}/tests/fixtures/qmtech-usb-crop.json", env!("CARGO_MANIFEST_DIR"));
     let m = BoardModel::from_json(&std::fs::read_to_string(path).expect("fixture")).expect("fixture parses");
     for k in [1.0, 0.0] {
-        let o = Options::from_json(&format!(r#"{{"wall_clock_s": 86400.0, "search_length": "taut", "topo_rounds": 2, "nosite_depth": {k}}}"#)).expect("options parse");
+        let o = Options::from_json(&format!(r#"{{"wall_clock_s": 86400.0, "topo_rounds": 2, "nosite_depth": {k}}}"#)).expect("options parse");
         let ctl = RunControl::new();
         ctl.limit.init(o.wall_clock_s);
         let r = route_with(&m, &o, &ctl);

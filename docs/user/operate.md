@@ -495,7 +495,7 @@ topological core takes no DRC feedback, and the rule violations it writes on pur
 ## How the router plans and draws
 
 A run follows TopoR's method (Polubasov 2010): the initial routing once, lengths priced as the shortest path that
-keeps the clearances (`[search] length = "taut"`), the per-edge room of the triangulation as the capacity price, then
+keeps the clearances, the per-edge room of the triangulation as the capacity price, then
 TopoR's loop on the topology only, and the picked variant drawn once, without drawing feedback. Every judgement is
 one price (the sum of weight × amount over the social factors, `[factors]`): an over-full passage, a crossing on one
 layer or a trace through foreign copper is costly, never a refusal.

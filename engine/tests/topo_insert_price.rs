@@ -149,6 +149,7 @@ fn an_overflow_pass_is_priced_once() {
     let m = board(30.0, 30.0, 2, &pads);
     let b = tb::build(&m, &opts()).unwrap();
     let mut st = State::new(&b.proj);
+    st.taut_len = false; // the 24 + 12 price is the even-length sum (E1 made taut the State default)
     let c = conn(&m, &b, 1, "A", "B");
     let reg_of = |over: f64| Registry::from_config(standard_factors(), &FactorConfig { weight: BTreeMap::from([("overflow".to_string(), over)]), ..FactorConfig::default() }).expect("factors");
     let w = st.route_conn(&c, &InitWeights::from_registry(&reg_of(1000.0), &Default::default()), 1.0).expect("routed").0;
@@ -185,35 +186,6 @@ fn the_search_prices_a_via_at_its_priority_weight() {
     let one = cost(Omega::default());
     let two = cost(Omega { a_w: 1.0, a_t: 0.0, w_def: 0.2 * MM });
     assert!((two - one - wt.forced_layer_mm).abs() < 1e-6, "one via at ω 2: {one} -> {two} (via {})", wt.forced_layer_mm);
-}
-
-/// S2a: the corridor walk prices a path to its own end, never an earlier one. The search's path
-/// A -> B, extended by one more pass across a spoke of B's fan (still in a triangle of B), costs
-/// more than the path itself: the walk may not end in the triangle the extension passes through.
-/// Mutant a_corridor_end (end anywhere in the corridor) priced the extended path as the shorter one.
-#[test]
-fn a_path_is_priced_to_its_own_end() {
-    let pads = vec![("A", 1, 3.0, 15.0, 1.0, 1.0, 0), ("B", 1, 27.0, 15.0, 1.0, 1.0, 0)];
-    let m = board(30.0, 30.0, 2, &pads);
-    let b = tb::build(&m, &opts()).unwrap();
-    let st = State::new(&b.proj);
-    let c = conn(&m, &b, 1, "A", "B");
-    let wt = InitWeights::default();
-    let ((path, tris), _) = st.search_priced(&c, &wt, 1.0).expect("a path");
-    let pr = &b.proj;
-    let t = *tris.last().unwrap();
-    let entry = path.last().map(|x| x.0);
-    let (e, nt) = (0..pr.edges.len())
-        .filter(|&e| Some(e) != entry && pr.edges[e].contains(&c.b) && pr.edge_tris[e].contains(&Some(t)))
-        .find_map(|e| pr.edge_tris[e].iter().flatten().copied().find(|&x| x != t).map(|nt| (e, nt)))
-        .expect("set-up: a spoke of B's fan out of the last triangle");
-    let (mut p2, mut t2) = (path.clone(), tris.clone());
-    p2.push((e, 0));
-    t2.push(nt);
-    let (a, z) = (TreeEnd::plain(c.a, c.pa), TreeEnd::plain(c.b, c.pb));
-    let own = st.path_cost(&c, &a, &z, &path, &tris, &wt, 1.0).expect("the path is priced");
-    let longer = st.path_cost(&c, &a, &z, &p2, &t2, &wt, 1.0).expect("the extended path is priced");
-    assert!(longer > own + 1e-6, "the extended path is priced to its own end: {own} -> {longer}");
 }
 
 /// CB-3 F2 (verifier): a path that crosses the same gap twice (here: once round B's centre and on

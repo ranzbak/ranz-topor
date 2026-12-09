@@ -7,7 +7,7 @@
 
 use topor_engine::check::Checker;
 use topor_engine::control::RunControl;
-use topor_engine::model::{BoardModel, Item, ObjectiveKind, Options};
+use topor_engine::model::{BoardModel, Item, Options};
 use topor_engine::route::route_with;
 use topor_engine::geom::quant::TrackPrim;
 mod common;
@@ -93,7 +93,7 @@ fn pair_move_board() -> BoardModel {
 }
 
 fn opts58(steiner: bool, pair_move: bool, seed: u64) -> Options {
-    Options { search_length: topor_engine::model::SearchLength::Taut, steiner, via_pair_move: pair_move, seed, ..Options::default() }
+    Options { steiner, via_pair_move: pair_move, seed, ..Options::default() }
 }
 
 /// Drawn length (mm) of net `net`'s straight segments.
@@ -142,15 +142,14 @@ fn pair_moves_kept(warnings: &[String]) -> usize {
 
 /// RA-5 (CB-3): the pair move is kept by the single reroute's own price (the moved wires' prices
 /// with their try coefficients, their reroute counters, the board's predicted violations and
-/// vias; `reroute_set`), not by the archive's objective. With `objective = "area"` the rails'
-/// way round A's lower pad adds area, but it removes A's two vias, which the reroute price values
-/// at the via weight: the move is kept, as a single reroute would keep it. On the commit before,
-/// the pair move was judged by the archive's evaluation (area) and never kept. (The final pick
-/// orders by area, so the result is not asserted here.)
+/// vias; `reroute_set`), not by the archive's objective: the rails' way round A's lower pad adds
+/// length, but it removes A's two vias, which the reroute price values at the via weight: the
+/// move is kept, as a single reroute would keep it. (The `area` objective this was first pinned
+/// under was removed in E1, 2026-12-09; the move is judged the same way under the default one.)
 #[test]
 fn pair_move_and_reroute_keep_by_one_price() {
     let m = pair_move_board();
-    let r = route_with(&m, &Options { objective: ObjectiveKind::Area, ..opts58(false, true, 0) }, &RunControl::new());
+    let r = route_with(&m, &opts58(false, true, 0), &RunControl::new());
     assert_eq!(r.failed, 0, "{:?}", r.warnings);
     assert!(pair_moves_kept(&r.warnings) > 0, "{:?}", r.warnings.iter().find(|w| w.contains("[vias] pair_move;")));
 }
