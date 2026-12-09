@@ -461,7 +461,7 @@ Removed in the CL cleanup of 2026-11-09 (the topological core never read them) o
 | `capacity.via_over_ramp` | the O1 cleanup of 2026-12-09 | an off-by-default experiment that was never promoted (code-health O1, 2026-12-09); the default behaviour is the only one left |
 | `optimize.table_lag` | the O1 cleanup of 2026-12-09 | an off-by-default experiment that was never promoted (code-health O1, 2026-12-09); the default behaviour is the only one left |
 | `optimize.loop_relays` | the O1 cleanup of 2026-12-09 | an off-by-default experiment that was never promoted (code-health O1, 2026-12-09); the default behaviour is the only one left |
-| `capacity.mixed_clearance` | the CL cleanup of 2026-11-09 | an off-by-default experiment that was never promoted (code-health O1, 2026-12-09); the default behaviour is the only one left |
+| `capacity.mixed_clearance` | the O1 cleanup of 2026-12-09 | an off-by-default experiment that was never promoted (code-health O1, 2026-12-09); the default behaviour is the only one left |
 | `optimize.loop_judge` | the E1 cleanup of 2026-12-09 | the loop is always judged locally: the moved traces and the traces they cross get their layers again (the whole-board judge was never the default; code-health E1, 2026-12-09) |
 | `search.crossing_vias` | the E1 cleanup of 2026-12-09 | a crossing's price always stands for its via pair (the "via" arm was never the default; code-health E1, 2026-12-09) |
 | `vias.site_window` | the E1 cleanup of 2026-12-09 | the via site window is always the farthest-reach one (code-health E1, 2026-12-09) |
@@ -469,8 +469,8 @@ Removed in the CL cleanup of 2026-11-09 (the topological core never read them) o
 | `drawing.octi_order` | the E1 cleanup of 2026-12-09 | the drawing always orders wires by the bend plus sweep relation (code-health E1, 2026-12-09) |
 | `search.length` | the E1 cleanup of 2026-12-09 | the search always prices a wire's taut length (the even-spacing polyline arm is gone; code-health E1, 2026-12-09) |
 | `optimize.objective` | the E1 cleanup of 2026-12-09 | the result variants are always judged by length plus vias (the area objective was never the default; rank key area stays; code-health E1, 2026-12-09) |
-| `search.fuse_pour_check` | the O1 cleanup of 2026-12-09 | the drawing pass that undid fuse / polish moves cutting off a pour piece is gone (code-health E6, 2026-12-09: no effect on qm, bh26 or esp) |
-| `search.fuse_pour_rounds` | the O1 cleanup of 2026-12-09 | the drawing pass that undid fuse / polish moves cutting off a pour piece is gone (code-health E6, 2026-12-09: no effect on qm, bh26 or esp) |
+| `search.fuse_pour_check` | the E6 cleanup of 2026-12-09 | the drawing pass that undid fuse / polish moves cutting off a pour piece is gone (code-health E6, 2026-12-09: no effect on qm, bh26 or esp) |
+| `search.fuse_pour_rounds` | the E6 cleanup of 2026-12-09 | the drawing pass that undid fuse / polish moves cutting off a pour piece is gone (code-health E6, 2026-12-09: no effect on qm, bh26 or esp) |
 | `optimize.finish_when_stable` | the accept-finish cleanup of 2026-12-05 | with the progress dialog nothing ends the run at stable: it keeps iterating, like TopoR, until you press Accept (the best plan so far, drawn completely) or Cancel, or the time limit; runs without the dialog stop at stable plus stable_patience |
 | `optimize.finish_patience` | the accept-finish cleanup of 2026-12-05 | it only counted with finish_when_stable = true, which is removed: with the progress dialog only Accept or Cancel ends the run; runs without the dialog use stable_patience |
 | `optimize.mm_per_via` | the CB-3 cleanup of 2026-12-04 | one via price everywhere: the [factors] weight.via (default 25 mm) times the via priority weight of the wire ([vias] priority_weight) prices a via in the search, the layering, every keep, the loop and the final pick; set weight.via instead |

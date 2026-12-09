@@ -1697,7 +1697,7 @@ impl<'a> Frame<'a> {
         }
         let st = self.st;
         let wi = &st.wires[w];
-        let ramp = self.packer.via_ramp;
+        let ramp = 0.0;
         let on = |x: WireId, k: usize, l: usize| {
             let ps = &st.wires[x].passes;
             let mut any = false;
@@ -1717,15 +1717,10 @@ impl<'a> Frame<'a> {
         let r = 0.5 * self.wire_d[w];
         for g in geos.iter() {
             let at = (g.a + g.b) * 0.5;
-            let pitch = (g.w_e + wi.s).max(1.0);
             // The pad's layer as a planning layer (a pad off the signal layers prices no cuts).
             let pl = st.proj.n_layers.min(64);
             if g.layer >= pl {
                 continue;
-            }
-            // (a)
-            if let Some((fv, c)) = viacut::price(g.stat, pitch, ramp).filter(|_| self.packer.pad_exit_static) {
-                f(at, viacut::Over { count: c as usize, graded: fv });
             }
             // (b)
             let stub = super::demand::Item { net: wi.net, w: g.w_e, s: wi.s };
@@ -1788,8 +1783,7 @@ impl<'a> Frame<'a> {
     }
 
     /// plan-dots: [`Frame::via_over`] via by via, in its order: `f(place, term)` per planned via
-    /// point of `w`, the place being the point the via was measured at (its planned point, or
-    /// with `[capacity] via_best_point` the better candidate point taken). The sum of the terms in
+    /// point of `w`, the place being the point the via was measured at (its planned point). The sum of the terms in
     /// call order is `via_over` (bit for bit: `via_over` is this sum). O(as via_over).
     pub(crate) fn via_over_each<M: MemRead + ?Sized>(&self, m: &M, w: WireId, mut f: impl FnMut(Vec2, viacut::Over)) {
         let Some(norm) = self.packer.via_cuts else { return };
@@ -1820,7 +1814,7 @@ impl<'a> Frame<'a> {
             super::demand::Item { net: xi.net, w: wd, s: xi.s }
         };
         let on1 = |x: WireId, k: usize| (0..self.nl).find(|&l| on(x, k, l));
-        let ramp = self.packer.via_ramp;
+        let ramp = 0.0;
         for (i, &vp) in m.vpts(w).iter().enumerate() {
             let Some((t, p)) = vp else { continue };
             // The gap cuts of the via at `g.at` and its via-to-via cuts to the partners in the
@@ -1857,25 +1851,8 @@ impl<'a> Frame<'a> {
                 }
                 o
             };
-            let mut o = at(&self.geo(t, wi.net, p, norm));
-            let mut op = p;
-            // tw4-r2 `[capacity] via_best_point`: an over-full via is priced at the least-over
-            // site point of its triangle with static room (Maley 1987 pp. 32-33: routable iff no
-            // critical cut is over-full for the via at some position; the drawing relocates vias).
-            // Ties keep the planned point; a via that fits there is never re-measured.
-            if self.packer.via_best && o.graded > 0.0 {
-                for &q in self.packer.via_cands(t, wi.net, d, wi.s).iter().filter(|&&q| q != p) {
-                    let oq = at(&self.geo(t, wi.net, q, norm));
-                    if oq.graded < o.graded {
-                        o = oq;
-                        op = q;
-                        if o.graded <= 0.0 {
-                            break;
-                        }
-                    }
-                }
-            }
-            f(op, o);
+            let o = at(&self.geo(t, wi.net, p, norm));
+            f(p, o);
         }
     }
 
@@ -2733,11 +2710,9 @@ impl<'a> CapModel<'a> {
         (0..self.vpts.len()).filter(|&w| self.via_counted(w)).flat_map(|w| self.vpts[w].iter().flatten().map(move |&(_, p)| (w, p))).collect()
     }
 
-    /// Whether wire `w` has a via entry that counts as a predicted violation: a price, and with
-    /// `[capacity] via_over_ramp` an over-full cut at least the ramp over ([`viacut::price`]).
-    /// O(1), or O(its vias' pricing) with a ramp.
+    /// Whether wire `w` has a via entry that counts as a predicted violation: a price. O(1).
     fn via_counted(&self, w: WireId) -> bool {
-        self.cost[self.fx.vbase + w] > 0.0 && (self.fx.packer.via_ramp <= 0.0 || self.fx.via_over(&self.a, w).count > 0)
+        self.cost[self.fx.vbase + w] > 0.0
     }
 
     /// The predicted violations of this labelling as the TopoR loop's archive and every loop move

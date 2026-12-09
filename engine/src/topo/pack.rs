@@ -254,8 +254,6 @@ impl Bounds {
 /// 107 / 58, 2 um (the S2a value) 115 / 60. 10 nm is far below any fab or DRC resolution.
 pub const DRAW_TOL_NM: f64 = 10.0;
 
-/// [`Packer::via_cands`] cache key: triangle, net, radius bits, clearance bits.
-type ViaCandKey = (usize, i32, u64, u64);
 /// [`Packer::point_free_cached`]: (point x bits, point y bits, net, clearance bits).
 type PointFreeKey = (u64, u64, i32, u64);
 
@@ -433,8 +431,6 @@ pub struct Packer<'a> {
     /// shared by every capacity model built on this packer (the CM1 cost was its rebuild per
     /// model). Filled only for the packer's own projection ([`Packer::same_proj`]).
     pub(crate) via_static: super::viacut::GeoCache,
-    /// tw4-r2: [`Packer::via_cands`] per (triangle, net, radius bits, clearance bits).
-    via_cands: Mutex<FxHashMap<ViaCandKey, Arc<Vec<Vec2>>>>,
     /// site-price-cost: [`super::cutflow::point_free`] per (point bits, net, clearance bits), a
     /// function of the static board alone ([`Packer::point_free_cached`]).
     point_free: Mutex<FxHashMap<PointFreeKey, f64>>,
@@ -479,12 +475,6 @@ pub struct Packer<'a> {
     /// CM1 (`[capacity] via_cuts`): the planned vias are features of the capacity test (their
     /// gap cuts, [`super::viacut`]), measured in this planning norm; `None` = off.
     pub via_cuts: Option<super::sheet::Norm>,
-    /// tw4-r2 (`[capacity] via_best_point`): price a via's cuts at the least-over site point of
-    /// its triangle ([`Packer::via_cands`]).
-    pub via_best: bool,
-    /// tw4-r2 (`[capacity] via_over_ramp`, nm): the over-full via price ramps from 0 over this
-    /// overage ([`super::viacut::price`]); 0 = the step at zero.
-    pub via_ramp: f64,
     /// bundle-turn (`[capacity] oblique_price`, mm per mm): the per-edge model counts an
     /// edge-layer over-full only when it does not fit at the factors its passes reach inside
     /// their sleeves ([`Taut::sq`]); the oblique overage beyond that is priced at this weight
@@ -509,8 +499,6 @@ pub struct Packer<'a> {
     /// tw4-r2 (1) (`[capacity] pad_exits`): the planned pad exits are terms of the capacity model
     /// ([`super::padexit`]); with via_cuts only.
     pub pad_exits: bool,
-    /// tw4-r2 (1): with `pad_exits`, also the static term (a) (`[capacity] pad_exit_static`).
-    pub pad_exit_static: bool,
     /// tw4-r2 (1): the neck floor of every net (nm, [`neck_floor`] before the `min(w)`); nets
     /// not listed: `exit_floor0`.
     pub(crate) exit_floor: FxHashMap<i32, f64>,
@@ -583,19 +571,15 @@ impl<'a> Packer<'a> {
             site_slack: 1.0,
             via_between: false,
             via_cuts: None,
-            via_best: false,
-            via_ramp: 0.0,
             oblique_price: 0.0,
             via_disc_h: false,
             site_price: false,
             dp_pair: std::collections::BTreeSet::new(),
             lead_ends: Vec::new(),
             pad_exits: false,
-            pad_exit_static: false,
             exit_floor: fxmap(),
             exit_floor0: 0.0,
             exit_cache: Mutex::new(fxmap()),
-            via_cands: Mutex::new(fxmap()),
             point_free: Mutex::new(fxmap()),
             octi: false,
             cuts: None,
@@ -789,21 +773,6 @@ impl<'a> Packer<'a> {
     /// site-price-cost (tests, diagnosis): the keys [`Packer::point_free_cached`] holds. O(1).
     pub fn point_free_memo_len(&self) -> usize {
         lock(&self.point_free).len()
-    }
-
-    /// tw4-r2 (`[capacity] via_best_point`): the site points of triangle `t`
-    /// ([`tri_site_points`], in their order) where a via of `net` (diameter `d`, clearance `s`)
-    /// has static room ([`super::cutflow::point_free`] at least the radius); the first is
-    /// [`Packer::via_point_cached`]'s point when any has room. Cached per (triangle, net, radius,
-    /// clearance). O(9 x obstacles) on the first call, O(1) after.
-    pub fn via_cands(&self, t: usize, net: i32, d: f64, s: f64) -> Arc<Vec<Vec2>> {
-        let key = (t, net, (0.5 * d).to_bits(), s.to_bits());
-        if let Some(c) = lock(&self.via_cands).get(&key) {
-            return c.clone();
-        }
-        let [a, b, c] = self.pr.tris[t].map(|v| self.pr.pos[v]);
-        let pts: Vec<Vec2> = tri_site_points(a, b, c).into_iter().filter(|&q| super::cutflow::point_free(self.pr, self, q, net, s) >= 0.5 * d).collect();
-        lock(&self.via_cands).entry(key).or_insert(Arc::new(pts)).clone()
     }
 
     /// tw4 T2: the static gap cuts of a via of `net` at `at` in triangle `t` of the projection

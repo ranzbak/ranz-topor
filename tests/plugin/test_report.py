@@ -292,7 +292,6 @@ def test_stopped_line_names_the_share_and_the_limit_not_reached():
     ("stable", "the routes were stable"),
     ("round cap", "the rounds safety cap ([optimize] rounds)"),
     ("cancel", "Accept / Cancel stopped it"),
-    ("re-lay budget", "the re-lay work cap"),
 ])
 def test_stopped_line_says_why_in_words_and_not_reached_only_for_the_share(stop, words):
     """Rule 13: every stop reason, in words (time-limit-fix r2: the limit reached versus the other stops); only the

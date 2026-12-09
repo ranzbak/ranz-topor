@@ -19,7 +19,7 @@ pub(super) struct LoopOut {
 /// The one drawing of the round's picked plan, to its result ([`RoundOut`]).
 pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
     let RoundIn { model, model_real, opts, ctl, round, rnd, rnds, stubs, b, dec, pairs, reg, rstop, tlog, t0, nconn, signal, draw_log, .. } = *ri;
-    let PlanOut { cx, ps, tally, term_over, swaps, plane_reqs, prio_w, mut crep, w_def } = po;
+    let PlanOut { cx, ps, tally, mut term_over, swaps, plane_reqs, prio_w, mut crep, w_def } = po;
     let PlanState { mut st, wire_conn, lr, mut out, mut timed_out, .. } = ps;
     let PlanCtx { ref placer, ref layerer, .. } = cx;
     let LoopOut { mut warnings, loop_counts, mut loop_json, drew_row, extra_rows, loop_end } = lo;
@@ -449,6 +449,10 @@ pub(super) fn draw_phase(ri: &RoundIn, po: PlanOut, lo: LoopOut) -> RoundOut {
         }
     }
     debug_assert!(erbs_runs.as_ref().is_none_or(|r| r.lost_to_other == 0), "TW2 I1: a reserved band was taken out by another wire");
+    // ---- Real ends (D5 net trees): the connections that end elsewhere than planned get their real ends.
+    if tree_free {
+        real_ends(&cx, &mut book, &mut term_over, &mut warnings);
+    }
     // ---- The vias by cause (report line) ----
     let end_pads = |w: WireId| [st.wires[w].pa, st.wires[w].pb];
     let causes = |plans: &BTreeMap<WireId, Plan>, drawn: &BTreeMap<WireId, WireOut>| -> String {
@@ -1600,4 +1604,53 @@ fn plane_rungs(model: &crate::model::BoardModel, stubs: &PlaneStubs) -> crate::r
         r.stub_off_centre += usize::from(super::planes::stub_off_centre(model, &o.items));
     }
     r
+}
+
+/// The report names the ends the wires really have (a junction, or another pad of the tree than
+/// the decomposition planned): `term_over` and the connection's `ghost_nm`.
+fn real_ends(cx: &DrawCx, book: &mut DrawBook, term_over: &mut BTreeMap<usize, (TermRef, TermRef)>, warnings: &mut Vec<String>) {
+    let RoundIn { model, b, dec, .. } = *cx.ri;
+    let DrawCx { st, conn_of, wire_conn, .. } = *cx;
+    let proj = &b.proj;
+    let mut junction_note = format!("net trees ([search] net_tree = free): {} branch points on traces", tree::junctions(st).len());
+    let pad_term = |o: ObsId| -> Option<TermRef> {
+        let p = *b.pad_of.get(o)?;
+        dec.connections.iter().flat_map(|c| [&c.from, &c.to]).find(|t| matches!(t.kind, TermKind::Pad(q) if q == p)).cloned()
+    };
+    let (mut at_junction, mut other_pad) = (0usize, 0usize);
+    // Per net: connections ending at a branch point, at another pad of the tree, as planned.
+    let mut per_net: BTreeMap<i32, [usize; 3]> = BTreeMap::new();
+    for (w, wi) in st.wires.iter().enumerate().filter(|(_, x)| x.alive) {
+        let Some(&cw) = wire_conn.get(w) else { continue };
+        let ci = conn_of[cw];
+        let term = |o: ObsId, v: VertId| -> Option<TermRef> {
+            if o == NO_OBS {
+                let p = proj.pos[v];
+                Some(TermRef { kind: TermKind::Junction, label: format!("branch point ({:.3}, {:.3})", p.x / MM, -p.y / MM), at: p, layers: b.signal_layers.clone() })
+            } else {
+                pad_term(o)
+            }
+        };
+        let (Some(f), Some(t)) = (term(wi.pa, wi.a), term(wi.pb, wi.b)) else { continue };
+        let c = &dec.connections[ci];
+        let same = (f.label == c.from.label && t.label == c.to.label) || (f.label == c.to.label && t.label == c.from.label);
+        let slot = if wi.pa == NO_OBS || wi.pb == NO_OBS { 0 } else if !same { 1 } else { 2 };
+        per_net.entry(wi.net).or_default()[slot] += 1;
+        if !same {
+            if wi.pa == NO_OBS || wi.pb == NO_OBS {
+                at_junction += 1;
+            } else {
+                other_pad += 1;
+            }
+            book.out_mut(ci).ghost_nm = (proj.pos[wi.b] - proj.pos[wi.a]).len();
+            term_over.insert(ci, (f, t));
+        }
+    }
+    junction_note.push_str(&format!("; {at_junction} connections end at a branch point, {other_pad} at another pad of their net's tree than planned"));
+    warnings.push(junction_note);
+    let name_of = |net: i32| model.net_name(net).map_or(String::new(), String::from);
+    let rows: Vec<String> = per_net.iter().filter(|(_, c)| c[0] + c[1] > 0).map(|(&n, c)| format!("{} {}/{}/{}", name_of(n), c[0], c[1], c[2])).collect();
+    if !rows.is_empty() {
+        warnings.push(format!("net trees per net (branch point / another pad of the tree / separate trace to the planned pad): {}", rows.join(", ")));
+    }
 }

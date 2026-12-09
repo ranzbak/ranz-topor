@@ -806,8 +806,7 @@ impl<'a> Drawer<'a> {
     /// violation more: its run would cross that wire), ties by the most room. Its violations go
     /// with it. O(sites x sizes x checker query).
     /// `class`: the plan's crossings of `w` ([`Drawer::class_crossings`]); `Some` = only sites in the
-    /// plan's class ([`Drawer::via_reach`]), their reach violations added to the price with
-    /// `[vias] reach_price`; `None` = every site.
+    /// plan's class ([`Drawer::via_reach`]), `None` = every site.
     /// r8: the chosen site's key comes last; `sizes` may hold sizes whose drill does not carry the
     /// trace (the power via rule): they pay [`carry_price`], below any short.
     #[allow(clippy::type_complexity)]

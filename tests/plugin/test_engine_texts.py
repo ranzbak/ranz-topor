@@ -63,23 +63,23 @@ def test_stop_words_name_engine_stop_reasons():
     engine produces, and every one it produces has its words (vfy-msg-contract finding 2: a literal anywhere in the
     sources passed a reworded producer)."""
     made = engine_stop_reasons()
-    assert len(made) >= 9, f"StopReason::as_str arms not found: {made}"
+    assert len(made) >= 8, f"StopReason::as_str arms not found: {made}"
     words = set(report.STOP_WORDS) - {"timeout_wall", "timeout_cpu"}
     assert not words - made, f"STOP_WORDS keys the engine never produces: {sorted(words - made)}"
     assert not made - words, f"engine stop reasons without STOP_WORDS: {sorted(made - words)}"
 
 
 def test_the_stop_words_test_sees_a_reworded_producer():
-    """Rewording one producer arm (here "re-lay budget", whose literal also stands in comments) fails the check."""
+    """Rewording one producer arm (here "round cap", whose literal also stands in comments) fails the check."""
     global CORE
     good = CORE
     try:
-        CORE = good.replace('=> "re-lay budget"', '=> "relay budget"')
+        CORE = good.replace('=> "round cap"', '=> "round limit"')
         assert CORE != good
         try:
             test_stop_words_name_engine_stop_reasons()
         except AssertionError as e:
-            assert "re-lay budget" in str(e)
+            assert "round cap" in str(e)
         else:
             raise AssertionError("a reworded stop reason producer passed the check")
     finally:

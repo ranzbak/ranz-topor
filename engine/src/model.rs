@@ -1455,14 +1455,14 @@ pub struct Options {
     /// nodes) per connection; the one retry of a failed connection uses four times this. A work cap.
     pub max_expansions: usize,
     /// Topological core (`topor.toml [optimize] pick`, TW3 / D5): the order of the final choice
-    /// and which of the four bests goes to KiCad, for `objective = "length_vias"`. `"best"`
+    /// and which of the four bests goes to KiCad. `"best"`
     /// (default) = the overall best at 100 % drawn: fewest errors (shorts first among equals),
     /// then the least `length + weight.via x vias` (`best_penalty` adds the violation price), then
     /// shrinkages (TopoR 6.3 manual pp. 72-73). `"errors"` / `"shortest"` / `"vias"` = that drawn
     /// best instead (fewest errors with the least violation price; shortest / least vias among the
     /// fewest errors). `"errors_weighted"` = `"best"` with the violation price (the order before
     /// 2026-11-10); `"errors_vias_length"` = errors, shorts, open, vias, length, shrinkages (the
-    /// default 2026-11-10 to 2026-11-18). `objective = "area"` ignores it.
+    /// default 2026-11-10 to 2026-11-18).
     pub pick: Pick,
     /// Topological core (`topor.toml [optimize] pick_shorts`, user 2026-11-12 "shorts should be
     /// in the routing criteria"): connections with a short (copper over another net's copper:
@@ -1863,8 +1863,7 @@ pub struct Options {
     /// the forces of the copper around it balance (Dayan & Dai 1991; TopoR FreeStyle "Shift
     /// vias", 6.3 manual p. 179; Luzin-Popov 2013 p. 3), equal clearance between two neighbours,
     /// and the drawing takes that site first. A move never raises the predicted violations.
-    /// Own pads push too (force only, no rule). Needs `search_length == "taut"` (skipped with a
-    /// warning otherwise: the "even" corridor is no wire path).
+    /// Own pads push too (force only, no rule). Taut is the only length model.
     pub via_relocate: bool,
     /// 5.4 (`[vias] between_crossings`): a via sits strictly between the two events of its
     /// interval (crossings, tees, one-layer triangles, narrow passes), never in a crossing's own
