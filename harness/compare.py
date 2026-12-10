@@ -30,6 +30,7 @@ Complexity: the runs; the band crossing count is O(S log S + pairs in shared gri
 """
 from __future__ import annotations
 
+from toporlib.drc import fmt_split
 import argparse
 import concurrent.futures as cf
 import fcntl
@@ -381,7 +382,7 @@ def rows(b: dict, c: dict | None, plan_only: bool) -> list[tuple]:
         bd, cd = b.get("drawn"), (c or {}).get("drawn")
         r += [
             ("drawn: routed / connections", _frac(bd), _frac(cd)),
-            ("drawn: DRC routing_new", g(bd, "routing_new"), g(cd, "routing_new")),
+            ("drawn: DRC new (split)", fmt_split((bd or {}).get("drc_by_type_new")), fmt_split((cd or {}).get("drc_by_type_new"))),
             ("drawn: DRC unconnected", g(bd, "unconnected"), g(cd, "unconnected")),
             ("drawn: engine violations", g(bd, "violations"), g(cd, "violations")),
             ("drawn: vias", g(bd, "vias"), g(cd, "vias")),

@@ -45,6 +45,7 @@ import math
 import os
 import sys
 import textwrap
+from toporlib.drc import fmt_split
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -1494,7 +1495,7 @@ def main(argv: list[str] | None = None) -> int:
             keep = ("routed", "connections", "unconnected", "routing_new", "drc_by_type_new", "vias", "vias_hand", "detour",
                     "runtime_s", "router_s", "router_cpu_s", "timeout_s", "timeout_clock", "status", "stop_reason",
                     "cleanup_unstable", "engine_version")
-            txt = (f"{m['routed']}/{m['connections']} routed, KiCad DRC {m['routing_new']} new routing violations / "
+            txt = (f"{m['routed']}/{m['connections']} routed, KiCad DRC new {fmt_split(m.get('drc_by_type_new'))} / "
                    f"{m['unconnected']} unconnected, {m['vias']} vias (expected {m['vias_hand']}); balls as expected "
                    f"{s['balls_as_expected']}/{s['balls']}; escape layer differs on {len(s['escape_layer_mismatch'])}, via "
                    f"count on {len(s['via_count_mismatch'])}, detours {len(s['detours'])}"

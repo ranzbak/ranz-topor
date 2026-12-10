@@ -12,6 +12,8 @@ from __future__ import annotations
 import json
 import math
 import sys
+from toporlib.drc import fmt_split
+from collections import Counter
 from pathlib import Path
 
 import matplotlib
@@ -186,7 +188,8 @@ def judge(pat: Pat, segs, vias, m: dict, drc: list[dict]) -> dict:
     e = pat.expect
     ref_len = sum(plen(t.pts) for t in pat.ref_tracks)
     r = {"routed": f"{m.get('routed')}/{m.get('connections')}", "drc_new": len([v for v in drc if v["type"] != "unconnected_items"]),
-         "drc_types": sorted({v["type"] for v in drc}), "unconnected": m.get("unconnected"), "vias": len(vias),
+         "drc_types": sorted({v["type"] for v in drc}),
+         "drc_split": fmt_split(dict(Counter(v["type"] for v in drc if v["type"] != "unconnected_items"))), "unconnected": m.get("unconnected"), "vias": len(vias),
          "len": round(ln, 3), "ref_len": round(ref_len, 3), "layers": {k: sorted(v) for k, v in sorted(layers.items())},
          "free_angle_segments": sum(0 if _octi(p) else 1 for _, _, _, p in new if len(p) == 2), "valid": m.get("valid"),
          "bends": bends(new), "detour": round(ln / ref_len, 3) if ref_len else None}
@@ -247,7 +250,7 @@ def main(argv: list[str] | None = None) -> int:
             r = judge(pat, segs, vias, m, drc)
             summ[name][c] = r
             types = ", ".join(t for t in r["drc_types"] if t != "unconnected_items")
-            _base(ax[k], pat, f"topor {c}: {r['verdict']}\nDRC new {r['drc_new']}{' (' + types + ')' if types else ''}, "
+            _base(ax[k], pat, f"topor {c}: {r['verdict']}\nDRC new {r['drc_new']}{' (' + types + ')' if types else ''} [{r['drc_split']}], "
                               f"unconnected {r['unconnected']}, vias {r['vias']}\n{r['len']:.2f} mm (x{r['detour']}), "
                               f"free-angle {r['free_angle_segments']}, bends {sum(r['bends'].values())}")
             _copper(ax[k], [s for s in segs if not _is_kept(s, pat)], vias)

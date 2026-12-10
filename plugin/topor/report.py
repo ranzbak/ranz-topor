@@ -23,6 +23,7 @@ from toporlib.compass import summary_line as compass_summary_line
 from toporlib.compass import table_md as compass_table_md
 from toporlib import plandump
 from toporlib.detour import detour_line, detour_stats
+from toporlib.drc import split_new
 from toporlib.units import MM
 
 from .messages import CUT_TEXT
@@ -255,6 +256,19 @@ def _na(v, fmt="{}"):
     return "n/a" if v is None else fmt.format(v)
 
 
+def _drc_line(f: dict) -> str:
+    """"DRC new: shorts a · crossings b · clearance c · hole d · other e · pre-existing p · unconnected u" (a count
+    at KiCad's cap 199/499 prints ">=n"); the old one-total form when the run has no per-type counts."""
+    by = f.get("drc_by_type_new")
+    if by is None and f.get("routing_new") is not None:
+        return (f"DRC new {_na(f.get('routing_new'))} · pre-existing {_na(f.get('preexisting'))} · "
+                f"unconnected {_na(f.get('unconnected'))}")
+    s = split_new(by)
+    c = lambda k: f"{'>=' if k in s['caps'] else ''}{s[k]}"  # noqa: E731
+    return (f"DRC new: shorts {c('short')} · crossings {c('cross')} · clearance {c('clear')} · hole {c('hole')} · "
+            f"other {c('other')} · pre-existing {_na(f.get('preexisting'))} · unconnected {_na(f.get('unconnected'))}")
+
+
 def _types(d) -> str:
     return " (" + ", ".join(f"{k} {v}" for k, v in sorted(d.items())) + ")" if d else ""
 
@@ -322,8 +336,7 @@ class RunReport:
             f"Vias {_na(f.get('vias'))} (current board {_na(f.get('vias_before'))})",
             f"Length outside pads {_na(f.get('length_mm'))} mm"
             + (f" (current {f['length_before_mm']} mm)" if f.get("length_before_mm") is not None else ""),
-            f"DRC new {_na(f.get('routing_new'))} · pre-existing {_na(f.get('preexisting'))} · "
-            f"unconnected {_na(f.get('unconnected'))}",
+            _drc_line(f),
         ]
         if f.get("detour_line"):
             lines.append(f"Detours {f['detour_line']}")
