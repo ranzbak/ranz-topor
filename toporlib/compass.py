@@ -41,7 +41,7 @@ import re
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from .drc import as_dict, net_name, nets_of
+from .drc import as_dict, fmt_split, net_name, nets_of
 from .units import MM, mm_to_nm
 
 DETOUR_FLAG = 1.5  # the user's no-detours mark (memory no-detours): a flag in the table, never a gate
@@ -298,6 +298,7 @@ def build(route: dict, drc_new=None, unconnected_new: int | None = None, *, reac
         "drawn_violations": len(viols),
         "drawn_shrinkages": (cp or {}).get("drawn_shrinkages"),
         "kicad_routing_new": None if drc_new is None else len(list(drc_new)),
+        "kicad_by_type_new": None if drc_new is None else dict(Counter(as_dict(v)["type"] for v in drc_new)),
         "join": {"radius_mm": drc_radius_mm, "nets": join_nets},
         "kicad_only_by_type": dict(kicad_only),
         "violations": drawn_rows,
@@ -407,8 +408,9 @@ def table_md(cp: dict, *, max_conns: int = 15) -> list:
         lines.append(f"| {r['label']} | {p}{pc} | {_n(r['predicted_clean'])} | {_n(r['drawn'])}{dc} | {_n(r['kicad'])} |")
     lines += ["", f"Totals: plan predicts {_n(cp.get('predicted_violations'))} violations"
               + (f" (TopoR loop pick: {cp['loop_predicted']})" if cp.get("loop_predicted") is not None else "")
-              + f"; drawn {cp.get('drawn_violations')} violations; KiCad {_n(cp.get('kicad_routing_new'))} new routing "
-              "items. Shrinkage row: necked stretches planned / drawn (no violation)."]
+              + f"; drawn {cp.get('drawn_violations')} violations; KiCad new routing items "
+              f"{fmt_split(cp['kicad_by_type_new']) if cp.get('kicad_by_type_new') is not None else _n(cp.get('kicad_routing_new'))}."
+              " Shrinkage row: necked stretches planned / drawn (no violation)."]
     for f in cp.get("flags") or []:
         lines.append(f"- {f}")
     for n in cp.get("notes") or []:

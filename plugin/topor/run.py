@@ -45,7 +45,7 @@ from toporlib import compass as compass_mod
 from toporlib import drcloop, pcbfile
 from toporlib import rules as rules_mod
 from toporlib import edge_zero as edge_zero_mod
-from toporlib.drc import classify, new_routing, run_drc
+from toporlib.drc import classify, fmt_split, new_routing, run_drc
 from toporlib.drcloop import DrcJudgement
 from toporlib import kicad_cli
 from toporlib.kicad_cli import KicadCliCancelled, KicadCliTimeout
@@ -1424,7 +1424,7 @@ class _RunFlow:
         log.line(f"routed {out.routed}/{out.total}, stop {out.stop_reason}, router {out.router_s:.1f} s (optimizing "
                  f"{out.optimize_s:.1f} s, CPU {out.optimize_cpu_s:.1f} s; drawing {out.draw_s:.1f} s), CPU {out.router_cpu_s:.1f} s, "
                  f"{rr.get('threads_used', '?')} threads, {rr.get('iterations', '?')} cycles (picked run), rounds {out.rounds}, "
-                 f"routing_new {classified['routing_new']}, unconnected_new {inc['unconnected_new']}, {time_limit_text(out.time_limit)}")
+                 f"DRC new {fmt_split(classified.get('by_type_new'), classified.get('by_type_preexisting'))}, unconnected_new {inc['unconnected_new']}, {time_limit_text(out.time_limit)}")
         self.drc_src = self.routed_dir / "drc-routed.json"
         return mismatch
 

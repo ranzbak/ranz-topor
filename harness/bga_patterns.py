@@ -1492,10 +1492,10 @@ def main(argv: list[str] | None = None) -> int:
         if mf.exists():  # a route_board run: one result.json for the README
             m = json.loads(mf.read_text())
             s = cmp["summary"]
-            keep = ("routed", "connections", "unconnected", "routing_new", "drc_by_type_new", "vias", "vias_hand", "detour",
+            keep = ("routed", "connections", "unconnected", "routing_new", "drc_by_type_new", "drc_by_type_pre", "vias", "vias_hand", "detour",
                     "runtime_s", "router_s", "router_cpu_s", "timeout_s", "timeout_clock", "status", "stop_reason",
                     "cleanup_unstable", "engine_version")
-            txt = (f"{m['routed']}/{m['connections']} routed, KiCad DRC new {fmt_split(m.get('drc_by_type_new'))} / "
+            txt = (f"{m['routed']}/{m['connections']} routed, KiCad DRC new {fmt_split(m.get('drc_by_type_new'), m.get('drc_by_type_pre'))} / "
                    f"{m['unconnected']} unconnected, {m['vias']} vias (expected {m['vias_hand']}); balls as expected "
                    f"{s['balls_as_expected']}/{s['balls']}; escape layer differs on {len(s['escape_layer_mismatch'])}, via "
                    f"count on {len(s['via_count_mismatch'])}, detours {len(s['detours'])}"

@@ -71,11 +71,11 @@ def test_m3_caption_has_required_fields():
                         "partial": 0, "failed": 1, "vias": 2, "iterations": 5,
                         "length_by_layer_mm": {}, "threads_used": 4},
               "routed_all": {"arcs": 0}, "orig_all": {},
-              "routed_drc": {"routing_new": 3, "incomplete": {"unconnected_items": 1}},
+              "routed_drc": {"routing_new": 3, "by_type_new": {"clearance": 2, "shorting_items": 1}, "incomplete": {"unconnected_items": 1}},
               "router_s": 1.234}
     text = progress.m3_caption("T", result, 4)
     assert "9/10 connections" in text and "vias 2" in text
-    assert "DRC routing 3" in text and "unconnected 1" in text and "router 1.23 s" in text
+    assert "DRC new short 1 cross 0 clear 2 hole 0 other 0" in text and "unconnected 1" in text and "router 1.23 s" in text
     assert "detours" not in text
     result["detour"] = detour_stats([_c(1, 20_000_000, 10_000_000)])
     assert text in progress.m3_caption("T", result, 4)

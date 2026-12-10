@@ -153,7 +153,7 @@ def test_progress_m3_caption_and_path(engine, fixture_board, tmp_path):
     assert "vias " in l1 and "arcs " in l1 and "iters " in l1
     # the input pcb sha12 ends line 1 (res carries the full sha256)
     assert l1.endswith(f", pcb {res['pcb_sha256'][:12]}")
-    assert l2.startswith("DRC routing ") and "B.Cu" in l2
+    assert l2.startswith("DRC new short ") and "B.Cu" in l2
     assert l2.endswith(" threads")
     # M3-R11: line 3 is the detour summary, present only when detour stats exist
     d = progress.detour_caption(res.get("detour"))
@@ -301,7 +301,7 @@ def test_progress_m4_name_and_caption_lines(engine, fixture_board, tmp_path):
     stop = (res["router_report"] or {}).get("stop_reason")
     assert stop, "the engine reports a stop_reason"
     assert lines[-1] == f"stop_reason: {stop}"  # the last caption line
-    assert lines[0].startswith("A0: ") and lines[1].startswith("DRC routing ")
+    assert lines[0].startswith("A0: ") and lines[1].startswith("DRC new short ")
     # bench columns of the result: detour, stop_reason and vias/net
     cols = res["columns"]
     assert set(cols) == {"detour", "stop_reason", "vias_per_net"}

@@ -66,7 +66,7 @@ def _panel(ax, pat, segs, vias, title, view, drc=None):
 def _drc_text(run: Path):
     for f in glob.glob(str(run / "*--metrics.json")):
         m = json.load(open(f))
-        return f"DRC new {fmt_split(m.get('drc_by_type_new'))}, unconnected {m.get('unconnected', '?')}"
+        return f"DRC new {fmt_split(m.get('drc_by_type_new'), m.get('drc_by_type_pre'))}, unconnected {m.get('unconnected', '?')}"
     return None
 
 

@@ -260,10 +260,10 @@ def _drc_line(f: dict) -> str:
     """"DRC new: shorts a · crossings b · clearance c · hole d · other e · pre-existing p · unconnected u" (a count
     at KiCad's cap 199/499 prints ">=n"); the old one-total form when the run has no per-type counts."""
     by = f.get("drc_by_type_new")
-    if by is None and f.get("routing_new") is not None:
+    if by is None:  # DRC unknown (or an old run without the split): the one-total form prints n/a itself
         return (f"DRC new {_na(f.get('routing_new'))} · pre-existing {_na(f.get('preexisting'))} · "
                 f"unconnected {_na(f.get('unconnected'))}")
-    s = split_new(by)
+    s = split_new(by, f.get("drc_by_type_pre"))
     c = lambda k: f"{'>=' if k in s['caps'] else ''}{s[k]}"  # noqa: E731
     return (f"DRC new: shorts {c('short')} · crossings {c('cross')} · clearance {c('clear')} · hole {c('hole')} · "
             f"other {c('other')} · pre-existing {_na(f.get('preexisting'))} · unconnected {_na(f.get('unconnected'))}")

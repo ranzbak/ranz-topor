@@ -42,6 +42,7 @@ import json
 import math
 import shutil
 from pathlib import Path
+from toporlib.drc import fmt_split
 
 MM = 1_000_000
 EPS_NM = 1
@@ -582,7 +583,7 @@ def render(meta: dict, drc: dict | None, out_png: Path) -> Path:
             text = (f"{meta['name']}: problem ({len(meta['terminals'])} boundary terminals magenta; yellow = {meta.get('note') or 'marks'}"
                     + (f"; red = {next((m.get('note') for m in meta['marks'] if m.get('note')), '') or 'extra points'}" if extra else "") + ")")
         else:
-            d = "" if drc is None else (f"; KiCad DRC: {drc['routing_new']} routing violations"
+            d = "" if drc is None else (f"; KiCad DRC: {fmt_split(drc['routing'])}"
                                         + (f" (+{drc['routing_hand_own']} of the hand board's own)" if drc["routing_hand_own"] else "")
                                         + f", {drc['unconnected_new']} unconnected"
                                         + (f" (+{drc['unconnected_pour']} pour pieces joined outside)" if drc["unconnected_pour"] else "")

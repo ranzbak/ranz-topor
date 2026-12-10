@@ -436,7 +436,7 @@ def drc_new(report) -> tuple[int, str]:
     except (TypeError, ValueError):
         n = 0
     by = f.get("drc_by_type_new") or {}
-    sp = split_new(by)  # shorts, crossings, clearance... each its own number; a count at KiCad's cap is ">="
+    sp = split_new(by, f.get("drc_by_type_pre"))  # shorts, crossings, clearance... each its own number; a count at KiCad's cap is ">="
     types = ", ".join(f"{k} {'>=' if k in sp['caps'] else ''}{sp[k]}" for k in ("short", "cross", "clear", "hole", "other") if sp[k])
     return n, types
 
@@ -461,7 +461,8 @@ def summary_parts(report) -> tuple[str, list, list]:
             m = re.match(r"DRC new (\d+)", ln)
             n = int(m.group(1)) if m else 0
     tmpl = WORDING["preview"]["drc_alert"]
-    alert = "" if not n else tmpl.format(n=n, types=types) if types else tmpl.replace(" ({types})", "").format(n=n)
+    shown = f">={n}" if ">=" in types else n  # a capped type makes the total a lower bound too
+    alert = "" if not n else tmpl.format(n=shown, types=types) if types else tmpl.replace(" ({types})", "").format(n=shown)
     return alert, key, rest
 
 
