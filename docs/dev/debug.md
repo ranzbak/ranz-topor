@@ -16,6 +16,7 @@ key or a `.kicad_pcb` path (only read, never written).
 | [`topo_route`, `probe`](#engine-only-topo_route-probe) | What does the engine alone do with this model and these options? |
 | [`tools/prof_run.sh`](#profiling-a-run-toolsprof_runsh) | Where does the time go? |
 | [`harness.predict_vs_drawn`](#predicted-vs-drawn-vs-kicad-drc-harnesspredict_vs_drawn), [`plan.json.gz`](#the-plan-of-the-drawn-row-planjsongz) | Is a fault in the plan or in the drawing? |
+| `harness.plan_count` (docstring) | How many plan problems by type (over-full, via sites, same-layer crossings, open), and which KiCad DRC items sit at them? |
 | [`harness/copper_check.py`](#reading-copper-as-numbers-harnesscopper_checkpy) | What is wrong with this routed copper, as numbers? |
 | [`harness.cleanup_check`](#kicads-cleanup-tracks--vias-replayed-harnesscleanup_check) | Does the copper survive KiCad's Cleanup Tracks & Vias? |
 | [`tools/copper_guard.sh`](#is-the-copper-still-the-same-toolscopper_guardsh) | Did a refactor move copper? |
