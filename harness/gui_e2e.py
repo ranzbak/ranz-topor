@@ -51,6 +51,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from toporlib.drc import fmt_split
 
 ROOT = Path(__file__).resolve().parents[1]
 X_TIMEOUT_S = 30.0  # one xdotool / wmctrl / xwd call; a hung X tool must not hang the run
@@ -1233,7 +1234,7 @@ def run(a) -> int:
                     f"{len(shown)} images, {len(rounds)} distinct run/round")
         e.check("result accepted, routing_new 0", m.get("status") == "accepted" and m["routing_new"] == 0,
                 f"routed {m.get('routed')}/{m.get('connections')}, unconnected {m['unconnected']} "
-                f"(hand {m['unconnected_hand']}), routing_new {m['routing_new']}, vias {m['vias']}")
+                f"(hand {m['unconnected_hand']}), DRC new {fmt_split(m.get('drc_by_type_new'), m.get('drc_by_type_pre'))}, vias {m['vias']}")
         if a.harness:
             h = json.loads(Path(a.harness).read_text())
             keys = ("routed", "connections", "unconnected", "routing_new", "vias")

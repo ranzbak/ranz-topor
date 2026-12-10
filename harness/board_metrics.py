@@ -59,7 +59,7 @@ def board_metrics(routed: Path, input_pcb: Path, hand: Path, *, work: Path, repo
     cls = classify(routed_drc, base, created, unconnected_baseline=hand_drc)
     m = {"board": name, "unconnected": len(routed_drc.unconnected), "unconnected_hand": len(hand_drc.unconnected),
          "unconnected_input": len(base.unconnected), "routing_new": cls["routing_new"],
-         "drc_by_type_new": cls["by_type_new"],
+         "drc_by_type_new": cls["by_type_new"], "drc_by_type_pre": cls["by_type_preexisting"],
          "vias": len(pcbfile.find_items(rtext, ("via",))),
          "tracks": len(pcbfile.find_items(rtext, ("segment", "arc"))), "items_new": len(created)}
     if report_dir is not None:
@@ -106,7 +106,7 @@ def main(argv: list[str] | None = None) -> int:
     m = board_metrics(a.routed, a.input, a.hand, work=work, report_dir=a.report_dir, png=a.png, name=a.name)
     if a.out:
         a.out.write_text(json.dumps(m, indent=1))
-    print(json.dumps({k: v for k, v in m.items() if k != "drc_by_type_new"}))
+    print(json.dumps({k: v for k, v in m.items() if k not in ("drc_by_type_new", "drc_by_type_pre")}))
     return 0
 
 

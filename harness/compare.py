@@ -30,6 +30,7 @@ Complexity: the runs; the band crossing count is O(S log S + pairs in shared gri
 """
 from __future__ import annotations
 
+from toporlib.drc import fmt_split
 import argparse
 import concurrent.futures as cf
 import fcntl
@@ -347,7 +348,7 @@ def drawn_metrics(run: Path) -> dict:
         route = json.loads(rp.read_text()).get("route", {})
         viol = Counter(v.get("class") or v.get("kind") or "?" for v in route.get("violations", []))
     return {"routed": m.get("routed"), "connections": m.get("connections"), "unconnected": m.get("unconnected"),
-            "routing_new": m.get("routing_new"), "drc_by_type_new": m.get("drc_by_type_new"), "vias": m.get("vias"),
+            "routing_new": m.get("routing_new"), "drc_by_type_new": m.get("drc_by_type_new"), "drc_by_type_pre": m.get("drc_by_type_pre"), "vias": m.get("vias"),
             "cleanup_unstable": m.get("cleanup_unstable"), "violations": sum(viol.values()),
             "violations_by_class": dict(viol), "cpu_s": m.get("router_cpu_s"), "stop_reason": m.get("stop_reason"),
             "png": m.get("png")}
@@ -381,7 +382,7 @@ def rows(b: dict, c: dict | None, plan_only: bool) -> list[tuple]:
         bd, cd = b.get("drawn"), (c or {}).get("drawn")
         r += [
             ("drawn: routed / connections", _frac(bd), _frac(cd)),
-            ("drawn: DRC routing_new", g(bd, "routing_new"), g(cd, "routing_new")),
+            ("drawn: DRC new (split)", fmt_split((bd or {}).get("drc_by_type_new"), (bd or {}).get("drc_by_type_pre")), fmt_split((cd or {}).get("drc_by_type_new"), (cd or {}).get("drc_by_type_pre"))),
             ("drawn: DRC unconnected", g(bd, "unconnected"), g(cd, "unconnected")),
             ("drawn: engine violations", g(bd, "violations"), g(cd, "violations")),
             ("drawn: vias", g(bd, "vias"), g(cd, "vias")),

@@ -33,6 +33,7 @@ import json
 import os
 import sys
 import time
+from toporlib.drc import fmt_split
 from pathlib import Path
 
 
@@ -207,6 +208,7 @@ def route_board(board: str, out_dir: Path, *, overrides: dict | None = None, tim
         "unconnected_input": len(base.unconnected),
         "routing_new": cls["routing_new"],
         "drc_by_type_new": cls["by_type_new"],
+        "drc_by_type_pre": cls["by_type_preexisting"],
         "dangling": {k: cls["incomplete"][k] for k in ("track_dangling", "via_dangling")},
         "vias": _count_vias(routed_pcb),
         "vias_hand": _count_vias(hand.pcb),
@@ -336,7 +338,7 @@ def summary(m: dict) -> str:
         f"route_board {m['board']}: status {m['status']}, engine {m['engine_version']}",
         f"  routed {m['routed']}/{m['connections']} ({m['routed_pct']} %)",
         f"  DRC unconnected {m['unconnected']} (hand {m['unconnected_hand']}, input {m['unconnected_input']}), "
-        f"routing_new {m['routing_new']}",
+        f"DRC new {fmt_split(m.get('drc_by_type_new'), m.get('drc_by_type_pre'))}",
         f"  vias {m['vias']} (hand {m['vias_hand']}), detour {dl}, ladder warnings {m['ladder_warnings']}",
         f"  runtime {m['runtime_s']} s (run flow {m['run_flow_s']} s, router {m['router_s']} s, CPU {m['router_cpu_s']} s; limit {m['timeout_s']} {m['timeout_clock']}"
         + (f", reached during {m.get('limit_step') or 'the run'}, {m.get('overrun_s')} s past it" if m.get("limit_reached") else "")

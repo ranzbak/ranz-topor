@@ -143,7 +143,7 @@ def route(board_copy: str, options: dict | None = None) -> dict:
     out = {
         "run_id": run_id, "status": m["status"], "routed": m["routed"], "connections": m["connections"],
         "routed_pct": m.get("routed_pct"), "unconnected": m["unconnected"], "unconnected_hand": m.get("unconnected_hand"),
-        "routing_new": m["routing_new"], "vias": m["vias"], "vias_hand": m.get("vias_hand"), "detour": m.get("detour"),
+        "routing_new": m["routing_new"], "drc_by_type_new": m.get("drc_by_type_new"), "vias": m["vias"], "vias_hand": m.get("vias_hand"), "detour": m.get("detour"),
         "runtime_s": m["runtime_s"], "router_s": m.get("router_s"), "stop_reason": m.get("stop_reason"),
         "png": m.get("png"), "report_dir": m.get("report_dir"), "settings_from_topor_toml": sets,
         "variants": None,

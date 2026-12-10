@@ -846,9 +846,29 @@ def test_preflight_buttons_help_left_cancel_route_right_route_primary(app):
         d.Destroy()
 
 
+def test_drc_split_line_caps_and_alert_fallback(tmp_path):
+    """user 2026-12-10: DRC new is split by type; a count at KiCad's cap prints ">="; the alert survives from the line."""
+    from topor.report import RunReport
+    from toporlib.drc import fmt_split
+    assert fmt_split({"shorting_items": 199, "tracks_crossing": 73, "clearance": 499, "hole_clearance": 158,
+                      "silk_overlap": 3}) == "short >=199 cross 73 clear >=499 hole 158 other 3"
+    assert fmt_split(None) == "n/a"  # unknown DRC is not zeros
+    # KiCad caps the RAW count: new 195 + pre-existing 4 = 199 is a cap
+    assert fmt_split({"hole_clearance": 195}, {"hole_clearance": 4}).endswith("hole >=195 other 0")
+    r = _drc_report(tmp_path)
+    r.facts["drc_by_type_new"] = {"shorting_items": 199, "tracks_crossing": 2, "clearance": 7}
+    line = next(ln for ln in r.summary_lines() if ln.startswith("DRC new"))
+    assert line.startswith("DRC new: shorts >=199 · crossings 2 · clearance 7 · hole 0 · other 0 · pre-existing 0")
+    r.facts.pop("drc_by_type_new"); r.facts["routing_new"] = None  # DRC unknown: n/a, never zeros
+    assert next(ln for ln in r.summary_lines() if ln.startswith("DRC new")).startswith("DRC new n/a")
+    r.facts["drc_by_type_new"] = {"shorting_items": 199, "tracks_crossing": 2, "clearance": 7}
+    r.facts["routing_new"] = None  # parser fallback: the number comes from the summary line
+    assert ui_wx.summary_parts(r)[0].startswith("⚠ DRC new >=208 ")
+
+
 def test_summary_parts_key_facts_first_alert_and_no_report_path(tmp_path):
     alert, key, rest = ui_wx.summary_parts(_drc_report(tmp_path))
-    assert alert == "⚠ DRC new 9 (clearance 8, shorting_items 1) — see findings"
+    assert alert == "⚠ DRC new 9 (short 1, clear 8) — see findings"
     assert [k.split()[0] for k in key] == ["Routed", "DRC", "Vias", "Length"]
     assert not any(ln.startswith("Report: ") for ln in rest + key)
     assert rest[0].startswith("Topor 0.4.0")

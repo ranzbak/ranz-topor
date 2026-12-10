@@ -624,11 +624,11 @@ writes) as KiCad renders them (F.Cu, B.Cu, outline), each as its own image under
 pane; the two panes scroll together. New copper is drawn with a highlight halo, and the open connections (KiCad's
 DRC *unconnected items* after the zone refill, before and after routing) are drawn as blue lines between the items
 that are still apart; the legend swatches sit top right. **Zoom**: Fit, 100 %, 200 % (Ctrl + mouse wheel steps it).
-The **Summary** pane is the top of the run report, the facts to decide on first and bold — routed/total, *DRC new /
-pre-existing / unconnected*, vias (vs. current board), length outside pads — and the rest smaller below:
+The **Summary** pane is the top of the run report, the facts to decide on first and bold — routed/total, *DRC new
+(shorts / crossings / clearance / hole / other, each its own number) / pre-existing / unconnected*, vias (vs. current board), length outside pads — and the rest smaller below:
 partial/failed, detours, why the router stopped, scope and policy, settings and findings.
 
-The *DRC new* number comes from KiCad's DRC of the routed copy — it is the number to decide on: when it is above 0
+The *DRC new* numbers come from KiCad's DRC of the routed copy — they are the numbers to decide on; a count shown as *>=199* or *>=499* is KiCad's own cap, the real count is higher. When they are above 0
 the Summary starts with a red line *⚠ DRC new N (types) — see findings*, and the findings list below the images
 (the pre-flight's list, now with the findings after routing) has
 [`DRC_NEW_VIOLATIONS`](troubleshoot.md#drc_new_violations) with the first places (nets, position in mm). New

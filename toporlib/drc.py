@@ -338,3 +338,34 @@ def ratsnest_caption(marks: dict) -> str:
     if marks["rings"]:
         parts.append(f"{len(marks['rings'])} not joined to their pour (rings)")
     return (" · " + ", ".join(parts)) if parts else ""
+
+
+#: KiCad's own per-type caps (drc_engine.cpp ERROR_LIMIT / EXTENDED_ERROR_LIMIT): a count at one is a cap, not data
+KICAD_CAPS = (199, 499)
+_SPLIT = (("short", ("shorting_items",)), ("cross", ("tracks_crossing",)), ("clear", ("clearance",)),
+          ("hole", ("hole_clearance",)))
+
+
+def split_new(by_type: dict | None, by_pre: dict | None = None) -> dict:
+    """{short, cross, clear, hole, other, caps}: ``by_type_new`` summed into the five numbers every DRC line prints
+    (user 2026-12-10: shorts are not clearance are not other errors). KiCad caps the RAW count per type (new +
+    pre-existing, ``by_pre`` = by_type_preexisting), so the cap test adds both; a capped key means the number is a
+    lower bound: ``caps`` lists the keys. O(types)."""
+    by, pre = by_type or {}, by_pre or {}
+    raw = lambda t: by.get(t, 0) + pre.get(t, 0)  # noqa: E731
+    out = {k: sum(by.get(t, 0) for t in ts) for k, ts in _SPLIT}
+    named = {t for _, ts in _SPLIT for t in ts}
+    out["other"] = sum(c for t, c in by.items() if t not in named)
+    out["caps"] = sorted(k for k, ts in _SPLIT if any(raw(t) in KICAD_CAPS for t in ts))
+    if any(raw(t) in KICAD_CAPS for t in set(by) | set(pre) if t not in named):
+        out["caps"].append("other")
+    return out
+
+
+def fmt_split(by_type: dict | None, by_pre: dict | None = None, sep: str = " ") -> str:
+    """"short 4 cross 2 clear 89 hole 29 other 0", a capped count as ">=199"; "n/a" when the DRC is unknown
+    (``by_type`` None). O(types)."""
+    if by_type is None:
+        return "n/a"
+    s = split_new(by_type, by_pre)
+    return sep.join(f"{k} {'>=' if k in s['caps'] else ''}{s[k]}" for k in ("short", "cross", "clear", "hole", "other"))

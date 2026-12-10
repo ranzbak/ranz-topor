@@ -334,7 +334,7 @@ Routed {routed}/{total} connections · {nets} nets · {layers} layers
 Partial {partial} · failed {failed}
 Vias {vias} (current board {vias_before})
 Length outside pads {length_mm} mm (current {length_before_mm} mm)
-DRC new {routing_new} · pre-existing {preexisting} · unconnected {unconnected}
+DRC new: shorts {s} · crossings {c} · clearance {cl} · hole {h} · other {o} · pre-existing {preexisting} · unconnected {unconnected} (a count at KiCad's cap 199/499 prints ">=n"; "DRC new n/a" when the DRC is unknown)
 Detours {detour_line}
 Stopped: {stop_reason} after {iterations} iterations, {elapsed_s} s, {threads} threads
 Scope {scope} · existing copper {existing_copper} · locked {respect_locked}
@@ -694,7 +694,7 @@ title/label/button/checkbox/choice/heading/text).
 | report | sum_partial | text | Partial {partial} · failed {failed} |
 | report | sum_vias | text | Vias {vias} (current board {vias_before}) |
 | report | sum_length | text | Length outside pads {length_mm} mm (current {length_before_mm} mm) |
-| report | sum_drc | text | DRC new {routing_new} · pre-existing {preexisting} · unconnected {unconnected} |
+| report | sum_drc | text | DRC new: shorts {s} · crossings {c} · clearance {cl} · hole {h} · other {o} · pre-existing {preexisting} · unconnected {unconnected} (a count at KiCad's cap 199/499 prints ">=n"; "DRC new n/a" when the DRC is unknown) |
 | report | sum_detours | text | Detours {detour_line} |
 | report | sum_stopped | text | Stopped: {stop_reason} after {iterations} iterations, {elapsed_s} s, {threads} threads |
 | report | sum_scope | text | Scope {scope} · existing copper {existing_copper} · locked {respect_locked} |

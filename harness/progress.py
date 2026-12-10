@@ -5,6 +5,7 @@ import argparse
 import datetime
 import json
 import tempfile
+from toporlib.drc import fmt_split
 from pathlib import Path
 
 from harness import bench
@@ -75,7 +76,7 @@ def m3_caption(task: str, result: dict, threads: int) -> str:
              f"vias {rt.get('vias', 0)}, arcs {r['arcs']}, "
              f"iters {rt.get('iterations')}"
              f"{_sha_suffix(result)}")
-    line2 = (f"DRC routing {drc['routing_new']} preexisting {drc.get('routing_preexisting', 0)}, "
+    line2 = (f"DRC new {fmt_split(drc.get('by_type_new'), drc.get('by_type_preexisting'))} preexisting {drc.get('routing_preexisting', 0)}, "
              f"unconnected {drc['incomplete']['unconnected_items']}"
              f"{_pre_unc(drc)}, "
              f"outside pads {rt.get('outside_mm') or 0.0:.1f} mm, "

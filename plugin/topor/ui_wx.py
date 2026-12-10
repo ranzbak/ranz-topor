@@ -30,6 +30,7 @@ import wx
 from .config import PINNED_LINE_CODES, Config, plugin_value, unreleased_allowed
 from .schema import SETTINGS_BY_KEY, available
 from .findings import Finding
+from toporlib.drc import split_new
 from .ports import Decision, DialogState, Progress, RunSummary, UiPort
 
 from .preview import PREVIEW_HIGHLIGHT_RGB
@@ -435,12 +436,13 @@ def drc_new(report) -> tuple[int, str]:
     except (TypeError, ValueError):
         n = 0
     by = f.get("drc_by_type_new") or {}
-    types = ", ".join(f"{t} {c}" for t, c in sorted(by.items(), key=lambda kv: (-kv[1], kv[0])))
+    sp = split_new(by, f.get("drc_by_type_pre"))  # shorts, crossings, clearance... each its own number; a count at KiCad's cap is ">="
+    types = ", ".join(f"{k} {'>=' if k in sp['caps'] else ''}{sp[k]}" for k in ("short", "cross", "clear", "hole", "other") if sp[k])
     return n, types
 
 
 #: summary lines shown bold at the top of the preview's Summary (the facts to decide on), by their first word
-SUMMARY_KEY_PREFIXES = ("Routed ", "DRC new ", "Vias ", "Length ")
+SUMMARY_KEY_PREFIXES = ("Routed ", "DRC new", "Vias ", "Length ")
 
 
 def summary_parts(report) -> tuple[str, list, list]:
@@ -452,10 +454,15 @@ def summary_parts(report) -> tuple[str, list, list]:
     rest = [ln for ln in lines if ln not in key and not ln.startswith("Report: ")]
     n, types = drc_new(report)
     if not n:
-        m = next((re.match(r"DRC new (\d+)", ln) for ln in key if ln.startswith("DRC new ")), None)
-        n = int(m.group(1)) if m else 0
+        ln = next((ln for ln in key if ln.startswith("DRC new")), "")
+        if ln.startswith("DRC new:"):  # the split line: shorts a · crossings b · clearance c · hole d · other e · ...
+            n = sum(int(x) for x in re.findall(r"(?:shorts|crossings|clearance|hole|other) >?=?(\d+)", ln))
+        else:
+            m = re.match(r"DRC new (\d+)", ln)
+            n = int(m.group(1)) if m else 0
     tmpl = WORDING["preview"]["drc_alert"]
-    alert = "" if not n else tmpl.format(n=n, types=types) if types else tmpl.replace(" ({types})", "").format(n=n)
+    shown = f">={n}" if ">=" in types else n  # a capped type makes the total a lower bound too
+    alert = "" if not n else tmpl.format(n=shown, types=types) if types else tmpl.replace(" ({types})", "").format(n=shown)
     return alert, key, rest
 
 
